@@ -1,0 +1,23 @@
+# Dependencies & builds
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Logs & OS / editor noise
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Claude Code local settings (launch.json is shared and stays tracked)
+.claude/settings.local.json
+
+# Client reference documents (contain real business data) — kept local only
+*.pdf

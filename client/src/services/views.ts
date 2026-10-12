@@ -1,0 +1,151 @@
+// Read models: joins the normalized tables into the shapes screens consume
+// (the equivalent of Prisma `include` on the future API responses).
+import { round2 } from '../lib/calc';
+import { placeOfSupplyLabel } from '../lib/gstStates';
+import type {
+  Company,
+  Customer,
+  Database,
+  DeliveryTrip,
+  Godown,
+  ItemBatch,
+  OrderItem,
+  Receipt,
+  SalesOrder,
+  StockItem,
+  User,
+  Vehicle,
+} from '../types';
+import { assessCredit, type CreditAssessment } from './credit';
+import { godownStock, type GodownStock } from './stock';
+
+export interface OrderLineView extends OrderItem {
+  item: StockItem;
+  godown: Godown;
+  batch: ItemBatch | null;
+}
+
+export interface ReceiptView extends Receipt {
+  customer: Customer;
+  order: Pick<SalesOrder, 'id' | 'orderNo' | 'invoiceNo' | 'grandTotal'>;
+  user: User | null;
+}
+
+export interface OrderView extends Omit<SalesOrder, 'items'> {
+  customer: Customer;
+  company: Company;
+  billingAgent: User | null;
+  inventoryChecker: User | null;
+  creditOverrideUser: User | null;
+  deliveredBy: User | null;
+  trip: DeliveryTrip | null;
+  vehicle: Vehicle | null;
+  items: OrderLineView[];
+  receipts: Receipt[];
+  placeOfSupplyLabel: string;
+  /** Amount the driver still has to collect: zero for credit sales and once paid. */
+  collectable: number;
+  ewayBillRequired: boolean;
+}
+
+export interface TripView extends DeliveryTrip {
+  vehicle: Vehicle;
+  driver: User;
+  orders: OrderView[];
+}
+
+export interface CustomerView extends Customer {
+  availableCredit: number;
+  isOverdue: boolean;
+  /** Credit standing before any new order (cash-only accounts are always GOOD). */
+  standing: CreditAssessment;
+}
+
+export interface ItemView extends StockItem {
+  prices: Record<string, number>;
+  stock: GodownStock[];
+  totalAvailable: number;
+  batches: ItemBatch[];
+  /** Earliest expiry among batches that still have sellable stock. */
+  nextExpiry: string | null;
+}
+
+const userById = (db: Database, id: string | null) => (id ? db.users.find((u) => u.id === id) ?? null : null);
+
+/** The invoicing company, set in settings (Choice Trade Links for every invoice for now). */
+export function invoicingCompany(db: Database): Company {
+  const code = db.settings.invoicingCompanyCode ?? 'CTL'; // older saved demo data predates the setting
+  return db.companies.find((c) => c.code === code) ?? db.companies[0];
+}
+
+export function toOrderView(db: Database, o: SalesOrder): OrderView {
+  const customer = db.customers.find((c) => c.id === o.customerId)!;
+  const trip = o.deliveryTripId ? db.trips.find((t) => t.id === o.deliveryTripId) ?? null : null;
+  return {
+    ...o,
+    customer,
+    company: invoicingCompany(db),
+    billingAgent: userById(db, o.billingAgentId),
+    inventoryChecker: userById(db, o.inventoryCheckerId),
+    creditOverrideUser: userById(db, o.creditOverrideBy),
+    deliveredBy: userById(db, o.deliveredByDriverId),
+    trip,
+    vehicle: trip ? db.vehicles.find((v) => v.id === trip.vehicleId) ?? null : null,
+    items: o.items.map((line) => ({
+      ...line,
+      item: db.items.find((i) => i.id === line.itemId)!,
+      godown: db.godowns.find((g) => g.id === line.godownId)!,
+      batch: line.batchId ? db.batches.find((b) => b.id === line.batchId) ?? null : null,
+    })),
+    receipts: db.receipts.filter((r) => o.receiptIds.includes(r.id)),
+    placeOfSupplyLabel: placeOfSupplyLabel(o.placeOfSupply),
+    collectable: o.deliveryRequired && o.paymentMode !== 'CREDIT' ? Math.max(0, round2(o.grandTotal - o.amountReceived)) : 0,
+    ewayBillRequired: o.deliveryRequired && o.grandTotal > db.settings.ewayThreshold,
+  };
+}
+
+export function toTripView(db: Database, t: DeliveryTrip): TripView {
+  return {
+    ...t,
+    vehicle: db.vehicles.find((v) => v.id === t.vehicleId)!,
+    driver: db.users.find((u) => u.id === t.driverId)!,
+    orders: db.orders
+      .filter((o) => o.deliveryTripId === t.id)
+      .sort((a, b) => (a.tripStopPriority ?? 0) - (b.tripStopPriority ?? 0))
+      .map((o) => toOrderView(db, o)),
+  };
+}
+
+export function toCustomerView(db: Database, c: Customer): CustomerView {
+  const standing = assessCredit(c, db.bills, db.settings, 0, c.creditLimit > 0 ? 'CREDIT' : null);
+  const availableCredit = round2(c.creditLimit - c.currentOutstanding);
+  return { ...c, availableCredit, isOverdue: standing.overdueAmount > 0 || (c.creditLimit > 0 && availableCredit < 0), standing };
+}
+
+export function toItemView(db: Database, item: StockItem): ItemView {
+  const prices: Record<string, number> = { MRP: item.mrp };
+  for (const p of db.prices.filter((x) => x.itemId === item.id)) prices[p.priceLevel] = p.unitPrice;
+  const stock = godownStock(db, item.id);
+  const batches = db.batches.filter((b) => b.itemId === item.id);
+  const live = batches
+    .filter((b) => b.qtyPhysical - b.qtyReservedInProgress - b.qtyQuarantinedDamaged > 0)
+    .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+  return {
+    ...item,
+    prices,
+    stock,
+    totalAvailable: stock.reduce((s, g) => s + g.available, 0),
+    batches,
+    nextExpiry: live[0]?.expiryDate ?? null,
+  };
+}
+
+export function toReceiptView(db: Database, r: Receipt): ReceiptView {
+  const o = db.orders.find((x) => x.id === r.orderId)!;
+  return {
+    ...r,
+    customer: db.customers.find((c) => c.id === r.customerId)!,
+    order: { id: o.id, orderNo: o.orderNo, invoiceNo: o.invoiceNo, grandTotal: o.grandTotal },
+    user: userById(db, r.createdBy),
+  };
+}

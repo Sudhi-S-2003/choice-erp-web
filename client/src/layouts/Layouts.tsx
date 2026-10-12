@@ -1,0 +1,257 @@
+import {
+  AlertTriangle,
+  ClipboardCheck,
+  ClipboardList,
+  FilePlus2,
+  LayoutDashboard,
+  Package,
+  PackageX,
+  ReceiptText,
+  Settings2,
+  ShieldCheck,
+  Truck,
+  Warehouse,
+} from 'lucide-react';
+import type { ReactNode } from 'react';
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { shortName } from '../components/RoleSwitcherBar';
+import { Avatar, Button, cx } from '../components/ui';
+import { useActor } from '../hooks/useActor';
+import { useOrders, usePickingQueue } from '../hooks/useApi';
+import { ROLE_HOME, useSession } from '../store/session';
+import type { UserRole } from '../types';
+
+interface NavItem {
+  to: string;
+  label: string;
+  icon: ReactNode;
+  count?: number;
+  tone?: 'rose' | 'amber';
+}
+
+const ROLE_LABEL: Record<UserRole, string> = { BILLING: 'Billing desk', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor' };
+
+/** PRD §1: each role sees its own module; the Supervisor can view every screen. */
+export function RoleGate({ role, children }: { role: UserRole; children: ReactNode }) {
+  const active = useSession((s) => s.role);
+  const setRole = useSession((s) => s.setRole);
+  const navigate = useNavigate();
+  if (active === role || active === 'ADMIN') return <>{children}</>;
+  return (
+    <div className="mx-auto mt-20 max-w-md px-4 text-center">
+      <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-50 text-brand-500">
+        <ShieldCheck className="h-7 w-7" />
+      </div>
+      <p className="text-lg font-semibold text-slate-900">This screen belongs to the {ROLE_LABEL[role].toLowerCase()}.</p>
+      <p className="mt-1 text-sm text-slate-500">Switch persona in the bar above to continue.</p>
+      <div className="mt-5 flex justify-center gap-2">
+        <Button onClick={() => setRole(role)}>Switch to {ROLE_LABEL[role].toLowerCase()}</Button>
+        <Button variant="secondary" onClick={() => navigate(ROLE_HOME[active])}>
+          Back to my screens
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+const icon = 'h-[18px] w-[18px]';
+
+function SideNavLink({ item }: { item: NavItem }) {
+  return (
+    <NavLink
+      to={item.to}
+      className={({ isActive }) =>
+        cx(
+          'group flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors',
+          isActive ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+        )
+      }
+    >
+      {({ isActive }) => (
+        <>
+          <span className={cx(isActive ? 'text-brand-600' : 'text-slate-400 group-hover:text-slate-600')}>{item.icon}</span>
+          <span className="flex-1">{item.label}</span>
+          {!!item.count && (
+            <span className={cx('rounded-full px-1.5 text-[11px] font-bold leading-5 text-white', item.tone === 'amber' ? 'bg-amber-500' : 'bg-rose-500')}>{item.count}</span>
+          )}
+        </>
+      )}
+    </NavLink>
+  );
+}
+
+/** Billing desk + supervisor shell: sidebar on desktop, scrollable tab strip on narrow screens. */
+function DesktopShell() {
+  const { role, user } = useActor();
+  const { data: flagged = [] } = useOrders(['DISCREPANCY_FLAGGED']);
+  const { data: holds = [] } = useOrders(['CREDIT_HOLD']);
+
+  const groups: { title: string; items: NavItem[] }[] = [
+    {
+      title: 'Sales desk',
+      items: [
+        { to: '/billing/overview', label: 'Overview', icon: <LayoutDashboard className={icon} /> },
+        { to: '/billing/new', label: 'New order', icon: <FilePlus2 className={icon} /> },
+        { to: '/billing/orders', label: 'Orders', icon: <ClipboardList className={icon} /> },
+        { to: '/billing/discrepancies', label: 'Discrepancies', icon: <AlertTriangle className={icon} />, count: flagged.length, tone: 'amber' },
+        { to: '/billing/dispatch', label: 'Dispatch', icon: <Truck className={icon} /> },
+        { to: '/billing/receipts', label: 'Receipts', icon: <ReceiptText className={icon} /> },
+      ],
+    },
+    {
+      title: 'Supervisor',
+      items: [
+        { to: '/admin/overrides', label: 'Credit approvals', icon: <ShieldCheck className={icon} />, count: holds.length },
+        ...(role === 'ADMIN'
+          ? [
+              { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} /> },
+              { to: '/admin/settings', label: 'Rules & settings', icon: <Settings2 className={icon} /> },
+            ]
+          : []),
+      ],
+    },
+  ];
+  const all = groups.flatMap((g) => g.items);
+
+  return (
+    <div className="lg:grid lg:grid-cols-[248px_minmax(0,1fr)]">
+      <aside className="sticky top-12 hidden h-[calc(100vh-3rem)] flex-col border-r border-slate-200/80 bg-white/80 backdrop-blur lg:flex no-print">
+        <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
+          {groups.map((g) => (
+            <div key={g.title}>
+              <div className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">{g.title}</div>
+              <div className="space-y-0.5">
+                {g.items.map((i) => (
+                  <SideNavLink key={i.to} item={i} />
+                ))}
+              </div>
+            </div>
+          ))}
+        </nav>
+        {user && (
+          <div className="m-3 flex items-center gap-3 rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200/70">
+            <Avatar name={shortName(user.fullName)} />
+            <div className="min-w-0 leading-tight">
+              <div className="truncate text-sm font-semibold text-slate-900">{shortName(user.fullName)}</div>
+              <div className="text-xs text-slate-500">{ROLE_LABEL[role]}</div>
+            </div>
+          </div>
+        )}
+      </aside>
+      <nav className="sticky top-12 z-30 flex gap-1 overflow-x-auto border-b border-slate-200 bg-white/90 px-3 py-2 backdrop-blur scrollbar-none lg:hidden no-print">
+        {all.map((i) => (
+          <NavLink
+            key={i.to}
+            to={i.to}
+            className={({ isActive }) =>
+              cx('flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium', isActive ? 'bg-brand-50 text-brand-700' : 'text-slate-600')
+            }
+          >
+            {i.icon}
+            {i.label}
+            {!!i.count && <span className="rounded-full bg-rose-500 px-1.5 text-[10px] font-bold text-white">{i.count}</span>}
+          </NavLink>
+        ))}
+      </nav>
+      <main className="min-w-0 px-4 py-6 sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-[1360px]">
+          <Outlet />
+        </div>
+      </main>
+    </div>
+  );
+}
+
+export function BillingLayout() {
+  return (
+    <RoleGate role="BILLING">
+      <DesktopShell />
+    </RoleGate>
+  );
+}
+
+export function AdminLayout() {
+  return (
+    <RoleGate role="ADMIN">
+      <DesktopShell />
+    </RoleGate>
+  );
+}
+
+function MobileNav({ items }: { items: NavItem[] }) {
+  return (
+    <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/80 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur no-print">
+      <div className="mx-auto flex max-w-3xl px-2">
+        {items.map((i) => (
+          <NavLink
+            key={i.to}
+            to={i.to}
+            className={({ isActive }) =>
+              cx('relative flex min-h-[60px] flex-1 flex-col items-center justify-center gap-1 text-[11px] font-semibold', isActive ? 'text-brand-700' : 'text-slate-500')
+            }
+          >
+            {({ isActive }) => (
+              <>
+                <span className={cx('flex h-8 w-14 items-center justify-center rounded-full transition-colors', isActive && 'bg-brand-100')}>{i.icon}</span>
+                {i.label}
+                {!!i.count && <span className="absolute right-[calc(50%-26px)] top-1.5 rounded-full bg-rose-500 px-1.5 text-[10px] font-bold text-white">{i.count}</span>}
+              </>
+            )}
+          </NavLink>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
+/** Gradient app header for the phone/tablet apps. */
+export function MobileHeader({ title, subtitle, variant = 'brand', right }: { title: string; subtitle?: ReactNode; variant?: 'brand' | 'driver'; right?: ReactNode }) {
+  return (
+    <header className={cx('relative overflow-hidden px-4 pb-16 pt-5 text-white no-print', variant === 'driver' ? 'bg-driver-gradient' : 'bg-brand-gradient')}>
+      <div className="pointer-events-none absolute -right-10 -top-16 h-48 w-48 rounded-full bg-white/10" />
+      <div className="pointer-events-none absolute -bottom-20 left-10 h-40 w-40 rounded-full bg-white/5" />
+      <div className="relative mx-auto flex max-w-3xl items-start justify-between gap-3">
+        <div>
+          <div className="text-xs font-medium uppercase tracking-wider text-white/70">{subtitle}</div>
+          <h1 className="mt-0.5 text-2xl font-semibold tracking-tight">{title}</h1>
+        </div>
+        {right}
+      </div>
+    </header>
+  );
+}
+
+const mIcon = 'h-5 w-5';
+
+export function InventoryLayout() {
+  const { data: queue = [] } = usePickingQueue();
+  return (
+    <RoleGate role="INVENTORY">
+      <div className="pb-24">
+        <Outlet />
+      </div>
+      <MobileNav
+        items={[
+          { to: '/inventory/queue', label: 'Pick queue', icon: <ClipboardCheck className={mIcon} />, count: queue.length },
+          { to: '/inventory/damaged', label: 'Damage log', icon: <PackageX className={mIcon} /> },
+          { to: '/inventory/stock', label: 'Stock', icon: <Package className={mIcon} /> },
+        ]}
+      />
+    </RoleGate>
+  );
+}
+
+/** Content sheet that overlaps the gradient header, app-style. */
+export function MobileSheet({ children, wide }: { children: ReactNode; wide?: boolean }) {
+  return <div className={cx('relative mx-auto -mt-12 px-3', wide ? 'max-w-3xl' : 'max-w-md')}>{children}</div>;
+}
+
+export function DriverLayout() {
+  return (
+    <RoleGate role="DRIVER">
+      <div className="pb-10">
+        <Outlet />
+      </div>
+    </RoleGate>
+  );
+}

@@ -1,0 +1,75 @@
+// In-memory stand-in for PostgreSQL. Every write goes through `transact`, which works on a
+// copy and only commits if the callback returns — the same all-or-nothing guarantee the
+// Prisma `$transaction` will give once the Express backend replaces this module.
+import { buildSeed } from '../data/seed';
+import type { Database } from '../types';
+
+const STORAGE_KEY = 'choice-erp-mvp-db-v2';
+
+const storage = (): Storage | null => {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+};
+
+function load(): Database | null {
+  try {
+    const raw = storage()?.getItem(STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Database) : null;
+  } catch {
+    return null;
+  }
+}
+
+function persist(db: Database) {
+  try {
+    storage()?.setItem(STORAGE_KEY, JSON.stringify(db));
+  } catch {
+    // Quota exceeded (large POD photos) or storage blocked: state stays in memory for this tab.
+  }
+}
+
+let db: Database = load() ?? buildSeed();
+const listeners = new Set<() => void>();
+
+const notify = () => listeners.forEach((l) => l());
+
+export const getDb = (): Readonly<Database> => db;
+
+export function transact<T>(fn: (draft: Database) => T): T {
+  const draft = structuredClone(db);
+  const result = fn(draft);
+  db = draft;
+  persist(db);
+  notify();
+  return result;
+}
+
+export function resetDb(seed: Database = buildSeed()) {
+  db = seed;
+  persist(db);
+  notify();
+}
+
+export function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+// Keep a billing desktop tab and a mobile inventory/driver tab in sync during demos.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key !== STORAGE_KEY) return;
+    const next = load();
+    if (next) {
+      db = next;
+      notify();
+    }
+  });
+}
+
+let counter = 0;
+export const uid = (prefix: string) => `${prefix}-${Date.now().toString(36)}${(counter++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+export const nowIso = () => new Date().toISOString();

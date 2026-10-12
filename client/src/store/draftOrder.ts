@@ -1,0 +1,73 @@
+// Active order being keyed at the billing desk (claude.md §2: Zustand for draft orders).
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import type { OrderPriority, PaymentMode, PriceLevel } from '../types';
+
+export interface DraftLine {
+  key: string;
+  itemId: string | null;
+  godownId: string;
+  quantity: string;
+  unitPrice: string;
+}
+
+interface DraftFields {
+  orderId: string | null;
+  customerId: string | null;
+  priceLevel: PriceLevel;
+  godownId: string;
+  deliveryRequired: boolean;
+  paymentMode: PaymentMode;
+  priority: OrderPriority;
+  /** YYYY-MM-DD; empty means "default for the fulfilment type". */
+  wantedBy: string;
+  lines: DraftLine[];
+}
+
+interface DraftState extends DraftFields {
+  set: (patch: Partial<DraftFields>) => void;
+  updateLine: (key: string, patch: Partial<DraftLine>) => void;
+  addLine: (after?: string, init?: Partial<DraftLine>) => string;
+  removeLine: (key: string) => void;
+  reset: () => void;
+}
+
+let seq = 0;
+const lineKey = () => `ln-${Date.now().toString(36)}-${seq++}`;
+export const blankLine = (godownId: string): DraftLine => ({ key: lineKey(), itemId: null, godownId, quantity: '', unitPrice: '' });
+
+const initial = {
+  orderId: null,
+  customerId: null,
+  priceLevel: 'INSTITUTIONAL' as PriceLevel,
+  godownId: 'gdn-chk',
+  deliveryRequired: true,
+  paymentMode: 'CREDIT' as PaymentMode,
+  priority: 'STANDARD' as OrderPriority,
+  wantedBy: '',
+};
+
+export const useDraftOrder = create<DraftState>()(
+  persist(
+    (set, get) => ({
+      ...initial,
+      lines: [blankLine(initial.godownId)],
+      set: (patch) => set(patch),
+      updateLine: (key, patch) => set({ lines: get().lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) }),
+      addLine: (after, init) => {
+        const line = { ...blankLine(get().godownId), ...init };
+        const lines = [...get().lines];
+        const idx = after ? lines.findIndex((l) => l.key === after) : lines.length - 1;
+        lines.splice(idx + 1, 0, line);
+        set({ lines });
+        return line.key;
+      },
+      removeLine: (key) => {
+        const lines = get().lines.filter((l) => l.key !== key);
+        set({ lines: lines.length ? lines : [blankLine(get().godownId)] });
+      },
+      reset: () => set({ ...initial, godownId: get().godownId, lines: [blankLine(get().godownId)] }),
+    }),
+    { name: 'choice-erp-draft-order-v2' },
+  ),
+);

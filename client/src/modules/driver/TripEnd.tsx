@@ -1,0 +1,141 @@
+// Screen D.4: Trip Closure & End Odometer (prd-requirements.md §4, frontend-ui-spec.md §4.8)
+import { ArrowLeft, Banknote, CheckCircle2, Flag, Gauge, QrCode } from 'lucide-react';
+import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Button, cx } from '../../components/ui';
+import { useActor } from '../../hooks/useActor';
+import { useAction } from '../../hooks/useApi';
+import { round2 } from '../../lib/calc';
+import { formatINR, formatKm } from '../../lib/format';
+import { MobileSheet } from '../../layouts/Layouts';
+import { api } from '../../services/api';
+import { toast } from '../../store/toast';
+import { DriverHeader, TripCard, useActiveTrip } from './RunSheet';
+
+export default function TripEnd() {
+  const { trip, isLoading } = useActiveTrip();
+  const actor = useActor();
+  const navigate = useNavigate();
+  const [odo, setOdo] = useState('');
+  const close = useAction(() => api.completeTrip(trip!.id, Number(odo), actor.id));
+
+  if (isLoading) return null;
+  if (!trip || trip.status !== 'OUT_FOR_DELIVERY') {
+    return (
+      <>
+        <DriverHeader trip={null} title="Close trip" />
+        <MobileSheet>
+          <div className="card p-6 text-center text-sm text-slate-600">
+            No trip on the road right now.{' '}
+            <Link to="/driver/run-sheet" className="font-semibold text-teal-700">
+              Back to run sheet
+            </Link>
+          </div>
+        </MobileSheet>
+      </>
+    );
+  }
+
+  const pending = trip.orders.filter((o) => o.status !== 'DELIVERED');
+  const sumMode = (mode: 'CASH' | 'UPI') =>
+    round2(trip.orders.flatMap((o) => o.receipts).reduce((s, r) => s + r.components.filter((c) => c.mode === mode).reduce((a, c) => a + c.amount, 0), 0));
+  const cash = sumMode('CASH');
+  const upi = sumMode('UPI');
+  const start = trip.startOdometer ?? 0;
+  const end = Number(odo);
+  const distance = odo !== '' ? round2(end - start) : null;
+  const odoError = odo !== '' && end <= start ? `Must be greater than the start reading of ${formatKm(start)} km.` : null;
+
+  return (
+    <>
+      <DriverHeader
+        trip={trip}
+        title="Close trip"
+        back={
+          <Link to="/driver/run-sheet" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
+            <ArrowLeft className="h-3.5 w-3.5" /> Run sheet
+          </Link>
+        }
+      />
+      <MobileSheet>
+        <div className="space-y-3">
+          <TripCard trip={trip} />
+
+          <section className="card p-4">
+            <div className="mb-2 font-semibold">Trip summary</div>
+            <ul className="divide-y divide-slate-100 text-sm">
+              {trip.orders.map((o) => (
+                <li key={o.id} className="flex items-center justify-between gap-2 py-2">
+                  <span className="flex min-w-0 items-center gap-2">
+                    {o.status === 'DELIVERED' ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" /> : <span className="h-4 w-4 shrink-0 rounded-full border-2 border-amber-400" />}
+                    <span className="truncate">
+                      {o.tripStopPriority}. {o.customer.name}
+                    </span>
+                  </span>
+                  <span className="shrink-0 tabular-nums text-slate-600">{o.amountReceived > 0 ? formatINR(o.amountReceived) : o.paymentMode === 'CREDIT' ? 'Credit' : '—'}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <div className="rounded-xl bg-yellow-100 px-3 py-2.5 text-yellow-950">
+                <div className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider">
+                  <Banknote className="h-3.5 w-3.5" /> Cash to hand over
+                </div>
+                <div className="text-xl font-semibold tabular-nums">{formatINR(cash)}</div>
+              </div>
+              <div className="rounded-xl bg-violet-50 px-3 py-2.5 text-violet-900">
+                <div className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider">
+                  <QrCode className="h-3.5 w-3.5" /> UPI (already in bank)
+                </div>
+                <div className="text-xl font-semibold tabular-nums">{formatINR(upi)}</div>
+              </div>
+            </div>
+          </section>
+
+          {pending.length > 0 ? (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+              {pending.length} stop(s) still pending. Complete every delivery before closing the trip.
+            </div>
+          ) : (
+            <section className="card space-y-3 p-4">
+              <div className="flex items-center gap-2 font-semibold">
+                <Gauge className="h-5 w-5 text-teal-600" /> End of run
+              </div>
+              <label className="block">
+                <span className="label">Ending odometer (km)</span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  className={cx('input-lg text-right text-xl font-semibold tabular-nums', odoError && 'border-rose-400')}
+                  value={odo}
+                  onChange={(e) => setOdo(e.target.value)}
+                  placeholder={String(start)}
+                />
+                {odoError && <span className="text-xs text-rose-600">{odoError}</span>}
+              </label>
+              <div className="flex items-center justify-between rounded-xl bg-teal-50 px-3 py-2.5 text-sm text-teal-900">
+                <span>Total trip distance</span>
+                <b className="text-lg tabular-nums">{distance != null && !odoError ? `${formatKm(distance)} km` : '—'}</b>
+              </div>
+              <Button
+                size="xl"
+                className="w-full bg-teal-600 shadow-teal-600/20 hover:bg-teal-700 disabled:bg-teal-300"
+                disabled={odo === '' || !!odoError || close.isPending}
+                onClick={() =>
+                  close.mutate(undefined, {
+                    onSuccess: (r) => {
+                      toast.success(`${trip.tripNumber} closed · ${formatKm(r.totalDistance)} km. Vehicle is free for the next run.`);
+                      navigate('/driver/run-sheet');
+                    },
+                  })
+                }
+              >
+                <Flag className="h-5 w-5" /> Close trip & submit run-sheet
+              </Button>
+            </section>
+          )}
+        </div>
+      </MobileSheet>
+    </>
+  );
+}

@@ -1,0 +1,277 @@
+// Screen I.2: Line-by-Line Pick Verification (prd-requirements.md §3, frontend-ui-spec.md §4.4)
+import { AlertTriangle, ArrowLeft, Check, CheckCircle2, ChevronDown, PackageCheck, Send } from 'lucide-react';
+import { useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Badge, Button, PriorityBadge, StatusBadge, cx } from '../../components/ui';
+import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
+import { useActor } from '../../hooks/useActor';
+import { useAction, useOrder } from '../../hooks/useApi';
+import { daysUntil, formatExpiry, formatQty } from '../../lib/format';
+import { shortGodown } from '../../lib/godown';
+import { api } from '../../services/api';
+import { DISCREPANCY_LABELS } from '../../services/inventory';
+import type { OrderLineView } from '../../services/views';
+import { toast } from '../../store/toast';
+import type { DiscrepancyReason } from '../../types';
+
+type LineCheck = { mode: 'ok' } | { mode: 'flag'; qty: string; reason: DiscrepancyReason | null; notes: string };
+
+const REASONS: { value: DiscrepancyReason; effect: string }[] = [
+  { value: 'SHORTAGE', effect: 'Rack count is corrected down by the shortfall.' },
+  { value: 'DAMAGED', effect: 'Shortfall is moved to quarantined damaged stock.' },
+  { value: 'EXPIRED', effect: 'Shortfall is moved to quarantined damaged stock.' },
+  { value: 'WRONG_BRAND_BATCH', effect: 'Reservation is released; stock count is unchanged.' },
+];
+
+export function ExpiryBadge({ iso }: { iso: string }) {
+  const days = daysUntil(iso);
+  if (days < 0) return <Badge tone="rose">Expired {formatExpiry(iso)}</Badge>;
+  if (days <= 30) return <Badge tone="amber">Exp {formatExpiry(iso)} · {days}d left</Badge>;
+  return <Badge tone="slate">Exp {formatExpiry(iso)}</Badge>;
+}
+
+export default function PickVerify() {
+  const { id } = useParams();
+  const { data: order, isLoading } = useOrder(id);
+  const actor = useActor();
+  const navigate = useNavigate();
+  const [checks, setChecks] = useState<Record<string, LineCheck>>({});
+  const [open, setOpen] = useState<string | null>(null);
+
+  const verify = useAction(() =>
+    api.verifyOrder(
+      id!,
+      {
+        verificationResults: order!.items.map((l) => {
+          const c = checks[l.id];
+          return c?.mode === 'flag'
+            ? { orderItemId: l.id, verifiedQty: Number(c.qty), isDiscrepancy: true, reason: c.reason ?? undefined, notes: c.notes }
+            : { orderItemId: l.id, verifiedQty: l.requestedQty, isDiscrepancy: false };
+        }),
+      },
+      actor.id,
+    ),
+  );
+
+  if (isLoading) return null;
+  if (!order) return <p className="text-slate-500">Order not found.</p>;
+
+  if (order.status !== 'PENDING_INVENTORY') {
+    return (
+      <div className="mx-auto mt-10 max-w-md px-3">
+        <div className="card p-6 text-center">
+          <p className="mb-2 font-semibold">{order.orderNo} is no longer in the picking queue.</p>
+          <StatusBadge status={order.status} />
+          <div className="mt-4">
+            <Link to="/inventory/queue" className="font-semibold text-brand-700">
+              Back to queue
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const lines = [...order.items].sort((a, b) => a.godownId.localeCompare(b.godownId));
+  const flagValid = (l: OrderLineView, c: LineCheck) => {
+    if (c.mode !== 'flag') return true;
+    const q = Number(c.qty);
+    return c.qty !== '' && q >= 0 && q <= l.requestedQty && !!c.reason;
+  };
+  const allDone = lines.every((l) => checks[l.id] && flagValid(l, checks[l.id]));
+  const anyFlag = lines.some((l) => checks[l.id]?.mode === 'flag');
+  const doneCount = lines.filter((l) => checks[l.id] && flagValid(l, checks[l.id])).length;
+
+  const setCheck = (lineId: string, c: LineCheck) => setChecks((s) => ({ ...s, [lineId]: c }));
+
+  const submit = () =>
+    verify.mutate(undefined, {
+      onSuccess: (r) => {
+        if (r.status === 'VERIFIED') toast.success(`${order.orderNo} picked and staged for dispatch.`);
+        else toast.warning(`${order.orderNo}: ${r.notification}`);
+        navigate('/inventory/queue');
+      },
+    });
+
+  return (
+    <div className="pb-28">
+      <MobileHeader
+        subtitle={
+          <Link to="/inventory/queue" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
+            <ArrowLeft className="h-3.5 w-3.5" /> Queue · {order.orderNo}
+          </Link>
+        }
+        title={order.customer.name}
+        right={
+          <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
+            <div className="text-2xl font-semibold leading-none">
+              {doneCount}/{lines.length}
+            </div>
+            <div className="text-[10px] uppercase tracking-wider text-white/70">checked</div>
+          </div>
+        }
+      />
+      <MobileSheet wide>
+      <div className="card mb-3 p-4">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+          <PriorityBadge priority={order.priority} />
+          <Badge tone={order.deliveryRequired ? 'blue' : 'rose'}>{order.deliveryRequired ? 'Route delivery' : 'Counter pickup — customer waiting'}</Badge>
+          <span>Wanted by {new Date(order.wantedBy).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}</span>
+        </div>
+        <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100">
+          <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${(doneCount / lines.length) * 100}%` }} />
+        </div>
+      </div>
+
+      <ul className="space-y-3">
+        {lines.map((l) => {
+          const c = checks[l.id];
+          const expanded = open === l.id || (c?.mode === 'flag' && !flagValid(l, c)) || !c;
+          const precision = l.item.uomPrecision;
+          return (
+            <li
+              key={l.id}
+              className={cx(
+                'overflow-hidden rounded-2xl border bg-white shadow-card transition-colors',
+                c?.mode === 'ok' && 'border-emerald-300',
+                c?.mode === 'flag' && 'border-rose-300',
+                !c && 'border-slate-200',
+              )}
+            >
+              <button type="button" className="flex w-full items-start justify-between gap-3 p-4 text-left" onClick={() => setOpen(open === l.id ? null : l.id)}>
+                <div className="min-w-0">
+                  <h4 className="text-base font-bold text-slate-900">{l.item.name}</h4>
+                  <div className="text-xs text-slate-500">
+                    SKU: {l.item.sku} | Godown: {shortGodown(l.godown.name)}
+                  </div>
+                  {l.batch && (
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                      <Badge tone="slate">Batch: {l.batch.batchNumber}</Badge>
+                      <ExpiryBadge iso={l.batch.expiryDate} />
+                    </div>
+                  )}
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-1">
+                  <span className="rounded-full bg-blue-100 px-2.5 py-1 text-xs font-bold text-blue-800">
+                    Pick: {formatQty(l.requestedQty, precision)} {l.item.primaryUom}
+                  </span>
+                  {c?.mode === 'ok' && (
+                    <Badge tone="emerald">
+                      <Check className="h-3 w-3" /> Verified
+                    </Badge>
+                  )}
+                  {c?.mode === 'flag' && (
+                    <Badge tone="rose">
+                      <AlertTriangle className="h-3 w-3" /> {c.qty || '?'} sound
+                    </Badge>
+                  )}
+                  {c && <ChevronDown className={cx('h-4 w-4 text-slate-400 transition-transform', expanded && 'rotate-180')} />}
+                </div>
+              </button>
+
+              {expanded && (
+                <div className="border-t border-slate-100 px-4 pb-4 pt-3">
+                  <div className="grid grid-cols-[1.4fr_1fr] gap-2">
+                    <Button
+                      size="lg"
+                      variant={c?.mode === 'ok' ? 'success' : 'secondary'}
+                      className={cx('px-2', c?.mode !== 'ok' && 'text-emerald-700 ring-emerald-300')}
+                      onClick={() => {
+                        setCheck(l.id, { mode: 'ok' });
+                        setOpen(null);
+                      }}
+                    >
+                      <CheckCircle2 className="h-5 w-5" /> Confirm {formatQty(l.requestedQty, precision)}
+                    </Button>
+                    <Button
+                      size="lg"
+                      variant={c?.mode === 'flag' ? 'danger' : 'secondary'}
+                      className={cx('px-2', c?.mode !== 'flag' && 'text-rose-700 ring-rose-300')}
+                      onClick={() => {
+                        setCheck(l.id, c?.mode === 'flag' ? c : { mode: 'flag', qty: '', reason: null, notes: '' });
+                        setOpen(l.id);
+                      }}
+                    >
+                      <AlertTriangle className="h-5 w-5" /> Flag issue
+                    </Button>
+                  </div>
+
+                  {c?.mode === 'flag' && (
+                    <div className="mt-3 space-y-3 rounded-lg bg-rose-50 p-3">
+                      <label className="block">
+                        <span className="label text-rose-700">Quantity actually found in good condition</span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min={0}
+                          max={l.requestedQty}
+                          className="input-lg text-right text-lg font-bold"
+                          value={c.qty}
+                          onChange={(e) => setCheck(l.id, { ...c, qty: e.target.value })}
+                          placeholder={`0 – ${l.requestedQty}`}
+                        />
+                        {Number(c.qty) > l.requestedQty && <span className="text-xs text-rose-700">Cannot exceed the {l.requestedQty} requested.</span>}
+                      </label>
+                      <fieldset>
+                        <legend className="label text-rose-700">Issue type</legend>
+                        <div className="grid gap-2">
+                          {REASONS.map((r) => (
+                            <label
+                              key={r.value}
+                              className={cx(
+                                'flex min-h-[48px] cursor-pointer items-start gap-3 rounded-lg border bg-white px-3 py-2.5',
+                                c.reason === r.value ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-200',
+                              )}
+                            >
+                              <input
+                                type="radio"
+                                name={`reason-${l.id}`}
+                                className="mt-1 h-4 w-4 text-rose-600"
+                                checked={c.reason === r.value}
+                                onChange={() => setCheck(l.id, { ...c, reason: r.value })}
+                              />
+                              <span>
+                                <span className="block font-semibold text-slate-800">{DISCREPANCY_LABELS[r.value]}</span>
+                                <span className="block text-xs text-slate-500">{r.effect}</span>
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </fieldset>
+                      <label className="block">
+                        <span className="label text-rose-700">Worker notes (optional)</span>
+                        <textarea
+                          className="input text-base"
+                          rows={2}
+                          value={c.notes}
+                          onChange={(e) => setCheck(l.id, { ...c, notes: e.target.value })}
+                          placeholder="3 packs packaging torn in freezer FZ-02"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+
+      </MobileSheet>
+      <div className="fixed inset-x-0 bottom-[60px] z-20 border-t border-slate-200/80 bg-white/90 p-3 backdrop-blur">
+        <div className="mx-auto max-w-3xl">
+          {anyFlag ? (
+            <Button size="xl" variant="danger" className="w-full" disabled={!allDone || verify.isPending} onClick={submit}>
+              <Send className="h-5 w-5" /> Report Discrepancy to Billing
+            </Button>
+          ) : (
+            <Button size="xl" variant="success" className="w-full" disabled={!allDone || verify.isPending} onClick={submit}>
+              <PackageCheck className="h-5 w-5" /> Complete Pick & Stage for Dispatch
+            </Button>
+          )}
+          {!allDone && <p className="mt-1 text-center text-xs text-slate-500">Confirm or flag every line to continue.</p>}
+        </div>
+      </div>
+    </div>
+  );
+}

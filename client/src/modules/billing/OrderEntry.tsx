@@ -1,0 +1,634 @@
+// Screen B.1: High-Speed Order Intake & Line Items (prd-requirements.md §2, frontend-ui-spec.md §4.1)
+import { AlertTriangle, Banknote, Copy, Flame, Globe2, Save, Send, Split, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Combobox, tokenMatch } from '../../components/Combobox';
+import { Badge, Button, CreditStageBadge, Modal, Segmented, StatusBadge, cx } from '../../components/ui';
+import { useActor } from '../../hooks/useActor';
+import { useAction, useCustomers, useGodowns, useItems, useOrders, useSettings } from '../../hooks/useApi';
+import { lineAmounts, orderTotals, round3 } from '../../lib/calc';
+import { formatDateTime, formatINR, formatLedger, formatQty, formatSigned } from '../../lib/format';
+import { shortGodown } from '../../lib/godown';
+import { placeOfSupplyLabel } from '../../lib/gstStates';
+import { api } from '../../services/api';
+import { assessCredit } from '../../services/credit';
+import type { CreditCheck } from '../../services/orders';
+import type { CustomerView, ItemView, OrderView } from '../../services/views';
+import { useDraftOrder, type DraftLine } from '../../store/draftOrder';
+import { toast } from '../../store/toast';
+import type { PaymentMode, PriceLevel } from '../../types';
+import { CreditPanel, InvoiceModal, NearExpiryChip, PaymentModal, StockGlance, TotalsBlock, type CounterPayment } from './shared';
+
+const PRICE_LEVELS: PriceLevel[] = ['INSTITUTIONAL', 'Cash & Carry', 'Retail', 'MRP'];
+const DAY_MS = 24 * 60 * 60 * 1000;
+const isoDay = (offset = 0) => new Date(Date.now() + offset * DAY_MS).toLocaleDateString('en-CA');
+
+interface ComputedLine extends DraftLine {
+  item: ItemView | null;
+  qty: number;
+  price: number;
+  amounts: ReturnType<typeof lineAmounts> | null;
+  /** Requested beyond what the line's godown can supply (summed across lines for the same item+godown). */
+  overBy: number;
+}
+
+export default function OrderEntry() {
+  const draft = useDraftOrder();
+  const actor = useActor();
+  const navigate = useNavigate();
+  const { data: customers = [] } = useCustomers('');
+  const { data: items = [] } = useItems('');
+  const { data: godowns = [] } = useGodowns();
+  const { data: settings } = useSettings();
+  const { data: recentOrders = [] } = useOrders();
+  const customerRef = useRef<HTMLInputElement>(null);
+  const refs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [focusNext, setFocusNext] = useState<string | null>(null);
+  const [payOpen, setPayOpen] = useState(false);
+  const [requestNote, setRequestNote] = useState('');
+  const [result, setResult] = useState<(OrderView & { creditCheck: CreditCheck | null }) | null>(null);
+  const [invoice, setInvoice] = useState<OrderView | null>(null);
+
+  const customer = customers.find((c) => c.id === draft.customerId) ?? null;
+  const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
+  const interState = !!customer && !!settings && customer.stateCode !== settings.companyStateCode;
+  const wantedBy = draft.wantedBy || isoDay(draft.deliveryRequired ? 1 : 0);
+
+  // ---- derived lines & totals --------------------------------------------------------
+  const lines: ComputedLine[] = useMemo(() => {
+    const base = draft.lines.map((l) => {
+      const item = l.itemId ? itemById.get(l.itemId) ?? null : null;
+      const qty = Number(l.quantity) || 0;
+      const price = Number(l.unitPrice) || 0;
+      return { ...l, item, qty, price, amounts: item && qty > 0 ? lineAmounts(qty, price, item.gstRate, interState) : null, overBy: 0 };
+    });
+    const demand = new Map<string, number>();
+    for (const l of base) if (l.item) demand.set(`${l.itemId}|${l.godownId}`, round3((demand.get(`${l.itemId}|${l.godownId}`) ?? 0) + l.qty));
+    for (const l of base) {
+      if (!l.item) continue;
+      const avail = l.item.stock.find((s) => s.godownId === l.godownId)?.available ?? 0;
+      l.overBy = Math.max(0, round3((demand.get(`${l.itemId}|${l.godownId}`) ?? 0) - avail));
+    }
+    return base;
+  }, [draft.lines, itemById, interState]);
+
+  const validLines = lines.filter((l) => l.item && l.qty > 0);
+  const totals = orderTotals(validLines.map((l) => l.amounts!));
+  const stockBlocked = validLines.some((l) => l.overBy > 0);
+  const credit = customer && settings ? assessCredit(customer, customer.standing.bills, settings, totals.grandTotal, draft.paymentMode) : null;
+  const willHold = !!credit && credit.applies && credit.stage === 'BLOCK' && validLines.length > 0;
+  const canSubmit = !!customer && validLines.length > 0 && !stockBlocked;
+
+  // Blueprint Module B: duplicate warning for the same customer & items inside 24 hours.
+  const duplicate = useMemo(() => {
+    if (!customer || validLines.length === 0) return null;
+    const ids = [...new Set(validLines.map((l) => l.itemId))].sort().join(',');
+    return (
+      recentOrders.find(
+        (o) =>
+          o.id !== draft.orderId &&
+          o.customerId === customer.id &&
+          o.status !== 'CANCELLED' &&
+          Date.now() - new Date(o.createdAt).getTime() < DAY_MS &&
+          [...new Set(o.items.map((l) => l.itemId))].sort().join(',') === ids,
+      ) ?? null
+    );
+  }, [customer, validLines, recentOrders, draft.orderId]);
+
+  // ---- focus management for Enter-to-advance ------------------------------------------
+  useEffect(() => {
+    if (!focusNext) return;
+    const el = refs.current[focusNext];
+    if (el) {
+      el.focus();
+      setFocusNext(null);
+    }
+  });
+
+  const priceFor = useCallback((item: ItemView, level: PriceLevel) => item.prices[level] ?? item.mrp, []);
+
+  const selectCustomer = (c: CustomerView) => {
+    const delivery = c.customerType !== 'WALKIN';
+    draft.set({
+      customerId: c.id,
+      priceLevel: c.defaultPriceLevel,
+      paymentMode: c.creditLimit > 0 ? 'CREDIT' : 'CASH',
+      deliveryRequired: delivery,
+      wantedBy: isoDay(delivery ? 1 : 0),
+      lines: draft.lines.map((l) => {
+        const item = l.itemId ? itemById.get(l.itemId) : null;
+        return item ? { ...l, unitPrice: String(priceFor(item, c.defaultPriceLevel)) } : l;
+      }),
+    });
+    setRequestNote('');
+    const first = draft.lines[0];
+    if (first) setFocusNext(`${first.key}:item`);
+  };
+
+  const changePriceLevel = (level: PriceLevel) =>
+    draft.set({
+      priceLevel: level,
+      lines: draft.lines.map((l) => {
+        const item = l.itemId ? itemById.get(l.itemId) : null;
+        return item ? { ...l, unitPrice: String(priceFor(item, level)) } : l;
+      }),
+    });
+
+  const changeGodown = (godownId: string) => draft.set({ godownId, lines: draft.lines.map((l) => (l.itemId ? l : { ...l, godownId })) });
+
+  const advanceFromRate = (key: string) => {
+    const idx = draft.lines.findIndex((l) => l.key === key);
+    const nextLine = draft.lines[idx + 1];
+    if (nextLine) setFocusNext(`${nextLine.key}:item`);
+    else setFocusNext(`${draft.addLine(key)}:item`);
+  };
+
+  const splitLine = (line: ComputedLine) => {
+    if (!line.item) return;
+    const here = line.item.stock.find((s) => s.godownId === line.godownId)!;
+    const usedElsewhereHere = round3(
+      lines.filter((l) => l.key !== line.key && l.itemId === line.itemId && l.godownId === line.godownId).reduce((s, l) => s + l.qty, 0),
+    );
+    const keep = Math.max(0, round3(here.available - usedElsewhereHere));
+    let remaining = round3(line.qty - keep);
+    const additions: Partial<DraftLine>[] = [];
+    for (const other of line.item.stock.filter((s) => s.godownId !== line.godownId && s.available > 0)) {
+      const already = lines.filter((l) => l.itemId === line.itemId && l.godownId === other.godownId).reduce((s, l) => s + l.qty, 0);
+      const take = Math.min(remaining, round3(other.available - already));
+      if (take <= 0) continue;
+      additions.push({ itemId: line.itemId, godownId: other.godownId, quantity: String(take), unitPrice: line.unitPrice });
+      remaining = round3(remaining - take);
+    }
+    if (keep > 0) draft.updateLine(line.key, { quantity: String(keep) });
+    else draft.removeLine(line.key);
+    let after = line.key;
+    for (const a of additions) after = draft.addLine(after, a);
+    const name = (id: string) => shortGodown(godowns.find((g) => g.id === id)?.name ?? '');
+    const parts = [keep > 0 ? `${keep} from ${name(line.godownId)}` : null, ...additions.map((a) => `${a.quantity} from ${name(a.godownId!)}`)].filter(Boolean);
+    if (remaining > 0) toast.warning(`Allocated ${parts.join(' + ')}. ${remaining} ${line.item.primaryUom} short across both godowns — confirm a reduced quantity with the customer.`);
+    else toast.info(`Split: ${parts.join(' + ')}.`);
+  };
+
+  // ---- actions ----------------------------------------------------------------------
+  const payload = (submitToInventory: boolean) => ({
+    orderId: draft.orderId ?? undefined,
+    customerId: draft.customerId,
+    priceLevel: draft.priceLevel,
+    deliveryRequired: draft.deliveryRequired,
+    paymentMode: draft.paymentMode,
+    priority: draft.priority,
+    wantedBy,
+    creditRequestNote: requestNote.trim() || undefined,
+    submitToInventory,
+    items: validLines.map((l) => ({ itemId: l.itemId!, godownId: l.godownId, quantity: l.qty, unitPrice: l.price })),
+  });
+
+  const submit = useAction((submitToInventory: boolean) => api.createOrder(payload(submitToInventory), actor.id));
+  const counterSale = useAction((p: CounterPayment) => api.counterSale(payload(false), p, actor.id));
+
+  const onSubmit = () => {
+    if (!canSubmit || submit.isPending) return;
+    submit.mutate(true, {
+      onSuccess: (o) => {
+        setResult(o);
+        setRequestNote('');
+        draft.reset();
+      },
+    });
+  };
+
+  const onSaveDraft = () =>
+    submit.mutate(false, {
+      onSuccess: (o) => {
+        toast.success(`Draft ${o.orderNo} saved.`);
+        draft.reset();
+      },
+    });
+
+  // ---- global shortcuts: F2/Ctrl+K customer, F4/Ctrl+Enter submit --------------------
+  const submitRef = useRef(onSubmit);
+  submitRef.current = onSubmit;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'F2' || (e.ctrlKey && e.key.toLowerCase() === 'k')) {
+        e.preventDefault();
+        customerRef.current?.focus();
+      } else if (e.key === 'F4' || (e.ctrlKey && e.key === 'Enter')) {
+        e.preventDefault();
+        submitRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="mb-1 text-xs font-semibold uppercase tracking-wider text-brand-600">Billing · B.1</div>
+          <h1 className="text-2xl font-semibold tracking-tight">{draft.orderId ? 'Edit draft order' : 'New sales order'}</h1>
+          <p className="mt-1 flex flex-wrap items-center gap-1.5 text-sm text-slate-500">
+            <span className="kbd">F2</span> customer <span className="kbd">Enter</span> next field <span className="kbd">F4</span> submit
+          </p>
+        </div>
+        {draft.orderId && (
+          <Button variant="ghost" size="sm" onClick={draft.reset}>
+            <X className="h-3.5 w-3.5" /> Discard draft edits
+          </Button>
+        )}
+      </div>
+
+      {/* ---------- Customer & terms ---------- */}
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+        <section className="card space-y-4 p-5">
+          <div>
+            <span className="label">Customer</span>
+            <Combobox<CustomerView>
+              ref={customerRef}
+              autoFocus={!draft.customerId}
+              options={customers}
+              value={customer}
+              getKey={(c) => c.id}
+              getLabel={(c) => c.name}
+              filter={(c, q) => tokenMatch(q, c.name, c.phone, c.gstin, c.area, c.code)}
+              onSelect={selectCustomer}
+              placeholder="Search name, phone, GSTIN or area…"
+              inputClassName="h-11 text-base"
+              renderOption={(c) => (
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold text-slate-900">{c.name}</div>
+                    <div className="text-xs text-slate-500">
+                      {c.area} · {c.phone} {c.gstin ? `· ${c.gstin}` : ''}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 flex-col items-end gap-0.5">
+                    <span className="text-xs tabular-nums text-slate-600">{formatLedger(c.currentOutstanding)}</span>
+                    {c.creditLimit > 0 && <CreditStageBadge stage={c.standing.stage} />}
+                  </div>
+                </div>
+              )}
+            />
+            {customer && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                <Badge tone="slate">{customer.customerType}</Badge>
+                {interState ? (
+                  <Badge tone="violet">
+                    <Globe2 className="h-3 w-3" /> Inter-state · IGST · {placeOfSupplyLabel(customer.stateCode)}
+                  </Badge>
+                ) : (
+                  <Badge tone="slate">POS {placeOfSupplyLabel(customer.stateCode)} · CGST + SGST</Badge>
+                )}
+                <span className="truncate">
+                  {customer.address} · {customer.phone}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label>
+              <span className="label">Price level</span>
+              <select className="input" value={draft.priceLevel} onChange={(e) => changePriceLevel(e.target.value as PriceLevel)}>
+                {PRICE_LEVELS.map((p) => (
+                  <option key={p}>{p}</option>
+                ))}
+              </select>
+            </label>
+            <div>
+              <span className="label">Payment terms</span>
+              <Segmented<PaymentMode>
+                value={draft.paymentMode}
+                onChange={(v) => draft.set({ paymentMode: v })}
+                options={[
+                  ...(customer && customer.creditLimit <= 0 ? [] : [{ value: 'CREDIT' as PaymentMode, label: 'Credit' }]),
+                  { value: 'CASH', label: draft.deliveryRequired ? 'Cash (COD)' : 'Cash' },
+                  { value: 'UPI', label: draft.deliveryRequired ? 'UPI (COD)' : 'UPI' },
+                ]}
+              />
+            </div>
+            <div>
+              <span className="label">Fulfilment</span>
+              <Segmented<boolean>
+                value={draft.deliveryRequired}
+                onChange={(v) => draft.set({ deliveryRequired: v, wantedBy: isoDay(v ? 1 : 0) })}
+                options={[
+                  { value: true, label: 'Route delivery' },
+                  { value: false, label: 'Counter pickup' },
+                ]}
+              />
+            </div>
+            <div>
+              <span className="label">Source godown</span>
+              <Segmented<string> value={draft.godownId} onChange={changeGodown} options={godowns.map((g) => ({ value: g.id, label: shortGodown(g.name) }))} />
+            </div>
+            <div>
+              <span className="label">Priority</span>
+              <Segmented
+                value={draft.priority}
+                onChange={(v) => draft.set({ priority: v })}
+                options={[
+                  { value: 'STANDARD', label: 'Standard' },
+                  {
+                    value: 'URGENT',
+                    label: (
+                      <>
+                        <Flame className={cx('h-3.5 w-3.5', draft.priority === 'URGENT' && 'text-rose-500')} /> Urgent
+                      </>
+                    ),
+                  },
+                ]}
+              />
+            </div>
+            <label>
+              <span className="label">Wanted by</span>
+              <input type="date" className="input" min={isoDay(0)} value={wantedBy} onChange={(e) => draft.set({ wantedBy: e.target.value })} />
+            </label>
+          </div>
+        </section>
+
+        <section className={cx('card p-5', credit?.stage === 'BLOCK' && credit.applies ? 'ring-1 ring-rose-200' : credit?.stage === 'WARN' ? 'ring-1 ring-amber-200' : '')}>
+          {customer && credit ? (
+            <CreditPanel customer={customer} credit={credit} />
+          ) : (
+            <div className="flex h-full min-h-[160px] flex-col items-center justify-center gap-2 text-center text-sm text-slate-400">
+              <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">₹</span>
+              Select a customer to see ledger balance, overdue bills and credit headroom.
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* ---------- Line items ---------- */}
+      <section className="card overflow-visible">
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3">
+          <h2 className="text-sm font-semibold">Line items</h2>
+          <span className="text-xs text-slate-500">{validLines.length} line(s)</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[980px] text-sm">
+            <thead className="table-head">
+              <tr>
+                <th className="w-10 px-4 py-2.5">#</th>
+                <th className="px-2 py-2.5">Product / SKU</th>
+                <th className="w-32 px-2 py-2.5">Godown</th>
+                <th className="px-2 py-2.5">Available</th>
+                <th className="w-24 px-2 py-2.5 text-right">Qty</th>
+                <th className="w-14 px-2 py-2.5">UOM</th>
+                <th className="w-28 px-2 py-2.5 text-right">Rate</th>
+                <th className="w-16 px-2 py-2.5 text-center">GST</th>
+                <th className="w-32 px-2 py-2.5 text-right">Amount</th>
+                <th className="w-10 px-2 py-2.5" />
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l, idx) => (
+                <tr key={l.key} className={cx('border-t border-slate-100 align-top', l.overBy > 0 && 'bg-amber-50/60')}>
+                  <td className="px-4 py-3 text-slate-400">{idx + 1}</td>
+                  <td className="px-2 py-2">
+                    <Combobox<ItemView>
+                      ref={(el) => {
+                        refs.current[`${l.key}:item`] = el;
+                      }}
+                      options={items}
+                      value={l.item}
+                      getKey={(i) => i.id}
+                      getLabel={(i) => `${i.sku} — ${i.name}`}
+                      filter={(i, q) => tokenMatch(q, i.sku, i.name)}
+                      onSelect={(i) => {
+                        draft.updateLine(l.key, { itemId: i.id, unitPrice: String(priceFor(i, draft.priceLevel)) });
+                        setFocusNext(`${l.key}:qty`);
+                      }}
+                      onEnterClosed={() => l.item && setFocusNext(`${l.key}:qty`)}
+                      placeholder="Search SKU or description…"
+                      renderOption={(i) => (
+                        <div className="space-y-1">
+                          <div className="flex justify-between gap-2">
+                            <span className="font-semibold text-slate-900">{i.name}</span>
+                            <span className="font-mono text-xs text-slate-400">{i.sku}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StockGlance stock={i.stock} uom={i.primaryUom} precision={i.uomPrecision} />
+                            <NearExpiryChip iso={i.nextExpiry} />
+                          </div>
+                        </div>
+                      )}
+                    />
+                    {l.item && <div className="mt-1">{<NearExpiryChip iso={l.item.nextExpiry} />}</div>}
+                    {l.overBy > 0 && l.item && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-amber-800">
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        Requested {formatQty(l.qty, l.item.uomPrecision)} exceeds {shortGodown(godowns.find((g) => g.id === l.godownId)?.name ?? '')} stock by{' '}
+                        {formatQty(l.overBy, l.item.uomPrecision)}.
+                        <Button size="sm" variant="warning" onClick={() => splitLine(l)}>
+                          <Split className="h-3 w-3" /> Split across godowns
+                        </Button>
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-2 py-2">
+                    <select className="input" value={l.godownId} onChange={(e) => draft.updateLine(l.key, { godownId: e.target.value })}>
+                      {godowns.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {shortGodown(g.name)}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td className="px-2 py-2.5">
+                    {l.item ? <StockGlance stock={l.item.stock} uom={l.item.primaryUom} precision={l.item.uomPrecision} highlight={l.godownId} /> : <span className="text-slate-300">—</span>}
+                  </td>
+                  <td className="px-2 py-2">
+                    <input
+                      ref={(el) => {
+                        refs.current[`${l.key}:qty`] = el;
+                      }}
+                      type="number"
+                      min={0}
+                      step={l.item ? 10 ** -l.item.uomPrecision : 1}
+                      className={cx('input text-right tabular-nums', l.overBy > 0 && 'border-amber-400')}
+                      value={l.quantity}
+                      onChange={(e) => draft.updateLine(l.key, { quantity: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          setFocusNext(`${l.key}:rate`);
+                        }
+                      }}
+                      disabled={!l.item}
+                    />
+                  </td>
+                  <td className="px-2 py-3 text-slate-500">{l.item?.primaryUom ?? ''}</td>
+                  <td className="px-2 py-2">
+                    <input
+                      ref={(el) => {
+                        refs.current[`${l.key}:rate`] = el;
+                      }}
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      className="input text-right tabular-nums"
+                      value={l.unitPrice}
+                      onChange={(e) => draft.updateLine(l.key, { unitPrice: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          advanceFromRate(l.key);
+                        }
+                      }}
+                      disabled={!l.item}
+                    />
+                  </td>
+                  <td className="px-2 py-3 text-center">{l.item && <Badge tone={interState ? 'violet' : 'slate'}>{l.item.gstRate}%</Badge>}</td>
+                  <td className="px-2 py-3 text-right font-semibold tabular-nums">
+                    {l.amounts ? formatINR(l.amounts.lineTotal) : ''}
+                    {l.amounts && <div className="text-[11px] font-normal text-slate-400">{formatINR(l.amounts.taxableAmount)} + tax</div>}
+                  </td>
+                  <td className="px-2 py-2">
+                    <button type="button" onClick={() => draft.removeLine(l.key)} className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Remove line">
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="border-t border-slate-100 px-4 py-2">
+          <Button variant="ghost" size="sm" onClick={() => setFocusNext(`${draft.addLine()}:item`)}>
+            + Add line item
+          </Button>
+        </div>
+      </section>
+
+      {/* ---------- Footer ---------- */}
+      <section className="card flex flex-wrap items-start justify-between gap-6 p-5">
+        <div className="max-w-xl flex-1 space-y-3">
+          {duplicate && (
+            <Alert tone="amber" icon={<Copy className="h-4 w-4" />}>
+              <b>Possible duplicate.</b> {duplicate.orderNo} for the same customer and items was raised {formatDateTime(duplicate.createdAt)} ({duplicate.status.replace(/_/g, ' ').toLowerCase()}).
+            </Alert>
+          )}
+          {willHold && customer && credit && (
+            <Alert tone="rose" icon={<AlertTriangle className="h-4 w-4" />}>
+              <b>Credit blocked — this order will go on Credit Hold.</b> {credit.reasons.filter((r) => !r.includes('%')).join(' · ')}. Stock is still reserved while the supervisor decides.
+              <textarea
+                className="input mt-2 bg-white"
+                rows={2}
+                placeholder="Reason for the supervisor (e.g. customer promised payment Friday)"
+                value={requestNote}
+                onChange={(e) => setRequestNote(e.target.value)}
+              />
+            </Alert>
+          )}
+          {!willHold && credit?.stage === 'WARN' && credit.applies && validLines.length > 0 && (
+            <Alert tone="amber" icon={<AlertTriangle className="h-4 w-4" />}>
+              <b>Credit warning.</b> {credit.reasons.join(' · ')}. The order will still be released.
+            </Alert>
+          )}
+          {stockBlocked && (
+            <Alert tone="amber" icon={<AlertTriangle className="h-4 w-4" />}>
+              One or more lines exceed available stock in their godown. Split across godowns or reduce the quantity before submitting.
+            </Alert>
+          )}
+        </div>
+        <div className="flex flex-col items-end gap-4">
+          <TotalsBlock order={totals} interState={interState} />
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" onClick={draft.reset}>
+              Clear
+            </Button>
+            <Button variant="secondary" onClick={onSaveDraft} disabled={!customer || validLines.length === 0 || submit.isPending}>
+              <Save className="h-4 w-4" /> Save draft
+            </Button>
+            <Button variant="success" onClick={() => setPayOpen(true)} disabled={!canSubmit}>
+              <Banknote className="h-4 w-4" /> Instant counter sale
+            </Button>
+            <Button onClick={onSubmit} disabled={!canSubmit || submit.isPending}>
+              <Send className="h-4 w-4" /> Submit to inventory <span className="kbd ml-1 border-brand-400 bg-brand-500 text-brand-50">F4</span>
+            </Button>
+          </div>
+        </div>
+      </section>
+
+      <PaymentModal
+        open={payOpen}
+        total={totals.grandTotal}
+        customer={customer}
+        creditAvailable={customer?.availableCredit ?? 0}
+        busy={counterSale.isPending}
+        onClose={() => setPayOpen(false)}
+        onConfirm={(p) =>
+          counterSale.mutate(p, {
+            onSuccess: (o) => {
+              setPayOpen(false);
+              setInvoice(o);
+              draft.reset();
+              if (o.changeDue > 0) toast.info(`Return change: ${formatINR(o.changeDue)}`);
+            },
+          })
+        }
+      />
+      <InvoiceModal order={invoice} onClose={() => setInvoice(null)} />
+
+      <Modal
+        open={!!result}
+        onClose={() => setResult(null)}
+        title={result?.status === 'CREDIT_HOLD' ? 'Order placed on credit hold' : 'Order sent to godown'}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => navigate('/billing/orders')}>
+              View orders
+            </Button>
+            <Button
+              onClick={() => {
+                setResult(null);
+                setTimeout(() => customerRef.current?.focus(), 0);
+              }}
+            >
+              Next order
+            </Button>
+          </>
+        }
+      >
+        {result && (
+          <div className="space-y-3 text-sm">
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-base font-semibold">{result.orderNo}</span>
+              <StatusBadge status={result.status} />
+            </div>
+            <div className="text-slate-600">
+              {result.customer.name} · {formatINR(result.grandTotal)} · {result.items.length} line(s)
+              {result.roundOff !== 0 && <span className="text-slate-400"> (round-off {formatSigned(result.roundOff)})</span>}
+            </div>
+            {result.status === 'CREDIT_HOLD' && result.creditCheck ? (
+              <Alert tone="rose">
+                {result.creditCheck.reasons.join(' · ')}. Stock is reserved; the order goes to the godown once the supervisor approves the override.
+              </Alert>
+            ) : result.creditStatus === 'WARNED' ? (
+              <Alert tone="amber">Released with a credit warning: {result.creditReasons.join(' · ')}.</Alert>
+            ) : (
+              <Alert tone="emerald">Stock is reserved and the pick list is live in the godown queue.</Alert>
+            )}
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}
+
+function Alert({ tone, icon, children }: { tone: 'rose' | 'amber' | 'emerald'; icon?: React.ReactNode; children: React.ReactNode }) {
+  const cls = {
+    rose: 'border-rose-200 bg-rose-50 text-rose-800',
+    amber: 'border-amber-200 bg-amber-50 text-amber-900',
+    emerald: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+  }[tone];
+  return (
+    <div className={cx('flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm', cls)}>
+      {icon && <span className="mt-0.5 shrink-0">{icon}</span>}
+      <div className="flex-1">{children}</div>
+    </div>
+  );
+}
