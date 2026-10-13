@@ -26,7 +26,7 @@ export interface CreditCheck extends Omit<CreditAssessment, 'bills'> {
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Local calendar date as YYYY-MM-DD. */
 export const localDate = (d = new Date()) => d.toLocaleDateString('en-CA');
-const addDays = (iso: string, days: number) => new Date(new Date(iso).getTime() + days * DAY_MS).toISOString().slice(0, 10);
+export const addDays = (iso: string, days: number) => new Date(new Date(iso).getTime() + days * DAY_MS).toISOString().slice(0, 10);
 
 // ---------------------------------------------------------------------------
 // Shared helpers (also used by dispatch & inventory services)
@@ -42,7 +42,7 @@ export function findOrder(db: Database, id: string) {
   return o;
 }
 
-function findCustomer(db: Database, id: string) {
+export function findCustomer(db: Database, id: string) {
   const c = db.customers.find((x) => x.id === id);
   if (!c) throw notFound(`Customer ${id}`);
   return c;
@@ -59,7 +59,7 @@ export function applyTotals(order: SalesOrder) {
   order.updatedAt = nowIso();
 }
 
-const inr = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export const inr = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** Place of supply: buyer's state vs. the supplier's state decides CGST+SGST or IGST. */
 function placeOfSupply(db: Database, customer: Customer) {
@@ -198,6 +198,20 @@ export function chargeToAccount(db: Database, order: SalesOrder, amount: number)
   db.bills.push({ id: uid('bill'), customerId: c.id, ref: order.invoiceNo!, billDate, dueDate: order.dueDate, amount, pending: amount, orderId: order.id });
 }
 
+/** Next number in the shared receipt series (counter, delivery and collection receipts). */
+export const nextReceiptNo = (db: Database) => `RCT-${String(db.series.RCT++).padStart(5, '0')}/${fiscalYear()}`;
+
+/** Trims references and enforces them where the bank needs one (cheque no., UTR). */
+export function normalizeTenders(raw: { mode: PaymentComponent['mode']; amount: number; reference?: string }[]): PaymentComponent[] {
+  const components = raw.map((c) => ({ mode: c.mode, amount: round2(c.amount), reference: c.reference?.trim() || null }));
+  for (const c of components) {
+    if ((c.mode === 'CHEQUE' || c.mode === 'BANK') && !c.reference) {
+      throw badRequest('REFERENCE_REQUIRED', `${c.mode === 'CHEQUE' ? 'Cheque number' : 'Bank transfer reference'} is required.`);
+    }
+  }
+  return components;
+}
+
 /** Auto-receipt (blueprint Module D): one receipt for every non-credit settlement. */
 export function issueReceipt(
   db: Database,
@@ -211,13 +225,14 @@ export function issueReceipt(
   if (total <= 0) return null;
   const receipt: Receipt = {
     id: uid('rct'),
-    receiptNo: `RCT-${String(db.series.RCT++).padStart(5, '0')}/${fiscalYear()}`,
+    receiptNo: nextReceiptNo(db),
     orderId: order.id,
     customerId: order.customerId,
     components,
     total,
     change: round2(change),
     context,
+    allocations: [],
     createdBy: actorId,
     createdAt: nowIso(),
   };
@@ -236,7 +251,7 @@ const settlementMode = (components: PaymentComponent[], creditAmount: number): P
 /** Validates a split payment against the bill total and settles it (receipt + on-account part). */
 function settleCounter(db: Database, order: SalesOrder, input: CounterPaymentInput, actorId: string) {
   const pay = parse(counterPaymentSchema, input);
-  const components: PaymentComponent[] = pay.components.map((c) => ({ mode: c.mode, amount: round2(c.amount), reference: c.reference?.trim() || null }));
+  const components = normalizeTenders(pay.components);
   const tendered = round2(components.reduce((s, c) => s + c.amount, 0) + pay.creditAmount);
   if (Math.abs(tendered - order.grandTotal) > 0.005) {
     throw badRequest(
@@ -245,11 +260,6 @@ function settleCounter(db: Database, order: SalesOrder, input: CounterPaymentInp
         ? `Payment is ${inr(round2(order.grandTotal - tendered))} short of the ${inr(order.grandTotal)} bill.`
         : `Payment exceeds the ${inr(order.grandTotal)} bill by ${inr(round2(tendered - order.grandTotal))}. Record extra cash as notes tendered.`,
     );
-  }
-  for (const c of components) {
-    if ((c.mode === 'CHEQUE' || c.mode === 'BANK') && !c.reference) {
-      throw badRequest('REFERENCE_REQUIRED', `${c.mode === 'CHEQUE' ? 'Cheque number' : 'Bank transfer reference'} is required.`);
-    }
   }
   const cash = round2(components.filter((c) => c.mode === 'CASH').reduce((s, c) => s + c.amount, 0));
   if (pay.cashTendered != null && pay.cashTendered < cash) throw badRequest('CASH_SHORT', `Notes tendered are less than the ${inr(cash)} cash portion.`);

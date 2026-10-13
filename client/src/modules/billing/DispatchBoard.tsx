@@ -21,6 +21,7 @@ export default function DispatchBoard() {
   const { data: staging = [] } = useDispatchStaging();
   const { data: fleet } = useFleet();
   const { data: trips = [] } = useTrips();
+  const [showAllTrips, setShowAllTrips] = useState(false);
   const [selected, setSelected] = useState<Record<string, Selection>>({});
   const [vehicleId, setVehicleId] = useState('');
   const [driverId, setDriverId] = useState('');
@@ -227,7 +228,14 @@ export default function DispatchBoard() {
 
       {/* Recent trips */}
       <section className="mt-6">
-        <h2 className="mb-3 text-sm font-semibold text-slate-900">Trips</h2>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-slate-900">Trips</h2>
+          {trips.length > 10 && (
+            <button type="button" className="text-xs font-semibold text-brand-700" onClick={() => setShowAllTrips(!showAllTrips)}>
+              {showAllTrips ? 'Show latest 10' : `Show all ${trips.length}`}
+            </button>
+          )}
+        </div>
         {trips.length === 0 ? (
           <p className="text-sm text-slate-400">No trips dispatched yet.</p>
         ) : (
@@ -245,7 +253,7 @@ export default function DispatchBoard() {
                 </tr>
               </thead>
               <tbody>
-                {trips.map((t) => (
+                {(showAllTrips ? trips : trips.slice(0, 10)).map((t) => (
                   <tr key={t.id} className="border-t border-slate-100">
                     <td className="px-3 py-2 font-mono font-semibold">{t.tripNumber}</td>
                     <td className="px-3 py-2">

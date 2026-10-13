@@ -124,7 +124,9 @@ export default function TripEnd() {
                 onClick={() =>
                   close.mutate(undefined, {
                     onSuccess: (r) => {
-                      toast.success(`${trip.tripNumber} closed · ${formatKm(r.totalDistance)} km. Vehicle is free for the next run.`);
+                      toast.success(
+                        `${trip.tripNumber} closed · ${formatKm(r.totalDistance)} km. Vehicle is free for the next run.${cash > 0 ? ` Hand ${formatINR(cash)} cash to the billing counter.` : ''}`,
+                      );
                       navigate('/driver/run-sheet');
                     },
                   })

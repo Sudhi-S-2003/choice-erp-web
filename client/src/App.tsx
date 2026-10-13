@@ -1,10 +1,14 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { RoleSwitcherBar } from './components/RoleSwitcherBar';
 import { Toaster } from './components/ui';
 import { useLiveData } from './hooks/useApi';
-import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout } from './layouts/Layouts';
+import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout } from './layouts/Layouts';
 import CreditOverrides from './modules/admin/CreditOverrides';
 import SettingsPage from './modules/admin/SettingsPage';
+import CounterClosing from './modules/billing/CounterClosing';
+import CustomerLedger from './modules/billing/CustomerLedger';
+import Customers from './modules/billing/Customers';
 import Overview from './modules/billing/Overview';
 import Receipts from './modules/billing/Receipts';
 import DiscrepancyQueue from './modules/billing/DiscrepancyQueue';
@@ -15,13 +19,28 @@ import RunSheet from './modules/driver/RunSheet';
 import StopDelivery from './modules/driver/StopDelivery';
 import TripEnd from './modules/driver/TripEnd';
 import DamageLogger from './modules/inventory/DamageLogger';
+import Dashboard from './modules/management/Dashboard';
 import PickingQueue from './modules/inventory/PickingQueue';
 import PickVerify from './modules/inventory/PickVerify';
 import StockView from './modules/inventory/StockView';
 import { ROLE_HOME, useSession } from './store/session';
 
+/** Drill-downs jump between long pages: start each new screen at the top (or at its #anchor). */
+function useScrollReset() {
+  const { pathname, hash } = useLocation();
+  useEffect(() => {
+    if (!hash) {
+      window.scrollTo(0, 0);
+      return;
+    }
+    const t = setTimeout(() => document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: 'smooth' }), 100); // after the data renders
+    return () => clearTimeout(t);
+  }, [pathname, hash]);
+}
+
 export default function App() {
   useLiveData();
+  useScrollReset();
   const role = useSession((s) => s.role);
   return (
     <div className="min-h-screen">
@@ -36,6 +55,13 @@ export default function App() {
           <Route path="/billing/orders" element={<OrderList />} />
           <Route path="/billing/discrepancies" element={<DiscrepancyQueue />} />
           <Route path="/billing/dispatch" element={<DispatchBoard />} />
+          <Route path="/billing/customers" element={<Customers />} />
+          <Route path="/billing/customers/:id" element={<CustomerLedger />} />
+          <Route path="/billing/counter" element={<CounterClosing />} />
+        </Route>
+        <Route element={<ManagementLayout />}>
+          <Route path="/management" element={<Navigate to="/management/dashboard" replace />} />
+          <Route path="/management/dashboard" element={<Dashboard />} />
         </Route>
         <Route element={<InventoryLayout />}>
           <Route path="/inventory" element={<Navigate to="/inventory/queue" replace />} />

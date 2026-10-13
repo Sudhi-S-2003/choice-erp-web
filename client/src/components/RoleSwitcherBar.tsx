@@ -14,6 +14,7 @@ const PERSONAS: { role: UserRole; emoji: string; desk: string }[] = [
   { role: 'INVENTORY', emoji: '📦', desk: 'Godown' },
   { role: 'DRIVER', emoji: '🚚', desk: 'Driver' },
   { role: 'ADMIN', emoji: '🛡️', desk: 'Supervisor' },
+  { role: 'MANAGEMENT', emoji: '📊', desk: 'MD' },
 ];
 
 export const shortName = (fullName: string) => fullName.split(' (')[0];
@@ -50,7 +51,7 @@ export function RoleSwitcherBar() {
   };
 
   const reset = () => {
-    if (!window.confirm('Reset all demo data to the original seed? Orders, trips, receipts and damage logs will be cleared.')) return;
+    if (!window.confirm("Reset all demo data to the original seed? Today's orders, trips, receipts, collections and closings will be cleared; the 30-day demo history is rebuilt.")) return;
     resetDb();
     useDraftOrder.getState().reset();
     toast.info('Demo data reset to seed.');

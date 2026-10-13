@@ -1,0 +1,483 @@
+// Management dashboard (blueprint Module K) — the MD's home. Every figure is computed live from
+// the same store the desks write to; every tile drills down to the list behind it.
+import {
+  AlertTriangle,
+  ArrowRight,
+  Banknote,
+  BarChart3,
+  ChevronRight,
+  Clock,
+  Gauge,
+  HandCoins,
+  IndianRupee,
+  PackageX,
+  Percent,
+  ShieldAlert,
+  Truck,
+  Users,
+  Wallet,
+  Warehouse,
+} from 'lucide-react';
+import type { ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { shortName } from '../../components/RoleSwitcherBar';
+import { Badge, CreditStageBadge, KpiTile, ORDER_STATUS, PageHeader, SectionTitle, Segmented, cx } from '../../components/ui';
+import { useActor } from '../../hooks/useActor';
+import { useDashboard } from '../../hooks/useApi';
+import { formatDate, formatINR, formatINRCompact, formatKm, formatMinutes, formatQty } from '../../lib/format';
+import type { DashboardPeriod } from '../../services/dashboard';
+import { DISCREPANCY_LABELS } from '../../services/inventory';
+import { useSession } from '../../store/session';
+import type { CustomerType, OrderStatus } from '../../types';
+import { BUCKET_STYLE, CUSTOMER_TYPE_LABEL } from '../billing/Customers';
+import { DAMAGE_CATEGORIES } from '../inventory/DamageLogger';
+import { HBar, Legend, StackedColumns, type Series } from './charts';
+
+// Reference categorical palette, slots 1–4 in their validated order (adjacent CVD ΔE ≥ 9).
+const TYPE_SERIES: Series[] = [
+  { key: 'HORECA', label: CUSTOMER_TYPE_LABEL.HORECA, color: '#2a78d6' },
+  { key: 'SUPERMARKET', label: CUSTOMER_TYPE_LABEL.SUPERMARKET, color: '#eb6834' },
+  { key: 'RETAIL', label: CUSTOMER_TYPE_LABEL.RETAIL, color: '#1baf7a' },
+  { key: 'WALKIN', label: CUSTOMER_TYPE_LABEL.WALKIN, color: '#eda100' },
+];
+
+const FLOW: OrderStatus[] = ['CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED', 'ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY'];
+
+const PERIOD_LABEL: Record<DashboardPeriod, string> = { TODAY: 'today', MTD: 'month to date', L30: 'last 30 days' };
+
+const pct = (n: number | null) => (n == null ? '—' : `${n.toFixed(1)}%`);
+
+function Card({ title, action, children, className }: { title: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <section className={cx('card p-5', className)}>
+      <SectionTitle action={action}>{title}</SectionTitle>
+      {children}
+    </section>
+  );
+}
+
+function DrillLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} className="inline-flex items-center gap-0.5 text-xs font-semibold text-brand-700 hover:text-brand-800">
+      {children} <ChevronRight className="h-3.5 w-3.5" />
+    </button>
+  );
+}
+
+function Estimate() {
+  return (
+    <span className="ml-1 rounded bg-amber-50 px-1 py-px align-middle text-[10px] font-semibold uppercase tracking-wide text-amber-700 ring-1 ring-inset ring-amber-600/20" title="Cost uses each item's demo last-purchase rate until Tally purchase rates sync">
+      estimate
+    </span>
+  );
+}
+
+export default function Dashboard() {
+  const period = useSession((s) => s.dashboardPeriod) ?? 'MTD';
+  const setPeriod = useSession((s) => s.setDashboardPeriod);
+  const { data: d } = useDashboard(period);
+  const { user } = useActor();
+  const navigate = useNavigate();
+  if (!d) return null;
+
+  const monthStart = `${d.today.slice(0, 8)}01`;
+  const orders = (q: Record<string, string>) => navigate(`/billing/orders?${new URLSearchParams(q)}`);
+  const k = d.kpis;
+  const typeMax = Math.max(...d.typeSplit.map((t) => t.total));
+  const ageMax = Math.max(...d.ageing.map((a) => a.amount));
+  const hour = new Date().getHours();
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow={new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+        title={`Good ${hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}${user?.role === 'MANAGEMENT' ? `, ${shortName(user.fullName).split(' ')[0]}` : ''}`}
+        subtitle="Choice Trade Links & Food Solutions — live from every desk. Includes 30 days of demo history."
+        actions={
+          <Segmented<DashboardPeriod>
+            value={period}
+            onChange={setPeriod}
+            options={[
+              { value: 'TODAY', label: 'Today' },
+              { value: 'MTD', label: 'Month to date' },
+              { value: 'L30', label: 'Last 30 days' },
+            ]}
+          />
+        }
+      />
+
+      {/* KPI row: today and month to date regardless of the period switch */}
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <KpiTile icon={<IndianRupee className="h-5 w-5" />} label="Sales today" value={formatINR(k.salesToday)} sub={`${k.invoicesToday} invoice(s) · incl. GST`} onClick={() => orders({ from: d.today })} />
+        <KpiTile icon={<BarChart3 className="h-5 w-5" />} label="Sales month to date" value={formatINR(k.salesMtd)} sub={`${k.invoicesMtd} invoices since ${formatDate(monthStart)}`} onClick={() => orders({ from: monthStart })} />
+        <KpiTile
+          icon={<Percent className="h-5 w-5" />}
+          accent="emerald"
+          label="Gross margin MTD"
+          value={
+            <>
+              {pct(k.marginMtd.pct)}
+              <Estimate />
+            </>
+          }
+          sub={`${formatINR(k.marginMtd.margin)} on ${formatINR(k.marginMtd.revenue)} taxable · today ${pct(k.marginToday.pct)}`}
+          onClick={() => orders({ from: monthStart })}
+        />
+        <KpiTile icon={<Wallet className="h-5 w-5" />} accent="emerald" label="Collected today" value={formatINR(k.collectionsToday)} sub={`${k.receiptsToday} receipt(s) · all modes`} onClick={() => navigate(`/billing/receipts?from=${d.today}`)} />
+        <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="emerald" label="Collected month to date" value={formatINR(k.collectionsMtd)} sub="Counter, delivery & old-bill receipts" onClick={() => navigate(`/billing/receipts?from=${monthStart}`)} />
+        <KpiTile icon={<Banknote className="h-5 w-5" />} accent="violet" label="Receivables" value={formatINR(k.receivables)} sub="Bill-wise outstanding, all customers" onClick={() => navigate('/billing/customers')} />
+        <KpiTile icon={<ShieldAlert className="h-5 w-5" />} accent="rose" label="Overdue" value={formatINR(k.overdue)} sub={`${k.overdueCustomers} customer(s) past due date`} onClick={() => navigate('/billing/customers?overdue=1')} />
+        <KpiTile icon={<Truck className="h-5 w-5" />} accent="teal" label="Cash with drivers" value={formatINR(d.fleet.cashWithDrivers)} sub="Collected on delivery, not yet handed over" onClick={() => navigate('/billing/counter#handover')} />
+      </div>
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
+        <Card title="Sales — last 14 days" action={<Legend series={TYPE_SERIES} />}>
+          <StackedColumns
+            series={TYPE_SERIES}
+            data={d.trend.map((t) => ({
+              key: t.date,
+              total: t.total,
+              values: t.byType,
+              tooltip: (
+                <>
+                  <div className="mb-1.5 flex justify-between font-semibold text-slate-900">
+                    <span>{new Date(t.date).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}</span>
+                    <span className="tabular-nums">{formatINR(t.total)}</span>
+                  </div>
+                  {TYPE_SERIES.map((s) => (
+                    <div key={s.key} className="flex items-center justify-between gap-2 text-slate-600">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="h-2 w-2 rounded-sm" style={{ background: s.color }} />
+                        {s.label}
+                      </span>
+                      <span className="tabular-nums text-slate-900">{formatINR(t.byType[s.key as CustomerType])}</span>
+                    </div>
+                  ))}
+                  <div className="mt-1.5 text-slate-400">{t.invoices} invoice(s) · click for the list</div>
+                </>
+              ),
+            }))}
+            xLabel={(date, i) => (i % 2 === 1 || i === 13 ? new Date(date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '')}
+            onSelect={(date) => orders({ from: date, to: date })}
+          />
+          <p className="mt-1 text-xs text-slate-400">Invoiced value incl. GST by day; Sundays are closed. Hover a day for the split, click it for the invoices.</p>
+        </Card>
+
+        <Card title={`By customer type · ${PERIOD_LABEL[period]}`}>
+          <div className="space-y-3">
+            {d.typeSplit.map((t, i) => (
+              <div key={t.type}>
+                <HBar
+                  value={t.total}
+                  max={typeMax}
+                  color={TYPE_SERIES[i].color}
+                  label={
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-sm" style={{ background: TYPE_SERIES[i].color }} />
+                      {CUSTOMER_TYPE_LABEL[t.type]} · {t.invoices} inv.
+                    </span>
+                  }
+                  onClick={() => orders({ from: d.from, type: t.type })}
+                />
+                <div className="mt-0.5 text-right text-[11px] text-slate-400">margin {pct(t.margin.pct)}</div>
+              </div>
+            ))}
+          </div>
+          <p className="mt-3 text-xs text-slate-400">
+            Margin on taxable value at estimated cost <Estimate />
+          </p>
+        </Card>
+      </div>
+
+      <div className="grid gap-5 xl:grid-cols-2">
+        <Card title="Receivables ageing" action={<DrillLink onClick={() => navigate('/billing/customers')}>All customers</DrillLink>}>
+          <div className="space-y-3">
+            {d.ageing.map((a) => (
+              <button key={a.key} type="button" onClick={() => navigate(`/billing/customers?bucket=${a.key}`)} className="group block w-full text-left">
+                <div className="flex items-baseline justify-between text-xs">
+                  <span className="text-slate-600 group-hover:text-brand-700">
+                    {a.key === 'CURRENT' ? a.label : `${a.label} past due`} · {a.bills} bill(s)
+                  </span>
+                  <span className="font-semibold tabular-nums text-slate-900">{formatINR(a.amount)}</span>
+                </div>
+                <div className="mt-1 h-2.5 rounded-full bg-slate-100">
+                  <div className={cx('h-full rounded-full', BUCKET_STYLE[a.key].bar)} style={{ width: `${ageMax ? Math.max(a.amount > 0 ? 1.5 : 0, (a.amount / ageMax) * 100) : 0}%` }} />
+                </div>
+              </button>
+            ))}
+          </div>
+        </Card>
+
+        <Card title="Top 5 overdue risk" action={<span className="text-xs text-slate-400">ranked by ₹ overdue × days</span>}>
+          {d.topRisk.length === 0 ? (
+            <p className="text-sm text-slate-500">Nothing overdue.</p>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {d.topRisk.map((r) => (
+                <li key={r.customer.id}>
+                  <button type="button" onClick={() => navigate(`/billing/customers/${r.customer.id}`)} className="flex w-full items-center gap-3 py-2.5 text-left hover:bg-brand-50/40">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium text-slate-900">{r.customer.name}</div>
+                      <div className="text-xs text-slate-500">
+                        oldest {r.oldestOverdueDays} days past due · outstanding {formatINR(r.customer.currentOutstanding)}
+                        {r.customer.creditLimit > 0 && ` of ${formatINRCompact(r.customer.creditLimit)}`}
+                      </div>
+                    </div>
+                    <CreditStageBadge stage={r.customer.standing.stage} />
+                    <span className="w-28 text-right text-sm font-semibold tabular-nums text-slate-900">{formatINR(r.overdueAmount)}</span>
+                    <ChevronRight className="h-4 w-4 text-slate-300" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+
+      <Card title={`Order flow · stage times ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={() => navigate('/billing/orders')}>All orders</DrillLink>}>
+        <div className="grid gap-2 sm:grid-cols-3 xl:grid-cols-6">
+          {FLOW.map((s) => (
+            <button key={s} type="button" onClick={() => orders({ status: s })} className="rounded-xl border border-slate-200 px-3 py-2 text-left transition hover:border-brand-200 hover:bg-brand-50/40">
+              <span className="block text-xs text-slate-500">{ORDER_STATUS[s].label}</span>
+              <span className="text-xl font-semibold tabular-nums text-slate-900">{d.flow.byStatus[s] ?? 0}</span>
+            </button>
+          ))}
+        </div>
+        <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+          <div className="flex flex-wrap items-stretch gap-2">
+            {(
+              [
+                ['Billed → verified', d.flow.stageTimes.billedToVerified],
+                ['Verified → dispatched', d.flow.stageTimes.verifiedToDispatched],
+                ['Dispatched → delivered', d.flow.stageTimes.dispatchedToDelivered],
+              ] as const
+            ).map(([label, s], i) => (
+              <div key={label} className="flex flex-1 items-center gap-2">
+                {i > 0 && <ArrowRight className="hidden h-4 w-4 shrink-0 text-slate-300 sm:block" />}
+                <div className="flex-1 rounded-xl bg-slate-50 px-3 py-2.5">
+                  <div className="flex items-center gap-1 text-xs text-slate-500">
+                    <Clock className="h-3.5 w-3.5" /> {label}
+                  </div>
+                  <div className="text-lg font-semibold tabular-nums text-slate-900">{formatMinutes(s.minutes)}</div>
+                  <div className="text-[11px] text-slate-400">avg of {s.orders} order(s)</div>
+                </div>
+              </div>
+            ))}
+          </div>
+          <button type="button" onClick={() => orders({ status: 'DELIVERED', from: d.from, late: '1' })} className="rounded-xl bg-emerald-50 px-4 py-3 text-left ring-1 ring-inset ring-emerald-100 transition hover:ring-emerald-300">
+            <div className="text-xs font-medium text-emerald-800">On-time delivery (vs wanted-by)</div>
+            <div className="text-3xl font-semibold tracking-tight text-emerald-900">{pct(d.flow.onTime.pct)}</div>
+            <div className="text-xs text-emerald-800">
+              {d.flow.onTime.onTime} of {d.flow.onTime.delivered} delivered on time · <b>{d.flow.onTime.late} late</b> — see late orders
+            </div>
+          </button>
+        </div>
+      </Card>
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+        <Card
+          title={
+            <span>
+              Godown health <Estimate />
+            </span>
+          }
+          action={<DrillLink onClick={() => navigate('/admin/stock')}>Stock ledger</DrillLink>}
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            {d.godowns.map((g) => (
+              <button key={g.godown.id} type="button" onClick={() => navigate(`/admin/stock?godown=${g.godown.id}`)} className="rounded-xl border border-slate-200 p-3 text-left transition hover:border-brand-200">
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <Warehouse className="h-4 w-4 text-slate-400" /> {g.godown.name}
+                </div>
+                <div className="mt-2 text-xl font-semibold tabular-nums">{formatINR(g.stockValue)}</div>
+                <div className="text-[11px] text-slate-400">stock at cost (physical)</div>
+                <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <div className="text-slate-500">Quarantined</div>
+                    <div className={cx('font-semibold tabular-nums', g.quarantinedValue > 0 ? 'text-rose-700' : 'text-slate-900')}>{formatINR(g.quarantinedValue)}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">Near expiry</div>
+                    <div className={cx('font-semibold tabular-nums', g.nearExpiryValue > 0 ? 'text-amber-700' : 'text-slate-900')}>{formatINR(g.nearExpiryValue)}</div>
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </Card>
+
+        <Card title={`Low stock · ${d.lowStock.length} item(s) at or below reorder level`} action={<DrillLink onClick={() => navigate('/admin/stock?filter=low')}>Reorder list</DrillLink>}>
+          {d.lowStock.length === 0 ? (
+            <p className="text-sm text-slate-500">Every item is above its reorder level.</p>
+          ) : (
+            <ul className="space-y-3">
+              {d.lowStock.map((i) => (
+                <li key={i.id}>
+                  <div className="flex items-baseline justify-between gap-2 text-xs">
+                    <span className="truncate text-slate-700">
+                      <span className="font-mono text-slate-400">{i.sku}</span> {i.name}
+                    </span>
+                    <span className="shrink-0 tabular-nums">
+                      <b className="text-rose-700">{formatQty(i.available, i.precision)}</b> / {formatQty(i.reorderLevel, i.precision)} {i.uom}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-2 rounded-full bg-rose-100">
+                    <div className="h-full rounded-full bg-rose-500" style={{ width: `${Math.min(100, (i.available / (i.reorderLevel || 1)) * 100)}%` }} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+        <Card title="Fleet today" action={<DrillLink onClick={() => navigate('/billing/dispatch')}>Dispatch</DrillLink>}>
+          <div className="grid grid-cols-3 gap-2 text-center">
+            {[
+              ['On the road', d.fleet.tripsOnRoad, `of ${d.fleet.vehicles} vehicles`],
+              ['Staged', d.fleet.tripsStaged, 'waiting to start'],
+              ['Km today', formatKm(d.fleet.kmToday), `${d.fleet.tripsClosedToday} trip(s) closed`],
+            ].map(([label, v, sub]) => (
+              <div key={label as string} className="rounded-xl bg-slate-50 px-2 py-3">
+                <div className="text-xl font-semibold tabular-nums">{v}</div>
+                <div className="text-xs text-slate-600">{label}</div>
+                <div className="text-[11px] text-slate-400">{sub}</div>
+              </div>
+            ))}
+          </div>
+          <button type="button" onClick={() => navigate('/billing/counter#handover')} className="mt-3 w-full rounded-xl bg-yellow-50 px-3 py-2.5 text-left ring-1 ring-inset ring-yellow-200 hover:ring-yellow-400">
+            <div className="flex items-center justify-between text-sm">
+              <span className="flex items-center gap-1.5 text-yellow-900">
+                <Banknote className="h-4 w-4" /> Cash with drivers
+              </span>
+              <b className="tabular-nums text-yellow-950">{formatINR(d.fleet.cashWithDrivers)}</b>
+            </div>
+            {d.fleet.holding.map((h) => (
+              <div key={h.tripId} className="mt-1 flex justify-between text-xs text-yellow-900">
+                <span>
+                  {shortName(h.driver)} · {h.tripNumber} {h.status === 'OUT_FOR_DELIVERY' ? '(on road)' : '(back, not handed over)'}
+                </span>
+                <span className="tabular-nums">{formatINR(h.amount)}</span>
+              </div>
+            ))}
+          </button>
+        </Card>
+
+        <Card title={`Staff · ${PERIOD_LABEL[period]}`} action={<Users className="h-4 w-4 text-slate-400" />}>
+          <div className="grid gap-4 lg:grid-cols-3">
+            <StaffTable
+              head={['Billing', 'Orders', 'Invoiced']}
+              rows={d.staff.billing.map((s) => ({ id: s.user.id, name: s.user.fullName, cells: [s.orders, formatINRCompact(s.value)] }))}
+              onRow={(id) => orders({ by: id, from: d.from })}
+            />
+            <StaffTable
+              head={['Godown', 'Picks', 'Flagged']}
+              rows={d.staff.checkers.map((s) => ({ id: s.user.id, name: s.user.fullName, cells: [s.picks, `${s.flagged} (${pct(s.ratePct)})`] }))}
+              onRow={(id) => orders({ by: id, from: d.from })}
+            />
+            <StaffTable
+              head={['Driver', 'Drops', 'On time']}
+              rows={d.staff.drivers.map((s) => ({ id: s.user.id, name: s.user.fullName, cells: [s.deliveries, pct(s.onTimePct)], sub: `${s.trips} trip(s) · ${formatKm(s.km)} km` }))}
+              onRow={(id) => orders({ by: id, from: d.from, status: 'DELIVERED' })}
+            />
+          </div>
+        </Card>
+      </div>
+
+      <Card title={`Exceptions · ${PERIOD_LABEL[period]}`} action={<AlertTriangle className="h-4 w-4 text-amber-500" />}>
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <ExceptionBlock title="Credit overrides granted" icon={<ShieldAlert className="h-4 w-4" />} onClick={() => orders({ credit: 'OVERRIDDEN', from: d.from })}>
+            <div className="text-2xl font-semibold tabular-nums">{d.exceptions.creditOverrides.count}</div>
+            <div className="text-xs text-slate-500">worth {formatINR(d.exceptions.creditOverrides.value)}</div>
+            {d.exceptions.creditHolds > 0 && (
+              <Badge tone="rose" className="mt-2">
+                {d.exceptions.creditHolds} waiting on hold now
+              </Badge>
+            )}
+          </ExceptionBlock>
+          <ExceptionBlock title="Pick discrepancies" icon={<AlertTriangle className="h-4 w-4" />}>
+            <ul className="space-y-1 text-xs">
+              {d.exceptions.discrepancies.map((x) => (
+                <li key={x.reason}>
+                  <button type="button" disabled={!x.count} onClick={() => orders({ issue: x.reason, from: d.from })} className="flex w-full justify-between gap-2 text-left enabled:hover:text-brand-700 disabled:text-slate-400">
+                    <span className="truncate">{DISCREPANCY_LABELS[x.reason]}</span>
+                    <span className="shrink-0 tabular-nums">
+                      <b>{x.count}</b> · {formatINRCompact(x.value)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </ExceptionBlock>
+          <ExceptionBlock title="Damage written off" icon={<PackageX className="h-4 w-4" />} onClick={() => navigate(`/admin/stock?view=damage&from=${d.from}`)}>
+            <ul className="space-y-1 text-xs">
+              {d.exceptions.damage.map((x) => (
+                <li key={x.category} className={cx('flex justify-between gap-2', !x.count && 'text-slate-400')}>
+                  <span>{DAMAGE_CATEGORIES.find((c) => c.value === x.category)?.label}</span>
+                  <span className="tabular-nums">
+                    <b>{x.count}</b> · {formatINRCompact(x.value)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </ExceptionBlock>
+          <ExceptionBlock title="Counter cash variance" icon={<Gauge className="h-4 w-4" />} onClick={() => navigate('/billing/counter')}>
+            <div className="text-2xl font-semibold tabular-nums">
+              {d.exceptions.cashVariance.withVariance}
+              <span className="text-sm font-normal text-slate-500"> of {d.exceptions.cashVariance.closings} closings</span>
+            </div>
+            <div className="text-xs text-slate-500">
+              short {formatINR(-d.exceptions.cashVariance.shortage)} · excess {formatINR(d.exceptions.cashVariance.excess)}
+            </div>
+          </ExceptionBlock>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function StaffTable({ head, rows, onRow }: { head: string[]; rows: { id: string; name: string; cells: ReactNode[]; sub?: string }[]; onRow: (id: string) => void }) {
+  return (
+    <table className="w-full text-sm">
+      <thead className="text-left text-[11px] uppercase tracking-wider text-slate-500">
+        <tr>
+          {head.map((h, i) => (
+            <th key={h} className={cx('pb-1.5 font-semibold', i > 0 && 'text-right')}>
+              {h}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.id} onClick={() => onRow(r.id)} className="cursor-pointer border-t border-slate-100 hover:bg-brand-50/40">
+            <td className="py-1.5">
+              <div className="font-medium text-slate-900">{shortName(r.name)}</div>
+              {r.sub && <div className="text-[11px] text-slate-400">{r.sub}</div>}
+            </td>
+            {r.cells.map((c, i) => (
+              <td key={i} className="py-1.5 text-right tabular-nums">
+                {c}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function ExceptionBlock({ title, icon, children, onClick }: { title: string; icon: ReactNode; children: ReactNode; onClick?: () => void }) {
+  return (
+    <div className="rounded-xl border border-slate-200 p-3">
+      <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-slate-700">
+        <span className="flex items-center gap-1.5">
+          <span className="text-slate-400">{icon}</span> {title}
+        </span>
+        {onClick && <DrillLink onClick={onClick}>List</DrillLink>}
+      </div>
+      {children}
+    </div>
+  );
+}

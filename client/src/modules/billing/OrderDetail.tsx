@@ -219,7 +219,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 {order.receipts.map((r) => (
                   <div key={r.id} className="mb-1">
                     <div className="text-xs font-semibold text-slate-500">
-                      {r.receiptNo} · {r.context === 'DELIVERY' ? 'on delivery' : 'at counter'} · {formatDateTime(r.createdAt)}
+                      {r.receiptNo} · {r.context === 'DELIVERY' ? 'on delivery' : r.context === 'COLLECTION' ? 'against bills' : 'at counter'} · {formatDateTime(r.createdAt)}
                     </div>
                     {r.components.map((c, i) => (
                       <div key={i} className="flex justify-between tabular-nums">

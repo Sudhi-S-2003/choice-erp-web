@@ -10,7 +10,7 @@ import { placeOfSupplyLabel } from '../../lib/gstStates';
 import type { CreditAssessment } from '../../services/credit';
 import type { GodownStock } from '../../services/stock';
 import type { OrderView, ReceiptView } from '../../services/views';
-import type { Customer, Receipt, TenderMode } from '../../types';
+import type { Company, Customer, Receipt, TenderMode } from '../../types';
 
 // ---------------------------------------------------------------------------
 // Stock & expiry
@@ -202,6 +202,10 @@ export function PaymentModal({
   busy,
   onClose,
   onConfirm,
+  title = 'Collect payment',
+  confirmLabel,
+  allowOnAccount = true,
+  children,
 }: {
   open: boolean;
   total: number;
@@ -210,6 +214,12 @@ export function PaymentModal({
   busy?: boolean;
   onClose: () => void;
   onConfirm: (p: CounterPayment) => void;
+  title?: string;
+  confirmLabel?: ReactNode;
+  /** Collections against old bills cannot go back on account. */
+  allowOnAccount?: boolean;
+  /** Extra context shown above the tender lines (e.g. which bills the payment settles). */
+  children?: ReactNode;
 }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [tendered, setTendered] = useState('');
@@ -228,7 +238,7 @@ export function PaymentModal({
   const tenderedNum = tendered === '' ? null : Number(tendered);
   const change = tenderedNum != null ? round2(tenderedNum - cash) : 0;
   const missingRef = rows.some((r) => r.mode !== 'CREDIT' && TENDERS.find((t) => t.mode === r.mode)?.refRequired && !r.reference.trim());
-  const allowCredit = !!customer && customer.creditLimit > 0;
+  const allowCredit = allowOnAccount && !!customer && customer.creditLimit > 0;
   const valid = Math.abs(remaining) < 0.005 && rows.every((r) => Number(r.amount) > 0) && !missingRef && (tenderedNum == null || tenderedNum >= cash);
 
   const add = (mode: Row['mode']) => setRows((rs) => [...rs, { key: rowKey++, mode, amount: remaining > 0 ? String(remaining) : '', reference: '' }]);
@@ -238,7 +248,7 @@ export function PaymentModal({
     <Modal
       open={open}
       onClose={onClose}
-      title="Collect payment"
+      title={title}
       subtitle={customer ? `${customer.name} · split across modes if needed` : undefined}
       size="md"
       footer={
@@ -259,7 +269,11 @@ export function PaymentModal({
               })
             }
           >
-            <Printer className="h-4 w-4" /> Finalize & print invoice
+            {confirmLabel ?? (
+              <>
+                <Printer className="h-4 w-4" /> Finalize & print invoice
+              </>
+            )}
           </Button>
         </>
       }
@@ -276,6 +290,7 @@ export function PaymentModal({
           {credit > 0 && <div className="text-slate-400">On account {formatINR(credit)}</div>}
         </div>
       </div>
+      {children}
 
       <div className="space-y-2">
         {rows.map((r) => {
@@ -405,8 +420,7 @@ const Row = ({ label, value }: { label: string; value: ReactNode }) => (
 // Printable documents
 // ---------------------------------------------------------------------------
 
-function CompanyHeader({ order, title, number, date }: { order: OrderView; title: string; number: string; date: string }) {
-  const c = order.company;
+function CompanyHeader({ company: c, title, number, date }: { company: Company; title: string; number: string; date: string }) {
   return (
     <div className="flex items-start justify-between gap-6 border-b-2 border-slate-900 pb-4">
       <div>
@@ -437,7 +451,7 @@ export function InvoiceSheet({ order }: { order: OrderView }) {
   const c = order.customer;
   return (
     <div className="print-area mx-auto max-w-[800px] bg-white text-[12px] text-slate-900">
-      <CompanyHeader order={order} title={retail ? 'RETAIL INVOICE' : 'TAX INVOICE'} number={order.invoiceNo ?? 'PROFORMA'} date={order.invoicedAt ? formatDateTime(order.invoicedAt) : ''} />
+      <CompanyHeader company={order.company} title={retail ? 'RETAIL INVOICE' : 'TAX INVOICE'} number={order.invoiceNo ?? 'PROFORMA'} date={order.invoicedAt ? formatDateTime(order.invoicedAt) : ''} />
 
       <div className="grid grid-cols-3 gap-4 border-b border-slate-200 py-3">
         <div>
@@ -610,7 +624,7 @@ export function InvoiceSheet({ order }: { order: OrderView }) {
 export function ReceiptSheet({ receipt, order }: { receipt: Receipt | ReceiptView; order: OrderView }) {
   return (
     <div className="print-area mx-auto max-w-[640px] bg-white text-[12px] text-slate-900">
-      <CompanyHeader order={order} title="RECEIPT" number={receipt.receiptNo} date={formatDateTime(receipt.createdAt)} />
+      <CompanyHeader company={order.company} title="RECEIPT" number={receipt.receiptNo} date={formatDateTime(receipt.createdAt)} />
       <div className="grid grid-cols-2 gap-4 py-3">
         <div>
           <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Received with thanks from</div>
@@ -652,6 +666,96 @@ export function ReceiptSheet({ receipt, order }: { receipt: Receipt | ReceiptVie
         <span className="border-t border-slate-400 pt-1">Received by</span>
       </div>
     </div>
+  );
+}
+
+/** Receipt for a payment against old bills (Module H): lists the bills it settled. */
+export function CollectionReceiptSheet({ receipt }: { receipt: ReceiptView }) {
+  const c = receipt.customer;
+  return (
+    <div className="print-area mx-auto max-w-[640px] bg-white text-[12px] text-slate-900">
+      <CompanyHeader company={receipt.company} title="RECEIPT" number={receipt.receiptNo} date={formatDateTime(receipt.createdAt)} />
+      <div className="grid grid-cols-2 gap-4 py-3">
+        <div>
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Received with thanks from</div>
+          <div className="font-semibold">{c.name}</div>
+          <div className="text-slate-600">{c.address}</div>
+          {c.gstin && <div className="font-mono text-[11px]">GSTIN {c.gstin}</div>}
+        </div>
+        <div className="text-right">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Towards</div>
+          <div className="font-semibold">Payment against bill-wise outstanding</div>
+          <div className="text-slate-600">Collected at counter</div>
+        </div>
+      </div>
+      <table className="w-full tabular-nums">
+        <thead>
+          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[10px] uppercase tracking-wider text-slate-500">
+            <th className="py-1.5 pl-1">Bill settled</th>
+            <th className="pr-1 text-right">Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          {receipt.allocations.map((a) => (
+            <tr key={a.billId} className="border-b border-slate-100">
+              <td className="py-1.5 pl-1 font-mono text-[11px]">{a.ref}</td>
+              <td className="pr-1 text-right">{formatINR(a.amount)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <table className="mt-3 w-full tabular-nums">
+        <thead>
+          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[10px] uppercase tracking-wider text-slate-500">
+            <th className="py-1.5 pl-1">Mode</th>
+            <th>Reference</th>
+            <th className="pr-1 text-right">Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          {receipt.components.map((p, i) => (
+            <tr key={i} className="border-b border-slate-100">
+              <td className="py-1.5 pl-1">{tenderLabel(p.mode)}</td>
+              <td className="font-mono text-[11px]">{p.reference ?? '—'}</td>
+              <td className="pr-1 text-right">{formatINR(p.amount)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="mt-2 flex items-baseline justify-between">
+        <span className="font-semibold">{amountInWords(receipt.total)}</span>
+        <span className="text-xl font-semibold tabular-nums">{formatINR(receipt.total)}</span>
+      </div>
+      {receipt.change > 0 && <div className="text-right text-[11px] text-slate-500">Change returned {formatINR(receipt.change)}</div>}
+      <div className="mt-10 flex justify-between text-[11px]">
+        <span className="text-slate-500">Received by {receipt.user ? shortName(receipt.user.fullName) : '—'} · blueprint Module H</span>
+        <span className="border-t border-slate-400 pt-1">Authorised signatory</span>
+      </div>
+    </div>
+  );
+}
+
+export function CollectionReceiptModal({ receipt, onClose }: { receipt: ReceiptView | null; onClose: () => void }) {
+  return (
+    <Modal
+      open={!!receipt}
+      onClose={onClose}
+      size="lg"
+      title={
+        <span className="flex items-center gap-2">
+          Receipt <Badge tone="emerald">{receipt?.receiptNo}</Badge>
+        </span>
+      }
+      footer={
+        <Button onClick={() => window.print()}>
+          <Printer className="h-4 w-4" /> Print
+        </Button>
+      }
+    >
+      <div className="rounded-xl bg-slate-100 p-3 sm:p-6">
+        <div className="rounded-lg bg-white p-6 shadow-card">{receipt && <CollectionReceiptSheet receipt={receipt} />}</div>
+      </div>
+    </Modal>
   );
 }
 

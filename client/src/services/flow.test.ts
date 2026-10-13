@@ -1,6 +1,7 @@
 // End-to-end business-rule checks for the demo scenarios in testing-and-demo-script.md.
 import { beforeEach, describe, expect, it } from 'vitest';
 import { amountInWords, lineAmounts, orderTotals } from '../lib/calc';
+import { buildDemoSeed } from '../data/demoHistory';
 import { buildSeed } from '../data/seed';
 import { assessCredit } from './credit';
 import { getDb, resetDb } from './db';
@@ -370,7 +371,13 @@ describe('credit rules', () => {
   });
 });
 
-describe('demo script sequence (testing-and-demo-script.md §2–§6)', () => {
+// The app runs on the demo seed (30 days of history); the numbers must come out the same on both.
+describe.each([
+  ['base seed', buildSeed],
+  ['demo seed with 30-day history', buildDemoSeed],
+])('demo script sequence (testing-and-demo-script.md §2–§6) on the %s', (_, seed) => {
+  beforeEach(() => resetDb(seed()));
+
   it('mints the document numbers the script quotes when run in order', () => {
     const line = (itemId: string, godownId: string, quantity: number, unitPrice: number) => ({ itemId, godownId, quantity, unitPrice });
     const base = { deliveryRequired: true, submitToInventory: true };
@@ -410,5 +417,8 @@ describe('demo script sequence (testing-and-demo-script.md §2–§6)', () => {
     dispatch.startTrip(t2.tripId, { startOdometer: 62890 }, 'usr-rajesh');
     const r = dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 995, reference: 'UPI/88213' }] }, 'usr-rajesh');
     expect(r.receiptNo).toBe('RCT-00002/26-27');
+    expect(s1.orderNo).toMatch(/-0001$/);
+    expect(t1.tripNumber).toMatch(/-0045$/);
+    expect(t2.tripNumber).toMatch(/-0046$/);
   });
 });

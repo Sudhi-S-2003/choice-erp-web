@@ -27,3 +27,19 @@ export const formatExpiry = (iso: string) => {
 
 export const daysUntil = (iso: string, now = new Date()) =>
   Math.ceil((new Date(iso).getTime() - now.getTime()) / (24 * 60 * 60 * 1000));
+
+/** Local calendar day (YYYY-MM-DD) of a timestamp — the business day, not the UTC date. */
+export const localDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA');
+
+/** 1,26,43,590 → "₹12.6 L"; for chart axes and tight tiles (Indian lakh / crore). */
+export const formatINRCompact = (n: number) => {
+  const a = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (a >= 1e7) return `${sign}₹${(a / 1e7).toFixed(a >= 1e8 ? 0 : 2)} Cr`;
+  if (a >= 1e5) return `${sign}₹${(a / 1e5).toFixed(a >= 1e6 ? 1 : 2)} L`;
+  if (a >= 1e3) return `${sign}₹${(a / 1e3).toFixed(a >= 1e4 ? 0 : 1)}k`;
+  return `${sign}₹${Math.round(a)}`;
+};
+
+/** 95 → "1 h 35 m" */
+export const formatMinutes = (m: number | null) => (m == null ? '—' : m < 60 ? `${m} m` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} m` : ''}`);

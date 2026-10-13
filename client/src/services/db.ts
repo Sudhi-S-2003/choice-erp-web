@@ -1,10 +1,11 @@
 // In-memory stand-in for PostgreSQL. Every write goes through `transact`, which works on a
 // copy and only commits if the callback returns — the same all-or-nothing guarantee the
 // Prisma `$transaction` will give once the Express backend replaces this module.
-import { buildSeed } from '../data/seed';
+import { buildDemoSeed } from '../data/demoHistory';
 import type { Database } from '../types';
 
-const STORAGE_KEY = 'choice-erp-mvp-db-v2';
+// v3: Phase A tables (collections, handovers, closings, discrepancies) + 30-day demo history.
+const STORAGE_KEY = 'choice-erp-mvp-db-v3';
 
 const storage = (): Storage | null => {
   try {
@@ -31,7 +32,7 @@ function persist(db: Database) {
   }
 }
 
-let db: Database = load() ?? buildSeed();
+let db: Database = load() ?? buildDemoSeed();
 const listeners = new Set<() => void>();
 
 const notify = () => listeners.forEach((l) => l());
@@ -47,7 +48,7 @@ export function transact<T>(fn: (draft: Database) => T): T {
   return result;
 }
 
-export function resetDb(seed: Database = buildSeed()) {
+export function resetDb(seed: Database = buildDemoSeed()) {
   db = seed;
   persist(db);
   notify();

@@ -111,6 +111,35 @@ export const settingsSchema = z.object({
   nearExpiryDays: z.number().int().min(1).max(365),
 });
 
+/** Payment against bill-wise outstanding (blueprint Module H collections). Amount = Σ components. */
+export const collectionSchema = z.object({
+  customerId: z.string().min(1, 'Select a customer'),
+  /** OLDEST_FIRST spreads the amount over the oldest open bills; SELECTED settles only the chosen bills, oldest first. */
+  allocation: z.enum(['OLDEST_FIRST', 'SELECTED']),
+  billIds: z.array(z.string()).default([]),
+  components: z.array(tenderComponent).min(1, 'Add at least one payment line'),
+  cashTendered: z.number().finite().nonnegative().optional(),
+});
+export type CollectionInput = z.input<typeof collectionSchema>;
+
+/** Driver cash handed over at the counter after a trip closes. */
+export const handoverSchema = z.object({
+  tripId: z.string().min(1),
+  amount: z.number().finite().nonnegative(),
+  note: z.string().optional(),
+});
+export type HandoverInput = z.input<typeof handoverSchema>;
+
+/** Daily counter closing: Physical Cash = Σ(count × denomination); Variance = Physical − Expected. */
+export const counterClosingSchema = z.object({
+  date: isoDate.optional(),
+  denominations: z.record(z.string(), z.number().int('Counts are whole notes / coins').nonnegative()),
+  expenses: z.array(z.object({ note: z.string().trim().min(1, 'Describe each cash expense'), amount: z.number().finite().positive('Expense amount must be above zero') })).default([]),
+  cashHandedToMd: z.number().finite().nonnegative(),
+  notes: z.string().optional(),
+});
+export type CounterClosingInput = z.input<typeof counterClosingSchema>;
+
 export const creditDecisionSchema = z.object({ note: z.string().trim().min(1, 'An override reason is required') });
 
 /** Parses or throws a 400 ApiError carrying the first Zod message. */

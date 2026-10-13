@@ -2,7 +2,8 @@
 // additions listed in its §3 (bill-wise ageing, settings, receipts, priority, IGST).
 // Prisma `Decimal` columns are plain `number` here; ISO strings stand in for DateTime.
 
-export type UserRole = 'BILLING' | 'INVENTORY' | 'DRIVER' | 'ADMIN';
+/** MANAGEMENT = the MD persona (blueprint Module K dashboard). */
+export type UserRole = 'BILLING' | 'INVENTORY' | 'DRIVER' | 'ADMIN' | 'MANAGEMENT';
 
 export type CustomerType = 'HORECA' | 'RETAIL' | 'SUPERMARKET' | 'WALKIN';
 
@@ -111,6 +112,10 @@ export interface StockItem {
   hsnCode: string;
   gstRate: number;
   mrp: number;
+  /** Cost per unit for gross margin (blueprint inventory_ledger.last_purchase_rate). DEMO estimate until Tally purchase rates sync. */
+  lastPurchaseRate: number;
+  /** Low-stock alert when available stock across all godowns falls to or below this. */
+  reorderLevel: number;
 }
 
 export interface ItemPrice {
@@ -215,16 +220,26 @@ export interface PaymentComponent {
   reference: string | null;
 }
 
+/** Part of a collection receipt settled against one bill-wise entry. */
+export interface BillAllocation {
+  billId: string;
+  ref: string;
+  amount: number;
+}
+
 export interface Receipt {
   id: string;
   receiptNo: string;
-  orderId: string;
+  /** Null for collections against old bills (Module H), which settle bills instead of one invoice. */
+  orderId: string | null;
   customerId: string;
   components: PaymentComponent[];
   total: number;
   /** Change returned when cash tendered exceeded the cash component. */
   change: number;
-  context: 'COUNTER' | 'DELIVERY';
+  /** COLLECTION = payment against bill-wise outstanding, taken at the counter. */
+  context: 'COUNTER' | 'DELIVERY' | 'COLLECTION';
+  allocations: BillAllocation[];
   createdBy: string;
   createdAt: string;
 }
@@ -264,6 +279,67 @@ export interface DamageAuditLog {
   loggedAt: string;
 }
 
+/** One flagged pick line (PRD I.2), kept even after billing adjusts the order. */
+export interface PickDiscrepancy {
+  id: string;
+  orderId: string;
+  itemId: string;
+  batchId: string | null;
+  godownId: string;
+  reason: DiscrepancyReason;
+  requestedQty: number;
+  verifiedQty: number;
+  checkerId: string;
+  at: string;
+}
+
+/** Cash a driver collected on a closed trip, received at the billing counter (Module H). */
+export interface CashHandover {
+  id: string;
+  tripId: string;
+  driverId: string;
+  /** Cash recorded on the trip's delivery receipts. */
+  expected: number;
+  /** Cash actually received; any difference is logged to the audit trail. */
+  amount: number;
+  note: string | null;
+  receivedBy: string;
+  at: string;
+}
+
+export interface CashExpense {
+  note: string;
+  amount: number;
+}
+
+/** Daily counter closing (blueprint counter_closings, Module H). */
+export interface CounterClosing {
+  id: string;
+  /** Business day closed (YYYY-MM-DD). */
+  date: string;
+  counterId: string;
+  closedBy: string;
+  closedAt: string;
+  openingFloat: number;
+  /** Cash parts of counter-sale receipts. */
+  cashSales: number;
+  /** Cash parts of collections against old bills. */
+  cashCollections: number;
+  /** Driver cash handed over at the counter. */
+  driverCash: number;
+  expenses: CashExpense[];
+  expectedCash: number;
+  /** Note / coin count per denomination, keyed by face value. */
+  denominations: Record<string, number>;
+  countedCash: number;
+  /** countedCash − expectedCash: positive = excess, negative = shortage. */
+  variance: number;
+  cashHandedToMd: number;
+  /** Left in the drawer as tomorrow's opening float. */
+  carryForward: number;
+  notes: string | null;
+}
+
 export interface AuditEvent {
   id: string;
   at: string;
@@ -287,6 +363,8 @@ export interface Settings {
   invoicingCompanyCode: string;
   /** Batches expiring within this many days are flagged near-expiry. */
   nearExpiryDays: number;
+  /** Opening cash float when there is no earlier counter closing to carry forward from. */
+  counterOpeningFloat: number;
 }
 
 export interface NumberSeries {
@@ -311,6 +389,9 @@ export interface Database {
   receipts: Receipt[];
   trips: DeliveryTrip[];
   damageLogs: DamageAuditLog[];
+  discrepancies: PickDiscrepancy[];
+  cashHandovers: CashHandover[];
+  counterClosings: CounterClosing[];
   audit: AuditEvent[];
   settings: Settings;
   series: NumberSeries;

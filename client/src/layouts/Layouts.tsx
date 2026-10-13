@@ -1,5 +1,7 @@
 import {
   AlertTriangle,
+  BarChart3,
+  BookUser,
   ClipboardCheck,
   ClipboardList,
   FilePlus2,
@@ -10,6 +12,7 @@ import {
   Settings2,
   ShieldCheck,
   Truck,
+  Vault,
   Warehouse,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -29,14 +32,14 @@ interface NavItem {
   tone?: 'rose' | 'amber';
 }
 
-const ROLE_LABEL: Record<UserRole, string> = { BILLING: 'Billing desk', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor' };
+const ROLE_LABEL: Record<UserRole, string> = { BILLING: 'Billing desk', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'Management' };
 
-/** PRD §1: each role sees its own module; the Supervisor can view every screen. */
+/** PRD §1: each role sees its own module; the Supervisor and the MD can view every screen. */
 export function RoleGate({ role, children }: { role: UserRole; children: ReactNode }) {
   const active = useSession((s) => s.role);
   const setRole = useSession((s) => s.setRole);
   const navigate = useNavigate();
-  if (active === role || active === 'ADMIN') return <>{children}</>;
+  if (active === role || active === 'ADMIN' || active === 'MANAGEMENT') return <>{children}</>;
   return (
     <div className="mx-auto mt-20 max-w-md px-4 text-center">
       <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-50 text-brand-500">
@@ -86,7 +89,12 @@ function DesktopShell() {
   const { data: flagged = [] } = useOrders(['DISCREPANCY_FLAGGED']);
   const { data: holds = [] } = useOrders(['CREDIT_HOLD']);
 
+  const management: { title: string; items: NavItem[] } = {
+    title: 'Management',
+    items: [{ to: '/management/dashboard', label: 'MD dashboard', icon: <BarChart3 className={icon} /> }],
+  };
   const groups: { title: string; items: NavItem[] }[] = [
+    ...(role === 'MANAGEMENT' ? [management] : []),
     {
       title: 'Sales desk',
       items: [
@@ -96,6 +104,8 @@ function DesktopShell() {
         { to: '/billing/discrepancies', label: 'Discrepancies', icon: <AlertTriangle className={icon} />, count: flagged.length, tone: 'amber' },
         { to: '/billing/dispatch', label: 'Dispatch', icon: <Truck className={icon} /> },
         { to: '/billing/receipts', label: 'Receipts', icon: <ReceiptText className={icon} /> },
+        { to: '/billing/customers', label: 'Customers & dues', icon: <BookUser className={icon} /> },
+        { to: '/billing/counter', label: 'Counter closing', icon: <Vault className={icon} /> },
       ],
     },
     {
@@ -108,8 +118,10 @@ function DesktopShell() {
               { to: '/admin/settings', label: 'Rules & settings', icon: <Settings2 className={icon} /> },
             ]
           : []),
+        ...(role === 'MANAGEMENT' ? [{ to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} /> }] : []),
       ],
     },
+    ...(role === 'ADMIN' ? [management] : []),
   ];
   const all = groups.flatMap((g) => g.items);
 
@@ -165,6 +177,15 @@ function DesktopShell() {
 export function BillingLayout() {
   return (
     <RoleGate role="BILLING">
+      <DesktopShell />
+    </RoleGate>
+  );
+}
+
+/** Module K dashboard: the MD's home; the supervisor may view it too. */
+export function ManagementLayout() {
+  return (
+    <RoleGate role="MANAGEMENT">
       <DesktopShell />
     </RoleGate>
   );

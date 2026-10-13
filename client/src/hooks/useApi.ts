@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { api } from '../services/api';
+import type { DashboardPeriod } from '../services/dashboard';
 import { subscribe } from '../services/db';
 import { toast } from '../store/toast';
 import type { OrderStatus } from '../types';
@@ -39,6 +40,11 @@ export const useOverview = () => useQuery({ queryKey: ['overview'], queryFn: api
 export const useSettings = () => useQuery({ queryKey: ['settings'], queryFn: api.settings });
 export const useDriverTrips = (driverId: string) =>
   useQuery({ queryKey: ['driver-trips', driverId], queryFn: () => api.driverTrips(driverId) });
+export const useReceivables = () => useQuery({ queryKey: ['receivables'], queryFn: api.receivables });
+export const useCustomerLedger = (id: string | undefined) =>
+  useQuery({ queryKey: ['ledger', id], queryFn: () => api.customerLedger(id!), enabled: !!id });
+export const useCounterDay = (date?: string) => useQuery({ queryKey: ['counter-day', date ?? 'today'], queryFn: () => api.counterDay(date) });
+export const useDashboard = (period: DashboardPeriod) => useQuery({ queryKey: ['dashboard', period], queryFn: () => api.dashboard(period) });
 
 /** Mutation with error toasts; success handling stays with the caller. */
 export function useAction<TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>) {

@@ -70,6 +70,19 @@ export function verifyOrder(orderId: string, input: unknown, actorId: string) {
     }
 
     for (const line of flagged) {
+      // Kept separately: billing's adjustment rebuilds the lines, the dashboard still needs the reasons.
+      db.discrepancies.push({
+        id: uid('dsc'),
+        orderId: order.id,
+        itemId: line.itemId,
+        batchId: line.batchId,
+        godownId: line.godownId,
+        reason: line.discrepancyReason!,
+        requestedQty: line.requestedQty,
+        verifiedQty: line.verifiedQty ?? 0,
+        checkerId: actorId,
+        at: order.updatedAt,
+      });
       const shortfall = round3(line.requestedQty - (line.verifiedQty ?? 0));
       if (shortfall <= 0 || !line.batchId) continue;
       releaseLine(db, line, shortfall);

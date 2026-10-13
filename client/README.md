@@ -10,22 +10,36 @@ for real `fetch` calls without touching screens or hooks.
 ```bash
 npm install
 npm run dev      # http://localhost:3000
-npm test         # business-rule tests (credit, IGST, split payments, demo scenarios)
+npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, demo scenarios)
 npm run build
 ```
 
 Use the persona bar at the top to switch between Anjali (Billing), Manoj (Godown), Suresh/Rajesh
-(Driver) and Arun (Supervisor). Data persists in `localStorage` and syncs across tabs, so you can
-keep billing on a desktop tab and the godown/driver views on a phone-sized tab. **Reset demo**
-restores the seed.
+(Driver), Arun (Supervisor) and Mohan (MD). Data persists in `localStorage` (key
+`choice-erp-mvp-db-v3`) and syncs across tabs, so you can keep billing on a desktop tab and the
+godown/driver views on a phone-sized tab. **Reset demo** restores the seed and rebuilds the demo history.
+
+### Demo history (not real data)
+
+The app runs on `buildDemoSeed()` (`src/data/demoHistory.ts`): the seed below plus **30 days of
+simulated sales, deliveries, receipts, collections, trips, discrepancies, write-offs and counter
+closings**, so the MD dashboard and customer ledgers have something to show. It is generated from a
+fixed random seed relative to the seed date, so it looks the same after every reset. It never
+touches today, stock, odometers or the open bills, and it keeps the demo script's numbers intact
+(FW-05696, FR-03008, RCT-00001, TRIP-2026-0045 and ORD-2026-0001 are still minted next). History
+documents carry lower FW/FR numbers, TRIP-0001…0044, and an `H` marker where no lower number exists
+(`ORD-2026-H001`, `RCT-H0001/26-27`). The tests use the history-free `buildSeed()` unless they say
+otherwise.
 
 ## Layout
 
 | Path | What |
 | --- | --- |
 | `src/data/seed.ts` | Seed dataset from `database-and-seed.md` §2, plus the MVP additions in its §3 |
-| `src/services/` | Mock API: `orders` (billing, credit, counter, receipts), `credit` (dual-stage assessment), `inventory`, `dispatch` (dispatch + driver), `stock` (reservation rules), `overview`, `settings`, `schemas` (Zod request contracts) |
-| `src/modules/billing` | Overview, B.1 order entry, orders, B.2 discrepancies, B.3 dispatch + manifest, receipts, invoice/receipt print |
+| `src/data/demoHistory.ts` | 30 days of DEMO history layered on the seed (`buildDemoSeed`) |
+| `src/services/` | Mock API: `orders` (billing, credit, counter, receipts), `credit` (dual-stage assessment), `inventory`, `dispatch` (dispatch + driver), `stock` (reservation rules), `overview`, `settings`, `collections` (ledger, ageing, payments against bills), `counter` (closing, driver handover), `dashboard` (Module K figures), `schemas` (Zod request contracts) |
+| `src/modules/billing` | Overview, B.1 order entry, orders, B.2 discrepancies, B.3 dispatch + manifest, receipts, customers & dues, customer ledger, counter closing, invoice/receipt print |
+| `src/modules/management` | MD dashboard and its inline SVG charts |
 | `src/modules/inventory` | I.1 picking queue, I.2 pick verification, I.3 damage logger, stock ledger |
 | `src/modules/driver` | D.1/D.2 run sheet, D.3 POD capture + collection, D.4 trip close |
 | `src/modules/admin` | Credit approvals, rules & settings, stock ledger |
@@ -64,6 +78,28 @@ restores the seed.
   - e-Way Bill flag on delivery invoices over ₹50,000 (Module E; generating the e-Way Bill itself is Phase 2).
   - Supervisor **Rules & settings** page (Module M).
 
+## Phase A: management dashboard, collections, counter closing
+
+- **MD dashboard (Module K)**, `/management/dashboard`, home of the new **Management** persona (Mohan Krishnan, MD — a demo name). The Supervisor can open it too; billing cannot.
+  - KPI row: sales today and month to date, gross margin, collections, receivables, overdue, cash with drivers.
+  - 14-day sales trend stacked by customer type, and the split by type with margin (inline SVG, no chart library).
+  - Receivables ageing (not yet due / 0–7 / 8–15 / 16–30 / 30+ days past due) and the top 5 customers by overdue risk (₹ overdue × days).
+  - Order flow: orders per stage, average billed → verified → dispatched → delivered times from the audit log, and on-time delivery against the wanted-by date.
+  - Godown health: stock, quarantined and near-expiry value at cost, and items at or below their reorder level.
+  - Fleet (trips on the road, km today, cash still with drivers), staff (orders per clerk, picks and discrepancy rate per checker, deliveries per driver) and exceptions (credit overrides, discrepancies by reason, damage written off, cash variances).
+  - A period switch (today / month to date / last 30 days) drives the lower sections. Every tile and row drills down to the list behind it (orders, receipts, customers, stock ledger, counter closing).
+- **Gross margin is an estimate.** `StockItem.lastPurchaseRate` (blueprint `inventory_ledger.last_purchase_rate`) holds a DEMO cost at about 85–88% of the institutional rate, until Tally purchase rates sync. Margin is on taxable value (GST and freight excluded) and is labelled "estimate" wherever it shows.
+- **Reorder levels**: `StockItem.reorderLevel`, per item across both godowns, compared with available stock. Chicken Breast (17 < 20) and the green peas (8 < 10) start low.
+- **Customers & dues and the customer ledger (Module H)**, `/billing/customers` and `/billing/customers/:id`.
+  - Open bills with ageing, and a running Dr/Cr ledger (opening bills, invoices, receipts) that always closes at the customer's outstanding.
+  - Record a payment against old bills, oldest first or against the bills you tick, through the same split-payment dialog as the counter. It issues an `RCT-` receipt (with the bills it settled), lowers each bill's pending and the outstanding, and the credit standing recomputes at once.
+  - Advances (paying more than is owed) are refused for now.
+- **Counter closing and driver cash handover (Module H)**, `/billing/counter`.
+  - Expected cash = opening float + counter cash receipts (sales and old-bill collections) + driver cash handed over − cash expenses. The float is carried forward from the last closing (`settings.counterOpeningFloat`, ₹2,000, when there is none).
+  - The cashier counts ₹500 … ₹1; physical cash = Σ(count × denomination) and variance = physical − expected. A variance needs a note and is written to the audit log as `CASH_VARIANCE`. One closing per day.
+  - Drivers hand over cash once their trip is closed. The counter receives it (a different amount needs a note), and the driver's run sheet shows the cash as pending until then.
+- **Staff for the demo**: a second counter clerk (Divya R) and godown checker (Biju Thomas) are seeded so the staff tables compare people; the persona bar still acts as Anjali and Manoj.
+
 ## Where the specs disagreed, and what the MVP does
 
 - **Credit control** uses the `CREDIT_HOLD` queue from `frontend-ui-spec.md` §4.9, not the PIN modal in the PRD.
@@ -83,8 +119,10 @@ restores the seed.
   - Numbering starts at FW-05696 and FR-03008, as the docs specify. The Tally extract shows FR-03008 already used; adjust `series` before going live.
 - **Invoicing company**: every invoice and receipt is issued by **Choice Trade Links** for now, whichever godown the stock ships from (business decision, 11 Oct 2026). It comes from `settings.invoicingCompanyCode` (`'CTL'`), so switching later is a one-line seed change.
 - **Demo placeholders**: company phone, e-mail, FSSAI and bank details in the seed are placeholders and must be replaced with the real company master.
+- **Receipts against old bills** have no single order: `Receipt.orderId` is null and `allocations` lists the bills settled (`context: 'COLLECTION'`).
+- **Ledger and cash on delivery**: an invoice still waiting for the driver to collect is shown beside the ledger, not in it, because it is not on account.
 - **Not modelled yet**:
   - Item weight, so there's no load-capacity bar.
-  - Collections against old bills (blueprint Module H).
+  - Advance receipts and unallocated credit.
   - Freight is added untaxed.
   - The damage-photo attachment.

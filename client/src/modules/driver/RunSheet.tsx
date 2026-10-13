@@ -1,12 +1,12 @@
 // Screens D.1 & D.2: Daily Trip Overview, Start Odometer, Route Stop Checklist (prd-requirements.md §4)
-import { CheckCircle2, ChevronRight, Flag, Gauge, MapPin, Navigation, Phone, Route, Truck } from 'lucide-react';
+import { CheckCircle2, ChevronRight, Flag, Gauge, HandCoins, MapPin, Navigation, Phone, Route, Truck } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
 import { Badge, Button, EmptyState, PriorityBadge, TripBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useDriverTrips } from '../../hooks/useApi';
-import { formatINR, formatKm } from '../../lib/format';
+import { formatDateTime, formatINR, formatKm } from '../../lib/format';
 import { unitsSummary } from '../../lib/units';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { api } from '../../services/api';
@@ -88,6 +88,32 @@ export function TripCard({ trip }: { trip: TripView }) {
   );
 }
 
+/** After the trip closes, the cash goes to the billing counter (Module H handover). */
+function CashHandoverCard({ trip }: { trip: TripView }) {
+  const h = trip.handover;
+  return h ? (
+    <section className="card flex items-center gap-3 p-4">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+        <HandCoins className="h-5 w-5" />
+      </span>
+      <div className="text-sm">
+        <div className="font-semibold text-slate-900">{formatINR(h.amount)} handed over</div>
+        <div className="text-xs text-slate-500">
+          {trip.tripNumber} · received at the counter {formatDateTime(h.at)}
+        </div>
+      </div>
+    </section>
+  ) : (
+    <section className="rounded-2xl bg-yellow-300 p-4 text-yellow-950 shadow-card">
+      <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider">
+        <HandCoins className="h-4 w-4" /> Hand over cash at the billing counter
+      </div>
+      <div className="mt-1 text-3xl font-semibold tabular-nums">{formatINR(trip.cashCollected)}</div>
+      <div className="text-xs">Collected on {trip.tripNumber}. Billing records it before closing the counter; UPI is already in the bank.</div>
+    </section>
+  );
+}
+
 export default function RunSheet() {
   const { trip, lastClosed, isLoading } = useActiveTrip();
   const actor = useActor();
@@ -102,15 +128,18 @@ export default function RunSheet() {
       <>
         <DriverHeader trip={null} title="Run sheet" />
         <MobileSheet>
-          <EmptyState
-            icon={<Truck className="h-7 w-7" />}
-            title="No trip assigned"
-            hint={
-              lastClosed
-                ? `Last trip ${lastClosed.tripNumber} closed · ${formatKm(lastClosed.totalDistance ?? 0)} km on ${lastClosed.vehicle.regNumber}.`
-                : 'Billing assigns trips from the Dispatch board. Your run sheet appears here automatically.'
-            }
-          />
+          <div className="space-y-3">
+            {lastClosed && lastClosed.cashCollected > 0 && <CashHandoverCard trip={lastClosed} />}
+            <EmptyState
+              icon={<Truck className="h-7 w-7" />}
+              title="No trip assigned"
+              hint={
+                lastClosed
+                  ? `Last trip ${lastClosed.tripNumber} closed · ${formatKm(lastClosed.totalDistance ?? 0)} km on ${lastClosed.vehicle.regNumber}.`
+                  : 'Billing assigns trips from the Dispatch board. Your run sheet appears here automatically.'
+              }
+            />
+          </div>
         </MobileSheet>
       </>
     );

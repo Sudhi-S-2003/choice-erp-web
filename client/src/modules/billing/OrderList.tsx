@@ -1,12 +1,42 @@
-// Order List & Status Tracker (frontend-ui-spec.md §3 /billing/orders)
-import { ClipboardList, Search, Store } from 'lucide-react';
+// Order List & Status Tracker (frontend-ui-spec.md §3 /billing/orders). Dashboard drill-downs add
+// ?from=&to= (invoice day), type, by (billing / checker / driver), credit, late=1 and issue filters.
+import { ClipboardList, Search, Store, X } from 'lucide-react';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { CreditStatusBadge, EmptyState, ORDER_STATUS, PageHeader, PriorityBadge, StatusBadge, cx } from '../../components/ui';
-import { useCounterPickups, useOrders } from '../../hooks/useApi';
-import { formatDate, formatDateTime, formatINR } from '../../lib/format';
-import type { OrderStatus } from '../../types';
+import { shortName } from '../../components/RoleSwitcherBar';
+import { Badge, CreditStatusBadge, EmptyState, ORDER_STATUS, PageHeader, PriorityBadge, StatusBadge, cx } from '../../components/ui';
+import { useCounterPickups, useOrders, useUsers } from '../../hooks/useApi';
+import { formatDate, formatDateTime, formatINR, localDay } from '../../lib/format';
+import { DISCREPANCY_LABELS } from '../../services/inventory';
+import type { OrderView } from '../../services/views';
+import type { CreditStatus, CustomerType, DiscrepancyReason, OrderStatus } from '../../types';
+import { CUSTOMER_TYPE_LABEL } from './Customers';
 import { OrderDetailModal } from './OrderDetail';
+
+const DRILL_KEYS = ['from', 'to', 'type', 'by', 'credit', 'late', 'issue'] as const;
+
+/** Applies the dashboard drill-down parameters (everything except the status tab). */
+function drillFilter(params: URLSearchParams) {
+  const from = params.get('from');
+  const to = params.get('to');
+  const type = params.get('type') as CustomerType | null;
+  const by = params.get('by');
+  const credit = params.get('credit') as CreditStatus | null;
+  const late = params.get('late') === '1';
+  const issue = params.get('issue') as DiscrepancyReason | null;
+  return (o: OrderView) => {
+    const day = o.invoicedAt ? localDay(o.invoicedAt) : null;
+    if ((from || to) && !day) return false;
+    if (from && day! < from) return false;
+    if (to && day! > to) return false;
+    if (type && o.customer.customerType !== type) return false;
+    if (by && o.billingAgentId !== by && o.inventoryCheckerId !== by && o.deliveredByDriverId !== by) return false;
+    if (credit && o.creditStatus !== credit) return false;
+    if (late && !(o.deliveredAt && localDay(o.deliveredAt) > o.wantedBy)) return false;
+    if (issue && !o.discrepancyReasons.includes(issue)) return false;
+    return true;
+  };
+}
 
 const FILTERS: (OrderStatus | 'ALL')[] = [
   'ALL',
@@ -27,14 +57,33 @@ export default function OrderList() {
   const filter = (params.get('status') as OrderStatus | null) ?? 'ALL';
   const [q, setQ] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
-  const { data: all = [] } = useOrders();
+  const { data: everything = [] } = useOrders();
   const { data: pickups = [] } = useCounterPickups();
+  const { data: users = [] } = useUsers();
   const needle = q.trim().toLowerCase();
+  const all = everything.filter(drillFilter(params));
   const orders = all
     .filter((o) => filter === 'ALL' || o.status === filter)
     .filter((o) => !needle || `${o.orderNo} ${o.invoiceNo ?? ''} ${o.customer.name}`.toLowerCase().includes(needle));
   const count = (s: OrderStatus) => all.filter((o) => o.status === s).length;
-  const setFilter = (f: OrderStatus | 'ALL') => setParams(f === 'ALL' ? {} : { status: f });
+  const setFilter = (f: OrderStatus | 'ALL') =>
+    setParams((p) => {
+      const next = new URLSearchParams(p);
+      if (f === 'ALL') next.delete('status');
+      else next.set('status', f);
+      return next;
+    });
+  const day = (iso: string) => new Date(iso).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+  const drills = DRILL_KEYS.filter((k) => params.get(k)).map((k) => {
+    const v = params.get(k)!;
+    if (k === 'from') return params.get('to') === v ? `invoiced ${day(v)}` : `invoiced from ${day(v)}`;
+    if (k === 'to') return params.get('from') === v ? null : `invoiced to ${day(v)}`;
+    if (k === 'type') return CUSTOMER_TYPE_LABEL[v as CustomerType];
+    if (k === 'by') return shortName(users.find((u) => u.id === v)?.fullName ?? v);
+    if (k === 'credit') return v === 'OVERRIDDEN' ? 'credit override approved' : `credit ${v.toLowerCase()}`;
+    if (k === 'late') return 'delivered after wanted-by';
+    return DISCREPANCY_LABELS[v as DiscrepancyReason];
+  });
 
   return (
     <div>
@@ -49,6 +98,20 @@ export default function OrderList() {
           </div>
         }
       />
+
+      {drills.some(Boolean) && (
+        <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-slate-500">Drill-down:</span>
+          {drills.filter(Boolean).map((d) => (
+            <Badge key={d} tone="indigo">
+              {d}
+            </Badge>
+          ))}
+          <button type="button" onClick={() => setParams(filter === 'ALL' ? {} : { status: filter })} className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700">
+            <X className="h-3.5 w-3.5" /> Clear
+          </button>
+        </div>
+      )}
 
       {pickups.length > 0 && (
         <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-violet-200 bg-violet-50 px-4 py-3 text-sm text-violet-900">

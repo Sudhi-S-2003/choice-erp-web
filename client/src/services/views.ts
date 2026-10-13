@@ -3,10 +3,12 @@
 import { round2 } from '../lib/calc';
 import { placeOfSupplyLabel } from '../lib/gstStates';
 import type {
+  CashHandover,
   Company,
   Customer,
   Database,
   DeliveryTrip,
+  DiscrepancyReason,
   Godown,
   ItemBatch,
   OrderItem,
@@ -27,7 +29,9 @@ export interface OrderLineView extends OrderItem {
 
 export interface ReceiptView extends Receipt {
   customer: Customer;
-  order: Pick<SalesOrder, 'id' | 'orderNo' | 'invoiceNo' | 'grandTotal'>;
+  company: Company;
+  /** Null for collections against old bills — see `allocations`. */
+  order: Pick<SalesOrder, 'id' | 'orderNo' | 'invoiceNo' | 'grandTotal'> | null;
   user: User | null;
 }
 
@@ -46,12 +50,18 @@ export interface OrderView extends Omit<SalesOrder, 'items'> {
   /** Amount the driver still has to collect: zero for credit sales and once paid. */
   collectable: number;
   ewayBillRequired: boolean;
+  /** Reasons the godown flagged on this order, even after billing adjusted the lines. */
+  discrepancyReasons: DiscrepancyReason[];
 }
 
 export interface TripView extends DeliveryTrip {
   vehicle: Vehicle;
   driver: User;
   orders: OrderView[];
+  /** Cash taken on this trip's delivery receipts (UPI goes straight to the bank). */
+  cashCollected: number;
+  /** Set once the driver hands the cash over at the billing counter. */
+  handover: CashHandover | null;
 }
 
 export interface CustomerView extends Customer {
@@ -101,7 +111,18 @@ export function toOrderView(db: Database, o: SalesOrder): OrderView {
     placeOfSupplyLabel: placeOfSupplyLabel(o.placeOfSupply),
     collectable: o.deliveryRequired && o.paymentMode !== 'CREDIT' ? Math.max(0, round2(o.grandTotal - o.amountReceived)) : 0,
     ewayBillRequired: o.deliveryRequired && o.grandTotal > db.settings.ewayThreshold,
+    discrepancyReasons: [...new Set(db.discrepancies.filter((d) => d.orderId === o.id).map((d) => d.reason))],
   };
+}
+
+/** Cash components of the delivery receipts on one trip. */
+export function tripCash(db: Database, tripId: string) {
+  const orderIds = new Set(db.orders.filter((o) => o.deliveryTripId === tripId).map((o) => o.id));
+  return round2(
+    db.receipts
+      .filter((r) => r.context === 'DELIVERY' && r.orderId && orderIds.has(r.orderId))
+      .reduce((s, r) => s + r.components.filter((c) => c.mode === 'CASH').reduce((a, c) => a + c.amount, 0), 0),
+  );
 }
 
 export function toTripView(db: Database, t: DeliveryTrip): TripView {
@@ -113,6 +134,8 @@ export function toTripView(db: Database, t: DeliveryTrip): TripView {
       .filter((o) => o.deliveryTripId === t.id)
       .sort((a, b) => (a.tripStopPriority ?? 0) - (b.tripStopPriority ?? 0))
       .map((o) => toOrderView(db, o)),
+    cashCollected: tripCash(db, t.id),
+    handover: db.cashHandovers.find((h) => h.tripId === t.id) ?? null,
   };
 }
 
@@ -141,11 +164,12 @@ export function toItemView(db: Database, item: StockItem): ItemView {
 }
 
 export function toReceiptView(db: Database, r: Receipt): ReceiptView {
-  const o = db.orders.find((x) => x.id === r.orderId)!;
+  const o = r.orderId ? db.orders.find((x) => x.id === r.orderId) ?? null : null;
   return {
     ...r,
     customer: db.customers.find((c) => c.id === r.customerId)!,
-    order: { id: o.id, orderNo: o.orderNo, invoiceNo: o.invoiceNo, grandTotal: o.grandTotal },
+    company: invoicingCompany(db),
+    order: o && { id: o.id, orderNo: o.orderNo, invoiceNo: o.invoiceNo, grandTotal: o.grandTotal },
     user: userById(db, r.createdBy),
   };
 }

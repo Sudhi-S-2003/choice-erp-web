@@ -1,6 +1,9 @@
 // Async facade over the in-memory services, shaped like the REST client the app will use
 // once the Express backend lands. Swap these bodies for fetch() calls; hooks stay unchanged.
 import type { OrderStatus } from '../types';
+import * as collections from './collections';
+import * as counter from './counter';
+import * as dashboard from './dashboard';
 import * as dispatch from './dispatch';
 import * as inventory from './inventory';
 import * as lookups from './lookups';
@@ -51,4 +54,12 @@ export const api = {
   startTrip: (id: string, startOdometer: number, driverId: string) => call(() => dispatch.startTrip(id, { startOdometer }, driverId)),
   deliverOrder: (id: string, body: DeliverInput, driverId: string) => call(() => dispatch.deliverOrder(id, body, driverId)),
   completeTrip: (id: string, endOdometer: number, driverId: string) => call(() => dispatch.completeTrip(id, { endOdometer }, driverId)),
+
+  receivables: () => call(collections.listReceivables),
+  customerLedger: (customerId: string) => call(() => collections.customerLedger(customerId)),
+  recordCollection: (body: unknown, actorId: string) => call(() => collections.recordCollection(body, actorId)),
+  counterDay: (date?: string) => call(() => counter.counterDay(date)),
+  receiveHandover: (body: unknown, actorId: string) => call(() => counter.receiveHandover(body, actorId)),
+  closeCounter: (body: unknown, actorId: string) => call(() => counter.closeCounter(body, actorId)),
+  dashboard: (period: dashboard.DashboardPeriod) => call(() => dashboard.managementDashboard(period)),
 };

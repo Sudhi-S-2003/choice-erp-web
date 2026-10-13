@@ -38,6 +38,11 @@ export function buildSeed(now: Date = new Date()): Database {
     { id: 'usr-suresh', username: 'suresh.driver', fullName: 'Suresh Kumar (Driver)', role: 'DRIVER' as const, phone: '9847133003' },
     { id: 'usr-rajesh', username: 'rajesh.driver', fullName: 'Rajesh Nair (Driver)', role: 'DRIVER' as const, phone: '9847244004' },
     { id: 'usr-arun', username: 'arun.admin', fullName: 'Arun Varma (Supervisor)', role: 'ADMIN' as const, phone: '9847099999' },
+    // Phase A demo staff: the MD persona (Module K dashboard) plus a second counter clerk and
+    // godown checker so the staff tables compare people. Names are DEMO placeholders.
+    { id: 'usr-mohan', username: 'mohan.md', fullName: 'Mohan Krishnan (MD)', role: 'MANAGEMENT' as const, phone: '9847000001' },
+    { id: 'usr-divya', username: 'divya.counter', fullName: 'Divya R (Counter)', role: 'BILLING' as const, phone: '9847011002' },
+    { id: 'usr-biju', username: 'biju.godown', fullName: 'Biju Thomas (Inventory)', role: 'INVENTORY' as const, phone: '9847022003' },
   ];
 
   const vehicles = [
@@ -117,9 +122,12 @@ export function buildSeed(now: Date = new Date()): Database {
     })),
   );
 
+  // lastPurchaseRate is a DEMO cost estimate (≈ 85–88% of the institutional rate) for gross
+  // margin until Tally purchase rates sync; reorderLevel is per item across both godowns.
+  // Chicken Breast (17 < 20) and the green peas (8 < 10) start below their reorder level.
   const seedItems: SeedItem[] = [
     {
-      sku: 'CTL1001', name: 'Chicken Breast Boneless 2kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '0207', gstRate: 5, mrp: 650,
+      sku: 'CTL1001', name: 'Chicken Breast Boneless 2kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '0207', gstRate: 5, mrp: 650, lastPurchaseRate: 512, reorderLevel: 20,
       prices: [{ level: 'INSTITUTIONAL', price: 580 }, { level: 'Cash & Carry', price: 620 }, { level: 'Retail', price: 640 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'B-2610-CHK', expiryDate: '2027-08-31', qtyPhysical: 12 },
@@ -127,7 +135,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'CTL1002', name: 'Chicken Nuggets 1kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '1602', gstRate: 5, mrp: 340,
+      sku: 'CTL1002', name: 'Chicken Nuggets 1kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '1602', gstRate: 5, mrp: 340, lastPurchaseRate: 252, reorderLevel: 25,
       prices: [{ level: 'INSTITUTIONAL', price: 290 }, { level: 'Cash & Carry', price: 310 }, { level: 'Retail', price: 325 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'NGT-101', expiryDate: '2027-06-30', qtyPhysical: 26 },
@@ -135,7 +143,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'MCC-9MM', name: 'MCCAIN FRENCH FRIES 9 MM-KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2004', gstRate: 5, mrp: 155,
+      sku: 'MCC-9MM', name: 'MCCAIN FRENCH FRIES 9 MM-KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2004', gstRate: 5, mrp: 155, lastPurchaseRate: 117.5, reorderLevel: 300,
       prices: [{ level: 'INSTITUTIONAL', price: 135 }, { level: 'Cash & Carry', price: 141 }, { level: 'Retail', price: 148 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'MC-881', expiryDate: '2027-10-31', qtyPhysical: 600 },
@@ -143,7 +151,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'MILK-UHT', name: 'MILKY MIST UHT CREAM 1LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '0401', gstRate: 5, mrp: 270,
+      sku: 'MILK-UHT', name: 'MILKY MIST UHT CREAM 1LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '0401', gstRate: 5, mrp: 270, lastPurchaseRate: 214, reorderLevel: 60,
       prices: [{ level: 'INSTITUTIONAL', price: 245 }, { level: 'Cash & Carry', price: 259.2 }, { level: 'Retail', price: 265 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'MM-551', expiryDate: '2027-04-30', qtyPhysical: 80 },
@@ -151,7 +159,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'FORT-SUN', name: 'FORTUNE FRYOLA SUN 1 LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '1512', gstRate: 5, mrp: 195,
+      sku: 'FORT-SUN', name: 'FORTUNE FRYOLA SUN 1 LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '1512', gstRate: 5, mrp: 195, lastPurchaseRate: 151, reorderLevel: 80,
       prices: [{ level: 'INSTITUTIONAL', price: 172 }, { level: 'Cash & Carry', price: 180 }, { level: 'Retail', price: 190 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'FT-901', expiryDate: '2027-07-31', qtyPhysical: 120 },
@@ -159,7 +167,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'FRUIT-88', name: "FRUITOMAN'S 8X8 SAUCE-200 GM", primaryUom: 'Nos', uomPrecision: 0, hsnCode: '2103', gstRate: 12, mrp: 36,
+      sku: 'FRUIT-88', name: "FRUITOMAN'S 8X8 SAUCE-200 GM", primaryUom: 'Nos', uomPrecision: 0, hsnCode: '2103', gstRate: 12, mrp: 36, lastPurchaseRate: 22.4, reorderLevel: 100,
       prices: [{ level: 'INSTITUTIONAL', price: 26.5 }, { level: 'Cash & Carry', price: 28.8 }, { level: 'Retail', price: 32 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'FM-110', expiryDate: '2027-05-15', qtyPhysical: 150 },
@@ -167,7 +175,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'CUIS-MAYO', name: 'CUISINARY VALUE MAYO REGULAR 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2103', gstRate: 12, mrp: 145,
+      sku: 'CUIS-MAYO', name: 'CUISINARY VALUE MAYO REGULAR 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2103', gstRate: 12, mrp: 145, lastPurchaseRate: 103, reorderLevel: 40,
       prices: [{ level: 'INSTITUTIONAL', price: 120 }, { level: 'Cash & Carry', price: 126.68 }, { level: 'Retail', price: 135 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'CS-441', expiryDate: '2027-03-31', qtyPhysical: 45 },
@@ -175,7 +183,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: '2M-WHITE', name: '2M WHITE COMPOUND CHIPS 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '1806', gstRate: 18, mrp: 290,
+      sku: '2M-WHITE', name: '2M WHITE COMPOUND CHIPS 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '1806', gstRate: 18, mrp: 290, lastPurchaseRate: 214, reorderLevel: 40,
       prices: [{ level: 'INSTITUTIONAL', price: 245 }, { level: 'Cash & Carry', price: 257.14 }, { level: 'Retail', price: 275 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: '2M-771', expiryDate: '2027-09-30', qtyPhysical: 35 },
@@ -183,7 +191,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'EXP-TEST', name: 'PAGRO GREEN PEAS-1KG (Near-Expiry Alert)', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '0710', gstRate: 5, mrp: 120,
+      sku: 'EXP-TEST', name: 'PAGRO GREEN PEAS-1KG (Near-Expiry Alert)', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '0710', gstRate: 5, mrp: 120, lastPurchaseRate: 84, reorderLevel: 10,
       prices: [{ level: 'INSTITUTIONAL', price: 100 }, { level: 'Cash & Carry', price: 107.95 }, { level: 'Retail', price: 115 }],
       batches: [
         // Expiring in 10 days, relative to seed time
@@ -229,11 +237,18 @@ export function buildSeed(now: Date = new Date()): Database {
     receipts: [],
     trips: [],
     damageLogs: [],
+    discrepancies: [],
+    cashHandovers: [],
+    counterClosings: [],
     audit: [],
     // Blueprint Module M rules. 80% matches the UI spec's red-balance threshold; 30 days is the
     // grace shown in frontend-ui-spec.md §4.9; ₹50,000 is the e-Way Bill threshold (Module E).
     // All invoices are issued by Choice Trade Links for now, whichever godown the stock ships from.
-    settings: { creditWarnPct: 80, overdueGraceDays: 30, ewayThreshold: 50000, companyStateCode: '32', invoicingCompanyCode: 'CTL', nearExpiryDays: 30 },
+    // The ₹2,000 opening float is the blueprint's counter-closing example (Module H).
+    settings: {
+      creditWarnPct: 80, overdueGraceDays: 30, ewayThreshold: 50000, companyStateCode: '32', invoicingCompanyCode: 'CTL', nearExpiryDays: 30,
+      counterOpeningFloat: 2000,
+    },
     // Next numbers to mint: ORD-2026-0001, TRIP-2026-0045, FW-05696/26-27, FR-03008/26-27, RCT-00001/26-27
     series: { orderNo: 1, tripNo: 45, FW: 5696, FR: 3008, RCT: 1 },
   };

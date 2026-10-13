@@ -965,3 +965,110 @@ Credit standing that results from the seeded bills:
 | CASH SALES (Counter) | cash only | — | Good |
 | Saatvik Foods | ₹1,15,400 / ₹1,00,000 | ₹1,15,400 (oldest 47 days) | Block |
 | Cape Comorin Caterers | ₹45,000 / ₹2,00,000 | — | Good |
+
+### 3.3 Phase A schema additions (dashboard, collections, counter closing)
+
+Additive again: nothing above changes meaning.
+
+```prisma
+enum UserRole { /* … §1 values … */ MANAGEMENT }              // MD persona, blueprint Module K
+
+model StockItem {
+  // … §1 fields …
+  lastPurchaseRate Decimal @default(0) @db.Decimal(10, 2)  // blueprint inventory_ledger.last_purchase_rate; DEMO estimate until Tally sync
+  reorderLevel     Decimal @default(0) @db.Decimal(12, 3)  // low-stock alert, available qty across all godowns
+}
+
+model Receipt {
+  // … §3.1 fields …
+  orderId     String?            // null for a collection against old bills
+  context     String             // "COUNTER" | "DELIVERY" | "COLLECTION"
+  allocations BillAllocation[]
+}
+
+/// Part of a collection receipt settled against one bill-wise entry (Module H).
+model BillAllocation {
+  id        String       @id @default(uuid())
+  receiptId String
+  receipt   Receipt      @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  billId    String
+  bill      CustomerBill @relation(fields: [billId], references: [id])
+  ref       String       // bill number, e.g. "FW-04987/26-27"
+  amount    Decimal      @db.Decimal(12, 2)
+}
+
+/// One flagged pick line (PRD I.2), kept after billing adjusts the order. Feeds discrepancy stats.
+model PickDiscrepancy {
+  id           String            @id @default(uuid())
+  orderId      String
+  itemId       String
+  batchId      String?
+  godownId     String
+  reason       DiscrepancyReason
+  requestedQty Decimal           @db.Decimal(12, 3)
+  verifiedQty  Decimal           @db.Decimal(12, 3)
+  checkerId    String
+  at           DateTime          @default(now())
+}
+
+/// Driver cash received at the billing counter after a trip closes (Module H).
+model CashHandover {
+  id         String   @id @default(uuid())
+  tripId     String   @unique
+  driverId   String
+  expected   Decimal  @db.Decimal(12, 2)   // cash on the trip's delivery receipts
+  amount     Decimal  @db.Decimal(12, 2)   // cash actually received
+  note       String?                       // required when amount ≠ expected
+  receivedBy String
+  at         DateTime @default(now())
+}
+
+/// Daily counter closing (blueprint counter_closings). One per counter per business day.
+model CounterClosing {
+  id              String   @id @default(uuid())
+  date            DateTime @db.Date
+  counterId       String   // "COUNTER-01"
+  closedBy        String
+  closedAt        DateTime @default(now())
+  openingFloat    Decimal  @db.Decimal(12, 2)  // previous closing's carryForward, else settings.counterOpeningFloat
+  cashSales       Decimal  @db.Decimal(12, 2)  // cash parts of counter-sale receipts
+  cashCollections Decimal  @db.Decimal(12, 2)  // cash parts of collections against old bills
+  driverCash      Decimal  @db.Decimal(12, 2)  // handovers received that day
+  expenses        Json     // [{ note, amount }]
+  expectedCash    Decimal  @db.Decimal(12, 2)  // float + sales + collections + driver − expenses
+  denominations   Json     // { "500": 65, "200": 2, … }
+  countedCash     Decimal  @db.Decimal(12, 2)  // Σ(count × denomination)
+  variance        Decimal  @db.Decimal(12, 2)  // counted − expected (+ excess / − shortage)
+  cashHandedToMd  Decimal  @db.Decimal(12, 2)
+  carryForward    Decimal  @db.Decimal(12, 2)  // counted − handed to MD = tomorrow's float
+  notes           String?  // required when variance ≠ 0
+  @@unique([counterId, date])
+}
+
+model Settings {
+  // … §3.1 fields …
+  counterOpeningFloat Decimal @default(2000) // blueprint counter-closing example float
+}
+```
+
+### 3.4 Phase A seed additions
+
+| Data | Values |
+| :--- | :--- |
+| New users | `usr-mohan` **Mohan Krishnan (MD)**, role `MANAGEMENT`; `usr-divya` **Divya R (Counter)**, `BILLING`; `usr-biju` **Biju Thomas (Inventory)**, `INVENTORY`. **Demo names.** The persona bar still acts as Anjali and Manoj for billing and godown. |
+| Item cost (estimate) | `lastPurchaseRate`: CTL1001 512 · CTL1002 252 · MCC-9MM 117.50 · MILK-UHT 214 · FORT-SUN 151 · FRUIT-88 22.40 · CUIS-MAYO 103 · 2M-WHITE 214 · EXP-TEST 84 — **demo values**, about 85–88% of the institutional rate |
+| Reorder levels | CTL1001 20 · CTL1002 25 · MCC-9MM 300 · MILK-UHT 60 · FORT-SUN 80 · FRUIT-88 100 · CUIS-MAYO 40 · 2M-WHITE 40 · EXP-TEST 10. Chicken Breast (17) and the green peas (8) start below. |
+| Settings | `counterOpeningFloat` ₹2,000 |
+| Storage | the browser store moves to `choice-erp-mvp-db-v3`, so older saved demo data is ignored |
+
+**Demo history (`client/src/data/demoHistory.ts`, not part of the production seed).** The frontend
+demo layers 30 days of simulated activity on top of the seed: roughly 250–300 invoices (walk-in counter
+sales, HoReCa and retail deliveries, Lulu twice a week), their receipts, 44 closed trips, settled
+credit bills with their collection receipts, a few pick discrepancies, credit overrides and damage
+write-offs, daily cash handovers and counter closings. Rules it keeps:
+
+* Nothing is dated today; Sundays are skipped.
+* Every historical credit invoice is settled, so the open bills are still exactly the §3.2 opening balances and add up to `currentOutstanding`.
+* Stock and vehicle odometers are untouched (trips are laid out backwards from the current odometer); history write-offs count as already disposed of, not as current quarantine.
+* Numbering stays below what the demo script mints next: FW < 05696 and FR < 03008 (skipping the opening-bill numbers), TRIP-2026-0001…0044. Orders and receipts carry an `H` marker (`ORD-2026-H001`, `RCT-H0001/26-27`).
+* Every closing hands everything above the ₹2,000 float to the MD, so each day, including today, opens on ₹2,000.

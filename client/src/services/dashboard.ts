@@ -1,0 +1,239 @@
+// Management dashboard (blueprint Module K): sales, margin, collections, receivables ageing, order
+// flow, godown health, fleet, staff and exceptions — computed live from the same store as every desk.
+// Margin uses each item's lastPurchaseRate, a DEMO cost estimate until Tally purchase rates sync.
+import { round2, round3 } from '../lib/calc';
+import type { AuditEvent, CustomerType, Database, DamageCategory, DiscrepancyReason, SalesOrder } from '../types';
+import { ageingBuckets, receivables } from './collections';
+import { ageBills } from './credit';
+import { getDb } from './db';
+import { localDate } from './orders';
+import { availableQty } from './stock';
+import { tripCash } from './views';
+
+export type DashboardPeriod = 'TODAY' | 'MTD' | 'L30';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const CUSTOMER_TYPES: CustomerType[] = ['HORECA', 'SUPERMARKET', 'RETAIL', 'WALKIN'];
+
+/** First business date (YYYY-MM-DD) inside the period. */
+export function periodStart(period: DashboardPeriod, now = new Date()) {
+  if (period === 'TODAY') return localDate(now);
+  if (period === 'MTD') return localDate(new Date(now.getFullYear(), now.getMonth(), 1));
+  return localDate(new Date(now.getTime() - 29 * DAY_MS));
+}
+
+const dayOf = (iso: string) => localDate(new Date(iso));
+const since = (iso: string | null | undefined, from: string) => !!iso && dayOf(iso) >= from;
+
+export const isInvoiced = (o: SalesOrder) => !!o.invoiceNo && !!o.invoicedAt && o.status !== 'CANCELLED';
+
+/** Gross margin on taxable value (GST and freight excluded) against the estimated item cost. */
+export function marginOf(db: Pick<Database, 'items'>, orders: SalesOrder[]) {
+  let revenue = 0;
+  let cost = 0;
+  for (const o of orders) {
+    for (const l of o.items) {
+      revenue += l.taxableAmount;
+      cost += l.requestedQty * (db.items.find((i) => i.id === l.itemId)?.lastPurchaseRate ?? 0);
+    }
+  }
+  revenue = round2(revenue);
+  cost = round2(cost);
+  const margin = round2(revenue - cost);
+  return { revenue, cost, margin, pct: revenue > 0 ? round2((margin / revenue) * 100) : null };
+}
+
+/** On time = delivered on or before the customer's wanted-by date. */
+export function onTimeStats(orders: Pick<SalesOrder, 'deliveredAt' | 'wantedBy'>[]) {
+  const delivered = orders.filter((o) => o.deliveredAt);
+  const onTime = delivered.filter((o) => dayOf(o.deliveredAt!) <= o.wantedBy).length;
+  return { delivered: delivered.length, onTime, late: delivered.length - onTime, pct: delivered.length ? round2((onTime / delivered.length) * 100) : null };
+}
+
+export const isLate = (o: Pick<SalesOrder, 'deliveredAt' | 'wantedBy'>) => !!o.deliveredAt && dayOf(o.deliveredAt) > o.wantedBy;
+
+/**
+ * Average minutes between lifecycle stamps in the audit log: first submit → final verify →
+ * dispatch (manifest) → delivery. A segment counts when its closing stamp falls in the period.
+ */
+export function stageTimes(audit: AuditEvent[], from: string) {
+  const byOrder = new Map<string, AuditEvent[]>();
+  for (const e of audit) if (e.orderId) byOrder.set(e.orderId, [...(byOrder.get(e.orderId) ?? []), e]);
+  const segs = { billedToVerified: [] as number[], verifiedToDispatched: [] as number[], dispatchedToDelivered: [] as number[] };
+  const first = (es: AuditEvent[], a: string) => es.filter((e) => e.action === a).sort((x, y) => x.at.localeCompare(y.at))[0]?.at;
+  const last = (es: AuditEvent[], a: string) => es.filter((e) => e.action === a).sort((x, y) => y.at.localeCompare(x.at))[0]?.at;
+  const add = (list: number[], start?: string, end?: string) => {
+    if (start && end && end >= start && dayOf(end) >= from) list.push((new Date(end).getTime() - new Date(start).getTime()) / 60000);
+  };
+  for (const es of byOrder.values()) {
+    const submitted = first(es, 'SUBMITTED');
+    const verified = last(es, 'VERIFIED');
+    const dispatched = first(es, 'ASSIGNED_TO_VEHICLE');
+    const delivered = first(es, 'DELIVERED');
+    add(segs.billedToVerified, submitted, verified);
+    add(segs.verifiedToDispatched, verified, dispatched);
+    add(segs.dispatchedToDelivered, dispatched, delivered);
+  }
+  const avg = (xs: number[]) => (xs.length ? Math.round(xs.reduce((s, x) => s + x, 0) / xs.length) : null);
+  return {
+    billedToVerified: { minutes: avg(segs.billedToVerified), orders: segs.billedToVerified.length },
+    verifiedToDispatched: { minutes: avg(segs.verifiedToDispatched), orders: segs.verifiedToDispatched.length },
+    dispatchedToDelivered: { minutes: avg(segs.dispatchedToDelivered), orders: segs.dispatchedToDelivered.length },
+  };
+}
+
+const sumBy = <T>(xs: T[], f: (x: T) => number) => round2(xs.reduce((s, x) => s + f(x), 0));
+
+export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', now = new Date()) {
+  const today = localDate(now);
+  const from = periodStart(period, now);
+  const monthStart = periodStart('MTD', now);
+  const typeOf = new Map(db.customers.map((c) => [c.id, c.customerType]));
+  const costOf = (itemId: string) => db.items.find((i) => i.id === itemId)?.lastPurchaseRate ?? 0;
+  const userName = (id: string) => db.users.find((u) => u.id === id)?.fullName ?? id;
+
+  // --- Sales, margin & collections -------------------------------------------------------
+  const invoices = db.orders.filter(isInvoiced);
+  const invToday = invoices.filter((o) => since(o.invoicedAt, today));
+  const invMtd = invoices.filter((o) => since(o.invoicedAt, monthStart));
+  const rcptToday = db.receipts.filter((r) => since(r.createdAt, today));
+  const rcptMtd = db.receipts.filter((r) => since(r.createdAt, monthStart));
+  const aged = ageBills(db.bills, now);
+  const overdue = aged.filter((b) => b.overdueDays > 0);
+
+  const kpis = {
+    salesToday: sumBy(invToday, (o) => o.grandTotal),
+    invoicesToday: invToday.length,
+    salesMtd: sumBy(invMtd, (o) => o.grandTotal),
+    invoicesMtd: invMtd.length,
+    marginToday: marginOf(db, invToday),
+    marginMtd: marginOf(db, invMtd),
+    collectionsToday: sumBy(rcptToday, (r) => r.total),
+    receiptsToday: rcptToday.length,
+    collectionsMtd: sumBy(rcptMtd, (r) => r.total),
+    receivables: sumBy(db.customers, (c) => c.currentOutstanding),
+    overdue: sumBy(overdue, (b) => b.pending),
+    overdueCustomers: new Set(overdue.map((b) => b.customerId)).size,
+  };
+
+  // --- 14-day trend, split by customer type ------------------------------------------------
+  const trend = Array.from({ length: 14 }, (_, i) => {
+    const date = localDate(new Date(now.getTime() - (13 - i) * DAY_MS));
+    const day = invoices.filter((o) => dayOf(o.invoicedAt!) === date);
+    const byType = Object.fromEntries(CUSTOMER_TYPES.map((t) => [t, sumBy(day.filter((o) => typeOf.get(o.customerId) === t), (o) => o.grandTotal)])) as Record<CustomerType, number>;
+    return { date, total: sumBy(day, (o) => o.grandTotal), invoices: day.length, byType };
+  });
+  const periodInvoices = invoices.filter((o) => since(o.invoicedAt, from));
+  const typeSplit = CUSTOMER_TYPES.map((t) => {
+    const os = periodInvoices.filter((o) => typeOf.get(o.customerId) === t);
+    return { type: t, total: sumBy(os, (o) => o.grandTotal), invoices: os.length, margin: marginOf(db, os) };
+  });
+
+  // --- Receivables ------------------------------------------------------------------------
+  const ageing = ageingBuckets(aged);
+  const topRisk = receivables(db, now)
+    .filter((r) => r.overdueAmount > 0)
+    .sort((a, b) => b.riskScore - a.riskScore)
+    .slice(0, 5);
+
+  // --- Order flow ---------------------------------------------------------------------------
+  const byStatus: Partial<Record<SalesOrder['status'], number>> = {};
+  for (const o of db.orders) byStatus[o.status] = (byStatus[o.status] ?? 0) + 1;
+  const deliveredInPeriod = db.orders.filter((o) => since(o.deliveredAt, from));
+  const flow = { byStatus, stageTimes: stageTimes(db.audit, from), onTime: onTimeStats(deliveredInPeriod) };
+
+  // --- Godown health ------------------------------------------------------------------------
+  const nearExpiry = (expiry: string) => (new Date(expiry).getTime() - now.getTime()) / DAY_MS <= db.settings.nearExpiryDays;
+  const godowns = db.godowns.map((g) => {
+    const batches = db.batches.filter((b) => b.godownId === g.id);
+    return {
+      godown: g,
+      stockValue: sumBy(batches, (b) => b.qtyPhysical * costOf(b.itemId)),
+      quarantinedValue: sumBy(batches, (b) => b.qtyQuarantinedDamaged * costOf(b.itemId)),
+      nearExpiryValue: sumBy(batches.filter((b) => nearExpiry(b.expiryDate)), (b) => (b.qtyPhysical - b.qtyQuarantinedDamaged) * costOf(b.itemId)),
+      nearExpiryBatches: batches.filter((b) => nearExpiry(b.expiryDate) && b.qtyPhysical - b.qtyQuarantinedDamaged > 0).length,
+    };
+  });
+  const lowStock = db.items
+    .map((i) => {
+      const available = round3(db.batches.filter((b) => b.itemId === i.id).reduce((s, b) => s + availableQty(b), 0));
+      return { id: i.id, sku: i.sku, name: i.name, uom: i.primaryUom, precision: i.uomPrecision, available, reorderLevel: i.reorderLevel };
+    })
+    .filter((i) => i.available <= i.reorderLevel)
+    .sort((a, b) => a.available / (a.reorderLevel || 1) - b.available / (b.reorderLevel || 1));
+
+  // --- Fleet --------------------------------------------------------------------------------
+  const holding = db.trips
+    .filter((t) => t.status !== 'STAGED' && !db.cashHandovers.some((h) => h.tripId === t.id))
+    .map((t) => ({ tripId: t.id, tripNumber: t.tripNumber, status: t.status, driverId: t.driverId, driver: userName(t.driverId), amount: tripCash(db, t.id) }))
+    .filter((h) => h.amount > 0);
+  const closedToday = db.trips.filter((t) => since(t.closedAt, today));
+  const fleet = {
+    vehicles: db.vehicles.length,
+    tripsOnRoad: db.trips.filter((t) => t.status === 'OUT_FOR_DELIVERY').length,
+    tripsStaged: db.trips.filter((t) => t.status === 'STAGED').length,
+    tripsClosedToday: closedToday.length,
+    kmToday: sumBy(closedToday, (t) => t.totalDistance ?? 0),
+    cashWithDrivers: sumBy(holding, (h) => h.amount),
+    holding,
+  };
+
+  // --- Staff (period) -----------------------------------------------------------------------
+  const events = db.audit.filter((e) => since(e.at, from));
+  const staff = {
+    billing: db.users
+      .filter((u) => u.role === 'BILLING')
+      .map((u) => {
+        const raised = db.orders.filter((o) => o.billingAgentId === u.id && since(o.createdAt, from) && o.status !== 'DRAFT' && o.status !== 'CANCELLED');
+        const billed = periodInvoices.filter((o) => o.billingAgentId === u.id);
+        return { user: u, orders: raised.length, invoices: billed.length, value: sumBy(billed, (o) => o.grandTotal) };
+      }),
+    checkers: db.users
+      .filter((u) => u.role === 'INVENTORY')
+      .map((u) => {
+        const mine = events.filter((e) => e.userId === u.id);
+        const picks = mine.filter((e) => e.action === 'VERIFIED' || e.action === 'DISCREPANCY_FLAGGED').length;
+        const flagged = mine.filter((e) => e.action === 'DISCREPANCY_FLAGGED').length;
+        return { user: u, picks, flagged, ratePct: picks ? round2((flagged / picks) * 100) : null };
+      }),
+    drivers: db.users
+      .filter((u) => u.role === 'DRIVER')
+      .map((u) => {
+        const drops = deliveredInPeriod.filter((o) => o.deliveredByDriverId === u.id);
+        const trips = db.trips.filter((t) => t.driverId === u.id && since(t.closedAt, from));
+        return { user: u, deliveries: drops.length, onTimePct: onTimeStats(drops).pct, trips: trips.length, km: sumBy(trips, (t) => t.totalDistance ?? 0) };
+      }),
+  };
+
+  // --- Exceptions (period) -----------------------------------------------------------------
+  const overrideIds = new Set(events.filter((e) => e.action === 'CREDIT_OVERRIDE_APPROVED').map((e) => e.orderId));
+  const overrides = db.orders.filter((o) => overrideIds.has(o.id));
+  const discrepancies = db.discrepancies.filter((d) => since(d.at, from));
+  const damage = db.damageLogs.filter((l) => since(l.loggedAt, from));
+  const closings = db.counterClosings.filter((c) => c.date >= from);
+  const batchItem = (batchId: string) => db.batches.find((b) => b.id === batchId)?.itemId ?? '';
+  const exceptions = {
+    creditOverrides: { count: overrides.length, value: sumBy(overrides, (o) => o.creditApprovedAmount ?? o.grandTotal) },
+    creditHolds: byStatus.CREDIT_HOLD ?? 0,
+    discrepancies: (['SHORTAGE', 'DAMAGED', 'EXPIRED', 'WRONG_BRAND_BATCH'] as DiscrepancyReason[]).map((reason) => {
+      const ds = discrepancies.filter((d) => d.reason === reason);
+      return { reason, count: ds.length, value: sumBy(ds, (d) => (d.requestedQty - d.verifiedQty) * costOf(d.itemId)) };
+    }),
+    damage: (['PEST_DAMAGE', 'CARTON_CRUSHED', 'LEAKING', 'SEAL_BROKEN', 'EXPIRED'] as DamageCategory[]).map((category) => {
+      const ls = damage.filter((l) => l.category === category);
+      return { category, count: ls.length, value: sumBy(ls, (l) => l.quantity * costOf(batchItem(l.batchId))) };
+    }),
+    cashVariance: {
+      closings: closings.length,
+      withVariance: closings.filter((c) => c.variance !== 0).length,
+      shortage: sumBy(closings.filter((c) => c.variance < 0), (c) => c.variance),
+      excess: sumBy(closings.filter((c) => c.variance > 0), (c) => c.variance),
+    },
+  };
+
+  return { today, from, period, kpis, trend, typeSplit, ageing, topRisk, flow, godowns, lowStock, fleet, staff, exceptions };
+}
+
+export type Dashboard = ReturnType<typeof buildDashboard>;
+
+export const managementDashboard = (period: DashboardPeriod) => buildDashboard(getDb(), period);
