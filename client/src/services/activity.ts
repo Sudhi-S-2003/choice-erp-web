@@ -1,0 +1,245 @@
+// Activity log (blueprint Module L): the immutable audit trail as one searchable list. It is
+// read-only: services only ever append to db.audit (see `audit` in orders.ts), and nothing here or
+// in the UI edits or removes an entry. Each row carries who, when, what it touched (order, customer,
+// trip, receipt, batch, counter closing) and, for orders, the status before and after.
+import { toCsv } from '../lib/csv';
+import type { AuditEvent, Database, OrderStatus, Receipt, UserRole } from '../types';
+import { getDb } from './db';
+import { localDate } from './orders';
+import { activityQuerySchema, parse, type ActivityQuery } from './schemas';
+
+export type ActivityArea = 'ORDERS' | 'CREDIT' | 'PICKING' | 'DAMAGE' | 'SALES' | 'DISPATCH' | 'DELIVERY' | 'COLLECTIONS' | 'CASH' | 'SETTINGS' | 'OTHER';
+
+export const AREAS: { key: ActivityArea; label: string }[] = [
+  { key: 'ORDERS', label: 'Orders' },
+  { key: 'CREDIT', label: 'Credit control' },
+  { key: 'PICKING', label: 'Godown picking' },
+  { key: 'DAMAGE', label: 'Damage & quarantine' },
+  { key: 'SALES', label: 'Counter sales' },
+  { key: 'DISPATCH', label: 'Dispatch' },
+  { key: 'DELIVERY', label: 'Driver & delivery' },
+  { key: 'COLLECTIONS', label: 'Collections' },
+  { key: 'CASH', label: 'Cash & counter' },
+  { key: 'SETTINGS', label: 'Rules & settings' },
+  { key: 'OTHER', label: 'Other' },
+];
+
+export const areaLabel = (a: ActivityArea) => AREAS.find((x) => x.key === a)!.label;
+
+/** Every action the services write, with its area and a readable name. */
+export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
+  DRAFT_SAVED: { label: 'Draft saved', area: 'ORDERS' },
+  SUBMITTED: { label: 'Submitted to godown', area: 'ORDERS' },
+  ADJUSTED: { label: 'Lines adjusted', area: 'ORDERS' },
+  CANCELLED: { label: 'Order cancelled', area: 'ORDERS' },
+  CREDIT_OVERRIDE_APPROVED: { label: 'Credit override approved', area: 'CREDIT' },
+  CREDIT_OVERRIDE_REJECTED: { label: 'Credit override rejected', area: 'CREDIT' },
+  VERIFIED: { label: 'Pick verified', area: 'PICKING' },
+  DISCREPANCY_FLAGGED: { label: 'Discrepancy flagged', area: 'PICKING' },
+  DAMAGE_LOGGED: { label: 'Stock quarantined', area: 'DAMAGE' },
+  COUNTER_SALE: { label: 'Counter sale', area: 'SALES' },
+  COUNTER_COMPLETE: { label: 'Counter pickup paid', area: 'SALES' },
+  MANIFEST_CREATED: { label: 'Manifest created', area: 'DISPATCH' },
+  ASSIGNED_TO_VEHICLE: { label: 'Invoiced & loaded', area: 'DISPATCH' },
+  EINVOICE_GENERATED: { label: 'e-Invoice IRN generated', area: 'DISPATCH' },
+  EWAY_BILL_GENERATED: { label: 'e-Way Bill generated', area: 'DISPATCH' },
+  TRANSFER_DISPATCHED: { label: 'Transfer dispatched (challan)', area: 'DISPATCH' },
+  TRANSFER_RECEIVED: { label: 'Transfer received', area: 'DISPATCH' },
+  TRIP_STARTED: { label: 'Trip started', area: 'DELIVERY' },
+  OUT_FOR_DELIVERY: { label: 'Out for delivery', area: 'DELIVERY' },
+  DELIVERED: { label: 'Delivered with POD', area: 'DELIVERY' },
+  TRIP_CLOSED: { label: 'Trip closed', area: 'DELIVERY' },
+  COLLECTION: { label: 'Payment against bills', area: 'COLLECTIONS' },
+  CASH_HANDOVER: { label: 'Driver cash received', area: 'CASH' },
+  COUNTER_CLOSED: { label: 'Counter closed', area: 'CASH' },
+  CASH_VARIANCE: { label: 'Cash variance', area: 'CASH' },
+  SETTINGS_CHANGED: { label: 'Rules changed', area: 'SETTINGS' },
+};
+
+export const actionMeta = (action: string) =>
+  ACTIONS[action] ?? { label: action.charAt(0) + action.slice(1).toLowerCase().replace(/_/g, ' '), area: 'OTHER' as ActivityArea };
+
+/** The order status an action leaves behind, or null when it does not move the order. */
+export function statusAfter(e: Pick<AuditEvent, 'action' | 'detail'>): OrderStatus | null {
+  switch (e.action) {
+    case 'DRAFT_SAVED':
+    case 'CREDIT_OVERRIDE_REJECTED':
+      return 'DRAFT';
+    case 'SUBMITTED':
+      return e.detail.startsWith('Credit blocked') ? 'CREDIT_HOLD' : 'PENDING_INVENTORY';
+    case 'CREDIT_OVERRIDE_APPROVED':
+      return 'PENDING_INVENTORY';
+    case 'COUNTER_SALE':
+    case 'COUNTER_COMPLETE':
+      return 'COMPLETED_COUNTER';
+    case 'VERIFIED':
+    case 'DISCREPANCY_FLAGGED':
+    case 'ASSIGNED_TO_VEHICLE':
+    case 'OUT_FOR_DELIVERY':
+    case 'DELIVERED':
+    case 'CANCELLED':
+      return e.action;
+    default:
+      return null;
+  }
+}
+
+/** Before → after status for every order event, replayed from the order's own trail in time order. */
+export function orderTransitions(audit: AuditEvent[]) {
+  const out = new Map<string, { from: OrderStatus | null; to: OrderStatus | null }>();
+  const current = new Map<string, OrderStatus>();
+  const ordered = audit.map((e, i) => ({ e, i })).sort((a, b) => a.e.at.localeCompare(b.e.at) || a.i - b.i);
+  for (const { e } of ordered) {
+    if (!e.orderId) continue;
+    const from = current.get(e.orderId) ?? null;
+    const to = statusAfter(e);
+    out.set(e.id, { from, to: to ?? from });
+    if (to) current.set(e.orderId, to);
+  }
+  return out;
+}
+
+export interface ActivityRow {
+  id: string;
+  at: string;
+  action: string;
+  label: string;
+  area: ActivityArea;
+  detail: string;
+  user: { id: string; name: string; role: UserRole } | null;
+  order: { id: string; orderNo: string; invoiceNo: string | null } | null;
+  customer: { id: string; name: string } | null;
+  trip: { id: string; tripNumber: string } | null;
+  receipt: { id: string; receiptNo: string; context: Receipt['context'] } | null;
+  batch: { id: string; batchNumber: string; itemName: string; godownId: string; godown: string } | null;
+  closing: { id: string; date: string } | null;
+  statusFrom: OrderStatus | null;
+  statusTo: OrderStatus | null;
+}
+
+/** Joins each audit entry to the records it touched. Newest first; same-instant entries keep reverse write order. */
+export function activityRows(db: Database): ActivityRow[] {
+  const orders = new Map(db.orders.map((o) => [o.id, o]));
+  const customers = new Map(db.customers.map((c) => [c.id, c]));
+  const users = new Map(db.users.map((u) => [u.id, u]));
+  const trips = new Map(db.trips.map((t) => [t.id, t]));
+  const receipts = new Map(db.receipts.map((r) => [r.id, r]));
+  const batches = new Map(db.batches.map((b) => [b.id, b]));
+  const items = new Map(db.items.map((i) => [i.id, i]));
+  const closings = new Map(db.counterClosings.map((c) => [c.id, c]));
+  const godowns = new Map(db.godowns.map((g) => [g.id, g.name]));
+  const transitions = orderTransitions(db.audit);
+
+  return db.audit
+    .map((e, i) => {
+      const meta = actionMeta(e.action);
+      const order = e.orderId ? orders.get(e.orderId) : undefined;
+      const receipt = e.refs?.receiptId ? receipts.get(e.refs.receiptId) : undefined;
+      const customer = customers.get(e.refs?.customerId ?? order?.customerId ?? receipt?.customerId ?? '');
+      const trip = trips.get(e.refs?.tripId ?? '');
+      const batch = batches.get(e.refs?.batchId ?? '');
+      const closing = closings.get(e.refs?.closingId ?? '');
+      const user = users.get(e.userId);
+      const t = transitions.get(e.id);
+      const row: ActivityRow = {
+        id: e.id,
+        at: e.at,
+        action: e.action,
+        label: meta.label,
+        area: meta.area,
+        detail: e.detail,
+        user: user ? { id: user.id, name: user.fullName.split(' (')[0], role: user.role } : null,
+        order: order ? { id: order.id, orderNo: order.orderNo, invoiceNo: order.invoiceNo } : null,
+        customer: customer ? { id: customer.id, name: customer.name } : null,
+        trip: trip ? { id: trip.id, tripNumber: trip.tripNumber } : null,
+        receipt: receipt ? { id: receipt.id, receiptNo: receipt.receiptNo, context: receipt.context } : null,
+        batch: batch ? { id: batch.id, batchNumber: batch.batchNumber, itemName: items.get(batch.itemId)?.name ?? '', godownId: batch.godownId, godown: godowns.get(batch.godownId) ?? '' } : null,
+        closing: closing ? { id: closing.id, date: closing.date } : null,
+        statusFrom: t?.from ?? null,
+        statusTo: t?.to ?? null,
+      };
+      return { row, i };
+    })
+    .sort((a, b) => b.row.at.localeCompare(a.row.at) || b.i - a.i)
+    .map((x) => x.row);
+}
+
+const haystack = (r: ActivityRow) =>
+  [
+    r.label,
+    r.action,
+    r.detail,
+    r.user?.name,
+    r.order?.orderNo,
+    r.order?.invoiceNo,
+    r.customer?.name,
+    r.trip?.tripNumber,
+    r.receipt?.receiptNo,
+    r.batch?.batchNumber,
+    r.batch?.itemName,
+    r.closing?.date,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+/** Applies the filters; every word of `q` must appear somewhere in the row. */
+export function filterActivity(rows: ActivityRow[], query: ActivityQuery) {
+  const f = parse(activityQuerySchema, query);
+  const words = (f.q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  return rows.filter((r) => {
+    const day = localDate(new Date(r.at));
+    if (f.from && day < f.from) return false;
+    if (f.to && day > f.to) return false;
+    if (f.userId && r.user?.id !== f.userId) return false;
+    if (f.area && r.area !== f.area) return false;
+    if (f.action && r.action !== f.action) return false;
+    if (f.orderId && r.order?.id !== f.orderId) return false;
+    if (words.length) {
+      const text = haystack(r);
+      if (!words.every((w) => text.includes(w))) return false;
+    }
+    return true;
+  });
+}
+
+/** GET /api/activity — `byArea` counts every area under the other filters, for the area chips. */
+export function activityLog(query: ActivityQuery = {}) {
+  const db = getDb();
+  const all = activityRows(db);
+  const others = filterActivity(all, { ...query, area: undefined });
+  const rows = query.area ? others.filter((r) => r.area === query.area) : others;
+  const byArea = Object.fromEntries(AREAS.map((a) => [a.key, others.filter((r) => r.area === a.key).length])) as Record<ActivityArea, number>;
+  return { rows, total: all.length, byArea };
+}
+
+const stamp = (iso: string) => {
+  const d = new Date(iso);
+  return `${localDate(d)} ${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+};
+
+/** The filtered log as CSV (Module K lists activity logs among the targeted reports). */
+export function activityCsv(rows: ActivityRow[]) {
+  return toCsv(
+    ['Date & time', 'User', 'Role', 'Area', 'Action', 'Detail', 'Status before', 'Status after', 'Order', 'Invoice', 'Customer', 'Trip', 'Receipt', 'Batch', 'Item', 'Counter closing', 'Entry id'],
+    rows.map((r) => [
+      stamp(r.at),
+      r.user?.name,
+      r.user?.role,
+      areaLabel(r.area),
+      r.label,
+      r.detail,
+      r.statusFrom !== r.statusTo ? r.statusFrom : null,
+      r.statusFrom !== r.statusTo ? r.statusTo : null,
+      r.order?.orderNo,
+      r.order?.invoiceNo,
+      r.customer?.name,
+      r.trip?.tripNumber,
+      r.receipt?.receiptNo,
+      r.batch?.batchNumber,
+      r.batch?.itemName,
+      r.closing?.date,
+      r.id,
+    ]),
+  );
+}

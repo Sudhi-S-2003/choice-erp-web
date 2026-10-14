@@ -935,7 +935,7 @@ model Settings {
   id               Int     @id @default(1)
   creditWarnPct    Decimal @default(80)    // Stage 1 Warn threshold (% of limit)
   overdueGraceDays Int     @default(30)    // Stage 2 Block when a bill is overdue longer
-  ewayThreshold    Decimal @default(50000) // e-Way Bill flag for delivery invoices
+  ewayThreshold    Decimal @default(0)     // dispatched invoices above this get an e-Way Bill; 0 = every dispatched bill (14 Oct)
   companyStateCode String  @default("32")
   invoicingCompanyCode String @default("CTL") // all invoices & receipts issued by Choice Trade Links for now
   nearExpiryDays   Int     @default(30)
@@ -950,7 +950,7 @@ model Settings {
 | Customer `stateCode` | `32` (Kerala) for CUST-001 … CUST-007 |
 | New customer **CUST-008** | `Cape Comorin Caterers (Inter-State IGST Demo)`, HORECA, GSTIN `33AAKFC4471M1Z6`, Nagercoil (Tamil Nadu, state `33`), limit ₹2,00,000, outstanding ₹45,000, 21 days, INSTITUTIONAL |
 | Bill-wise opening balances | For each customer, the bills add up to `currentOutstanding`. Bill dates are relative to seed time, so the ageing looks the same on any demo day. OLDSKOOL's `FW-05695/26-27` is the real ₹16,924 bill from the Tally extract. |
-| Settings | warn 80%, grace 30 days, e-Way ₹50,000, supplier state `32`, invoicing company `CTL` (Choice Trade Links issues every invoice, whichever godown ships), near-expiry 30 days |
+| Settings | warn 80%, grace 30 days, e-Way threshold `0` (every dispatched bill), supplier state `32`, invoicing company `CTL` (Choice Trade Links issues every invoice, whichever godown ships), near-expiry 30 days |
 | Receipt series | starts at `RCT-00001/26-27` |
 
 Credit standing that results from the seeded bills:
@@ -1072,3 +1072,116 @@ write-offs, daily cash handovers and counter closings. Rules it keeps:
 * Stock and vehicle odometers are untouched (trips are laid out backwards from the current odometer); history write-offs count as already disposed of, not as current quarantine.
 * Numbering stays below what the demo script mints next: FW < 05696 and FR < 03008 (skipping the opening-bill numbers), TRIP-2026-0001…0044. Orders and receipts carry an `H` marker (`ORD-2026-H001`, `RCT-H0001/26-27`).
 * Every closing hands everything above the ₹2,000 float to the MD, so each day, including today, opens on ₹2,000.
+
+### 3.5 Phase B schema additions (activity log, reports, godown alerts)
+
+Additive only. Reports and alerts are read models over existing tables, so they add no tables; the audit trail gains links to the records an action touched (in the frontend they sit together in `AuditEvent.refs`).
+
+```prisma
+model AuditEvent {
+  // … §3.1 fields (id, at, userId, orderId, action, detail) …
+  // What else the action touched (blueprint Module L "affected document ID"). Ids only: receipt,
+  // trip and batch numbers are looked up when the log is read, so renumbering never rewrites history.
+  customerId String?   // COLLECTION
+  tripId     String?   // MANIFEST_CREATED, ASSIGNED_TO_VEHICLE, TRIP_STARTED, OUT_FOR_DELIVERY, DELIVERED, TRIP_CLOSED, CASH_HANDOVER
+  receiptId  String?   // COUNTER_SALE, COUNTER_COMPLETE, DELIVERED (cash on delivery), COLLECTION
+  batchId    String?   // DAMAGE_LOGGED
+  closingId  String?   // COUNTER_CLOSED, CASH_VARIANCE
+  @@index([at])
+  @@index([userId, at])
+}
+// Append-only: the API exposes no update or delete for AuditEvent, and the Phase 2 database
+// role used by the app should be granted INSERT and SELECT only on this table.
+```
+
+* **New audit actions.** `MANIFEST_CREATED`, written by billing when a trip is created, with the route, vehicle, driver and invoice numbers. `TRIP_STARTED`, written by the driver, with the start odometer and the number of stops. Both are trip-level entries written after the per-order `ASSIGNED_TO_VEHICLE` / `OUT_FOR_DELIVERY` entries.
+* **Areas** (activity-log grouping, not stored):
+  * Orders
+  * Credit control
+  * Godown picking
+  * Damage & quarantine
+  * Counter sales
+  * Dispatch
+  * Driver & delivery
+  * Collections
+  * Cash & counter
+  * Rules & settings
+
+  The mapping from action to area is in `client/src/services/activity.ts`.
+* **Order status before → after** is not stored. It is replayed from each order's own entries in time order, so older entries get it too.
+* **Storage**: the browser store moves to `choice-erp-mvp-db-v4`, so older saved demo data (without the links) is ignored. The demo history writes the same links and the two new trip entries.
+
+### 3.6 Phase B add-on: e-Invoice, e-Way Bill & G2G delivery challans (14 Oct)
+
+Additive. Business rules: e-Way Bill on every dispatched bill (threshold `0`), e-Invoice for B2B buyers, delivery challan only for godown-to-godown transfers. Numbers are DEMO series until the GSP / EWB API is connected (Phase 2).
+
+```prisma
+model Godown   { /* … */ pincode String }                       // dispatch-from on e-Way Bills
+model Customer { /* … */ distanceKm Int }                       // road km from the godowns (e-Way Bill validity)
+
+model SalesOrder {
+  // … existing fields …
+  irn          String?  @unique   // SHA-256(supplier GSTIN + FY + "INV" + invoice no.)
+  ackNo        String?
+  ackDate      DateTime?
+  signedQr     String?            // IRP signed QR (JWT); DEMO: unsigned token
+  ewayBill     EwayBill?
+}
+
+model EwayBill {
+  id             String   @id @default(uuid())
+  ewbNo          String   @unique           // 12 digits
+  generatedAt    DateTime
+  validUpto      DateTime                   // 1 day per 200 km or part, ending at midnight
+  docType        EwbDocType                 // INV | CHL
+  docNo          String                     // invoice or challan number
+  fromGodownId   String
+  distanceKm     Int
+  vehicleNo      String                     // Part B, e.g. KL01BR7567
+  partBUpdatedAt DateTime
+  orderId        String?  @unique
+  transferId     String?  @unique
+}
+
+model StockTransfer {
+  id           String   @id @default(uuid())
+  challanNo    String   @unique             // DC-00001/26-27
+  fromGodownId String
+  toGodownId   String
+  vehicleId    String
+  totalValue   Decimal                      // at last purchase rate; no tax (same GSTIN)
+  notes        String?
+  status       TransferStatus               // IN_TRANSIT | RECEIVED
+  createdBy    String
+  createdAt    DateTime @default(now())
+  receivedBy   String?
+  receivedAt   DateTime?
+  lines        StockTransferLine[]
+  ewayBill     EwayBill?
+}
+
+model StockTransferLine {
+  id         String  @id @default(uuid())
+  transferId String
+  itemId     String
+  batchId    String                         // source batch
+  toBatchId  String?                        // batch credited at the destination on receipt
+  qty        Decimal
+  value      Decimal
+}
+```
+
+* **Number series:** `ACK`, `EWB` and `DC` join `FW` / `FR` / `RCT`. The 30-day demo history uses the first Ack and e-Way Bill numbers, in invoice order, so live documents continue after them. `DC` starts at `DC-00001`.
+* **Stock rule for transfers:**
+  * On dispatch, `qty_physical` at the source drops by the moved quantity, which must be ≤ available.
+  * In transit, the stock sits in no godown.
+  * On receipt, it is added to the destination batch with the same batch number, which is created if missing and keeps the expiry.
+* **Audit actions:**
+  * `EINVOICE_GENERATED` and `EWAY_BILL_GENERATED` (order-level; the trip is in `refs`)
+  * `TRANSFER_DISPATCHED` and `TRANSFER_RECEIVED`, with `refs.transferId` and `refs.batchId`
+* **Seed:**
+  * both godowns get pincode `695024`
+  * customer distances: Kuravankonam 7, Kazhakkoottam 11, Statue 5, Kottiyam 62, Kovalam 14, counter/Pettah 3, Nagercoil 86 km
+  * `ewayThreshold: 0`
+  * `transfers: []`
+* **Storage:** the browser store moves to `choice-erp-mvp-db-v5`.

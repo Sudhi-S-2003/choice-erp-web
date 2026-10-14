@@ -18,8 +18,12 @@ import OrderList from './modules/billing/OrderList';
 import RunSheet from './modules/driver/RunSheet';
 import StopDelivery from './modules/driver/StopDelivery';
 import TripEnd from './modules/driver/TripEnd';
+import Alerts from './modules/inventory/Alerts';
 import DamageLogger from './modules/inventory/DamageLogger';
+import Transfers from './modules/inventory/Transfers';
+import ActivityLog from './modules/management/ActivityLog';
 import Dashboard from './modules/management/Dashboard';
+import Reports from './modules/management/Reports';
 import PickingQueue from './modules/inventory/PickingQueue';
 import PickVerify from './modules/inventory/PickVerify';
 import StockView from './modules/inventory/StockView';
@@ -58,6 +62,8 @@ export default function App() {
           <Route path="/billing/customers" element={<Customers />} />
           <Route path="/billing/customers/:id" element={<CustomerLedger />} />
           <Route path="/billing/counter" element={<CounterClosing />} />
+          {/* Billing, the supervisor and the MD; the page offers each role its own reports. */}
+          <Route path="/reports" element={<Reports />} />
         </Route>
         <Route element={<ManagementLayout />}>
           <Route path="/management" element={<Navigate to="/management/dashboard" replace />} />
@@ -67,7 +73,9 @@ export default function App() {
           <Route path="/inventory" element={<Navigate to="/inventory/queue" replace />} />
           <Route path="/inventory/queue" element={<PickingQueue />} />
           <Route path="/inventory/verify/:id" element={<PickVerify />} />
+          <Route path="/inventory/alerts" element={<Alerts />} />
           <Route path="/inventory/damaged" element={<DamageLogger />} />
+          <Route path="/inventory/transfers" element={<Transfers />} />
           <Route path="/inventory/stock" element={<StockView />} />
         </Route>
         <Route element={<DriverLayout />}>
@@ -81,6 +89,7 @@ export default function App() {
           <Route path="/admin/overrides" element={<CreditOverrides />} />
           <Route path="/admin/stock" element={<StockView desktop />} />
           <Route path="/admin/settings" element={<SettingsPage />} />
+          <Route path="/admin/activity" element={<ActivityLog />} />
         </Route>
         <Route path="*" element={<Navigate to={ROLE_HOME[role]} replace />} />
       </Routes>

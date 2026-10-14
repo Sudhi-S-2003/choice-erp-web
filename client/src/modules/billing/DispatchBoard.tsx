@@ -1,15 +1,17 @@
 // Screen B.3: Dispatch Assignment & Consolidated Manifest (prd-requirements.md §2, frontend-ui-spec.md §4.3)
-import { FileText, PackageCheck, Phone, Printer, Truck, Zap } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { FileText, PackageCheck, Printer, QrCode, Truck, Zap } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { shortName } from '../../components/RoleSwitcherBar';
 import { Badge, Button, EmptyState, Modal, PageHeader, PriorityBadge, TripBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useDispatchStaging, useFleet, useTrips } from '../../hooks/useApi';
-import { formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { formatDate, formatINR, formatQty } from '../../lib/format';
 import { unitsSummary } from '../../lib/units';
 import { api } from '../../services/api';
 import type { OrderView, TripView } from '../../services/views';
 import { toast } from '../../store/toast';
+import { TripDocuments } from '../documents/Downloads';
+import { ManifestSheet } from '../documents/Sheets';
 
 interface Selection {
   priority: string;
@@ -65,7 +67,9 @@ export default function DispatchBoard() {
   const generate = () =>
     create.mutate(undefined, {
       onSuccess: (r) => {
-        toast.success(`${r.tripNumber} staged on ${r.vehicleReg}. Invoices ${r.generatedInvoices.map((g) => g.invoiceNo).join(', ')}`);
+        const ewbs = r.generatedInvoices.filter((g) => g.ewbNo).length;
+        const irns = r.generatedInvoices.filter((g) => g.irn).length;
+        toast.success(`${r.tripNumber} staged on ${r.vehicleReg}: ${r.generatedInvoices.length} invoice(s), ${irns} e-Invoice(s), ${ewbs} e-Way Bill(s). Download them below.`);
         setSelected({});
         setVehicleId('');
         setDriverId('');
@@ -76,7 +80,7 @@ export default function DispatchBoard() {
 
   return (
     <div>
-      <PageHeader eyebrow="Billing · B.3" title="Dispatch assignment" subtitle="Load verified orders onto a vehicle, set the stop sequence, and mint invoices in one click." />
+      <PageHeader eyebrow="Billing · B.3" title="Dispatch assignment" subtitle="Load verified orders onto a vehicle, set the stop sequence, and mint invoices, e-Invoices and e-Way Bills in one click." />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         {/* Left: staging */}
         <section className="card">
@@ -101,7 +105,7 @@ export default function DispatchBoard() {
                         <span className="font-semibold">{o.customer.name}</span>
                         <PriorityBadge priority={o.priority} />
                         <Badge tone={o.paymentMode === 'CREDIT' ? 'blue' : 'amber'}>{o.paymentMode === 'CREDIT' ? 'Credit' : `COD ${o.paymentMode}`}</Badge>
-                        {o.ewayBillRequired && <Badge tone="violet">e-Way Bill</Badge>}
+                        {!!o.customer.gstin && <Badge tone="indigo">e-Invoice</Badge>}
                       </div>
                       <div className="text-xs text-slate-500">
                         {o.customer.area} · {unitsSummary([o])} · {formatINR(o.grandTotal)} · <WantedBy iso={o.wantedBy} />
@@ -210,10 +214,22 @@ export default function DispatchBoard() {
             {priorityError && chosen.length > 0 && <div className="mt-1 text-xs text-rose-600">{priorityError}</div>}
           </div>
 
-          {chosen.some((o) => o.ewayBillRequired) && (
-            <p className="rounded-lg bg-violet-50 px-3 py-2 text-xs text-violet-800">
-              Invoices above the e-Way Bill threshold are flagged on the manifest; e-Way Bill generation itself is a Phase 2 integration.
-            </p>
+          {chosen.length > 0 && (
+            <div className="rounded-lg bg-violet-50 px-3 py-2 text-xs text-violet-900">
+              <div className="mb-1 font-semibold">Generated with this trip</div>
+              <ul className="space-y-0.5">
+                <li className="flex items-center gap-1.5">
+                  <FileText className="h-3.5 w-3.5" /> {chosen.length} tax invoice(s), FW/FR numbered in stop order
+                </li>
+                <li className="flex items-center gap-1.5">
+                  <QrCode className="h-3.5 w-3.5" /> {chosen.filter((o) => o.customer.gstin).length} e-Invoice(s) with IRN &amp; QR (GST-registered buyers)
+                </li>
+                <li className="flex items-center gap-1.5">
+                  <Truck className="h-3.5 w-3.5" /> {chosen.filter((o) => o.ewayBillRequired).length} e-Way Bill(s), Part B {vehicle ? <b className="font-mono">{vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b> : 'from the vehicle above'}
+                </li>
+              </ul>
+              <div className="mt-1 text-[11px] text-violet-700">Download them as merged PDFs from the manifest that opens next. IRN / e-Way Bill numbers are DEMO until the GSP API is connected.</div>
+            </div>
           )}
           <button
             type="button"
@@ -221,7 +237,7 @@ export default function DispatchBoard() {
             disabled={!vehicleId || !driverId || !routeName.trim() || chosen.length === 0 || !!priorityError || create.isPending}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3.5 font-semibold text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-emerald-300 disabled:shadow-none"
           >
-            <Zap className="h-5 w-5" /> 1-Click Generate Trip Manifest & Invoices
+            <Zap className="h-5 w-5" /> 1-Click Generate Trip Manifest, Invoices &amp; e-Way Bills
           </button>
         </section>
       </div>
@@ -269,7 +285,7 @@ export default function DispatchBoard() {
                     <td className="px-3 py-2">{t.totalDistance != null ? `${t.totalDistance} km` : '—'}</td>
                     <td className="px-3 py-2 text-right">
                       <Button size="sm" variant="secondary" onClick={() => setManifestTrip(t.id)}>
-                        <FileText className="h-3.5 w-3.5" /> Manifest
+                        <FileText className="h-3.5 w-3.5" /> Documents
                       </Button>
                     </td>
                   </tr>
@@ -285,8 +301,7 @@ export default function DispatchBoard() {
   );
 }
 
-function ManifestModal({ trip, onClose }: { trip: TripView | null; onClose: () => void }) {
-  const collectable = useMemo(() => trip?.orders.reduce((s, o) => s + o.collectable, 0) ?? 0, [trip]);
+export function ManifestModal({ trip, onClose }: { trip: TripView | null; onClose: () => void }) {
   return (
     <Modal
       open={!!trip}
@@ -309,74 +324,11 @@ function ManifestModal({ trip, onClose }: { trip: TripView | null; onClose: () =
       }
     >
       {trip && (
-        <div className="print-area text-sm">
-          <div className="mb-3 flex flex-wrap justify-between gap-2 border-b border-slate-300 pb-2">
-            <div>
-              <div className="text-lg font-black">TRIP MANIFEST · {trip.tripNumber}</div>
-              <div className="text-xs text-slate-500">{trip.routeName}</div>
-            </div>
-            <div className="text-right text-xs">
-              <div>
-                <b>{trip.vehicle.regNumber}</b> · {trip.vehicle.model}
-              </div>
-              <div>
-                Driver: {shortName(trip.driver.fullName)} · {trip.driver.phone}
-              </div>
-              <div>Created {formatDateTime(trip.createdAt)}</div>
-            </div>
+        <div className="space-y-4">
+          <TripDocuments trip={trip} />
+          <div className="print-area">
+            <ManifestSheet trip={trip} />
           </div>
-          <div className="mb-3 grid grid-cols-3 gap-2 text-center text-xs">
-            <div className="rounded bg-slate-50 p-2">
-              <div className="text-lg font-bold">{trip.orders.length}</div>Stops
-            </div>
-            <div className="rounded bg-slate-50 p-2">
-              <div className="text-sm font-bold">{unitsSummary(trip.orders)}</div>Load
-            </div>
-            <div className="rounded bg-slate-50 p-2">
-              <div className="text-lg font-bold">{formatINR(collectable)}</div>To collect
-            </div>
-          </div>
-          <table className="w-full text-xs">
-            <thead className="text-left text-slate-500">
-              <tr className="border-b border-slate-300">
-                <th className="py-1">Stop</th>
-                <th>Invoice</th>
-                <th>Customer / Contact</th>
-                <th>Items</th>
-                <th className="text-right">Invoice value</th>
-                <th className="text-right">Collect</th>
-                <th>Sign</th>
-              </tr>
-            </thead>
-            <tbody>
-              {trip.orders.map((o) => (
-                <tr key={o.id} className="border-b border-slate-100 align-top">
-                  <td className="py-1.5 font-bold">{o.tripStopPriority}</td>
-                  <td className="font-mono">
-                    {o.invoiceNo}
-                    {o.ewayBillRequired && <div className="font-sans text-[10px] font-semibold text-violet-700">e-Way Bill req.</div>}
-                  </td>
-                  <td>
-                    <div className="font-semibold">{o.customer.name}</div>
-                    <div className="text-slate-500">{o.customer.address}</div>
-                    <div className="flex items-center gap-1 text-slate-500">
-                      <Phone className="h-3 w-3" /> {o.customer.phone}
-                    </div>
-                  </td>
-                  <td>
-                    {o.items.map((l) => (
-                      <div key={l.id}>
-                        {formatQty(l.requestedQty, l.item.uomPrecision)} {l.item.primaryUom} {l.item.name}
-                      </div>
-                    ))}
-                  </td>
-                  <td className="text-right tabular-nums">{formatINR(o.grandTotal)}</td>
-                  <td className="text-right font-semibold tabular-nums">{o.collectable > 0 ? formatINR(o.collectable) : 'Credit'}</td>
-                  <td className="w-24 border-b border-dotted border-slate-400" />
-                </tr>
-              ))}
-            </tbody>
-          </table>
         </div>
       )}
     </Modal>

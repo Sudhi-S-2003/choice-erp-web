@@ -5,7 +5,9 @@ import { buildDemoSeed } from '../data/demoHistory';
 import type { Database } from '../types';
 
 // v3: Phase A tables (collections, handovers, closings, discrepancies) + 30-day demo history.
-const STORAGE_KEY = 'choice-erp-mvp-db-v3';
+// v4: Phase B audit refs (customer / trip / receipt / batch / closing) and trip-level audit events.
+// v5: e-Invoice / e-Way Bill on orders, G2G transfers with delivery challans, distances, e-Way threshold 0.
+const STORAGE_KEY = 'choice-erp-mvp-db-v5';
 
 const storage = (): Storage | null => {
   try {

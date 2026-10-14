@@ -3,7 +3,8 @@ import { round2 } from '../lib/calc';
 import type { Database, SalesOrder } from '../types';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, notFound } from './errors';
-import { applyTotals, assertStatus, audit, chargeToAccount, finalizeBilling, findOrder, issueReceipt } from './orders';
+import { dispatchGodownFor, issueEwayBill, needsEwayBill } from './compliance';
+import { applyTotals, assertStatus, audit, auditEInvoice, chargeToAccount, finalizeBilling, findCustomer, findOrder, issueReceipt } from './orders';
 import { completeTripSchema, deliverSchema, manifestSchema, parse, startTripSchema } from './schemas';
 import { toOrderView, toTripView } from './views';
 
@@ -92,9 +93,29 @@ export function createManifest(input: unknown, actorId: string) {
         order.status = 'ASSIGNED_TO_VEHICLE';
         order.deliveryTripId = trip.id;
         order.tripStopPriority = stop.priority;
-        audit(db, actorId, order.id, 'ASSIGNED_TO_VEHICLE', `Invoice ${invoiceNo}; ${trip.tripNumber} stop ${stop.priority} on ${vehicle.regNumber}`);
-        return { orderId: order.id, invoiceNo };
+        audit(db, actorId, order.id, 'ASSIGNED_TO_VEHICLE', `Invoice ${invoiceNo}; ${trip.tripNumber} stop ${stop.priority} on ${vehicle.regNumber}`, { tripId: trip.id });
+        auditEInvoice(db, actorId, order, { tripId: trip.id });
+        // e-Way Bill Part A from the invoice, Part B from the vehicle chosen for this trip.
+        if (needsEwayBill(db, order)) {
+          order.ewayBill = issueEwayBill(db, {
+            docType: 'INV',
+            docNo: invoiceNo,
+            fromGodownId: dispatchGodownFor(order),
+            distanceKm: findCustomer(db, order.customerId).distanceKm,
+            vehicleRegNumber: vehicle.regNumber,
+          }, new Date(order.invoicedAt!));
+          audit(db, actorId, order.id, 'EWAY_BILL_GENERATED', `EWB ${order.ewayBill.ewbNo} for ${invoiceNo}; Part B ${order.ewayBill.vehicleNo} (DEMO)`, { tripId: trip.id });
+        }
+        return { orderId: order.id, invoiceNo, irn: order.einvoice?.irn ?? null, ewbNo: order.ewayBill?.ewbNo ?? null };
       });
+    audit(
+      db,
+      actorId,
+      null,
+      'MANIFEST_CREATED',
+      `${trip.tripNumber} (${trip.routeName}) on ${vehicle.regNumber} with ${driver.fullName.split(' (')[0]}; ${generatedInvoices.length} stop(s): ${generatedInvoices.map((g) => g.invoiceNo).join(', ')}`,
+      { tripId: trip.id },
+    );
 
     return { tripId: trip.id, tripNumber: trip.tripNumber, vehicleReg: vehicle.regNumber, generatedInvoices, status: trip.status };
   });
@@ -134,11 +155,14 @@ export function startTrip(tripId: string, input: unknown, driverId: string) {
     trip.status = 'OUT_FOR_DELIVERY';
     trip.startedAt = nowIso();
     trip.updatedAt = trip.startedAt;
-    for (const o of db.orders.filter((x) => x.deliveryTripId === trip.id)) {
+    const stops = db.orders.filter((x) => x.deliveryTripId === trip.id);
+    for (const o of stops) {
       o.status = 'OUT_FOR_DELIVERY';
       o.updatedAt = trip.startedAt;
-      audit(db, driverId, o.id, 'OUT_FOR_DELIVERY', `${trip.tripNumber} departed at ${startOdometer} km`);
+      audit(db, driverId, o.id, 'OUT_FOR_DELIVERY', `${trip.tripNumber} departed at ${startOdometer} km`, { tripId: trip.id });
     }
+    // Trip-level entry after the per-order ones, as for the manifest, so the newest-first log leads with it.
+    audit(db, driverId, null, 'TRIP_STARTED', `${trip.tripNumber} left on ${vehicle.regNumber} at ${startOdometer} km with ${stops.length} stop(s)`, { tripId: trip.id });
     return { tripId: trip.id, status: trip.status, startedAt: trip.startedAt };
   });
 }
@@ -178,6 +202,7 @@ export function deliverOrder(orderId: string, input: unknown, driverId: string) 
       order.id,
       'DELIVERED',
       `Received by ${order.podReceiverName}; POD photo captured${receipt ? `; ${receipt.receiptNo} for ₹${receipt.total}` : ''}`,
+      { tripId: order.deliveryTripId ?? undefined, receiptId: receipt?.id },
     );
     return { orderId: order.id, status: order.status, deliveredAt: order.deliveredAt, receiptNo: receipt?.receiptNo ?? null };
   });
@@ -201,7 +226,7 @@ export function completeTrip(tripId: string, input: unknown, driverId: string) {
     trip.closedAt = nowIso();
     trip.updatedAt = trip.closedAt;
     db.vehicles.find((v) => v.id === trip.vehicleId)!.currentOdometer = endOdometer;
-    audit(db, driverId, null, 'TRIP_CLOSED', `${trip.tripNumber} closed; ${trip.totalDistance} km`);
+    audit(db, driverId, null, 'TRIP_CLOSED', `${trip.tripNumber} closed; ${trip.totalDistance} km`, { tripId: trip.id });
     return {
       tripId: trip.id,
       status: trip.status,

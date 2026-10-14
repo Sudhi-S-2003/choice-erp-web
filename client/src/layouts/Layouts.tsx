@@ -1,10 +1,14 @@
 import {
   AlertTriangle,
+  ArrowRightLeft,
   BarChart3,
+  BellRing,
   BookUser,
   ClipboardCheck,
   ClipboardList,
   FilePlus2,
+  FileSpreadsheet,
+  History,
   LayoutDashboard,
   Package,
   PackageX,
@@ -20,7 +24,7 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { shortName } from '../components/RoleSwitcherBar';
 import { Avatar, Button, cx } from '../components/ui';
 import { useActor } from '../hooks/useActor';
-import { useOrders, usePickingQueue } from '../hooks/useApi';
+import { useInventoryAlerts, useOrders, usePickingQueue, useTransfers } from '../hooks/useApi';
 import { ROLE_HOME, useSession } from '../store/session';
 import type { UserRole } from '../types';
 
@@ -91,7 +95,11 @@ function DesktopShell() {
 
   const management: { title: string; items: NavItem[] } = {
     title: 'Management',
-    items: [{ to: '/management/dashboard', label: 'MD dashboard', icon: <BarChart3 className={icon} /> }],
+    items: [
+      { to: '/management/dashboard', label: 'MD dashboard', icon: <BarChart3 className={icon} /> },
+      { to: '/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} /> },
+      { to: '/admin/activity', label: 'Activity log', icon: <History className={icon} /> },
+    ],
   };
   const groups: { title: string; items: NavItem[] }[] = [
     ...(role === 'MANAGEMENT' ? [management] : []),
@@ -106,6 +114,7 @@ function DesktopShell() {
         { to: '/billing/receipts', label: 'Receipts', icon: <ReceiptText className={icon} /> },
         { to: '/billing/customers', label: 'Customers & dues', icon: <BookUser className={icon} /> },
         { to: '/billing/counter', label: 'Counter closing', icon: <Vault className={icon} /> },
+        ...(role === 'BILLING' ? [{ to: '/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} /> }] : []),
       ],
     },
     {
@@ -246,6 +255,9 @@ const mIcon = 'h-5 w-5';
 
 export function InventoryLayout() {
   const { data: queue = [] } = usePickingQueue();
+  const { data: alerts } = useInventoryAlerts();
+  const { data: transfers = [] } = useTransfers();
+  const transfersInTransit = transfers.filter((t) => t.status === 'IN_TRANSIT').length;
   return (
     <RoleGate role="INVENTORY">
       <div className="pb-24">
@@ -254,7 +266,9 @@ export function InventoryLayout() {
       <MobileNav
         items={[
           { to: '/inventory/queue', label: 'Pick queue', icon: <ClipboardCheck className={mIcon} />, count: queue.length },
-          { to: '/inventory/damaged', label: 'Damage log', icon: <PackageX className={mIcon} /> },
+          { to: '/inventory/alerts', label: 'Alerts', icon: <BellRing className={mIcon} />, count: alerts?.count },
+          { to: '/inventory/transfers', label: 'Transfers', icon: <ArrowRightLeft className={mIcon} />, count: transfersInTransit },
+          { to: '/inventory/damaged', label: 'Damage', icon: <PackageX className={mIcon} /> },
           { to: '/inventory/stock', label: 'Stock', icon: <Package className={mIcon} /> },
         ]}
       />

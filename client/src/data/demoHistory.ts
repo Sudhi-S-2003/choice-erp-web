@@ -31,6 +31,7 @@ import type {
   SalesOrder,
   TenderMode,
 } from '../types';
+import { dispatchGodownFor, issueEInvoice, issueEwayBill, needsEInvoice, needsEwayBill, shortIrn } from '../services/compliance';
 import { buildSeed } from './seed';
 
 const DAYS = 30;
@@ -135,7 +136,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
       paymentMode: opts.paymentMode, paymentReference: null, amountReceived: 0, creditAmount: 0, receiptIds: [],
       creditStatus: null, creditReasons: [], creditRequestNote: null, creditOverrideApproved: false, creditOverrideBy: null, creditOverrideNote: null,
       creditApprovedAmount: null, invoicedAt: null, dueDate: null, podPhotoUrl: null, podReceiverName: null, podNotes: null, podGeo: null,
-      deliveredByDriverId: null, deliveredAt: null, discrepancyNote: null, discrepancyFlaggedAt: null, items: [], createdAt: iso, updatedAt: iso,
+      deliveredByDriverId: null, deliveredAt: null, discrepancyNote: null, discrepancyFlaggedAt: null, einvoice: null, ewayBill: null, items: [], createdAt: iso, updatedAt: iso,
     };
   }
 
@@ -308,8 +309,8 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
   const audit: AuditEvent[] = [];
   const discrepancies: PickDiscrepancy[] = [];
   let evt = 0;
-  const log = (at: Date | string, userId: string, orderId: string | null, action: string, detail: string) =>
-    audit.push({ id: `evt-h${String(++evt).padStart(4, '0')}`, at: typeof at === 'string' ? at : at.toISOString(), userId, orderId, action, detail });
+  const log = (at: Date | string, userId: string, orderId: string | null, action: string, detail: string, refs?: AuditEvent['refs']) =>
+    audit.push({ id: `evt-h${String(++evt).padStart(4, '0')}`, at: typeof at === 'string' ? at : at.toISOString(), userId, orderId, action, detail, ...(refs && { refs }) });
   const inr = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const receipt = (r: Omit<Receipt, 'id' | 'receiptNo' | 'change' | 'allocations'> & Partial<Pick<Receipt, 'change' | 'allocations'>>) => {
     const full: Receipt = { change: 0, allocations: [], ...r, id: `rct-h${String(receipts.length + 1).padStart(4, '0')}`, receiptNo: '' };
@@ -325,7 +326,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
       Object.assign(o, { status: 'COMPLETED_COUNTER', amountReceived: o.grandTotal, receiptIds: [r.id], paymentMode: p.tender.length > 1 ? 'SPLIT' : p.tender[0].mode, creditStatus: null });
       o.paymentReference = p.tender.map((t) => t.reference).filter(Boolean).join(', ') || null;
       o.updatedAt = o.invoicedAt!;
-      log(o.invoicedAt!, o.billingAgentId, o.id, 'COUNTER_SALE', `Invoice ${o.invoiceNo} (${o.paymentMode})`);
+      log(o.invoicedAt!, o.billingAgentId, o.id, 'COUNTER_SALE', `Invoice ${o.invoiceNo} (${o.paymentMode})`, { receiptId: r.id });
       continue;
     }
 
@@ -356,10 +357,11 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
       log(addMin(x.adjustedAt, 1), o.billingAgentId, o.id, 'SUBMITTED', 'Submitted to inventory; stock reserved');
     }
     log(p.verifiedAt!, p.checkerId!, o.id, 'VERIFIED', 'All lines picked and verified; staged at dispatch bay');
-    log(o.invoicedAt!, 'usr-anjali', o.id, 'ASSIGNED_TO_VEHICLE', `Invoice ${o.invoiceNo}; ${trip.tripNumber} stop ${o.tripStopPriority} on ${vehicle.regNumber}`);
-    log(trip.startedAt!, trip.driverId, o.id, 'OUT_FOR_DELIVERY', `${trip.tripNumber} departed at ${trip.startOdometer} km`);
+    log(o.invoicedAt!, 'usr-anjali', o.id, 'ASSIGNED_TO_VEHICLE', `Invoice ${o.invoiceNo}; ${trip.tripNumber} stop ${o.tripStopPriority} on ${vehicle.regNumber}`, { tripId: trip.id });
+    log(trip.startedAt!, trip.driverId, o.id, 'OUT_FOR_DELIVERY', `${trip.tripNumber} departed at ${trip.startOdometer} km`, { tripId: trip.id });
 
     let delivery = '';
+    let deliveryReceipt: string | undefined;
     if (o.paymentMode === 'CREDIT') {
       const billDate = localDate(new Date(o.invoicedAt!));
       const due = new Date(o.invoicedAt!);
@@ -373,14 +375,15 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
         orderId: null, customerId: c.id, components: [{ mode: p.settle!.mode, amount: o.grandTotal, reference: ref }], total: o.grandTotal, context: 'COLLECTION',
         allocations: [{ billId: bill.id, ref: bill.ref, amount: o.grandTotal }], createdBy: 'usr-anjali', createdAt: p.settle!.at.toISOString(),
       });
-      log(p.settle!.at, 'usr-anjali', null, 'COLLECTION', `${r.id}: ${inr(o.grandTotal)} from ${c.name} against ${bill.ref} ${inr(o.grandTotal)}`);
+      log(p.settle!.at, 'usr-anjali', null, 'COLLECTION', `${r.id}: ${inr(o.grandTotal)} from ${c.name} against ${bill.ref} ${inr(o.grandTotal)}`, { customerId: c.id, receiptId: r.id });
     } else {
       const r = receipt({ orderId: o.id, customerId: c.id, components: p.tender, total: o.grandTotal, context: 'DELIVERY', createdBy: trip.driverId, createdAt: o.deliveredAt! });
       Object.assign(o, { amountReceived: o.grandTotal, receiptIds: [r.id], paymentMode: p.tender.length > 1 ? 'SPLIT' : p.tender[0].mode });
       o.paymentReference = p.tender.map((t) => t.reference).filter(Boolean).join(', ') || null;
       delivery = `; ${r.id} for ₹${o.grandTotal}`;
+      deliveryReceipt = r.id;
     }
-    log(o.deliveredAt!, trip.driverId, o.id, 'DELIVERED', `Received by ${o.podReceiverName}; POD photo captured${delivery}`);
+    log(o.deliveredAt!, trip.driverId, o.id, 'DELIVERED', `Received by ${o.podReceiverName}; POD photo captured${delivery}`, { tripId: trip.id, receiptId: deliveryReceipt });
   }
 
   // Receipt numbers in date order, then patch the ids quoted in audit details.
@@ -391,7 +394,12 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
 
   const handovers: CashHandover[] = [];
   trips.forEach((t, i) => {
-    log(t.closedAt!, t.driverId, null, 'TRIP_CLOSED', `${t.tripNumber} closed; ${t.totalDistance} km`);
+    const stops = [...tripPlans.get(i)!].sort((a, b) => a.order.tripStopPriority! - b.order.tripStopPriority!);
+    const reg = db.vehicles.find((v) => v.id === t.vehicleId)!.regNumber;
+    const driverName = db.users.find((u) => u.id === t.driverId)!.fullName.split(' (')[0];
+    log(t.createdAt, 'usr-anjali', null, 'MANIFEST_CREATED', `${t.tripNumber} (${t.routeName}) on ${reg} with ${driverName}; ${stops.length} stop(s): ${stops.map((p) => p.order.invoiceNo).join(', ')}`, { tripId: t.id });
+    log(t.startedAt!, t.driverId, null, 'TRIP_STARTED', `${t.tripNumber} left on ${reg} at ${t.startOdometer} km with ${stops.length} stop(s)`, { tripId: t.id });
+    log(t.closedAt!, t.driverId, null, 'TRIP_CLOSED', `${t.tripNumber} closed; ${t.totalDistance} km`, { tripId: t.id });
     const cash = round2(
       tripPlans.get(i)!.flatMap((p) => receipts.filter((r) => r.orderId === p.order.id)).reduce((s, r) => s + r.components.filter((c) => c.mode === 'CASH').reduce((a, c) => a + c.amount, 0), 0),
     );
@@ -399,7 +407,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
     const at = addMin(new Date(t.closedAt!), int(10, 25));
     const receivedBy = chance(0.6) ? 'usr-divya' : 'usr-anjali';
     handovers.push({ id: `hnd-h${String(handovers.length + 1).padStart(2, '0')}`, tripId: t.id, driverId: t.driverId, expected: cash, amount: cash, note: null, receivedBy, at: at.toISOString() });
-    log(at, receivedBy, null, 'CASH_HANDOVER', `${db.users.find((u) => u.id === t.driverId)!.fullName.split(' (')[0]} handed over ${inr(cash)} for ${t.tripNumber}`);
+    log(at, receivedBy, null, 'CASH_HANDOVER', `${driverName} handed over ${inr(cash)} for ${t.tripNumber}`, { tripId: t.id });
   });
 
   // --- Damage written off (already disposed, so not in today's quarantine) -----------------
@@ -418,7 +426,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
     const batch = db.batches.find((b) => b.id === batchId)!;
     const by = i % 3 === 2 ? 'usr-biju' : 'usr-manoj';
     const at = dayAt(ago, int(10, 16), int(0, 59));
-    log(at, by, null, 'DAMAGE_LOGGED', `${quantity} quarantined from batch ${batch.batchNumber} (${category})`);
+    log(at, by, null, 'DAMAGE_LOGGED', `${quantity} quarantined from batch ${batch.batchNumber} (${category})`, { batchId });
     return { id: `dmg-h${i + 1}`, godownId: batch.godownId, batchId, quantity, category, remarks, loggedBy: by, loggedAt: at.toISOString() };
   });
 
@@ -455,9 +463,28 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
       cashSales, cashCollections, driverCash, expenses, expectedCash, denominations, countedCash, variance, cashHandedToMd,
       carryForward: round2(countedCash - cashHandedToMd), notes,
     });
-    log(closedAt, closedBy, null, 'COUNTER_CLOSED', `${date}: expected ${inr(expectedCash)}, counted ${inr(countedCash)}; ${inr(cashHandedToMd)} handed to MD`);
-    if (variance) log(closedAt, closedBy, null, 'CASH_VARIANCE', `${variance < 0 ? 'Shortage' : 'Excess'} of ${inr(Math.abs(variance))} at COUNTER-01 on ${date} — ${notes}`);
+    const closingId = closings[closings.length - 1].id;
+    log(closedAt, closedBy, null, 'COUNTER_CLOSED', `${date}: expected ${inr(expectedCash)}, counted ${inr(countedCash)}; ${inr(cashHandedToMd)} handed to MD`, { closingId });
+    if (variance) log(closedAt, closedBy, null, 'CASH_VARIANCE', `${variance < 0 ? 'Shortage' : 'Excess'} of ${inr(Math.abs(variance))} at COUNTER-01 on ${date} — ${notes}`, { closingId });
     float = round2(countedCash - cashHandedToMd);
+  }
+
+  // --- e-Invoice and e-Way Bill numbers (DEMO series), minted in invoice order -----------------
+  for (const o of plans.map((p) => p.order).sort((a, b) => a.invoicedAt!.localeCompare(b.invoicedAt!))) {
+    const c = customer(o.customerId);
+    const at = new Date(o.invoicedAt!);
+    const by = o.deliveryRequired ? 'usr-anjali' : o.billingAgentId;
+    const tripRef = o.deliveryTripId ? { tripId: o.deliveryTripId } : undefined;
+    if (needsEInvoice(c)) {
+      o.einvoice = issueEInvoice(db, o, c, at);
+      log(at, by, o.id, 'EINVOICE_GENERATED', `${o.invoiceNo}: IRN ${shortIrn(o.einvoice.irn)}, Ack ${o.einvoice.ackNo} (DEMO)`, tripRef);
+    }
+    if (needsEwayBill(db, o)) {
+      const trip = trips.find((t) => t.id === o.deliveryTripId)!;
+      const reg = db.vehicles.find((v) => v.id === trip.vehicleId)!.regNumber;
+      o.ewayBill = issueEwayBill(db, { docType: 'INV', docNo: o.invoiceNo!, fromGodownId: dispatchGodownFor(o), distanceKm: c.distanceKm, vehicleRegNumber: reg }, at);
+      log(at, by, o.id, 'EWAY_BILL_GENERATED', `EWB ${o.ewayBill.ewbNo} for ${o.invoiceNo}; Part B ${o.ewayBill.vehicleNo} (DEMO)`, tripRef);
+    }
   }
 
   db.orders.push(...plans.map((p) => p.order));

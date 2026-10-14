@@ -1,6 +1,8 @@
 // Screen I.3: Standalone Ad-Hoc Damaged & Expiry Logger (prd-requirements.md §3, frontend-ui-spec.md §4.5)
-import { Bug, Clock, Droplets, PackageX, ShieldOff, Box } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+// Godown alerts open it pre-filled: ?batch=<id>&category=EXPIRED[&qty=<available>].
+import { BellRing, Bug, Clock, Droplets, PackageX, ShieldOff, Box } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Combobox, tokenMatch } from '../../components/Combobox';
 import { shortName } from '../../components/RoleSwitcherBar';
 import { Button, cx } from '../../components/ui';
@@ -37,6 +39,27 @@ export default function DamageLogger() {
   const [qty, setQty] = useState('');
   const [category, setCategory] = useState<DamageCategory | null>(null);
   const [remarks, setRemarks] = useState('');
+  const [params, setParams] = useSearchParams();
+  const [prefilled, setPrefilled] = useState<string | null>(null);
+
+  // Pre-fill from a godown alert once the item list has loaded, then drop the query so a refresh starts clean.
+  useEffect(() => {
+    const batchParam = params.get('batch');
+    if (!batchParam || items.length === 0) return;
+    const owner = items.find((i) => i.batches.some((b) => b.id === batchParam));
+    const b = owner?.batches.find((x) => x.id === batchParam);
+    if (owner && b) {
+      setGodownId(b.godownId);
+      setItemId(owner.id);
+      setBatchId(b.id);
+      const cat = params.get('category') as DamageCategory | null;
+      if (cat && DAMAGE_CATEGORIES.some((c) => c.value === cat)) setCategory(cat);
+      setQty(params.get('qty') ?? '');
+      setRemarks(cat === 'EXPIRED' ? `Batch ${b.batchNumber} past or near expiry (${b.expiryDate}); pulled from the rack.` : '');
+      setPrefilled(`${owner.name} · ${b.batchNumber}`);
+    }
+    setParams({}, { replace: true });
+  }, [params, items, setParams]);
 
   const item = items.find((i) => i.id === itemId) ?? null;
   const batches = item?.batches.filter((b) => b.godownId === godownId) ?? [];
@@ -56,6 +79,7 @@ export default function DamageLogger() {
         setQty('');
         setCategory(null);
         setRemarks('');
+        setPrefilled(null);
       },
     });
 
@@ -66,6 +90,14 @@ export default function DamageLogger() {
     <div className="space-y-5">
       <section className="card space-y-5 p-5">
         <p className="-mt-1 text-sm text-slate-500">Quarantine damaged or expired goods found on the shelf so billing can never sell them.</p>
+        {prefilled && (
+          <div className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">
+            <BellRing className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              From stock alerts: <b>{prefilled}</b>. Check the quantity on the rack, then log it.
+            </span>
+          </div>
+        )}
         <div>
           <span className="label">Godown</span>
           <div className="grid grid-cols-2 gap-2">

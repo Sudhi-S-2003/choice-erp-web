@@ -142,9 +142,48 @@ export type CounterClosingInput = z.input<typeof counterClosingSchema>;
 
 export const creditDecisionSchema = z.object({ note: z.string().trim().min(1, 'An override reason is required') });
 
+/** Business-day range shared by the reports and the activity log (both ends inclusive). */
+const dayRange = { from: isoDate.optional(), to: isoDate.optional() };
+const fromBeforeTo = (r: { from?: string; to?: string }) => !r.from || !r.to || r.from <= r.to;
+
+/** GET /api/reports/:id?from=&to= (blueprint Module K). Snapshot reports ignore the range. */
+export const reportQuerySchema = z
+  .object({
+    report: z.enum(['SALES', 'HSN', 'COLLECTIONS', 'AGEING', 'STOCK', 'DAMAGE']),
+    from: isoDate,
+    to: isoDate,
+  })
+  .refine(fromBeforeTo, { message: 'The start date must be on or before the end date' });
+export type ReportQuery = z.input<typeof reportQuerySchema>;
+
+/** GET /api/activity — read-only audit trail filters (blueprint Module L). */
+export const activityQuerySchema = z
+  .object({
+    ...dayRange,
+    userId: z.string().optional(),
+    area: z.string().optional(),
+    action: z.string().optional(),
+    orderId: z.string().optional(),
+    /** Free text: order / invoice / receipt / trip / batch number, customer, or detail. */
+    q: z.string().optional(),
+  })
+  .refine(fromBeforeTo, { message: 'The start date must be on or before the end date' });
+export type ActivityQuery = z.input<typeof activityQuerySchema>;
+
 /** Parses or throws a 400 ApiError carrying the first Zod message. */
 export function parse<S extends z.ZodTypeAny>(schema: S, body: unknown): z.infer<S> {
   const r = schema.safeParse(body);
   if (!r.success) throw badRequest('VALIDATION', r.error.issues[0]?.message ?? 'Invalid request');
   return r.data;
 }
+
+/** Godown-to-godown stock transfer under a delivery challan. */
+export const transferSchema = z.object({
+  fromGodownId: z.string().min(1, 'Select the sending godown'),
+  toGodownId: z.string().min(1, 'Select the receiving godown'),
+  vehicleId: z.string().min(1, 'Select a vehicle'),
+  distanceKm: z.number().finite().positive('Enter the road distance').max(4000),
+  notes: z.string().optional(),
+  lines: z.array(z.object({ batchId: z.string().min(1), qty })).min(1, 'Add at least one batch'),
+});
+export type TransferInput = z.input<typeof transferSchema>;

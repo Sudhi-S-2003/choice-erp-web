@@ -44,7 +44,10 @@ describe('demo history (decision 1)', () => {
   });
 
   it('does not disturb stock, odometers or the numbers the demo script mints next', () => {
-    expect(demo.series).toEqual(base.series);
+    // History consumes only the DEMO e-Invoice Ack / e-Way Bill series; document numbers are untouched.
+    expect({ ...demo.series, ACK: base.series.ACK, EWB: base.series.EWB }).toEqual(base.series);
+    expect(demo.series.ACK).toBeGreaterThan(base.series.ACK);
+    expect(demo.series.EWB).toBe(base.series.EWB + demo.orders.filter((o) => o.deliveryRequired).length);
     expect(demo.batches).toEqual(base.batches);
     expect(demo.vehicles).toEqual(base.vehicles);
     for (const v of demo.vehicles) {
@@ -119,7 +122,7 @@ describe('collections against old bills', () => {
     expect(() => allocatePayment(bills, 0)).toThrow(/amount/);
   });
 
-  it('Saatvik pays the 47-day bill and its next credit order is released (demo §11)', () => {
+  it('Saatvik pays the 47-day bill and its next credit order is released (demo §9)', () => {
     expect(toCustomerView(getDb(), customer('cust-007')).standing.stage).toBe('BLOCK');
     const r = recordCollection(
       {
@@ -256,7 +259,7 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
   it('replays Scenarios 1–6, then the dashboard tour, the Saatvik collection and the counter closing', () => {
     const line = (itemId: string, godownId: string, quantity: number, unitPrice: number) => ({ itemId, godownId, quantity, unitPrice });
     const base = { deliveryRequired: true, submitToInventory: true };
-    const settings = { creditWarnPct: 80, ewayThreshold: 50000, nearExpiryDays: 30 };
+    const settings = { creditWarnPct: 80, ewayThreshold: 0, nearExpiryDays: 30 };
 
     // §2 Scenario 1: ABC Food Services, override, damage flagged, FW-05696 on TRIP-0045, delivered, closed at 48,278 km
     const s1 = orders.createOrder({ ...base, customerId: 'cust-002', priceLevel: 'INSTITUTIONAL', paymentMode: 'CREDIT', priority: 'URGENT', items: [line('item-ctl1001', 'gdn-chk', 12, 580), line('item-ctl1001', 'gdn-ptt', 5, 580)] }, BILLING);

@@ -1,0 +1,256 @@
+# Choice ERP MVP: Combined Test Run
+
+One pass through every feature, from MVP through Phase A, Phase B and the compliance add-on. It takes about 45 minutes.
+
+The full narrative, with every expected value spelled out, is in `testing-and-demo-script.md` (§ numbers are given in brackets). This checklist runs the same steps once, in one order, and checks each figure in one place.
+
+> **Rules**
+> * Start from **Reset demo**.
+> * Run the parts **in order**: invoice, receipt, trip and challan numbers depend on it.
+> * Godown (Manoj) and Driver (Suresh / Rajesh) are phone apps, so use a 375 px window for them. Billing, Supervisor (Arun) and MD (Mohan) use a desktop window. The two windows stay in sync.
+> * e-Invoice Ack and e-Way Bill numbers are DEMO series that continue after the 30-day demo history. Check their format, not the exact digits.
+
+---
+
+## Part 1: Delivery with credit hold, discrepancy and POD (§2)
+
+1. **Anjali → New order.**
+   * Press `F2` and pick **ABC Food Services**. The card shows **Warning**.
+   * Set Credit, route delivery, **Urgent**.
+2. Add Chicken Breast (`CTL1001`) qty `20`. It is blocked, because only 12 are in Chackai.
+   * Click **Split across godowns**: 12 Chackai + 5 Pettah = **₹10,353**.
+3. The order is now over the limit by ₹2,353, so it is **Blocked**. Enter a reason and press `F4`.
+   * ✅ **ORD-2026-0001** goes to **Credit Hold**.
+4. **Arun:** enter a note → **Approve credit override**.
+5. **Manoj:**
+   * Chackai line: found `10`, **Damaged** (2 torn).
+   * Pettah: confirm `5`.
+   * → **Report Discrepancy**.
+6. **Anjali → Discrepancies:** accept qty 10 (**₹9,135**) → re-submit.
+   * ✅ There is no second credit hold.
+7. **Manoj:** confirm 10 + 5 → stage for dispatch.
+8. **Anjali → Dispatch:** tick the order, vehicle **KL-01-BR-7567**, driver **Suresh**.
+   * ✅ The violet *Generated with this trip* box lists 1 tax invoice, 1 e-Invoice and 1 e-Way Bill, with Part B **KL01BR7567**.
+   * Click **⚡ 1-Click Generate Trip Manifest, Invoices & e-Way Bills**.
+   * ✅ You get **TRIP-2026-0045** and **FW-05696/26-27**, and the manifest opens with the **Trip documents** bar showing Tax invoices 1, e-Invoices 1 and e-Way Bills 1.
+   * Click **All documents**. ✅ One PDF downloads, containing the manifest, the tax invoice with its IRN/QR strip, the e-Invoice and the e-Way Bill (EWB-01).
+9. **Suresh:**
+   * ✅ A start odometer of `48000` is rejected. Start at `48250`.
+   * Deliver with a photo, receiver *Chef Rajesh (Head Kitchen)*.
+   * Close the trip at `48278`. ✅ 28 km.
+10. **Anjali → Orders → ORD-2026-0001.** Check:
+    * ✅ The chain of custody: billed, approved, verified, delivered.
+    * ✅ **Invoice & receipts** shows *Place of supply 32-Kerala*, *Rupees Nine Thousand One Hundred Thirty Five Only*, *On account · 30 days*, the IRN strip with QR and the e-Way Bill number.
+    * ✅ The footer has **Invoice PDF / e-Invoice / e-Way Bill** buttons.
+    * ✅ ABC's outstanding is **₹5,01,135.00**.
+
+## Part 2: Counter sale with split payment (§3)
+
+1. **Anjali → New order → CASH SALES (Counter).** Add Fruitoman ×2 and 2M White ×1 = **₹368**.
+2. Click **Instant counter sale**:
+   * Cash `168` + UPI `200` (ref `UPI/42890123`).
+   * Notes tendered `200`. ✅ Change is ₹32.
+3. ✅ Invoice **FR-03008/26-27** and receipt **RCT-00001/26-27**.
+4. ✅ Stock: FM-110 goes 150 → 148, and 2M-771 goes 35 → 34.
+5. ✅ There is **no** IRN strip on this invoice, because a walk-in buyer is B2C.
+
+## Part 3: Damage quarantine (§4)
+
+1. **Manoj → Damage log:** Chackai → Pagro green peas → batch **EXP-BATCH-09** (8 kg).
+2. Qty `2`, **Carton Crushed** → Log.
+   * ✅ Available goes 8 → 6 kg, with 2 kg quarantined.
+
+## Part 4: Blocked account → reject → cash on delivery (§5)
+
+1. **Anjali:** pick **Saatvik Foods**. ✅ It is **Blocked**: over the limit by ₹15,400, and FW-04987 is 47 days overdue.
+2. Add MCC-9MM ×10 (**₹1,418**) → `F4` → Credit Hold.
+3. **Arun → Reject / request advance.** ✅ The order returns as a Draft and its stock is released.
+4. **Anjali → Orders → Draft → Open in order entry.** Switch to **Cash (COD)** → `F4`.
+   * ✅ It goes straight to **Pending Inventory**.
+
+## Part 5: Inter-state IGST + split cash on delivery (§6)
+
+1. **Anjali:** create two orders:
+   * **Cape Comorin Caterers**: MCC-9MM ×10 @ ₹135. ✅ IGST ₹67.50, total ₹1,418 → `F4`.
+   * **THE CHINESE BOX**: COD, Fort-Sun ×10 @ ₹190 = ₹1,995 → `F4`.
+2. **Manoj:** confirm both picks.
+3. **Anjali → Dispatch:**
+   * Chinese Box is stop 1, Cape Comorin stop 2.
+   * Vehicle **KL-01-BW-8821**, driver **Rajesh**.
+   * ✅ The box lists 2 invoices, 2 e-Invoices (both buyers have a GSTIN) and 2 e-Way Bills, with Part B **KL01BW8821**.
+   * Generate. ✅ **TRIP-2026-0046** with invoices **FR-03009** and **FW-05697**.
+4. In the manifest, set **Invoice copies = 3** → **Tax invoices**.
+   * ✅ One PDF of 6 pages: Original / Duplicate / Triplicate for each stop.
+   * Then **e-Way Bills**. ✅ 2 pages. Cape Comorin's shows *33-Tamil Nadu* and **86 km**.
+5. **Rajesh:**
+   * Start at `62890`.
+   * Stop 1: Cash `1000` + UPI `995` (ref `UPI/88213`). ✅ **RCT-00002/26-27**.
+   * Stop 2 is credit: ✅ nothing to collect.
+   * Leave the trip **open** for now; it closes in Part 8.
+
+## Part 6: Supervisor rules (§7)
+
+1. **Arun → Rules & settings:**
+   * ✅ The e-Way Bill threshold reads `0` (every dispatched bill).
+   * Change overdue grace `30` → `10` → Save.
+2. **Anjali:** create a credit order for **OLDSKOOL CAFE** and press `F4`.
+   * ✅ It is blocked: *"FW-05391/26-27 overdue 12 days (grace 10)"*. It stays on Credit Hold.
+3. **Arun:** set the grace back to `30`.
+
+## Part 7: Collection unblocks Saatvik (§9)
+
+1. **Anjali → Customers & dues.** ✅ Saatvik is **Blocked**, with ₹35,400 at 8–15 days and ₹80,000 at 30+ days.
+2. Open Saatvik. Choose **Selected bills**, tick **FW-04987** (₹80,000), then **Collect ₹80,000**:
+   * Cash `30000`.
+   * **+ Cheque** `50000`, cheque no. `004512`.
+   * **Record payment & print receipt**.
+3. Check:
+   * ✅ Receipt **RCT-00003/26-27**.
+   * ✅ The toast reads *Blocked → Warning*.
+   * ✅ Outstanding ₹35,400, available ₹64,600.
+4. **New order:** Saatvik, Credit, MCC-9MM ×10 = ₹1,418. The card shows **Warning**. Press `F4`.
+   * ✅ It goes straight to **Pending Inventory**.
+
+## Part 8: Driver cash handover and counter closing (§10)
+
+1. **Rajesh:** **All stops done — close trip**, end odometer `62912`. ✅ 22 km.
+   * ✅ A yellow **Hand over ₹1,000.00** card appears.
+   * ✅ The MD dashboard shows cash with drivers **₹1,000** and **50 km** today.
+2. **Anjali → Counter closing:** TRIP-2026-0046 shows ₹1,000.
+   * Type `900`: ✅ a note becomes required. Put it back to `1000`.
+   * Click **Receive cash**. ✅ Cash with drivers is ₹0.
+3. Add expense *Tea & snacks* `120`. ✅ Expected **₹33,048** (2,000 + 168 + 30,000 + 1,000 − 120).
+4. Count: ₹500 × 65, ₹200 × 2, ₹20 × 2, ₹5 × 1, ₹2 × 1, ₹1 × 1.
+   * ✅ ₹32,948, **short ₹100**.
+   * ✅ **Close counter** stays disabled until you add a note.
+   * ✅ Handed to MD defaults to ₹30,948.
+5. Close. Check:
+   * ✅ A warning toast.
+   * ✅ The card shows Variance −₹100.
+   * ✅ Today is top of *Recent closings*.
+   * ✅ A second closing for today is refused.
+
+---
+
+## Part 9: End-of-day review (§8, §11, §12, one pass instead of three)
+
+**MD dashboard** (Mohan, period **Today**). These are end-of-day figures.
+
+| Tile | Expected |
+| :--- | :--- |
+| Sales today | **₹12,916** from 4 invoices (FW-05696, FR-03008, FR-03009, FW-05697) |
+| Collected today | **₹82,363** from 3 receipts |
+| Receivables / overdue | **₹24,15,011** / **₹6,36,249** across 4 customers |
+| Ageing | Not due ₹17,78,762 · 0–7 ₹4,00,849 · 8–15 ₹2,35,400 · 16–30 ₹0 · **30+ ₹0** (Saatvik cleared) |
+| Top overdue risk | Lulu first, then OLDSKOOL (Saatvik is no longer listed) |
+| Order flow | Credit Hold **1** (OLDSKOOL) · Pending Inventory **2** (both Saatvik orders) · on-time **100%** (3 of 3) |
+| Godown health | Chackai quarantined **₹1,192** · Low stock: Chicken Breast 0 / 20, green peas 6 / 10 |
+| Fleet | 0 on the road, 2 trips closed, **50 km**, ₹0 cash with drivers |
+| Exceptions | Credit overrides 1 (₹10,353) · Pick discrepancy 1 Damaged (₹1,024) · Damage 1 Carton Crushed (₹168) · Cash variance 1 of 1, short ₹100 |
+
+Then:
+* Hover and click a day on the 14-day chart, and click a staff row: each opens the filtered list.
+* Switch to **Month to date**: the lower sections now include the demo history.
+
+**Activity log** (Arun → Management → Activity log, **Today**):
+
+* ✅ **44 entries**:
+  * Orders 9 · Credit 2 · Picking 4 · Damage 1 · Counter sales 1
+  * **Dispatch 11** (including 3 *e-Invoice IRN generated* and 3 *e-Way Bill generated*) · Delivery 10 · Collections 1 · Cash 3 · Settings 2
+* ✅ Search `FW-05696`. The trail runs:
+  1. Submitted (→ Credit Hold)
+  2. Override approved
+  3. Discrepancy flagged
+  4. Lines adjusted
+  5. Submitted
+  6. Pick verified
+  7. Invoiced & loaded
+  8. e-Invoice IRN generated
+  9. e-Way Bill generated
+  10. Manifest created
+  11. Out for delivery
+  12. Delivered
+* ✅ **Cash & counter**: driver cash received (the TRIP-2026-0046 chip opens the manifest), counter closed and cash variance.
+* ✅ The user filter set to **Rajesh** shows trip closed, delivered ×2, trip started at 62890 km, and out for delivery ×2.
+* ✅ **Rules & settings** shows *30 → 10* and *10 → 30*. **Download CSV** works.
+
+**Reports** (Arun → Reports, **Today**). Each total must match the dashboard above:
+
+| Report | Expected |
+| :--- | :--- |
+| Sales register | 4 invoices, taxable ₹12,264.74, CGST/SGST ₹291.60 each, IGST ₹67.50, **total ₹12,916.00** |
+| HSN summary | 5 lines, tax **₹650.70**, HSN value + round-off = ₹12,916.00 |
+| Collections | **₹82,363.00** = Cash ₹31,168 + UPI ₹1,195 + Cheque ₹50,000 (RCT-00001 to RCT-00003) |
+| Receivables ageing | **₹24,15,011.00**, overdue ₹6,36,249.00, 30+ ₹0 |
+| Stock position | Chackai ₹1,26,529.20 · Pettah ₹71,554.00 · quarantined ₹1,192 · near-expiry ₹504 |
+| Damage register | **₹1,192.00** = chicken damaged at pick ₹1,024 + peas carton crushed ₹168 |
+
+* ✅ Open any CSV in Excel: the ₹ signs render, amounts can be summed, and the last row is **TOTAL**.
+* ✅ Under **Month to date**, sales and collections equal the dashboard's month-to-date tiles.
+
+---
+
+## Part 10: Godown alerts (§13)
+
+Run this after Part 9, because it changes the damage totals.
+
+1. **Manoj:** ✅ the **Alerts** badge reads **3**.
+   * Expiring: EXP-BATCH-09, 10 days, 6 kg.
+   * Reorder: Chicken Breast 0 / 20, peas 6 / 10.
+2. Tap the peas batch. ✅ The damage log opens pre-filled (Chackai, EXP-BATCH-09, Expired). Enter `6` → Log.
+3. Check:
+   * ✅ The badge reads **2** and the expiring list is empty.
+   * ✅ The activity log's newest entry is *Stock quarantined*.
+   * ✅ The damage register is **₹1,696**.
+   * ✅ The dashboard shows Chackai quarantined at ₹1,696.
+
+## Part 11: Godown-to-godown transfer with delivery challan (§14)
+
+1. **Manoj → Transfers.** Set From **Chackai**, To **Pettah**.
+2. Add FORTUNE FRYOLA SUN 1 LTR, batch **FT-901**, qty `10`. ✅ The line shows **₹1,510.00** at cost.
+3. Vehicle **KL-01-CD-4512**; distance defaults to 4 km. Tap **Dispatch · challan + e-Way Bill**.
+   * ✅ **DC-00001/26-27** with an e-Way Bill, Part B **KL01CD4512**.
+   * ✅ The Transfers badge reads **1**.
+   * ✅ Chackai stock is down by 10.
+4. Tap **Delivery challan**. ✅ The PDF shows:
+   * from and to godowns, vehicle and e-Way Bill number
+   * batch FT-901 with its expiry
+   * value at cost and the *no sale / no tax* line
+   * three signature boxes
+5. Tap **e-Way Bill**. ✅ Doc type is *Delivery Challan*, reason *Own use (stock transfer)*.
+6. Tap **Confirm received at Pettah**. Check:
+   * ✅ Pettah has a new batch **FT-901**, 10 Nos, expiry 31 Jul 2027.
+   * ✅ The badge clears.
+   * ✅ The activity log shows *Transfer dispatched (challan)* and *Transfer received*.
+
+## Part 12: Access control and optional checks
+
+* **Anjali:**
+  * ✅ **Reports** lists only Sales register, HSN summary and Collections.
+  * ✅ `/admin/activity` says *"This screen belongs to the supervisor"*.
+* **Old trips:** Dispatch → Trips → **Documents** on any demo-history trip. ✅ e-Invoices and e-Way Bills download there too.
+* *(Optional)* **Arun:**
+  * Set Near-expiry days to `180`. ✅ The mayo batches CS-441 / CS-442 join Manoj's alerts. Set it back to `30`.
+  * Set the e-Way Bill threshold to `50000`. ✅ A small dispatched order now gets no e-Way Bill. Set it back to `0`.
+
+---
+
+## Sign-off
+
+| Area | Pass |
+| :--- | :---: |
+| Stock guard, split across godowns, stock lock | [ ] |
+| Two-stage credit: warn / block, override, reject → COD | [ ] |
+| Discrepancy loop and quarantine without double counting | [ ] |
+| One-click dispatch: FW/FR invoices, trip, IRN (B2B), e-Way Bill per stop with Part B | [ ] |
+| Merged PDF per kind: tax invoices (1–3 copies), e-Invoices, e-Way Bills, manifest, all | [ ] |
+| Driver: odometer guards, mandatory POD, cash + UPI collection | [ ] |
+| Counter sale: split payment, change, auto-receipt, no IRN for B2C | [ ] |
+| IGST for the inter-state buyer | [ ] |
+| Collections unblock credit; driver handover; counter closing with variance | [ ] |
+| Dashboard, reports and activity log agree to the rupee | [ ] |
+| Godown alerts → quarantine in two taps | [ ] |
+| G2G transfer: DC challan + e-Way Bill, stock in transit → received | [ ] |
+| Role restrictions (billing cannot open the activity log; sees 3 reports) | [ ] |
+
+Automated: `cd client && npm test`, 78 tests (§15 of the demo script).

@@ -10,13 +10,13 @@ for real `fetch` calls without touching screens or hooks.
 ```bash
 npm install
 npm run dev      # http://localhost:3000
-npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, demo scenarios)
+npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, demo scenarios)
 npm run build
 ```
 
 Use the persona bar at the top to switch between Anjali (Billing), Manoj (Godown), Suresh/Rajesh
 (Driver), Arun (Supervisor) and Mohan (MD). Data persists in `localStorage` (key
-`choice-erp-mvp-db-v3`) and syncs across tabs, so you can keep billing on a desktop tab and the
+`choice-erp-mvp-db-v4`) and syncs across tabs, so you can keep billing on a desktop tab and the
 godown/driver views on a phone-sized tab. **Reset demo** restores the seed and rebuilds the demo history.
 
 ### Demo history (not real data)
@@ -37,10 +37,11 @@ otherwise.
 | --- | --- |
 | `src/data/seed.ts` | Seed dataset from `database-and-seed.md` §2, plus the MVP additions in its §3 |
 | `src/data/demoHistory.ts` | 30 days of DEMO history layered on the seed (`buildDemoSeed`) |
-| `src/services/` | Mock API: `orders` (billing, credit, counter, receipts), `credit` (dual-stage assessment), `inventory`, `dispatch` (dispatch + driver), `stock` (reservation rules), `overview`, `settings`, `collections` (ledger, ageing, payments against bills), `counter` (closing, driver handover), `dashboard` (Module K figures), `schemas` (Zod request contracts) |
+| `src/services/` | Mock API: `orders` (billing, credit, counter, receipts), `credit` (dual-stage assessment), `inventory`, `dispatch` (dispatch + driver), `stock` (reservation rules), `overview`, `settings`, `collections` (ledger, ageing, payments against bills), `counter` (closing, driver handover), `dashboard` (Module K figures), `reports` (Module K registers + CSV), `alerts` (godown low stock / expiry), `activity` (Module L audit trail), `schemas` (Zod request contracts) |
+| `src/lib/csv.ts` | CSV writer (RFC 4180 quoting, UTF-8 BOM, plain-decimal ₹) and the Blob download |
 | `src/modules/billing` | Overview, B.1 order entry, orders, B.2 discrepancies, B.3 dispatch + manifest, receipts, customers & dues, customer ledger, counter closing, invoice/receipt print |
-| `src/modules/management` | MD dashboard and its inline SVG charts |
-| `src/modules/inventory` | I.1 picking queue, I.2 pick verification, I.3 damage logger, stock ledger |
+| `src/modules/management` | MD dashboard and its inline SVG charts, reports, activity log |
+| `src/modules/inventory` | I.1 picking queue, I.2 pick verification, I.3 damage logger, stock ledger, stock alerts |
 | `src/modules/driver` | D.1/D.2 run sheet, D.3 POD capture + collection, D.4 trip close |
 | `src/modules/admin` | Credit approvals, rules & settings, stock ledger |
 
@@ -75,7 +76,7 @@ otherwise.
   - Desk Overview page.
   - Duplicate-order warning: same customer and items within 24 hours (Module B).
   - Near-expiry chips on stock.
-  - e-Way Bill flag on delivery invoices over ₹50,000 (Module E; generating the e-Way Bill itself is Phase 2).
+  - e-Invoice (IRN + QR) and e-Way Bill on dispatch (Module E). The documents are DEMO until the GSP API lands in Phase 2; see *Phase B add-on* below.
   - Supervisor **Rules & settings** page (Module M).
 
 ## Phase A: management dashboard, collections, counter closing
@@ -99,6 +100,66 @@ otherwise.
   - The cashier counts ₹500 … ₹1; physical cash = Σ(count × denomination) and variance = physical − expected. A variance needs a note and is written to the audit log as `CASH_VARIANCE`. One closing per day.
   - Drivers hand over cash once their trip is closed. The counter receives it (a different amount needs a note), and the driver's run sheet shows the cash as pending until then.
 - **Staff for the demo**: a second counter clerk (Divya R) and godown checker (Biju Thomas) are seeded so the staff tables compare people; the persona bar still acts as Anjali and Manoj.
+
+## Phase B: activity log, reports with CSV, godown alerts
+
+- **Activity log (Module L)**, `/admin/activity`, for the Supervisor and the MD. It is also linked from the MD dashboard header and its *Exceptions* card.
+  - It is the audit trail every service already writes, newest first. Filters: user, area, date range (Today / 7 days / Month to date / All, or custom), and free-text search over order, invoice, receipt, trip and batch numbers, customer and detail. The filters live in the URL, so a link opens the same view.
+  - Each entry shows the user and role, the area, the action and its detail, and the order status before → after. Chips open what it touched: the order, the customer ledger, the trip manifest, the receipt, the stock ledger for a batch, the counter closing or the rules page.
+  - **Read-only.** Nothing in the UI or the services edits or deletes an entry; services only append. A test checks that earlier entries never change.
+  - **Areas**: Orders, Credit control, Godown picking, Damage & quarantine, Counter sales, Dispatch, Driver & delivery, Collections, Cash & counter, Rules & settings.
+  - Entries now carry `refs` (customer, trip, receipt, batch, counter closing) so the log can link them.
+  - Two trip-level entries are new: **Manifest created** and **Trip started** (with the start odometer). Every Phase A action was already audited.
+  - **Download CSV** exports the filtered log.
+- **Reports (Module K)**, `/reports`. The Supervisor and the MD get all six; billing gets the first three, from *Sales desk → Reports*. Each report has a date range (Today / Month to date / Last 30 days / custom), summary tiles, a table with a totals row, and **Download CSV**.
+  - **Sales register**: invoice-wise date, invoice no., customer, GSTIN, place of supply, taxable value, CGST / SGST / IGST, round-off, total and payment mode. The CSV adds order no., customer type, B2B / B2C, sale type and freight.
+  - **HSN-wise tax summary**: per HSN × GST rate × unit, with quantity, taxable value and tax. HSN value + freight + round-off = the sales register total.
+  - **Collections register**: every receipt, split into cash / UPI / card / bank / cheque, with mode-wise and counter / delivery / old-bill totals.
+  - **Receivables ageing** (live): per customer, not yet due, 0–7, 8–15, 16–30 and 30+ days past due, outstanding, overdue and the oldest days.
+  - **Stock position** (live): godown × batch physical / reserved / quarantined / available, expiry status, and value at the estimated cost.
+  - **Damage & quarantine register**: damage-logger entries plus damaged / expired pick shortfalls, at cost.
+  - **Totals reconcile with the MD dashboard** for the same dates: sales, invoices, collections, ageing, receivables, overdue, stock, quarantined, near-expiry, damage written off and pick discrepancies. The tests check this for today, month to date and the last 30 days.
+  - **CSV** (`src/lib/csv.ts`, no library): RFC 4180 quoting for commas, quotes and line breaks; CRLF; a UTF-8 BOM so Excel shows ₹ and names correctly; amounts as plain decimals (`12916.00`); quantities unpadded (`2.375`). Text starting with `= + - @` gets a leading apostrophe so Excel cannot run it as a formula. It downloads through a Blob link.
+  - Reports are pure functions in `services/reports.ts`, taking `{ report, from, to }` validated with Zod. Their columns are plain data, shared by the table and the CSV.
+- **Godown stock alerts**, `/inventory/alerts`. A phone tab with a badge count on the bottom nav.
+  - **Expiring**: batches within `settings.nearExpiryDays`, or already expired, that are still on the shelf. Each shows days left, quantity on the shelf, reserved and value at cost.
+  - **At or below reorder level**: available stock across both godowns against `reorderLevel`, with the shortfall and a per-godown split.
+  - A godown switch filters both lists.
+  - Tapping a batch opens the damage logger pre-filled with that godown, item, batch and **Expired**. For an expired batch, the free quantity is filled in too.
+  - The rules are the dashboard's own: `lowStockItems`, `isNearExpiry` and `expiryState` in `services/dashboard.ts`. The alerts, the stock report and the dashboard always agree.
+- **Storage key** moves to `choice-erp-mvp-db-v4`, because audit entries gained links. Older saved demo data is ignored.
+
+## Phase B add-on: compliance documents and godown transfers (14 Oct)
+
+Business rules from the client:
+- an e-Way Bill on **every** dispatched bill (no ₹50,000 cap)
+- e-Invoices for B2B buyers
+- delivery challans **only** for godown-to-godown transfers
+- one-click downloads, one merged PDF per kind of document
+
+How the MVP implements them:
+- **e-Invoice (Module E).** Every invoice to a GSTIN buyer gets an IRN, Ack number, Ack date and QR on invoice save. That covers dispatch and counter alike.
+  - The IRN is the IRP's own formula: SHA-256 of supplier GSTIN + FY (`2026-27`) + `INV` + invoice number. It uses `src/lib/sha256.ts`, a synchronous implementation, because services run inside `transact`.
+  - Ack numbers come from a DEMO series. The QR payload carries the fields of the IRP's signed QR in an **unsigned** `DEMO.<base64>.UNSIGNED` token.
+  - The invoice shows an IRN strip with the QR, and every document says DEMO.
+- **e-Way Bill (Module E/F).** `settings.ewayThreshold` defaults to `0`, meaning every dispatched bill. The supervisor can still raise it.
+  - The bill is minted in `createManifest`: Part A from the invoice, Part B from the chosen vehicle (`KL01BR7567` format). Distance comes from the new `Customer.distanceKm`, and dispatch-from is the godown shipping most of the value.
+  - Validity is 1 day per 200 km, ending at midnight.
+  - Counter sales get no e-Way Bill: the buyer carries the goods.
+- **Downloads.**
+  - The manifest's **Trip documents** bar gives one merged PDF each for tax invoices (1–3 copies: original / duplicate for transporter / triplicate for supplier), e-Invoices, e-Way Bills, the manifest, and an **All documents** driver bundle.
+  - The invoice modal adds per-order **Invoice PDF / e-Invoice / e-Way Bill** buttons.
+  - `src/lib/pdf.tsx` renders the sheets in a detached React root, rasterises each A4 page with html2canvas and merges them with jsPDF.
+  - Both libraries and `qrcode` are lazy-loaded chunks, so the first page load does not grow.
+  - It patches the live document while capturing: html2canvas 1.4.1 mis-measures font baselines under Tailwind's preflight.
+- **Godown-to-godown transfers**, `/inventory/transfers` (Godown phone app, badge = in transit):
+  - Pick batches from one godown and send them to the other on a vehicle. This issues **`DC-00001/26-27`** plus an e-Way Bill (doc type `CHL`, reason *own use*).
+  - Stock leaves `qtyPhysical` at the source on dispatch. When the receiving godown confirms, it lands as the same batch number and expiry.
+  - A vehicle out on a trip cannot be used, and free stock (physical − reserved − quarantined) is enforced.
+  - Downloads: **Delivery challan** (valued at cost, no tax) and **e-Way Bill**.
+  - The challan assumes both godowns share one GSTIN. That holds while CTL issues every document; revisit it if Food Solutions bills separately.
+- **Activity log** adds four actions: *e-Invoice IRN generated*, *e-Way Bill generated*, *Transfer dispatched (challan)* and *Transfer received*. The 30-day demo history backfills IRNs and e-Way Bills, so old trips download too.
+- **Storage key** moves to `choice-erp-mvp-db-v5`.
 
 ## Where the specs disagreed, and what the MVP does
 

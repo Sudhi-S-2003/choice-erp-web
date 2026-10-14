@@ -63,6 +63,8 @@ export interface Godown {
   name: string;
   code: string;
   address: string;
+  /** Dispatch-from pincode printed on e-Way Bills and challans. */
+  pincode: string;
 }
 
 export interface User {
@@ -82,6 +84,8 @@ export interface Customer {
   address: string;
   area: string;
   pincode: string;
+  /** Road distance from the godowns, used for e-Way Bill validity (approximate, DEMO). */
+  distanceKm: number;
   phone: string;
   /** GST state code used for place of supply (first two digits of the GSTIN when registered). */
   stateCode: string;
@@ -209,6 +213,10 @@ export interface SalesOrder {
   deliveredAt: string | null;
   discrepancyNote: string | null;
   discrepancyFlaggedAt: string | null;
+  /** IRN + signed QR for B2B invoices (blueprint Module E). */
+  einvoice: EInvoiceInfo | null;
+  /** e-Way Bill for dispatched invoices; Part B carries the trip's vehicle. */
+  ewayBill: EwayBillInfo | null;
   items: OrderItem[];
   createdAt: string;
   updatedAt: string;
@@ -266,6 +274,64 @@ export interface DeliveryTrip {
   closedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * Blueprint Module E e-Invoice. DEMO: the IRN is computed the way the IRP does (SHA-256 of
+ * supplier GSTIN + financial year + document type + number), but the Ack and the QR are
+ * generated locally and the QR is unsigned until the licensed GSP API is wired in (Phase 2).
+ */
+export interface EInvoiceInfo {
+  irn: string;
+  ackNo: string;
+  ackDate: string;
+  /** What the QR encodes. The IRP returns a signed JWT; here an unsigned DEMO token. */
+  signedQr: string;
+}
+
+/** e-Way Bill (form EWB-01). Part A = document and value; Part B = vehicle. DEMO number until the EWB API lands. */
+export interface EwayBillInfo {
+  ewbNo: string;
+  generatedAt: string;
+  /** Midnight at the end of the last valid day (1 day per 200 km or part of it). */
+  validUpto: string;
+  docType: 'INV' | 'CHL';
+  docNo: string;
+  fromGodownId: string;
+  distanceKm: number;
+  vehicleNo: string;
+  partBUpdatedAt: string;
+}
+
+export type TransferStatus = 'IN_TRANSIT' | 'RECEIVED';
+
+export interface TransferLine {
+  itemId: string;
+  /** Source batch; the destination gets a batch with the same number and expiry. */
+  batchId: string;
+  qty: number;
+  /** Valued at last purchase rate for the challan and e-Way Bill (stock transfer, no tax charged). */
+  value: number;
+  /** Batch credited at the destination once received. */
+  toBatchId: string | null;
+}
+
+/** Godown-to-godown stock transfer under a delivery challan (blueprint Module F / transfers). */
+export interface StockTransfer {
+  id: string;
+  challanNo: string;
+  fromGodownId: string;
+  toGodownId: string;
+  vehicleId: string;
+  lines: TransferLine[];
+  totalValue: number;
+  notes: string | null;
+  status: TransferStatus;
+  ewayBill: EwayBillInfo | null;
+  createdBy: string;
+  createdAt: string;
+  receivedBy: string | null;
+  receivedAt: string | null;
 }
 
 export interface DamageAuditLog {
@@ -347,6 +413,18 @@ export interface AuditEvent {
   orderId: string | null;
   action: string;
   detail: string;
+  /** Phase B: the other records the action touched, so the activity log can link to them. */
+  refs?: AuditRefs;
+}
+
+/** Ids only; document numbers (receipt, trip, batch) are looked up when the log is read. */
+export interface AuditRefs {
+  customerId?: string;
+  tripId?: string;
+  receiptId?: string;
+  batchId?: string;
+  closingId?: string;
+  transferId?: string;
 }
 
 /** Blueprint Module M: configurable credit / compliance rules. */
@@ -355,7 +433,7 @@ export interface Settings {
   creditWarnPct: number;
   /** Stage 2 (Block): any bill overdue by more than this many days. */
   overdueGraceDays: number;
-  /** Delivery invoices above this value need an e-Way Bill. */
+  /** Dispatched invoices above this value get an e-Way Bill. 0 (the default) = every dispatched bill. */
   ewayThreshold: number;
   /** Supplier state for place-of-supply / IGST decisions. */
   companyStateCode: string;
@@ -373,6 +451,10 @@ export interface NumberSeries {
   FW: number;
   FR: number;
   RCT: number;
+  /** e-Invoice acknowledgement, e-Way Bill and delivery challan numbers (DEMO series). */
+  ACK: number;
+  EWB: number;
+  DC: number;
 }
 
 export interface Database {
@@ -392,6 +474,7 @@ export interface Database {
   discrepancies: PickDiscrepancy[];
   cashHandovers: CashHandover[];
   counterClosings: CounterClosing[];
+  transfers: StockTransfer[];
   audit: AuditEvent[];
   settings: Settings;
   series: NumberSeries;

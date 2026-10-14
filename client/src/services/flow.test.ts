@@ -83,7 +83,7 @@ describe('dual-stage credit control', () => {
   });
 
   it('blocks on overdue days past grace even when the limit has room', () => {
-    updateSettings({ creditWarnPct: 80, overdueGraceDays: 10, ewayThreshold: 50000, nearExpiryDays: 30 }, ADMIN);
+    updateSettings({ creditWarnPct: 80, overdueGraceDays: 10, ewayThreshold: 0, nearExpiryDays: 30 }, ADMIN);
     const o = orders.createOrder(
       {
         customerId: 'cust-001', priceLevel: 'INSTITUTIONAL', deliveryRequired: true, paymentMode: 'CREDIT', submitToInventory: true,

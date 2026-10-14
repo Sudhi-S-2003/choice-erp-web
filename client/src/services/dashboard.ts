@@ -84,6 +84,31 @@ export function stageTimes(audit: AuditEvent[], from: string) {
 
 const sumBy = <T>(xs: T[], f: (x: T) => number) => round2(xs.reduce((s, x) => s + f(x), 0));
 
+/** Days from `now` to a batch's expiry date: fractional, negative once it has expired. */
+export const daysToExpiry = (expiry: string, now = new Date()) => (new Date(expiry).getTime() - now.getTime()) / DAY_MS;
+
+/** The near-expiry rule shared by the dashboard, godown alerts and the stock report (expired batches count too). */
+export const isNearExpiry = (expiry: string, nearExpiryDays: number, now = new Date()) => daysToExpiry(expiry, now) <= nearExpiryDays;
+
+export type ExpiryState = 'Expired' | 'Near expiry' | 'OK';
+
+/** Expired, near expiry (within settings.nearExpiryDays) or OK — the label the reports and godown alerts use. */
+export function expiryState(expiry: string, nearExpiryDays: number, now = new Date()): ExpiryState {
+  if (daysToExpiry(expiry, now) < 0) return 'Expired';
+  return isNearExpiry(expiry, nearExpiryDays, now) ? 'Near expiry' : 'OK';
+}
+
+/** Items whose available stock across both godowns is at or below their reorder level, most critical first. */
+export function lowStockItems(db: Pick<Database, 'items' | 'batches'>) {
+  return db.items
+    .map((i) => {
+      const available = round3(db.batches.filter((b) => b.itemId === i.id).reduce((s, b) => s + availableQty(b), 0));
+      return { id: i.id, sku: i.sku, name: i.name, uom: i.primaryUom, precision: i.uomPrecision, available, reorderLevel: i.reorderLevel };
+    })
+    .filter((i) => i.available <= i.reorderLevel)
+    .sort((a, b) => a.available / (a.reorderLevel || 1) - b.available / (b.reorderLevel || 1));
+}
+
 export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', now = new Date()) {
   const today = localDate(now);
   const from = periodStart(period, now);
@@ -143,7 +168,7 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
   const flow = { byStatus, stageTimes: stageTimes(db.audit, from), onTime: onTimeStats(deliveredInPeriod) };
 
   // --- Godown health ------------------------------------------------------------------------
-  const nearExpiry = (expiry: string) => (new Date(expiry).getTime() - now.getTime()) / DAY_MS <= db.settings.nearExpiryDays;
+  const nearExpiry = (expiry: string) => isNearExpiry(expiry, db.settings.nearExpiryDays, now);
   const godowns = db.godowns.map((g) => {
     const batches = db.batches.filter((b) => b.godownId === g.id);
     return {
@@ -154,13 +179,7 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
       nearExpiryBatches: batches.filter((b) => nearExpiry(b.expiryDate) && b.qtyPhysical - b.qtyQuarantinedDamaged > 0).length,
     };
   });
-  const lowStock = db.items
-    .map((i) => {
-      const available = round3(db.batches.filter((b) => b.itemId === i.id).reduce((s, b) => s + availableQty(b), 0));
-      return { id: i.id, sku: i.sku, name: i.name, uom: i.primaryUom, precision: i.uomPrecision, available, reorderLevel: i.reorderLevel };
-    })
-    .filter((i) => i.available <= i.reorderLevel)
-    .sort((a, b) => a.available / (a.reorderLevel || 1) - b.available / (b.reorderLevel || 1));
+  const lowStock = lowStockItems(db);
 
   // --- Fleet --------------------------------------------------------------------------------
   const holding = db.trips

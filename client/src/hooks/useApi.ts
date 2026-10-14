@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { api } from '../services/api';
 import type { DashboardPeriod } from '../services/dashboard';
 import { subscribe } from '../services/db';
+import type { ActivityQuery, ReportQuery } from '../services/schemas';
 import { toast } from '../store/toast';
 import type { OrderStatus } from '../types';
 
@@ -45,6 +46,13 @@ export const useCustomerLedger = (id: string | undefined) =>
   useQuery({ queryKey: ['ledger', id], queryFn: () => api.customerLedger(id!), enabled: !!id });
 export const useCounterDay = (date?: string) => useQuery({ queryKey: ['counter-day', date ?? 'today'], queryFn: () => api.counterDay(date) });
 export const useDashboard = (period: DashboardPeriod) => useQuery({ queryKey: ['dashboard', period], queryFn: () => api.dashboard(period) });
+export const useInventoryAlerts = () => useQuery({ queryKey: ['inventory-alerts'], queryFn: api.inventoryAlerts });
+export const useTransfers = () => useQuery({ queryKey: ['transfers'], queryFn: api.transfers });
+/** Keeps the last table on screen while a new range loads; an invalid range surfaces as `error`. */
+export const useReport = (query: ReportQuery) =>
+  useQuery({ queryKey: ['report', query], queryFn: () => api.report(query), placeholderData: (prev) => prev, retry: false });
+export const useActivity = (query: ActivityQuery) =>
+  useQuery({ queryKey: ['activity', query], queryFn: () => api.activity(query), placeholderData: (prev) => prev, retry: false });
 
 /** Mutation with error toasts; success handling stays with the caller. */
 export function useAction<TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>) {

@@ -95,6 +95,7 @@ export function receiveHandover(input: unknown, actorId: string) {
       null,
       'CASH_HANDOVER',
       `${driver.fullName.split(' (')[0]} handed over ${inr(amount)} for ${trip.tripNumber}${diff !== 0 ? ` — ${diff < 0 ? 'short' : 'excess'} ${inr(Math.abs(diff))}: ${note}` : ''}`,
+      { tripId: trip.id },
     );
     return handover;
   });
@@ -140,8 +141,8 @@ export function closeCounter(input: unknown, actorId: string) {
       notes,
     };
     db.counterClosings.push(closing);
-    audit(db, actorId, null, 'COUNTER_CLOSED', `${date}: expected ${inr(expected)}, counted ${inr(counted)}; ${inr(handed)} handed to MD, ${inr(closing.carryForward)} float carried forward`);
-    if (variance !== 0) audit(db, actorId, null, 'CASH_VARIANCE', `${variance < 0 ? 'Shortage' : 'Excess'} of ${inr(Math.abs(variance))} at ${COUNTER_ID} on ${date} — ${notes}`);
+    audit(db, actorId, null, 'COUNTER_CLOSED', `${date}: expected ${inr(expected)}, counted ${inr(counted)}; ${inr(handed)} handed to MD, ${inr(closing.carryForward)} float carried forward`, { closingId: closing.id });
+    if (variance !== 0) audit(db, actorId, null, 'CASH_VARIANCE', `${variance < 0 ? 'Shortage' : 'Excess'} of ${inr(Math.abs(variance))} at ${COUNTER_ID} on ${date} — ${notes}`, { closingId: closing.id });
     return closing;
   });
 }

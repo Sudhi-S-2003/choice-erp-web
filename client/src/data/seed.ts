@@ -28,8 +28,8 @@ export function buildSeed(now: Date = new Date()): Database {
   ];
 
   const godowns = [
-    { id: 'gdn-chk', companyId: 'co-ctl', code: 'GDN-CHK', name: 'Godown 1 (Chackai)', address: 'Chackai Bypass Road, Trivandrum' },
-    { id: 'gdn-ptt', companyId: 'co-fs', code: 'GDN-PTT', name: 'Godown 2 (Pettah)', address: 'Pettah Industrial Estate, Trivandrum' },
+    { id: 'gdn-chk', companyId: 'co-ctl', code: 'GDN-CHK', name: 'Godown 1 (Chackai)', address: 'Chackai Bypass Road, Trivandrum', pincode: '695024' },
+    { id: 'gdn-ptt', companyId: 'co-fs', code: 'GDN-PTT', name: 'Godown 2 (Pettah)', address: 'Pettah Industrial Estate, Trivandrum', pincode: '695024' },
   ];
 
   const users = [
@@ -54,43 +54,43 @@ export function buildSeed(now: Date = new Date()): Database {
   const customers: Customer[] = [
     {
       id: 'cust-001', code: 'CUST-001', name: 'OLDSKOOL CAFE - UD', customerType: 'HORECA', gstin: '32AAJFO9812K1Z4',
-      address: 'Near Cafe Coffee Day, Kuravankonam', area: 'Kuravankonam', pincode: '695003', phone: '9447102938', stateCode: '32',
+      address: 'Near Cafe Coffee Day, Kuravankonam', area: 'Kuravankonam', pincode: '695003', distanceKm: 7, phone: '9447102938', stateCode: '32',
       creditLimit: 300000, currentOutstanding: 286223, creditDays: 15, defaultPriceLevel: 'INSTITUTIONAL',
     },
     {
       id: 'cust-002', code: 'CUST-002', name: 'ABC Food Services', customerType: 'HORECA', gstin: '32AAJFA4521K1Z8',
-      address: 'Technopark Phase 1, Kazhakkoottam', area: 'Kazhakkoottam', pincode: '695581', phone: '9847123456', stateCode: '32',
+      address: 'Technopark Phase 1, Kazhakkoottam', area: 'Kazhakkoottam', pincode: '695581', distanceKm: 11, phone: '9847123456', stateCode: '32',
       creditLimit: 500000, currentOutstanding: 492000, creditDays: 30, defaultPriceLevel: 'INSTITUTIONAL',
     },
     {
       id: 'cust-003', code: 'CUST-003', name: 'THE CHINESE BOX', customerType: 'RETAIL', gstin: '32BBBPK8821L1Z2',
-      address: 'MG Road, Statue Junction', area: 'Trivandrum Central', pincode: '695001', phone: '9744556677', stateCode: '32',
+      address: 'MG Road, Statue Junction', area: 'Trivandrum Central', pincode: '695001', distanceKm: 5, phone: '9744556677', stateCode: '32',
       creditLimit: 50000, currentOutstanding: 5835, creditDays: 7, defaultPriceLevel: 'Retail',
     },
     {
       id: 'cust-004', code: 'CUST-004', name: 'Lulu Hypermarket (Kottiyam)', customerType: 'SUPERMARKET', gstin: '32AACCL2341M1Z1',
-      address: 'National Highway 66, Kottiyam', area: 'Kollam / Kottiyam', pincode: '691571', phone: '9995123123', stateCode: '32',
+      address: 'National Highway 66, Kottiyam', area: 'Kollam / Kottiyam', pincode: '691571', distanceKm: 62, phone: '9995123123', stateCode: '32',
       creditLimit: 2500000, currentOutstanding: 1420000, creditDays: 45, defaultPriceLevel: 'INSTITUTIONAL',
     },
     {
       id: 'cust-005', code: 'CUST-005', name: 'Hotel Sea Pearl', customerType: 'HORECA', gstin: '32AAEFH6612M1Z3',
-      address: 'Lighthouse Beach Road, Kovalam', area: 'Kovalam', pincode: '695527', phone: '9895001122', stateCode: '32',
+      address: 'Lighthouse Beach Road, Kovalam', area: 'Kovalam', pincode: '695527', distanceKm: 14, phone: '9895001122', stateCode: '32',
       creditLimit: 300000, currentOutstanding: 120000, creditDays: 21, defaultPriceLevel: 'INSTITUTIONAL',
     },
     {
       id: 'cust-006', code: 'CUST-006', name: 'CASH SALES (Counter)', customerType: 'WALKIN', gstin: null,
-      address: 'Retail Billing Counter', area: 'Local', pincode: '695024', phone: '9000000000', stateCode: '32',
+      address: 'Retail Billing Counter', area: 'Local', pincode: '695024', distanceKm: 3, phone: '9000000000', stateCode: '32',
       creditLimit: 0, currentOutstanding: 0, creditDays: 0, defaultPriceLevel: 'Cash & Carry',
     },
     {
       id: 'cust-007', code: 'CUST-007', name: 'Saatvik Foods (Blocked Overdue Demo)', customerType: 'HORECA', gstin: '32AADFS1122K1Z9',
-      address: 'Pettah Junction', area: 'Pettah', pincode: '695024', phone: '9846098765', stateCode: '32',
+      address: 'Pettah Junction', area: 'Pettah', pincode: '695024', distanceKm: 3, phone: '9846098765', stateCode: '32',
       creditLimit: 100000, currentOutstanding: 115400, creditDays: 15, defaultPriceLevel: 'INSTITUTIONAL',
     },
     {
       // MVP addition: an out-of-state buyer so the IGST / place-of-supply path can be demonstrated.
       id: 'cust-008', code: 'CUST-008', name: 'Cape Comorin Caterers (Inter-State IGST Demo)', customerType: 'HORECA', gstin: '33AAKFC4471M1Z6',
-      address: 'Court Road, Nagercoil, Kanyakumari District', area: 'Nagercoil (Tamil Nadu)', pincode: '629001', phone: '9443065512', stateCode: '33',
+      address: 'Court Road, Nagercoil, Kanyakumari District', area: 'Nagercoil (Tamil Nadu)', pincode: '629001', distanceKm: 86, phone: '9443065512', stateCode: '33',
       creditLimit: 200000, currentOutstanding: 45000, creditDays: 21, defaultPriceLevel: 'INSTITUTIONAL',
     },
   ];
@@ -240,16 +240,19 @@ export function buildSeed(now: Date = new Date()): Database {
     discrepancies: [],
     cashHandovers: [],
     counterClosings: [],
+    transfers: [],
     audit: [],
     // Blueprint Module M rules. 80% matches the UI spec's red-balance threshold; 30 days is the
-    // grace shown in frontend-ui-spec.md §4.9; ₹50,000 is the e-Way Bill threshold (Module E).
+    // grace shown in frontend-ui-spec.md §4.9. e-Way Bill threshold 0: every dispatched bill gets one
+    // (business decision 14 Oct, replacing the ₹50,000 statutory limit).
     // All invoices are issued by Choice Trade Links for now, whichever godown the stock ships from.
     // The ₹2,000 opening float is the blueprint's counter-closing example (Module H).
     settings: {
-      creditWarnPct: 80, overdueGraceDays: 30, ewayThreshold: 50000, companyStateCode: '32', invoicingCompanyCode: 'CTL', nearExpiryDays: 30,
+      creditWarnPct: 80, overdueGraceDays: 30, ewayThreshold: 0, companyStateCode: '32', invoicingCompanyCode: 'CTL', nearExpiryDays: 30,
       counterOpeningFloat: 2000,
     },
-    // Next numbers to mint: ORD-2026-0001, TRIP-2026-0045, FW-05696/26-27, FR-03008/26-27, RCT-00001/26-27
-    series: { orderNo: 1, tripNo: 45, FW: 5696, FR: 3008, RCT: 1 },
+    // Next numbers to mint: ORD-2026-0001, TRIP-2026-0045, FW-05696/26-27, FR-03008/26-27, RCT-00001/26-27,
+    // DC-00001/26-27; e-Invoice Ack and e-Way Bill numbers are DEMO series.
+    series: { orderNo: 1, tripNo: 45, FW: 5696, FR: 3008, RCT: 1, ACK: 1, EWB: 1, DC: 1 },
   };
 }

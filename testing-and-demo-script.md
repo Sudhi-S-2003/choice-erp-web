@@ -27,7 +27,7 @@ npm run dev      # http://localhost:3000
 * Click **`Reset demo`** (top right) and confirm. This restores the original seed.
 
 ### 1.3 Demo Tips
-* Clicking a persona opens that role's home screen. Red badges show work waiting: discrepancies for Billing, picks for the Godown, credit holds for the Supervisor.
+* Clicking a persona opens that role's home screen. Red badges show work waiting: discrepancies for Billing, picks and stock alerts for the Godown, credit holds for the Supervisor.
 * Billing and Supervisor use a desktop sidebar. Godown and Driver are phone apps, so show them at phone width (dev tools → device toolbar, 375 px).
 * Data syncs across browser tabs: keep Billing on a desktop tab and the Godown/Driver views on a phone-width tab.
 * **Optional opener:** Billing → **Overview** shows live receivables of `₹24,84,458.00` and overdue of `₹7,16,249.00` across 4 customers, all computed from the bill-wise seed. The MD dashboard (Scenario 7) shows the same two figures on a fresh seed.
@@ -106,9 +106,10 @@ npm run dev      # http://localhost:3000
 1. Click **`[ 👩‍💼 Anjali M ]`** and open **Dispatch**.
 2. Tick the order. It shows Urgent, Credit, and `wanted <date>`.
 3. Vehicle **`KL-01-BR-7567`**, driver **`Suresh Kumar`**. The route name fills in automatically.
-4. Click **`[ ⚡ 1-Click Generate Trip Manifest & Invoices ]`**.
-5. **Verify:**
-   * **`TRIP-2026-0045`** and invoice **`FW-05696/26-27`** are created, and the manifest opens.
+4. The violet **Generated with this trip** box lists 1 tax invoice, 1 e-Invoice (ABC Food Services is GST-registered) and 1 e-Way Bill with Part B **`KL01BR7567`**.
+5. Click **`[ ⚡ 1-Click Generate Trip Manifest, Invoices & e-Way Bills ]`**.
+6. **Verify:**
+   * **`TRIP-2026-0045`** and invoice **`FW-05696/26-27`** are created, and the manifest opens with the **Trip documents** download bar (Scenario 13).
    * **Orders → ORD-2026-0001 → Invoice & receipts** shows the A4 **TAX INVOICE**:
      * company GSTIN and FSSAI
      * `Place of supply: 32-Kerala`
@@ -117,6 +118,7 @@ npm run dev      # http://localhost:3000
      * HSN summary
      * *"Rupees Nine Thousand One Hundred Thirty Five Only"*
      * *"On account · 30 days, due <date>"* with bank details
+     * the **IRN / Ack No / QR** strip under the header (marked DEMO) and the **e-Way Bill** number in the dispatch details
    * ABC Food Services' outstanding is now `₹5,01,135.00`, and `FW-05696/26-27` has joined its bill-wise list.
 
 ### Step 7: Driver Run & Proof of Delivery
@@ -303,14 +305,179 @@ Run it after Scenarios 1–6, while Rajesh is still on the road (before he close
 
 ---
 
-## 11. Automated Verification
+## 11. Scenario 10: Activity Log, the Immutable Audit Trail (Blueprint Module L)
+
+**Goal:** Show that every action from Scenarios 1–9 was logged automatically (who, when, what it touched and the order status before → after) and that nobody can change the log.
+
+Run it right after Scenario 9.
+
+1. Click **`[ 🛡️ Arun Varma ]`** → **Management → Activity log** (`/admin/activity`). The MD sees it too: use **Activity log** in the dashboard header, or the **Activity log** link on the *Exceptions* card.
+2. Read the grey banner: *Read-only … cannot be edited or deleted by anyone.* No row has an edit or delete control.
+3. Click **Today**. You should see **44 entries**. The area chips read:
+   * Orders `9` · Credit control `2` · Godown picking `4` · Damage & quarantine `1` · Counter sales `1`
+   * Dispatch `11` · Driver & delivery `10` · Collections `1` · Cash & counter `3` · Rules & settings `2`
+
+   Dispatch includes the three **e-Invoice IRN generated** and three **e-Way Bill generated** entries from Scenarios 1 and 5 (Scenario 13).
+4. Type **`FW-05696`** in the search box. ABC Food Services' order trail reads, oldest at the bottom:
+
+   | Action | Status change | User |
+   | :--- | :--- | :--- |
+   | Submitted to godown | New → **Credit Hold** | Anjali M |
+   | Credit override approved | Credit Hold → Pending Inventory | Arun Varma |
+   | Discrepancy flagged | Pending Inventory → Discrepancy | Manoj K |
+   | Lines adjusted | (no change) | Anjali M |
+   | Submitted to godown | Discrepancy → Pending Inventory | Anjali M |
+   | Pick verified | Pending Inventory → Verified | Manoj K |
+   | Invoiced & loaded | Verified → Assigned to Vehicle | Anjali M |
+   | e-Invoice IRN generated | (no change) | Anjali M |
+   | e-Way Bill generated | (no change) | Anjali M |
+   | Manifest created | (trip-level) | Anjali M |
+   | Out for delivery | Assigned to Vehicle → Out for Delivery | Suresh Kumar |
+   | Delivered with POD | Out for Delivery → Delivered | Suresh Kumar |
+5. Clear the search and click **Cash & counter**. Three entries:
+   * **Driver cash received**, Rajesh, with a `TRIP-2026-0046` chip.
+   * **Counter closed**.
+   * **Cash variance**, *Shortage of ₹100.00 …*.
+
+   Click the trip chip: the trip manifest opens.
+6. Click **Collections**. The entry is Saatvik's ₹80,000 payment, with chips **RCT-00003/26-27** (opens the receipt) and **Saatvik Foods** (opens the ledger).
+7. Choose **Rajesh Nair · Driver** in the user filter. His day reads, newest first:
+   * Trip closed
+   * Delivered ×2
+   * Trip started (*… at 62890 km with 2 stop(s)*)
+   * Out for delivery ×2
+8. **Rules & settings** shows Scenario 6's two changes, *overdueGraceDays: 30 → 10* and *10 → 30*, both by Arun.
+9. **Download CSV** saves the filtered entries (`activity-log_….csv`). It has the date and time, user, role, area, action, detail, status before and after, and the document numbers.
+10. Switch to **Anjali M** and open `/admin/activity`: *"This screen belongs to the supervisor."* Billing cannot see the log.
+
+---
+
+## 12. Scenario 11: Reports with CSV Export (Blueprint Module K)
+
+**Goal:** Produce the accountant's registers for today and prove they reconcile with the MD dashboard.
+
+1. As **Arun** (or **Mohan**), open **Management → Reports** (`/reports`), or click **Reports** on the dashboard header. Pick **Today**.
+2. **Sales register.** 4 invoices (3 B2B, 1 B2C):
+
+   | Invoice | Customer | Total | Payment mode | Place of supply |
+   | :--- | :--- | ---: | :--- | :--- |
+   | FW-05696/26-27 | ABC Food Services | `9,135.00` | Credit (on account) | 32-Kerala |
+   | FR-03008/26-27 | CASH SALES (Counter) | `368.00` | Split | 32-Kerala |
+   | FR-03009/26-27 | THE CHINESE BOX | `1,995.00` | Split | 32-Kerala |
+   | FW-05697/26-27 | Cape Comorin Caterers | `1,418.00` | Credit (on account) | 33-Tamil Nadu |
+
+   Totals:
+   * Taxable `12,264.74`
+   * CGST `291.60`, SGST `291.60`, IGST `67.50`
+   * Round-off `0.56`
+   * **Total `₹12,916.00`**, the same as the dashboard's *Sales today*
+
+   Click an invoice number to open the order, or a customer to open the ledger.
+3. **HSN-wise tax summary.** Five lines:
+   * 0207 Chicken, 15 Pack, `8,700.00`
+   * 1512 Fortune, 10 Nos, `1,900.00`
+   * 1806 2M White (18%), 1 Kg, `257.14`
+   * 2004 McCain (IGST), 10 Kg, `1,350.00`
+   * 2103 Fruitoman's (12%), 2 Nos, `57.60`
+
+   Total tax is `₹650.70`. The note shows *HSN value ₹12,915.44 + freight ₹0.00 + round-off ₹0.56 = sales register ₹12,916.00*.
+4. **Collections register.** **`₹82,363.00`** in total: Cash `₹31,168.00`, UPI `₹1,195.00`, Cheque `₹50,000.00`. That is the dashboard's *Collected today*. The receipts are:
+   * RCT-00001 (counter sale, FR-03008)
+   * RCT-00002 (on delivery, FR-03009)
+   * RCT-00003 (against old bills, FW-04987)
+5. **Receivables ageing** (live, as of now): receivables **`₹24,15,011.00`** and overdue **`₹6,36,249.00`**, the dashboard's figures.
+   * Buckets: not yet due `₹17,78,762.00`, 0–7 days `₹4,00,849.00`, 8–15 days `₹2,35,400.00`, 16–30 days `₹0.00`, 30+ days `₹0.00`.
+   * Saatvik now shows only `₹35,400.00` in 8–15 days, oldest 9 days.
+6. **Stock position** (live): one row per godown × batch, with physical, reserved, quarantined, available, expiry status and value at estimated cost.
+   * Chackai `₹1,26,529.20`, Pettah `₹71,554.00`.
+   * Quarantined `₹1,192.00`.
+   * Near expiry `₹504.00`: the 6 kg of peas left in EXP-BATCH-09.
+7. **Damage & quarantine register.** Two rows, `₹1,192.00` in all:
+   * Chicken, *Damaged at pick*, 2 Pack, `₹1,024.00`.
+   * Peas, *Carton crushed* (damage logger), 2 Kg, `₹168.00`.
+8. Click **Download CSV** on any report. Open the file in Excel:
+   * ₹ signs and names show correctly (the file is UTF-8 with a BOM).
+   * Amounts are plain numbers such as `12916.00`, so you can sum them.
+   * Text with commas or quotes stays in one cell.
+   * The last row is **TOTAL**.
+
+   The CSV also carries the extra columns listed under the table, such as order no., B2B/B2C and freight.
+9. Switch the range to **Month to date**. The sales and collections totals now equal the dashboard's *Sales month to date* and *Collected month to date*, demo history included.
+10. As **Anjali**, open **Sales desk → Reports**. Billing sees only the sales register, HSN summary and collections register.
+
+---
+
+## 13. Scenario 12: Low-Stock & Near-Expiry Alerts in the Godown App
+
+**Goal:** The godown sees what to reorder and what to pull from the rack, and quarantines an expiring batch in two taps.
+
+1. Click **`[ 📦 Manoj K ]`** at phone width. The bottom nav shows **Alerts** with a red **`3`**.
+2. Open **Alerts** (`/inventory/alerts`):
+   * **Expiring within 30 days · 1.** `EXP-BATCH-09`, Chackai, **10 days left**, 6.000 Kg on the shelf, `₹504.00` at cost.
+   * **At or below reorder level · 2.**
+     * Chicken Breast `0 / 20 Pack`, *Short 20 Pack*, with Chackai 0 and Pettah 0.
+     * Green peas `6.000 / 10.000 Kg`, *Short 4.000 Kg*, with Chackai 6.000 and Pettah 0.000.
+   * The godown switch (**Both / Chackai / Pettah**) filters the lists.
+3. Tap the peas batch. The **Damage & expiry log** opens with godown, product, batch `EXP-BATCH-09` and **Expired** already filled in, plus a note *"From stock alerts …"*.
+4. Enter `6` and tap **Log Damaged Stock & Quarantine**. The toast reads *Available: 6.000 → 0.000 Kg*.
+5. **Verify:**
+   * **Alerts** drops to `2`, and the expiring list is empty.
+   * The peas now show *Short 10.000 Kg*.
+   * In the activity log, the newest entry is **Stock quarantined** by Manoj, with an `EXP-BATCH-09` chip.
+   * In the damage register, today's total is `₹1,696.00`.
+   * On the MD dashboard, Chackai's quarantined value is `₹1,696.00` and its near-expiry value is `₹0.00`.
+6. *(Optional)* As Arun, set **Near-expiry days** to `180` in **Rules & settings**. Batches expiring within six months join the godown's list at once: on 13 Oct 2026, that is the mayo batches CS-441 and CS-442 (31 Mar 2027). Put it back to `30`.
+
+## 14. Scenario 13: e-Invoice, e-Way Bill & Delivery Challan Downloads (Blueprint Modules E & F)
+
+**Goal:** Every document a dispatch needs comes out in one click per kind, and godown-to-godown moves travel on a delivery challan.
+
+**Business rules (14 Oct):**
+* **Every dispatched bill gets an e-Way Bill.** There is no ₹50,000 cap: *Rules & settings → e-Way Bill threshold* is `0`. Part B is the vehicle chosen on the Dispatch board.
+* **e-Invoices (IRN + QR) go to GST-registered (B2B) buyers only.** Walk-in and unregistered buyers get a plain tax invoice. Counter sales to B2B buyers get an IRN too, but no e-Way Bill.
+* **Delivery challans are only for godown-to-godown transfers**, never for customer dispatch.
+* **DEMO numbers.** The IRN is the real SHA-256 of GSTIN + financial year + `INV` + invoice number. The Ack number, e-Way Bill number and QR are generated locally, and every document says so, until the GSP / EWB API is connected in Phase 2.
+
+**Trip documents (Billing):**
+1. As Anjali, open **Dispatch → Trips** and click **Documents** on `TRIP-2026-0045` (or use the manifest that opens right after generating a trip).
+2. The **Trip documents** bar has one button per kind, each with a count. Each button downloads **one merged PDF covering every stop**:
+   * **Tax invoices**, with an *Invoice copies* switch: 1 = original, 2 adds *Duplicate for transporter*, 3 adds *Triplicate for supplier*.
+   * **e-Invoices**: the IRP-style print, with IRN, Ack, QR, party, goods and value details.
+   * **e-Way Bills**: the EWB-01 layout with Part A (document, value, HSN, places) and Part B (vehicle).
+   * **Manifest**.
+   * **All documents**: the driver's bundle, the manifest followed by each stop's invoice, e-Invoice and e-Way Bill.
+3. Files are named after the trip, for example `TRIP-2026-0045_e-way-bills.pdf`.
+4. Old trips from the demo history have e-Invoices and e-Way Bills too, so any trip in the list can be downloaded.
+5. For a single order, **Orders → order → Invoice & receipts** has **Invoice PDF**, **e-Invoice** and **e-Way Bill** buttons next to **Print**.
+
+**Godown-to-godown transfer (Godown, phone width):**
+1. As Manoj, open **Transfers** in the bottom nav.
+2. Set **From** to Chackai and **To** to Pettah. Product `FORTUNE FRYOLA SUN 1 LTR`, batch `FT-901`, quantity `10`, then **Add**. The line shows `₹1,510.00` at cost (₹151 per unit).
+3. Vehicle `KL-01-CD-4512`. Distance defaults to `4` km.
+4. Tap **Dispatch · challan + e-Way Bill**:
+   * **`DC-00001/26-27`** is on the road, with an e-Way Bill whose Part B is `KL01CD4512`.
+   * Chackai's physical stock drops by 10 at once.
+   * **Transfers** shows a badge `1` while the goods are in transit.
+5. Tap **Delivery challan** to download the challan, which carries:
+   * the from and to godowns, vehicle and e-Way Bill number
+   * the batch and expiry of each line, valued at cost
+   * the line *"no sale … no tax"*
+   * signature boxes for dispatcher, driver and receiver
+6. Tap **Confirm received at Pettah**. Pettah now has a batch `FT-901` of 10 Nos, with the same expiry (31 Jul 2027), alongside its own `FT-902`.
+7. The activity log shows **Transfer dispatched (challan)** and **Transfer received**, alongside **e-Invoice IRN generated** and **e-Way Bill generated** for every dispatch.
+
+> **Note:** Godown 2 (Pettah) belongs to Food Solutions in the seed. A challan is valid only between godowns under one GSTIN. That holds while Choice Trade Links issues every document (the 12 Oct decision). If the two companies bill separately again, a transfer between them becomes a taxable sale.
+
+---
+
+## 15. Automated Verification
 
 ```bash
 cd client
 npm test
 ```
 
-| Area | What the 42 tests assert |
+| Area | What the 78 tests assert |
 | :--- | :--- |
 | Calculation engine | `17 × ₹580 @ 5%` = `₹10,353.00`; counter sale `₹368.00`; IGST `10 × ₹135 @ 5%` = `₹67.50`; amount in Indian words |
 | Seed integrity | For every customer, the bill-wise balances add up to `currentOutstanding` |
@@ -329,12 +496,20 @@ npm test
 | Counter closing | The blueprint example (₹34,200 counted vs ₹34,500 expected = −₹300); expected = float + counter cash + collections + driver cash − expenses; handover only after the trip closes, once, with a note for any difference; a variance needs a note and is audited; one closing per day |
 | Dashboard maths | Margin at estimated cost; on-time %; stage times from the audit trail (re-verification counts from the first submit); low-stock list; cash with drivers clears on handover |
 | Phase A sequence | Replays §2–§7 on the demo seed, then checks every figure quoted in §8–§10 |
+| CSV export | Commas, quotes, line breaks and ₹ survive a write → parse round trip. Amounts are plain decimals (`286223.00`), quantities are not padded (`2.375`, `17`), and there is no `-0.00`. Text starting with `= + - @` is neutralised. The file starts with a UTF-8 BOM and uses CRLF; file names follow the report and range |
+| Reports reconcile | Each sales row: taxable + GST + freight + round-off = total. Sales, collections, ageing, stock and damage totals equal the dashboard for today, month to date and the last 30 days. HSN taxable and tax equal the sales register, and HSN value + freight + round-off = sales total. Each receipt's modes add up to its total. Every report's CSV totals row equals the on-screen totals. A bad range is refused |
+| Ageing buckets | Saatvik's seeded bills land in 30+ and 8–15. A bill moves across the 0 / 7 / 8 / 15 / 16 / 30 / 31-day edges |
+| Godown alerts | Same low-stock list as the dashboard, with the per-godown split and the shortfall. Exactly at the reorder level is included; above it is not. Reserved stock counts as gone. Expired and near-expiry batches follow `nearExpiryDays`. A fully quarantined batch drops off |
+| Activity log | Every Phase A action (collection, handover, counter closing, variance, settings, damage, manifest, trip start and close, counter sale, delivery) is logged with its area and the records it touched. No action in the history or the services is unlabelled. Newest first. Status before → after is replayed per order. Filters by user, area, action, dates, order and free text. Append-only: earlier entries never change. CSV export |
+| Phase B sequence | Replays §2–§10 on the demo seed, then checks every figure quoted in §11–§13 |
+| Compliance documents | SHA-256 matches reference vectors. The IRN is GSTIN + FY + `INV` + number. FY rolls over in April. e-Way Bill validity is 1 day per 200 km, ending at midnight. Every dispatched bill gets an e-Way Bill with the trip's vehicle as Part B and the customer's distance. Only B2B buyers get an IRN, and its QR payload carries the invoice and IRN. A raised threshold skips the e-Way Bill. Counter B2B sales get an IRN but no e-Way Bill. Inter-state uses 86 km. The history's Ack and e-Way Bill numbers sit below the live ones |
+| G2G transfers | Challan `DC-00001`, plus an e-Way Bill of type `CHL`. Stock leaves the source on dispatch and lands as the same batch number and expiry on receipt. Receiving twice is refused. Over-stock, the wrong godown, the same godown and a vehicle on a trip are all refused, and nothing is written |
 
 > The REST endpoints in `API_SPECIFICATION.md` arrive with the Phase 2 backend. The mock API in `client/src/services/` uses the same request and response shapes.
 
 ---
 
-## 12. Success Acceptance Criteria
+## 16. Success Acceptance Criteria
 
 | Flow | Expected Result | Pass/Fail |
 | :--- | :--- | :--- |
@@ -344,7 +519,9 @@ npm test
 | **Discrepancy Loop** | A godown flag returns the order to billing with the reason; billing adjusts and re-submits, with no invoice created or cancelled. | [ ] |
 | **Quarantine** | Damaged or expired stock is excluded from availability at once, without double counting. | [ ] |
 | **Priority** | Urgent and counter-pickup orders top the picking queue; the dispatch board sorts by urgency, then wanted-by date. | [ ] |
-| **Single-Click Dispatch** | Sequential FW/FR invoice numbers, a trip number and a printable manifest in one click; invoices above ₹50,000 are flagged for an e-Way Bill. | [ ] |
+| **Single-Click Dispatch** | Sequential FW/FR invoice numbers, a trip number, an e-Way Bill per stop (Part B = vehicle), IRNs for B2B buyers and a printable manifest in one click. | [ ] |
+| **Document Downloads** | One click per kind (tax invoices with 1–3 copies, e-Invoices, e-Way Bills, manifest, all) gives one merged PDF for every stop on the trip. | [ ] |
+| **G2G Delivery Challan** | A godown transfer issues `DC-…` with an e-Way Bill, takes stock out on dispatch and lands the same batch at the other godown on receipt. | [ ] |
 | **GST Place of Supply** | An out-of-state buyer is billed IGST; Kerala buyers get CGST + SGST. | [ ] |
 | **Split Payment & Receipts** | Counter bills split across cash, UPI, card, bank, cheque and on account must balance; every non-credit settlement issues an `RCT-` receipt. | [ ] |
 | **Driver POD & Collection** | A stop needs every item ticked, the receiver's name, a photo, and full collection on cash-on-delivery stops; trip close shows cash separately from UPI. | [ ] |
@@ -354,3 +531,6 @@ npm test
 | **Collections** | A payment against old bills settles them oldest-first or as selected, issues an `RCT-` receipt naming the bills, and the credit standing recomputes at once. | [ ] |
 | **Driver Handover** | Cash collected on delivery shows as "with drivers" until the counter receives it after the trip closes; a different amount needs a note. | [ ] |
 | **Counter Closing** | Expected = float + counter cash + driver cash − expenses; the denomination count gives the variance; a variance needs a note and is logged; one closing per day. | [ ] |
+| **Activity Log** | Every action on every desk appears with user, time, area and links to the order, customer, trip, receipt, batch or closing it touched. Order entries show the status before → after. It filters by user, area, dates and document number. There is no way to edit or delete an entry, and billing cannot open it. | [ ] |
+| **Reports & CSV** | Sales register, HSN summary, collections, receivables ageing, stock position and damage register show on screen for any date range. Their totals equal the MD dashboard for the same dates. Each downloads as a CSV that opens cleanly in Excel (₹, commas and quotes intact, numbers summable, TOTAL row). | [ ] |
+| **Godown Alerts** | The godown's Alerts tab badges and lists items at or below reorder level (by godown and in total, with the shortfall) and batches within the near-expiry window or expired. Tapping a batch opens the damage logger pre-filled as Expired. Quarantining it clears the alert. | [ ] |

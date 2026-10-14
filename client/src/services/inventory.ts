@@ -136,7 +136,7 @@ export function logDamage(input: unknown, actorId: string) {
       loggedAt: nowIso(),
     };
     db.damageLogs.push(log);
-    audit(db, actorId, null, 'DAMAGE_LOGGED', `${body.quantity} quarantined from batch ${batch.batchNumber} (${body.category})`);
+    audit(db, actorId, null, 'DAMAGE_LOGGED', `${body.quantity} quarantined from batch ${batch.batchNumber} (${body.category})`, { batchId: batch.id });
     return { success: true, auditLogId: log.id, quarantinedQty: body.quantity, message: 'Stock quarantined successfully.' };
   });
 }

@@ -1,5 +1,6 @@
 import { Banknote, Building2, ChevronDown, CreditCard, Landmark, Plus, Printer, QrCode, ScrollText, Trash2, Wallet } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
+import { QrCode as QrImage } from '../../components/QrCode';
 import { shortName } from '../../components/RoleSwitcherBar';
 import { Badge, Button, CreditStageBadge, Modal, cx } from '../../components/ui';
 import { useGodowns, useSettings } from '../../hooks/useApi';
@@ -11,6 +12,7 @@ import type { CreditAssessment } from '../../services/credit';
 import type { GodownStock } from '../../services/stock';
 import type { OrderView, ReceiptView } from '../../services/views';
 import type { Company, Customer, Receipt, TenderMode } from '../../types';
+import { OrderDocuments } from '../documents/Downloads';
 
 // ---------------------------------------------------------------------------
 // Stock & expiry
@@ -420,7 +422,7 @@ const Row = ({ label, value }: { label: string; value: ReactNode }) => (
 // Printable documents
 // ---------------------------------------------------------------------------
 
-function CompanyHeader({ company: c, title, number, date }: { company: Company; title: string; number: string; date: string }) {
+export function CompanyHeader({ company: c, title, number, date, copyLabel }: { company: Company; title: string; number: string; date: string; copyLabel?: string }) {
   return (
     <div className="flex items-start justify-between gap-6 border-b-2 border-slate-900 pb-4">
       <div>
@@ -434,6 +436,7 @@ function CompanyHeader({ company: c, title, number, date }: { company: Company; 
         </div>
       </div>
       <div className="text-right">
+        {copyLabel && <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">{copyLabel}</div>}
         <div className="inline-block rounded-md bg-slate-900 px-2.5 py-1 text-xs font-bold tracking-widest text-white">{title}</div>
         <div className="mt-2 font-mono text-base font-bold">{number}</div>
         <div className="text-[11px] text-slate-500">{date}</div>
@@ -442,8 +445,31 @@ function CompanyHeader({ company: c, title, number, date }: { company: Company; 
   );
 }
 
+/** e-Invoice strip on the tax invoice: IRN, Ack and the QR the IRP returns (DEMO until the GSP is wired in). */
+function EInvoiceStrip({ order }: { order: OrderView }) {
+  const e = order.einvoice!;
+  return (
+    <div className="flex items-center justify-between gap-4 border-b border-slate-200 py-2">
+      <div className="min-w-0 text-[11px] leading-5">
+        <div>
+          <span className="font-bold uppercase tracking-wider text-slate-400">IRN </span>
+          <span className="break-all font-mono">{e.irn}</span>
+        </div>
+        <div>
+          <span className="font-bold uppercase tracking-wider text-slate-400">Ack No </span>
+          <span className="font-mono">{e.ackNo}</span>
+          <span className="ml-3 font-bold uppercase tracking-wider text-slate-400">Ack Date </span>
+          {formatDateTime(e.ackDate)}
+        </div>
+        <div className="text-[10px] font-semibold text-amber-700">DEMO e-Invoice — generated locally, not registered with the IRP</div>
+      </div>
+      <QrImage value={e.signedQr} size={84} className="shrink-0" />
+    </div>
+  );
+}
+
 /** Printable tax invoice. Title follows the Tally print settings: FW → TAX INVOICE, FR → RETAIL INVOICE. */
-export function InvoiceSheet({ order }: { order: OrderView }) {
+export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel?: string }) {
   const retail = order.invoiceNo?.startsWith('FR');
   const inter = order.isInterState;
   const summary = hsnSummary(order.items.map((l) => ({ ...l, hsnCode: l.item.hsnCode })));
@@ -451,7 +477,8 @@ export function InvoiceSheet({ order }: { order: OrderView }) {
   const c = order.customer;
   return (
     <div className="print-area mx-auto max-w-[800px] bg-white text-[12px] text-slate-900">
-      <CompanyHeader company={order.company} title={retail ? 'RETAIL INVOICE' : 'TAX INVOICE'} number={order.invoiceNo ?? 'PROFORMA'} date={order.invoicedAt ? formatDateTime(order.invoicedAt) : ''} />
+      <CompanyHeader company={order.company} title={retail ? 'RETAIL INVOICE' : 'TAX INVOICE'} number={order.invoiceNo ?? 'PROFORMA'} date={order.invoicedAt ? formatDateTime(order.invoicedAt) : ''} copyLabel={copyLabel} />
+      {order.einvoice && <EInvoiceStrip order={order} />}
 
       <div className="grid grid-cols-3 gap-4 border-b border-slate-200 py-3">
         <div>
@@ -481,7 +508,14 @@ export function InvoiceSheet({ order }: { order: OrderView }) {
               <div>Motor vehicle: {order.vehicle?.regNumber ?? '—'}</div>
               <div>Trip: {order.trip?.tripNumber ?? '—'}</div>
               <div>Destination: {c.area}</div>
-              {order.ewayBillRequired && <div className="font-semibold text-amber-700">e-Way Bill required (above threshold)</div>}
+              {order.ewayBill ? (
+                <div>
+                  e-Way Bill: <b className="font-mono">{order.ewayBill.ewbNo}</b>
+                  <div className="text-[10px] text-slate-500">Valid upto {formatDateTime(order.ewayBill.validUpto)}</div>
+                </div>
+              ) : (
+                order.ewayBillRequired && <div className="font-semibold text-amber-700">e-Way Bill generated at dispatch</div>
+              )}
             </>
           ) : (
             <div>Counter sale · goods handed over at billing</div>
@@ -789,6 +823,7 @@ export function InvoiceModal({ order, onClose, extra }: { order: OrderView | nul
               </Button>
             ),
           )}
+          {order && !receipt && <OrderDocuments order={order} />}
           <Button onClick={() => window.print()}>
             <Printer className="h-4 w-4" /> Print
           </Button>

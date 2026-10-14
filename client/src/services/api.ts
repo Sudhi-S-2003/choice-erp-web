@@ -1,6 +1,8 @@
 // Async facade over the in-memory services, shaped like the REST client the app will use
 // once the Express backend lands. Swap these bodies for fetch() calls; hooks stay unchanged.
 import type { OrderStatus } from '../types';
+import * as activity from './activity';
+import * as alerts from './alerts';
 import * as collections from './collections';
 import * as counter from './counter';
 import * as dashboard from './dashboard';
@@ -9,8 +11,10 @@ import * as inventory from './inventory';
 import * as lookups from './lookups';
 import * as orders from './orders';
 import * as overviewSvc from './overview';
-import type { CounterPaymentInput, DeliverInput } from './schemas';
+import * as reports from './reports';
+import type { ActivityQuery, CounterPaymentInput, DeliverInput, ReportQuery } from './schemas';
 import * as settings from './settings';
+import * as transfers from './transfers';
 
 const call = <T>(fn: () => T): Promise<T> => Promise.resolve().then(fn);
 
@@ -43,6 +47,10 @@ export const api = {
   logDamage: (body: unknown, actorId: string) => call(() => inventory.logDamage(body, actorId)),
   damageLogs: () => call(inventory.listDamageLogs),
   stock: () => call(inventory.stockOverview),
+  inventoryAlerts: () => call(alerts.listInventoryAlerts),
+  transfers: () => call(transfers.listTransfers),
+  createTransfer: (body: unknown, actorId: string) => call(() => transfers.createTransfer(body, actorId)),
+  receiveTransfer: (id: string, actorId: string) => call(() => transfers.receiveTransfer(id, actorId)),
 
   dispatchStaging: () => call(dispatch.dispatchStaging),
   counterPickups: () => call(dispatch.counterPickups),
@@ -62,4 +70,6 @@ export const api = {
   receiveHandover: (body: unknown, actorId: string) => call(() => counter.receiveHandover(body, actorId)),
   closeCounter: (body: unknown, actorId: string) => call(() => counter.closeCounter(body, actorId)),
   dashboard: (period: dashboard.DashboardPeriod) => call(() => dashboard.managementDashboard(period)),
+  report: (query: ReportQuery) => call(() => reports.runReport(query)),
+  activity: (query: ActivityQuery) => call(() => activity.activityLog(query)),
 };

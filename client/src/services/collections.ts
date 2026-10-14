@@ -113,6 +113,7 @@ export function recordCollection(input: unknown, actorId: string) {
       `${receipt.receiptNo}: ${inr(amount)} from ${customer.name} against ${allocations.map((a) => `${a.ref} ${inr(a.amount)}`).join(', ')}${
         before !== standing.stage ? `; credit standing ${before} → ${standing.stage}` : ''
       }`,
+      { customerId: customer.id, receiptId: receipt.id },
     );
     return { receipt: toReceiptView(db, receipt), standing, change: receipt.change };
   });

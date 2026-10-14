@@ -1,6 +1,7 @@
 // Billing module (B) + credit control + settlement. Mirrors api-specification.md §3.
 import { lineAmounts, orderTotals, round2 } from '../lib/calc';
-import type { Customer, Database, OrderItem, OrderStatus, PaymentComponent, PaymentMode, Receipt, SalesOrder } from '../types';
+import type { AuditRefs, Customer, Database, OrderItem, OrderStatus, PaymentComponent, PaymentMode, Receipt, SalesOrder } from '../types';
+import { issueEInvoice, needsEInvoice, shortIrn } from './compliance';
 import { assessCredit, type CreditAssessment } from './credit';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, notFound } from './errors';
@@ -32,8 +33,9 @@ export const addDays = (iso: string, days: number) => new Date(new Date(iso).get
 // Shared helpers (also used by dispatch & inventory services)
 // ---------------------------------------------------------------------------
 
-export function audit(db: Database, userId: string, orderId: string | null, action: string, detail: string) {
-  db.audit.push({ id: uid('evt'), at: nowIso(), userId, orderId, action, detail });
+/** Appends to the audit trail (blueprint Module L). Entries are never edited or removed. */
+export function audit(db: Database, userId: string, orderId: string | null, action: string, detail: string, refs?: AuditRefs) {
+  db.audit.push({ id: uid('evt'), at: nowIso(), userId, orderId, action, detail, ...(refs && { refs }) });
 }
 
 export function findOrder(db: Database, id: string) {
@@ -174,11 +176,20 @@ export function invoiceSeriesFor(customer: Customer): 'FW' | 'FR' {
 }
 
 function mintInvoice(db: Database, order: SalesOrder) {
-  const series = invoiceSeriesFor(findCustomer(db, order.customerId));
+  const customer = findCustomer(db, order.customerId);
+  const series = invoiceSeriesFor(customer);
   const n = db.series[series]++;
   order.invoiceNo = `${series}-${String(n).padStart(5, '0')}/${fiscalYear()}`;
   order.invoicedAt = nowIso();
+  // Blueprint Module E: the IRN is requested on invoice save for registered (B2B) buyers.
+  if (needsEInvoice(customer)) order.einvoice = issueEInvoice(db, order, customer, new Date(order.invoicedAt));
   return order.invoiceNo;
+}
+
+/** Activity-log line for an IRN minted with the invoice (no-op for B2C invoices). */
+export function auditEInvoice(db: Database, actorId: string, order: SalesOrder, refs?: AuditRefs) {
+  if (!order.einvoice) return;
+  audit(db, actorId, order.id, 'EINVOICE_GENERATED', `${order.invoiceNo}: IRN ${shortIrn(order.einvoice.irn)}, Ack ${order.einvoice.ackNo} (DEMO)`, refs);
 }
 
 /** Converts a verified order into a tax invoice: bills stock and mints the number. */
@@ -329,6 +340,8 @@ function newOrder(db: Database, body: CreateOrderInput, actorId: string): SalesO
     deliveredAt: null,
     discrepancyNote: null,
     discrepancyFlaggedAt: null,
+    einvoice: null,
+    ewayBill: null,
     items: [],
     createdAt: now,
     updatedAt: now,
@@ -392,7 +405,8 @@ export function createCounterSale(input: unknown, paymentInput: CounterPaymentIn
     const { receipt, change } = settleCounter(db, order, paymentInput, actorId);
     order.status = 'COMPLETED_COUNTER';
     order.creditStatus = order.creditAmount > 0 ? 'APPROVED' : null;
-    audit(db, actorId, order.id, 'COUNTER_SALE', `Invoice ${order.invoiceNo}${receipt ? `, receipt ${receipt.receiptNo}` : ''} (${order.paymentMode})`);
+    audit(db, actorId, order.id, 'COUNTER_SALE', `Invoice ${order.invoiceNo}${receipt ? `, receipt ${receipt.receiptNo}` : ''} (${order.paymentMode})`, receipt ? { receiptId: receipt.id } : undefined);
+    auditEInvoice(db, actorId, order);
     return { ...toOrderView(db, order), paymentStatus: order.creditAmount > 0 ? ('PART_CREDIT' as const) : ('PAID' as const), changeDue: change };
   });
 }
@@ -407,7 +421,8 @@ export function counterComplete(orderId: string, paymentInput: CounterPaymentInp
     const { receipt, change } = settleCounter(db, order, paymentInput, actorId);
     order.status = 'COMPLETED_COUNTER';
     order.updatedAt = nowIso();
-    audit(db, actorId, order.id, 'COUNTER_COMPLETE', `Invoice ${order.invoiceNo}${receipt ? `, receipt ${receipt.receiptNo}` : ''} (${order.paymentMode})`);
+    audit(db, actorId, order.id, 'COUNTER_COMPLETE', `Invoice ${order.invoiceNo}${receipt ? `, receipt ${receipt.receiptNo}` : ''} (${order.paymentMode})`, receipt ? { receiptId: receipt.id } : undefined);
+    auditEInvoice(db, actorId, order);
     return {
       id: order.id,
       invoiceNo: order.invoiceNo,

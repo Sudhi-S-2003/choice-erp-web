@@ -7,6 +7,8 @@ import {
   BarChart3,
   ChevronRight,
   Clock,
+  FileSpreadsheet,
+  History,
   Gauge,
   HandCoins,
   IndianRupee,
@@ -21,7 +23,7 @@ import {
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
-import { Badge, CreditStageBadge, KpiTile, ORDER_STATUS, PageHeader, SectionTitle, Segmented, cx } from '../../components/ui';
+import { Badge, Button, CreditStageBadge, KpiTile, ORDER_STATUS, PageHeader, SectionTitle, Segmented, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useDashboard } from '../../hooks/useApi';
 import { formatDate, formatINR, formatINRCompact, formatKm, formatMinutes, formatQty } from '../../lib/format';
@@ -94,15 +96,23 @@ export default function Dashboard() {
         title={`Good ${hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}${user?.role === 'MANAGEMENT' ? `, ${shortName(user.fullName).split(' ')[0]}` : ''}`}
         subtitle="Choice Trade Links & Food Solutions — live from every desk. Includes 30 days of demo history."
         actions={
-          <Segmented<DashboardPeriod>
-            value={period}
-            onChange={setPeriod}
-            options={[
-              { value: 'TODAY', label: 'Today' },
-              { value: 'MTD', label: 'Month to date' },
-              { value: 'L30', label: 'Last 30 days' },
-            ]}
-          />
+          <>
+            <Button variant="secondary" onClick={() => navigate(`/reports?report=SALES&from=${d.from}&to=${d.today}`)}>
+              <FileSpreadsheet className="h-4 w-4" /> Reports
+            </Button>
+            <Button variant="secondary" onClick={() => navigate(`/admin/activity?from=${d.from}`)}>
+              <History className="h-4 w-4" /> Activity log
+            </Button>
+            <Segmented<DashboardPeriod>
+              value={period}
+              onChange={setPeriod}
+              options={[
+                { value: 'TODAY', label: 'Today' },
+                { value: 'MTD', label: 'Month to date' },
+                { value: 'L30', label: 'Last 30 days' },
+              ]}
+            />
+          </>
         }
       />
 
@@ -385,7 +395,7 @@ export default function Dashboard() {
         </Card>
       </div>
 
-      <Card title={`Exceptions · ${PERIOD_LABEL[period]}`} action={<AlertTriangle className="h-4 w-4 text-amber-500" />}>
+      <Card title={`Exceptions · ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={() => navigate(`/admin/activity?from=${d.from}`)}>Activity log</DrillLink>}>
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <ExceptionBlock title="Credit overrides granted" icon={<ShieldAlert className="h-4 w-4" />} onClick={() => orders({ credit: 'OVERRIDDEN', from: d.from })}>
             <div className="text-2xl font-semibold tabular-nums">{d.exceptions.creditOverrides.count}</div>
