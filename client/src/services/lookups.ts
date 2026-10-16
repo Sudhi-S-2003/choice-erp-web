@@ -31,4 +31,3 @@ export function getItem(id: string) {
 
 export const listGodowns = () => getDb().godowns;
 export const listUsers = () => getDb().users;
-export const listCompanies = () => getDb().companies;

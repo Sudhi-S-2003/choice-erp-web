@@ -45,7 +45,10 @@ export interface Company {
   id: string;
   code: string;
   name: string;
+  /** May hold `*` for digits kept out of the repo and the public demo (masked values). */
   gstin: string;
+  /** Equals GSTIN characters 3–12 when both are unmasked. */
+  pan: string;
   stateCode: string;
   address: string;
   city: string;
@@ -53,6 +56,7 @@ export interface Company {
   email: string;
   fssai: string;
   bankName: string;
+  bankBranch: string;
   bankAccount: string;
   bankIfsc: string;
 }

@@ -12,18 +12,21 @@ interface SeedItem extends Omit<StockItem, 'id'> {
 }
 
 export function buildSeed(now: Date = new Date()): Database {
-  // Phone, e-mail, FSSAI and bank details are DEMO placeholders — replace with the real
-  // company master before any invoice leaves the building.
+  // Choice Trade Links carries its real company master. Sensitive values (GSTIN, PAN, bank
+  // account number) are masked with `*` here and on the public demo; the supervisor can enter the
+  // full values under Rules & settings → Company master, where they stay in that browser only.
+  // Phone, e-mail, FSSAI and IFSC print on every invoice, so they are real.
+  // Food Solutions is still DEMO placeholders (its GSTIN only carries a valid check digit).
   const companies = [
     {
-      id: 'co-fs', code: 'FS', name: 'Food Solutions', gstin: '32AAJFF1122K1Z5', stateCode: '32',
+      id: 'co-fs', code: 'FS', name: 'Food Solutions', gstin: '32AAJFF1122K1ZT', pan: 'AAJFF1122K', stateCode: '32',
       address: 'Pettah Industrial Estate, Pettah', city: 'Thiruvananthapuram', phone: '0471 247 0100', email: 'accounts@foodsolutions.demo',
-      fssai: '11326000000102', bankName: 'Demo Bank, Pettah Branch', bankAccount: '0000 1200 0034 5678', bankIfsc: 'DEMO0000102',
+      fssai: '11326000000102', bankName: 'Demo Bank', bankBranch: 'Pettah', bankAccount: '0000 1200 0034 5678', bankIfsc: 'DEMO0000102',
     },
     {
-      id: 'co-ctl', code: 'CTL', name: 'Choice Trade Links', gstin: '32AACCC9988L1Z3', stateCode: '32',
-      address: 'Chackai Bypass Road, Chackai', city: 'Thiruvananthapuram', phone: '0471 247 0101', email: 'billing@choicetradelinks.demo',
-      fssai: '11326000000101', bankName: 'Demo Bank, Chackai Branch', bankAccount: '0000 1200 0012 3456', bankIfsc: 'DEMO0000101',
+      id: 'co-ctl', code: 'CTL', name: 'Choice Trade Links', gstin: '32AAAPX****F1Z3', pan: 'AAAPX****F', stateCode: '32',
+      address: 'Chackai Bypass Road, Chackai', city: 'Thiruvananthapuram', phone: '0471-2474799, 8590947470', email: 'ctltvm@gmail.com',
+      fssai: '11318001001900', bankName: 'South Indian Bank', bankBranch: 'Kumarapuram', bankAccount: '************0007', bankIfsc: 'SIBL0000773',
     },
   ];
 
@@ -251,8 +254,10 @@ export function buildSeed(now: Date = new Date()): Database {
       creditWarnPct: 80, overdueGraceDays: 30, ewayThreshold: 0, companyStateCode: '32', invoicingCompanyCode: 'CTL', nearExpiryDays: 30,
       counterOpeningFloat: 2000,
     },
-    // Next numbers to mint: ORD-2026-0001, TRIP-2026-0045, FW-05696/26-27, FR-03008/26-27, RCT-00001/26-27,
-    // DC-00001/26-27; e-Invoice Ack and e-Way Bill numbers are DEMO series.
-    series: { orderNo: 1, tripNo: 45, FW: 5696, FR: 3008, RCT: 1, ACK: 1, EWB: 1, DC: 1 },
+    // Next numbers to mint: ORD-2026-0001, TRIP-2026-0045, FW-05696/26-27, FR-03009/26-27, RCT-00001/26-27,
+    // DC-00001/26-27; e-Invoice Ack and e-Way Bill numbers are DEMO series. Tally's last vouchers
+    // before go-live are FW-05695 and FR-03008 (8 Oct); the supervisor raises FW / FR / RCT / DC
+    // under Rules & settings → Document numbering while Tally keeps billing until cut-over.
+    series: { orderNo: 1, tripNo: 45, FW: 5696, FR: 3009, RCT: 1, ACK: 1, EWB: 1, DC: 1 },
   };
 }

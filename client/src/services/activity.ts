@@ -54,6 +54,8 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   COUNTER_CLOSED: { label: 'Counter closed', area: 'CASH' },
   CASH_VARIANCE: { label: 'Cash variance', area: 'CASH' },
   SETTINGS_CHANGED: { label: 'Rules changed', area: 'SETTINGS' },
+  COMPANY_UPDATED: { label: 'Company master updated', area: 'SETTINGS' },
+  NUMBERING_CHANGED: { label: 'Document numbering changed', area: 'SETTINGS' },
 };
 
 export const actionMeta = (action: string) =>

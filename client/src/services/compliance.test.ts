@@ -69,7 +69,7 @@ describe('dispatch mints e-Invoices and e-Way Bills', () => {
     expect(a.grandTotal).toBeLessThan(50000);
     expect(a.ewayBill).toMatchObject({ ewbNo: '321000000001', docType: 'INV', docNo: a.invoiceNo, vehicleNo: 'KL01BR7567', distanceKm: 5, fromGodownId: 'gdn-chk' });
     expect(b.ewayBill?.ewbNo).toBe('321000000002');
-    expect(a.einvoice?.irn).toBe(irnFor('32AACCC9988L1Z3', 'INV', a.invoiceNo!, new Date(a.invoicedAt!)));
+    expect(a.einvoice?.irn).toBe(irnFor('32AAAPX****F1Z3', 'INV', a.invoiceNo!, new Date(a.invoicedAt!)));
     expect(a.einvoice?.ackNo).toMatch(/^\d{2}1000000000001$/);
     expect(JSON.parse(atob(a.einvoice!.signedQr.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))).toMatchObject({ DocNo: a.invoiceNo, BuyerGstin: '32BBBPK8821L1Z2', Irn: a.einvoice!.irn });
     expect(b.einvoice).toBeNull();

@@ -39,6 +39,7 @@ export const useTrips = () => useQuery({ queryKey: ['trips'], queryFn: api.trips
 export const useReceipts = () => useQuery({ queryKey: ['receipts'], queryFn: api.receipts });
 export const useOverview = () => useQuery({ queryKey: ['overview'], queryFn: api.overview });
 export const useSettings = () => useQuery({ queryKey: ['settings'], queryFn: api.settings });
+export const useNumbering = () => useQuery({ queryKey: ['numbering'], queryFn: api.numbering });
 export const useDriverTrips = (driverId: string) =>
   useQuery({ queryKey: ['driver-trips', driverId], queryFn: () => api.driverTrips(driverId) });
 export const useReceivables = () => useQuery({ queryKey: ['receivables'], queryFn: api.receivables });

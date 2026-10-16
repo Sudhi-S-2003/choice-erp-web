@@ -533,8 +533,8 @@ describe('Phase B demo script (testing-and-demo-script.md §11–§13) on the de
     expect(sales.totals.total).toBe(dash.kpis.salesToday);
     expect(salesRegister(db(), today, today).map((r) => [r.invoiceNo, r.total, r.paymentMode, r.placeOfSupply])).toEqual([
       ['FW-05696/26-27', 9135, 'Credit (on account)', '32-Kerala'],
-      ['FR-03008/26-27', 368, 'Split', '32-Kerala'],
-      ['FR-03009/26-27', 1995, 'Split', '32-Kerala'],
+      ['FR-03009/26-27', 368, 'Split', '32-Kerala'],
+      ['FR-03010/26-27', 1995, 'Split', '32-Kerala'],
       ['FW-05697/26-27', 1418, 'Credit (on account)', '33-Tamil Nadu'],
     ]);
     const hsn = run('HSN');
@@ -550,8 +550,8 @@ describe('Phase B demo script (testing-and-demo-script.md §11–§13) on the de
     expect(coll.totals).toEqual({ cash: 31168, upi: 1195, card: 0, bank: 0, cheque: 50000, total: 82363 });
     expect(coll.totals.total).toBe(dash.kpis.collectionsToday);
     expect(coll.rows.map((r) => [r.receiptNo, r.context, r.against])).toEqual([
-      ['RCT-00001/26-27', 'Counter sale', 'FR-03008/26-27'],
-      ['RCT-00002/26-27', 'On delivery', 'FR-03009/26-27'],
+      ['RCT-00001/26-27', 'Counter sale', 'FR-03009/26-27'],
+      ['RCT-00002/26-27', 'On delivery', 'FR-03010/26-27'],
       ['RCT-00003/26-27', 'Against old bills', 'FW-04987/26-27'],
     ]);
     const ageing = run('AGEING');

@@ -50,7 +50,7 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
 2. Click **Instant counter sale**:
    * Cash `168` + UPI `200` (ref `UPI/42890123`).
    * Notes tendered `200`. ✅ Change is ₹32.
-3. ✅ Invoice **FR-03008/26-27** and receipt **RCT-00001/26-27**.
+3. ✅ Invoice **FR-03009/26-27** and receipt **RCT-00001/26-27**.
 4. ✅ Stock: FM-110 goes 150 → 148, and 2M-771 goes 35 → 34.
 5. ✅ There is **no** IRN strip on this invoice, because a walk-in buyer is B2C.
 
@@ -78,7 +78,7 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
    * Chinese Box is stop 1, Cape Comorin stop 2.
    * Vehicle **KL-01-BW-8821**, driver **Rajesh**.
    * ✅ The box lists 2 invoices, 2 e-Invoices (both buyers have a GSTIN) and 2 e-Way Bills, with Part B **KL01BW8821**.
-   * Generate. ✅ **TRIP-2026-0046** with invoices **FR-03009** and **FW-05697**.
+   * Generate. ✅ **TRIP-2026-0046** with invoices **FR-03010** and **FW-05697**.
 4. In the manifest, set **Invoice copies = 3** → **Tax invoices**.
    * ✅ One PDF of 6 pages: Original / Duplicate / Triplicate for each stop.
    * Then **e-Way Bills**. ✅ 2 pages. Cape Comorin's shows *33-Tamil Nadu* and **86 km**.
@@ -96,6 +96,8 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
 2. **Anjali:** create a credit order for **OLDSKOOL CAFE** and press `F4`.
    * ✅ It is blocked: *"FW-05391/26-27 overdue 12 days (grace 10)"*. It stays on Credit Hold.
 3. **Arun:** set the grace back to `30`.
+4. **Arun → Rules & settings → Company master:** ✅ CTL shows GSTIN `32AAAPX****F1Z3`, PAN `AAAPX****F`, A/c `************0007` tagged **Masked**, South Indian Bank, Kumarapuram, IFSC `SIBL0000773`. Change the GSTIN's last character → ✅ refused (a masked value can only be kept as it is); **Discard changes**. ✅ The FR-03009 invoice footer shows PAN, bank, branch, A/c and IFSC.
+5. **Arun → Document numbering:** ✅ FR last used `FR-03010/26-27`, next `FR-03011/26-27`. Type `3008` → ✅ refused (*must be above 3010*), Save stays disabled. Leave it unsaved.
 
 ## Part 7: Collection unblocks Saatvik (§9)
 
@@ -138,7 +140,7 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
 
 | Tile | Expected |
 | :--- | :--- |
-| Sales today | **₹12,916** from 4 invoices (FW-05696, FR-03008, FR-03009, FW-05697) |
+| Sales today | **₹12,916** from 4 invoices (FW-05696, FR-03009, FR-03010, FW-05697) |
 | Collected today | **₹82,363** from 3 receipts |
 | Receivables / overdue | **₹24,15,011** / **₹6,36,249** across 4 customers |
 | Ageing | Not due ₹17,78,762 · 0–7 ₹4,00,849 · 8–15 ₹2,35,400 · 16–30 ₹0 · **30+ ₹0** (Saatvik cleared) |

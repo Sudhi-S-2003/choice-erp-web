@@ -187,3 +187,82 @@ export const transferSchema = z.object({
   lines: z.array(z.object({ batchId: z.string().min(1), qty })).min(1, 'Add at least one batch'),
 });
 export type TransferInput = z.input<typeof transferSchema>;
+
+// ---------------------------------------------------------------------------
+// Company master and document numbering (Rules & settings)
+// ---------------------------------------------------------------------------
+
+const GST_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+/**
+ * GSTIN check digit (15th character), base 36: each of the first 14 characters' value is
+ * multiplied by 1 (even index) or 2 (odd index); the quotient and remainder of each product
+ * divided by 36 are summed; check = (36 − sum mod 36) mod 36.
+ */
+export function gstCheckDigit(first14: string): string | null {
+  let sum = 0;
+  for (let i = 0; i < 14; i++) {
+    const v = GST_CHARS.indexOf(first14[i] ?? '');
+    if (v < 0) return null;
+    const p = v * (i % 2 === 0 ? 1 : 2);
+    sum += Math.floor(p / 36) + (p % 36);
+  }
+  return GST_CHARS[(36 - (sum % 36)) % 36];
+}
+
+export const isValidGstin = (gstin: string) => /^[0-9A-Z]{15}$/.test(gstin) && gstCheckDigit(gstin) === gstin[14];
+
+/** A value with `*` is a masked placeholder: it can only be saved back unchanged. */
+export const isMasked = (s: string) => s.includes('*');
+
+const upper = z.string().trim().toUpperCase();
+const required = (label: string) => z.string().trim().min(1, `Enter the ${label}`);
+
+/**
+ * Company master edit (ADMIN). Built per company because a masked GSTIN / PAN / account number
+ * is accepted only when it equals the stored value — the full value is never in the repo.
+ */
+export function companyInputSchema(current: { gstin: string; pan: string; bankAccount: string }) {
+  return z
+    .object({
+      name: required('company name'),
+      gstin: upper.length(15, 'GSTIN must be 15 characters'),
+      pan: upper.length(10, 'PAN must be 10 characters'),
+      stateCode: z.string().trim().regex(/^\d{2}$/, 'State code is two digits'),
+      address: required('address'),
+      city: required('city'),
+      phone: required('phone number'),
+      email: z.string().trim().email('Enter a valid e-mail address'),
+      fssai: z.string().trim().regex(/^\d{14}$/, 'FSSAI licence number is 14 digits'),
+      bankName: required('bank name'),
+      bankBranch: required('bank branch'),
+      bankAccount: z.string().trim().min(1, 'Enter the bank account number'),
+      bankIfsc: upper.regex(/^[A-Z]{4}0[A-Z0-9]{6}$/, 'IFSC is 4 letters, 0, then 6 letters or digits'),
+    })
+    .superRefine((c, ctx) => {
+      const issue = (path: string, message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message });
+      if (c.gstin.slice(0, 2) !== c.stateCode) issue('gstin', `GSTIN must start with the state code ${c.stateCode}`);
+      if (isMasked(c.gstin)) {
+        if (c.gstin !== current.gstin) issue('gstin', 'A masked GSTIN (with *) can only be kept as it is — enter the full GSTIN to change it');
+      } else if (!isValidGstin(c.gstin)) issue('gstin', 'GSTIN check digit does not match — check for a typo');
+      if (isMasked(c.pan)) {
+        if (c.pan !== current.pan) issue('pan', 'A masked PAN (with *) can only be kept as it is — enter the full PAN to change it');
+      } else if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(c.pan)) issue('pan', 'PAN is 5 letters, 4 digits, then a letter');
+      else if (!isMasked(c.gstin) && c.gstin.slice(2, 12) !== c.pan) issue('pan', 'PAN must match characters 3–12 of the GSTIN');
+      if (isMasked(c.bankAccount)) {
+        if (c.bankAccount !== current.bankAccount) issue('bankAccount', 'A masked account number (with *) can only be kept as it is — enter the full number to change it');
+      } else if (!/^\d[\d ]{4,20}\d$/.test(c.bankAccount)) issue('bankAccount', 'Account number is 6–18 digits');
+    });
+}
+export type CompanyInput = z.input<ReturnType<typeof companyInputSchema>>;
+
+/** The editable invoice / receipt / challan series (Tally keeps billing until cut-over). */
+export const EDITABLE_SERIES = ['FW', 'FR', 'RCT', 'DC'] as const;
+export type EditableSeries = (typeof EDITABLE_SERIES)[number];
+
+const nextNumber = z.number().int('Use a whole number').min(1, 'Numbers start at 1').max(99999, 'Numbers are at most 5 digits');
+export const numberingSchema = z
+  .object({ FW: nextNumber, FR: nextNumber, RCT: nextNumber, DC: nextNumber })
+  .partial()
+  .refine((b) => Object.keys(b).length > 0, 'Change at least one series');
+export type NumberingInput = z.input<typeof numberingSchema>;

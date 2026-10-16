@@ -9,7 +9,7 @@
 //  - Stock, vehicle odometers and credit standing are untouched: the base seed is "now". Trips
 //    are laid out backwards from each vehicle's current odometer; past damage logs are stock that
 //    has already been written off and disposed of, so it is no longer in quarantine.
-//  - Numbering stays below what the demo script mints next: FW < 05696, FR < 03008 (skipping the
+//  - Numbering stays below what the demo script mints next: FW < 05696, FR < 03009 (skipping the
 //    opening-bill numbers) and TRIP-0001…0044 (next is 0045). Orders and receipts have no spare
 //    lower numbers, so history carries an H marker: ORD-2026-H001, RCT-H0001/26-27.
 // The generator is seeded, so every reset produces the same history relative to the seed date.

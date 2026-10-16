@@ -634,11 +634,20 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
               <span>{formatINR(due)}</span>
             </div>
           )}
-          {(order.creditAmount > 0 || due > 0.004) && (
-            <div className="mt-2 text-[11px] text-slate-600">
-              Bank: {order.company.bankName} · A/c {order.company.bankAccount} · IFSC {order.company.bankIfsc}
-            </div>
-          )}
+          <div className="mt-2 flex flex-wrap gap-x-1.5 text-[11px] text-slate-600 [&>span]:whitespace-nowrap">
+            <span>
+              PAN <span className="font-mono">{order.company.pan}</span> ·
+            </span>
+            <span>
+              Bank: {order.company.bankName}, {order.company.bankBranch} ·
+            </span>
+            <span>
+              A/c <span className="font-mono">{order.company.bankAccount}</span> ·
+            </span>
+            <span>
+              IFSC <span className="font-mono">{order.company.bankIfsc}</span>
+            </span>
+          </div>
         </div>
         <div className="flex flex-col items-end justify-between text-right">
           <div className="text-[11px] text-slate-500">For {order.company.name}</div>

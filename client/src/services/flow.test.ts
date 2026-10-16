@@ -214,7 +214,7 @@ describe('Scenario 1: credit hold → discrepancy → dispatch → POD', () => {
     );
     verifyAll(o.id);
     const m = dispatch.createManifest({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'Central', stops: [{ orderId: o.id, priority: 1 }] }, BILLING);
-    expect(m.generatedInvoices[0].invoiceNo).toBe('FR-03008/26-27');
+    expect(m.generatedInvoices[0].invoiceNo).toBe('FR-03009/26-27');
     expect(orders.getOrder(o.id).collectable).toBe(1995);
     dispatch.startTrip(m.tripId, { startOdometer: 62890 }, 'usr-rajesh');
     expect(() => dispatch.deliverOrder(o.id, { podPhotoUrl: POD, receiverName: 'Owner' }, 'usr-rajesh')).toThrow(/Collect/);
@@ -246,7 +246,7 @@ describe('Scenario 2: counter sale with split payment', () => {
       { components: [{ mode: 'UPI', amount: 200, reference: 'UPI/42890123' }, { mode: 'CASH', amount: 168 }], cashTendered: 200 },
       BILLING,
     );
-    expect(sale).toMatchObject({ status: 'COMPLETED_COUNTER', invoiceNo: 'FR-03008/26-27', grandTotal: 368, paymentMode: 'SPLIT', amountReceived: 368, changeDue: 32 });
+    expect(sale).toMatchObject({ status: 'COMPLETED_COUNTER', invoiceNo: 'FR-03009/26-27', grandTotal: 368, paymentMode: 'SPLIT', amountReceived: 368, changeDue: 32 });
     expect(sale.receipts[0]).toMatchObject({ receiptNo: 'RCT-00001/26-27', total: 368, change: 32 });
     expect(batch('batch-fm-110').qtyPhysical).toBe(148);
     expect(batch('batch-2m-771').qtyPhysical).toBe(34);
@@ -294,7 +294,7 @@ describe('invoicing company', () => {
       BILLING,
     );
     expect(sale.items[0].godown.companyId).toBe('co-fs');
-    expect(sale.company).toMatchObject({ code: 'CTL', name: 'Choice Trade Links', gstin: '32AACCC9988L1Z3' });
+    expect(sale.company).toMatchObject({ code: 'CTL', name: 'Choice Trade Links', gstin: '32AAAPX****F1Z3', pan: 'AAAPX****F', bankBranch: 'Kumarapuram' });
   });
 });
 
@@ -398,7 +398,7 @@ describe.each([
       { components: [{ mode: 'CASH', amount: 168 }, { mode: 'UPI', amount: 200, reference: 'UPI/42890123' }], cashTendered: 200 },
       BILLING,
     );
-    expect(s2).toMatchObject({ invoiceNo: 'FR-03008/26-27', changeDue: 32 });
+    expect(s2).toMatchObject({ invoiceNo: 'FR-03009/26-27', changeDue: 32 });
     expect(s2.receipts[0].receiptNo).toBe('RCT-00001/26-27');
 
     // Scenario 4 (Saatvik COD recovery) mints nothing
@@ -413,7 +413,7 @@ describe.each([
     verifyAll(cape.id);
     verifyAll(box.id);
     const t2 = dispatch.createManifest({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'r', stops: [{ orderId: box.id, priority: 1 }, { orderId: cape.id, priority: 2 }] }, BILLING);
-    expect(t2.generatedInvoices.map((g) => g.invoiceNo)).toEqual(['FR-03009/26-27', 'FW-05697/26-27']);
+    expect(t2.generatedInvoices.map((g) => g.invoiceNo)).toEqual(['FR-03010/26-27', 'FW-05697/26-27']);
     dispatch.startTrip(t2.tripId, { startOdometer: 62890 }, 'usr-rajesh');
     const r = dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 995, reference: 'UPI/88213' }] }, 'usr-rajesh');
     expect(r.receiptNo).toBe('RCT-00002/26-27');

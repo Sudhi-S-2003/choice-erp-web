@@ -1,7 +1,8 @@
 // Blueprint Module M: configurable credit / compliance rules, editable by the supervisor.
-import { Save, Settings2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { Button, PageHeader } from '../../components/ui';
+import { Building2, Hash, Save, Settings2, SlidersHorizontal } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Navigate, NavLink } from 'react-router-dom';
+import { Button, cx, PageHeader } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useSettings } from '../../hooks/useApi';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
@@ -17,7 +18,58 @@ const FIELDS = [
 
 type Key = (typeof FIELDS)[number]['key'];
 
+const TABS = [
+  { to: '/admin/settings', label: 'Credit & compliance', icon: SlidersHorizontal, roles: ['ADMIN'] },
+  { to: '/admin/settings/company', label: 'Company master', icon: Building2, roles: ['ADMIN', 'MANAGEMENT'] },
+  { to: '/admin/settings/numbering', label: 'Document numbering', icon: Hash, roles: ['ADMIN'] },
+] as const;
+
+/** Page frame shared by the Rules & settings screens; the MD only sees the company master. */
+export function SettingsShell({ subtitle, children }: { subtitle: ReactNode; children: ReactNode }) {
+  const { role } = useActor();
+  const tabs = TABS.filter((t) => (t.roles as readonly string[]).includes(role));
+  return (
+    <div className="max-w-3xl">
+      <PageHeader eyebrow="Supervisor" title="Rules & settings" subtitle={subtitle} />
+      {tabs.length > 1 && (
+        <nav className="-mx-1 mb-5 flex gap-1 overflow-x-auto px-1 pb-1 scrollbar-none">
+          {tabs.map((t) => (
+            <NavLink
+              key={t.to}
+              to={t.to}
+              end
+              className={({ isActive }) =>
+                cx(
+                  'flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium ring-1 ring-inset',
+                  isActive ? 'bg-brand-50 text-brand-700 ring-brand-200' : 'bg-white text-slate-600 ring-slate-200 hover:text-slate-900',
+                )
+              }
+            >
+              <t.icon className="h-4 w-4" /> {t.label}
+            </NavLink>
+          ))}
+        </nav>
+      )}
+      {children}
+    </div>
+  );
+}
+
+/** ADMIN-only settings screens send the MD to the company master, which they may view. */
+export function AdminOnly({ children }: { children: ReactNode }) {
+  const { role } = useActor();
+  return role === 'ADMIN' ? <>{children}</> : <Navigate to="/admin/settings/company" replace />;
+}
+
 export default function SettingsPage() {
+  return (
+    <AdminOnly>
+      <RulesForm />
+    </AdminOnly>
+  );
+}
+
+function RulesForm() {
   const { data: settings } = useSettings();
   const actor = useActor();
   const [form, setForm] = useState<Record<Key, string>>({ creditWarnPct: '', overdueGraceDays: '', ewayThreshold: '', nearExpiryDays: '' });
@@ -43,8 +95,7 @@ export default function SettingsPage() {
   );
 
   return (
-    <div className="max-w-3xl">
-      <PageHeader eyebrow="Supervisor" title="Rules & settings" subtitle="Changes apply immediately to every desk and are written to the audit log." />
+    <SettingsShell subtitle="Changes apply immediately to every desk and are written to the audit log.">
       <section className="card divide-y divide-slate-100">
         {FIELDS.map((f) => (
           <label key={f.key} className="grid gap-3 p-5 sm:grid-cols-[1fr_220px] sm:items-center">
@@ -67,6 +118,6 @@ export default function SettingsPage() {
           </Button>
         </div>
       </section>
-    </div>
+    </SettingsShell>
   );
 }

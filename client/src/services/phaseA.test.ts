@@ -60,7 +60,7 @@ describe('demo history (decision 1)', () => {
     const fw = demo.orders.filter((o) => o.invoiceNo!.startsWith('FW')).map((o) => Number(o.invoiceNo!.slice(3, 8)));
     const fr = demo.orders.filter((o) => o.invoiceNo!.startsWith('FR')).map((o) => Number(o.invoiceNo!.slice(3, 8)));
     expect(Math.max(...fw)).toBeLessThan(5696);
-    expect(Math.max(...fr)).toBeLessThan(3008);
+    expect(Math.max(...fr)).toBeLessThan(3009);
     const refs = [...demo.orders.map((o) => o.invoiceNo!.slice(0, 8)), ...base.bills.map((b) => b.ref.slice(0, 8))];
     expect(new Set(refs).size).toBe(refs.length);
     expect(demo.trips.length).toBeLessThanOrEqual(44);
@@ -272,7 +272,7 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
     dispatch.startTrip(t1.tripId, { startOdometer: 48250 }, 'usr-suresh');
     dispatch.deliverOrder(s1.id, { podPhotoUrl: POD, receiverName: 'Chef Rajesh (Head Kitchen)' }, 'usr-suresh');
     dispatch.completeTrip(t1.tripId, { endOdometer: 48278 }, 'usr-suresh');
-    // §3 Scenario 2: counter sale FR-03008, ₹168 cash + ₹200 UPI → RCT-00001
+    // §3 Scenario 2: counter sale FR-03009, ₹168 cash + ₹200 UPI → RCT-00001
     orders.createCounterSale(
       { ...base, deliveryRequired: false, submitToInventory: false, customerId: 'cust-006', priceLevel: 'Cash & Carry', paymentMode: 'CASH', items: [line('item-fruit-88', 'gdn-chk', 2, 28.8), line('item-2m-white', 'gdn-chk', 1, 257.14)] },
       { components: [{ mode: 'CASH', amount: 168 }, { mode: 'UPI', amount: 200, reference: 'UPI/42890123' }], cashTendered: 200 },

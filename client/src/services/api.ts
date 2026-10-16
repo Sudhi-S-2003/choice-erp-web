@@ -4,6 +4,7 @@ import type { OrderStatus } from '../types';
 import * as activity from './activity';
 import * as alerts from './alerts';
 import * as collections from './collections';
+import * as company from './company';
 import * as counter from './counter';
 import * as dashboard from './dashboard';
 import * as dispatch from './dispatch';
@@ -22,7 +23,8 @@ export const api = {
   customers: (search: string) => call(() => lookups.searchCustomers(search)),
   items: (search: string) => call(() => lookups.searchItems(search)),
   godowns: () => call(lookups.listGodowns),
-  companies: () => call(lookups.listCompanies),
+  companies: () => call(company.listCompanies),
+  updateCompany: (id: string, body: unknown, actorId: string) => call(() => company.updateCompany(id, body, actorId)),
   users: () => call(lookups.listUsers),
 
   orders: (statuses?: OrderStatus[]) => call(() => orders.listOrders(statuses)),
@@ -41,6 +43,8 @@ export const api = {
   overview: () => call(overviewSvc.overview),
   settings: () => call(settings.getSettings),
   updateSettings: (body: unknown, actorId: string) => call(() => settings.updateSettings(body, actorId)),
+  numbering: () => call(settings.numbering),
+  updateNumbering: (body: unknown, actorId: string) => call(() => settings.updateNumbering(body, actorId)),
 
   pickingQueue: () => call(inventory.pickingQueue),
   verifyOrder: (id: string, body: unknown, actorId: string) => call(() => inventory.verifyOrder(id, body, actorId)),

@@ -5,6 +5,8 @@ import { Toaster } from './components/ui';
 import { useLiveData } from './hooks/useApi';
 import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout } from './layouts/Layouts';
 import CreditOverrides from './modules/admin/CreditOverrides';
+import CompanyMaster from './modules/admin/CompanyMaster';
+import DocumentNumbering from './modules/admin/DocumentNumbering';
 import SettingsPage from './modules/admin/SettingsPage';
 import CounterClosing from './modules/billing/CounterClosing';
 import CustomerLedger from './modules/billing/CustomerLedger';
@@ -89,6 +91,8 @@ export default function App() {
           <Route path="/admin/overrides" element={<CreditOverrides />} />
           <Route path="/admin/stock" element={<StockView desktop />} />
           <Route path="/admin/settings" element={<SettingsPage />} />
+          <Route path="/admin/settings/company" element={<CompanyMaster />} />
+          <Route path="/admin/settings/numbering" element={<DocumentNumbering />} />
           <Route path="/admin/activity" element={<ActivityLog />} />
         </Route>
         <Route path="*" element={<Navigate to={ROLE_HOME[role]} replace />} />

@@ -26,7 +26,7 @@ simulated sales, deliveries, receipts, collections, trips, discrepancies, write-
 closings**, so the MD dashboard and customer ledgers have something to show. It is generated from a
 fixed random seed relative to the seed date, so it looks the same after every reset. It never
 touches today, stock, odometers or the open bills, and it keeps the demo script's numbers intact
-(FW-05696, FR-03008, RCT-00001, TRIP-2026-0045 and ORD-2026-0001 are still minted next). History
+(FW-05696, FR-03009, RCT-00001, TRIP-2026-0045 and ORD-2026-0001 are still minted next). History
 documents carry lower FW/FR numbers, TRIP-0001…0044, and an `H` marker where no lower number exists
 (`ORD-2026-H001`, `RCT-H0001/26-27`). The tests use the history-free `buildSeed()` unless they say
 otherwise.
@@ -161,6 +161,17 @@ How the MVP implements them:
 - **Activity log** adds four actions: *e-Invoice IRN generated*, *e-Way Bill generated*, *Transfer dispatched (challan)* and *Transfer received*. The 30-day demo history backfills IRNs and e-Way Bills, so old trips download too.
 - **Storage key** moves to `choice-erp-mvp-db-v5`.
 
+## Go-live: company master and document numbering (16 Oct)
+
+Two more tabs under **Rules & settings** (`/admin/settings/…`):
+- **Company master** (supervisor edits, MD views): every print field for each company, including the new **PAN** and **bank branch**. The invoice footer always shows PAN, bank, branch, account and IFSC.
+  - Zod rules in `companyInputSchema`: GSTIN 15 characters, starting with the state code, with the GST check digit verified; PAN = GSTIN characters 3–12; IFSC `AAAA0XXXXXX`; FSSAI 14 digits.
+  - **Masking rule:** GSTIN, PAN and account number are stored masked with `*` in the repo and the public demo. A masked value is accepted only when it is unchanged. Full values typed here stay in this browser's local storage only.
+  - The activity log records `COMPANY_UPDATED` with the changed field **names** only, never values.
+- **Document numbering** (supervisor only): next number for FW, FR, RCT and DC with a live preview. A new value must be above the highest number already used this financial year (invoices, opening bills, receipts, challans), so FR cannot go back to 03008. Changes log `NUMBERING_CHANGED`, e.g. `FR next 3009 → 3150`.
+- Seed: `series.FR` starts at **3009**, so the demo counter sale is **FR-03009** and the Chinese Box delivery **FR-03010**. FW and RCT numbers are unchanged.
+- **Storage key** moves to `choice-erp-mvp-db-v6`.
+
 ## Where the specs disagreed, and what the MVP does
 
 - **Credit control** uses the `CREDIT_HOLD` queue from `frontend-ui-spec.md` §4.9, not the PIN modal in the PRD.
@@ -177,9 +188,9 @@ How the MVP implements them:
 - **Invoice series**:
   - HoReCa and Supermarket customers get FW invoices; Retail and Walk-in get FR.
   - Invoices are minted at dispatch (for delivery orders) or at payment (for counter sales).
-  - Numbering starts at FW-05696 and FR-03008, as the docs specify. The Tally extract shows FR-03008 already used; adjust `series` before going live.
+  - Numbering starts at FW-05696 and FR-03009: Tally already used FR-03008 (8 Oct) and FW-05695. The supervisor raises the series under *Rules & settings → Document numbering* until cut-over.
 - **Invoicing company**: every invoice and receipt is issued by **Choice Trade Links** for now, whichever godown the stock ships from (business decision, 11 Oct 2026). It comes from `settings.invoicingCompanyCode` (`'CTL'`), so switching later is a one-line seed change.
-- **Demo placeholders**: company phone, e-mail, FSSAI and bank details in the seed are placeholders and must be replaced with the real company master.
+- **Company master**: Choice Trade Links carries its real details, with GSTIN, PAN and account number masked (`*`). Food Solutions is still demo placeholders.
 - **Receipts against old bills** have no single order: `Receipt.orderId` is null and `allocations` lists the bills settled (`context: 'COLLECTION'`).
 - **Ledger and cash on delivery**: an invoice still waiting for the driver to collect is shown beside the ledger, not in it, because it is not on account.
 - **Not modelled yet**:

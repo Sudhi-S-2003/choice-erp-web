@@ -946,12 +946,12 @@ model Settings {
 
 | Data | Values |
 | :--- | :--- |
-| Company print details | State `32`, address, city Thiruvananthapuram, phone, e-mail, FSSAI, bank. **Phone, e-mail, FSSAI and bank are demo placeholders.** |
+| Company print details | State `32`, address, city Thiruvananthapuram, phone, e-mail, FSSAI, PAN, bank and branch. Choice Trade Links carries its real master with GSTIN, PAN and account number masked; Food Solutions is still demo placeholders (see §3.7). |
 | Customer `stateCode` | `32` (Kerala) for CUST-001 … CUST-007 |
 | New customer **CUST-008** | `Cape Comorin Caterers (Inter-State IGST Demo)`, HORECA, GSTIN `33AAKFC4471M1Z6`, Nagercoil (Tamil Nadu, state `33`), limit ₹2,00,000, outstanding ₹45,000, 21 days, INSTITUTIONAL |
 | Bill-wise opening balances | For each customer, the bills add up to `currentOutstanding`. Bill dates are relative to seed time, so the ageing looks the same on any demo day. OLDSKOOL's `FW-05695/26-27` is the real ₹16,924 bill from the Tally extract. |
 | Settings | warn 80%, grace 30 days, e-Way threshold `0` (every dispatched bill), supplier state `32`, invoicing company `CTL` (Choice Trade Links issues every invoice, whichever godown ships), near-expiry 30 days |
-| Receipt series | starts at `RCT-00001/26-27` |
+| Number series (next to mint) | `FW-05696/26-27`, `FR-03009/26-27` (Tally already used FR-03008), `RCT-00001/26-27`, `DC-00001/26-27`; editable by the supervisor under Document numbering (§3.7) |
 
 Credit standing that results from the seeded bills:
 
@@ -1070,7 +1070,7 @@ write-offs, daily cash handovers and counter closings. Rules it keeps:
 * Nothing is dated today; Sundays are skipped.
 * Every historical credit invoice is settled, so the open bills are still exactly the §3.2 opening balances and add up to `currentOutstanding`.
 * Stock and vehicle odometers are untouched (trips are laid out backwards from the current odometer); history write-offs count as already disposed of, not as current quarantine.
-* Numbering stays below what the demo script mints next: FW < 05696 and FR < 03008 (skipping the opening-bill numbers), TRIP-2026-0001…0044. Orders and receipts carry an `H` marker (`ORD-2026-H001`, `RCT-H0001/26-27`).
+* Numbering stays below what the demo script mints next: FW < 05696 and FR < 03009 (skipping the opening-bill numbers), TRIP-2026-0001…0044. Orders and receipts carry an `H` marker (`ORD-2026-H001`, `RCT-H0001/26-27`).
 * Every closing hands everything above the ₹2,000 float to the MD, so each day, including today, opens on ₹2,000.
 
 ### 3.5 Phase B schema additions (activity log, reports, godown alerts)
@@ -1185,3 +1185,32 @@ model StockTransferLine {
   * `ewayThreshold: 0`
   * `transfers: []`
 * **Storage:** the browser store moves to `choice-erp-mvp-db-v5`.
+
+### 3.7 Company master & go-live document numbering (16 Oct)
+
+Additive. Two supervisor screens under **Rules & settings**, so the go-live details change without a developer.
+
+```prisma
+model Company {
+  // … §1 / §3.1 fields …
+  pan        String   // equals GSTIN characters 3–12 when both are unmasked
+  bankBranch String
+}
+```
+
+* **Company master** (`/admin/settings/company`; ADMIN edits, MANAGEMENT views). Edits every Company field except `id` and `code`. Validation (`companyInputSchema` in `services/schemas.ts`):
+  * GSTIN: 15 characters, starts with `stateCode`, and the check digit passes. Check digit, base 36: for each of the first 14 characters, value × (1 at even index, 2 at odd); sum the quotient and remainder of each product ÷ 36; check = (36 − sum mod 36) mod 36.
+  * PAN `[A-Z]{5}[0-9]{4}[A-Z]`, equal to GSTIN characters 3–12 when both are unmasked.
+  * IFSC `^[A-Z]{4}0[A-Z0-9]{6}$`; FSSAI 14 digits; bank account 6–18 digits.
+  * **Masked values:** a GSTIN, PAN or account number containing `*` skips the format / checksum rules and is accepted only if it equals the stored value — so the masked seed can be saved back unchanged, but never edited into another masked value.
+  * Changing the invoicing company's state code also updates `settings.companyStateCode` (place of supply).
+* **Document numbering** (`/admin/settings/numbering`; ADMIN only). Sets the next number for `FW`, `FR`, `RCT` and `DC`, with a preview (e.g. `FR-03009/26-27`). Guard: the new value must be greater than the highest number already used in that series for the current financial year — order invoice numbers, bill-wise `bills.ref` (opening balances included, e.g. FW-05695, FR-02961), receipt numbers and challan numbers. Integers 1–99999.
+* **Audit actions** (area *Rules & settings*):
+  * `COMPANY_UPDATED` — lists the changed field **names** only (e.g. `Choice Trade Links: GSTIN, PAN updated`). Values never reach the activity log or its CSV.
+  * `NUMBERING_CHANGED` — e.g. `FR next 3009 → 3150`.
+* **Seed:**
+  * Choice Trade Links: GSTIN `32AAAPX****F1Z3`, PAN `AAAPX****F`, phone `0471-2474799, 8590947470`, e-mail `ctltvm@gmail.com`, FSSAI `11318001001900`, South Indian Bank, Kumarapuram branch, A/c `************0007`, IFSC `SIBL0000773`. GSTIN, PAN and account are masked in the repo and on the public demo; full values typed into the Company master stay in that browser's local storage only. Phone, e-mail, FSSAI and IFSC print on every invoice and are real.
+  * Food Solutions keeps DEMO placeholders, with `pan` and `bankBranch` added (its placeholder GSTIN now carries a valid check digit, `32AAJFF1122K1ZT`).
+  * `series.FR` starts at **3009**: Tally shows FR-03008/26-27 already saved on 8 Oct and FW-05695 as the last institutional voucher. `FW` stays 5696. Demo history stays below FR-03009.
+* **Printing:** the invoice footer always shows the company PAN with the bank, branch, account and IFSC.
+* **Storage:** the browser store moves to `choice-erp-mvp-db-v6`.

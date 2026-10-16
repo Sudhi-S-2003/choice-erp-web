@@ -4,6 +4,7 @@ import {
   BarChart3,
   BellRing,
   BookUser,
+  Building2,
   ClipboardCheck,
   ClipboardList,
   FilePlus2,
@@ -127,7 +128,12 @@ function DesktopShell() {
               { to: '/admin/settings', label: 'Rules & settings', icon: <Settings2 className={icon} /> },
             ]
           : []),
-        ...(role === 'MANAGEMENT' ? [{ to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} /> }] : []),
+        ...(role === 'MANAGEMENT'
+          ? [
+              { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} /> },
+              { to: '/admin/settings/company', label: 'Company master', icon: <Building2 className={icon} /> },
+            ]
+          : []),
       ],
     },
     ...(role === 'ADMIN' ? [management] : []),

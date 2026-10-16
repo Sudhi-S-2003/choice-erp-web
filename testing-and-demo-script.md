@@ -158,7 +158,7 @@ npm run dev      # http://localhost:3000
 7. Notes tendered: `200`. **Change to return** shows `₹32.00` and the header reads **Balanced ✓**.
 8. Click **`[ Finalize & print invoice ]`**.
 9. **Verify:**
-   * The **RETAIL INVOICE `FR-03008/26-27`** lists Cash `₹168.00` and UPI `₹200.00` under receipt **`RCT-00001/26-27`**.
+   * The **RETAIL INVOICE `FR-03009/26-27`** lists Cash `₹168.00` and UPI `₹200.00` under receipt **`RCT-00001/26-27`**.
    * The **Receipt RCT-00001/26-27** button shows the printable receipt.
    * **Receipts** lists it with Cash and UPI chips.
    * Stock is deducted: `FM-110` `150 → 148`, `2M-771` `35 → 34`.
@@ -204,7 +204,7 @@ npm run dev      # http://localhost:3000
 5. Dispatch:
    * Tick both orders (Chinese Box stop `1`, Cape Comorin stop `2`).
    * Vehicle **KL-01-BW-8821**, driver **Rajesh Nair**. Generate.
-   * **Verify:** invoices `FR-03009/26-27` (retail) and `FW-05697/26-27` (institutional). The Cape Comorin invoice prints `Place of supply: 33-Tamil Nadu`, `Inter-state supply (IGST)` and an IGST column in the HSN summary.
+   * **Verify:** invoices `FR-03010/26-27` (retail) and `FW-05697/26-27` (institutional). The Cape Comorin invoice prints `Place of supply: 33-Tamil Nadu`, `Inter-state supply (IGST)` and an IGST column in the HSN summary.
 6. Driver (switch to **Rajesh Nair**):
    * Start at `62890`.
    * At stop 1 (`COLLECT CASH: ₹1,995.00`), enter **Cash `1000`** and **UPI `995`** with ref `UPI/88213`. It shows *Matches amount due*.
@@ -220,6 +220,13 @@ npm run dev      # http://localhost:3000
 2. Billing → raise a credit order for **OLDSKOOL CAFE - UD** (any small line).
 3. **Verify:** the order is now **blocked**, because *"Bill FW-05391/26-27 overdue 12 days (grace 10)"*. Before the change it was only a warning.
 4. Set the grace back to `30`.
+5. **Rules & settings → Company master** (Choice Trade Links):
+   * **Verify:** GSTIN `32AAAPX****F1Z3`, PAN `AAAPX****F` and A/c `************0007` carry a **Masked** tag; phone `0471-2474799, 8590947470`, `ctltvm@gmail.com`, FSSAI `11318001001900`, South Indian Bank, Kumarapuram, IFSC `SIBL0000773`.
+   * Change the GSTIN's last character to `4` and press **Save company**. **Verify:** refused, *"A masked GSTIN (with \*) can only be kept as it is"*. Press **Discard changes**.
+   * Open the `FR-03009` invoice from Scenario 2: the footer shows PAN `AAAPX****F` · South Indian Bank, Kumarapuram · A/c `************0007` · IFSC `SIBL0000773`.
+6. **Rules & settings → Document numbering:**
+   * **Verify:** FR shows last used `FR-03010/26-27` and next `FR-03011/26-27` (Scenarios 2 and 5 used 03009 and 03010).
+   * Type `3008` for FR. **Verify:** refused, *"Must be above 3010"*, and **Save numbering** stays disabled. Type the current value back without saving.
 
 ---
 
@@ -231,7 +238,7 @@ Run it after Scenarios 1–6, while Rajesh is still on the road (before he close
 
 1. Click **`[ 📊 Mohan Krishnan ]`**. The app opens **MD dashboard** (`/management/dashboard`). Leave the period switch on **Today** for the lower sections.
 2. **KPI row:**
-   * Sales today **`₹12,916.00`** from `4` invoices (FW-05696, FR-03008, FR-03009, FW-05697).
+   * Sales today **`₹12,916.00`** from `4` invoices (FW-05696, FR-03009, FR-03010, FW-05697).
    * Gross margin month to date, marked **ESTIMATE** (cost = each item's demo last-purchase rate).
    * Collected today **`₹2,363.00`** from `2` receipts (`₹368` counter + `₹1,995` on delivery).
    * Receivables **`₹24,95,011.00`** (the opener figure plus ABC's `₹9,135` and Cape Comorin's `₹1,418`); Overdue **`₹7,16,249.00`** across `4` customers.
@@ -362,8 +369,8 @@ Run it right after Scenario 9.
    | Invoice | Customer | Total | Payment mode | Place of supply |
    | :--- | :--- | ---: | :--- | :--- |
    | FW-05696/26-27 | ABC Food Services | `9,135.00` | Credit (on account) | 32-Kerala |
-   | FR-03008/26-27 | CASH SALES (Counter) | `368.00` | Split | 32-Kerala |
-   | FR-03009/26-27 | THE CHINESE BOX | `1,995.00` | Split | 32-Kerala |
+   | FR-03009/26-27 | CASH SALES (Counter) | `368.00` | Split | 32-Kerala |
+   | FR-03010/26-27 | THE CHINESE BOX | `1,995.00` | Split | 32-Kerala |
    | FW-05697/26-27 | Cape Comorin Caterers | `1,418.00` | Credit (on account) | 33-Tamil Nadu |
 
    Totals:
@@ -382,8 +389,8 @@ Run it right after Scenario 9.
 
    Total tax is `₹650.70`. The note shows *HSN value ₹12,915.44 + freight ₹0.00 + round-off ₹0.56 = sales register ₹12,916.00*.
 4. **Collections register.** **`₹82,363.00`** in total: Cash `₹31,168.00`, UPI `₹1,195.00`, Cheque `₹50,000.00`. That is the dashboard's *Collected today*. The receipts are:
-   * RCT-00001 (counter sale, FR-03008)
-   * RCT-00002 (on delivery, FR-03009)
+   * RCT-00001 (counter sale, FR-03009)
+   * RCT-00002 (on delivery, FR-03010)
    * RCT-00003 (against old bills, FW-04987)
 5. **Receivables ageing** (live, as of now): receivables **`₹24,15,011.00`** and overdue **`₹6,36,249.00`**, the dashboard's figures.
    * Buckets: not yet due `₹17,78,762.00`, 0–7 days `₹4,00,849.00`, 8–15 days `₹2,35,400.00`, 16–30 days `₹0.00`, 30+ days `₹0.00`.
@@ -490,7 +497,7 @@ npm test
 | Scenario 3 | Quarantine without double counting; wrong godown and over-quantity rejected |
 | Priority | Queue order: counter pickup → urgent → wanted-by; past dates rejected |
 | Credit rules | Rejected order returns to draft and releases stock; reopened draft can be resubmitted as cash on delivery |
-| Demo sequence | Replays §2–§6 in order and checks the quoted numbers: FW-05696, FR-03008, RCT-00001, FR-03009, FW-05697, RCT-00002, ORD-…-0001, TRIP-…-0045/0046 — once on the plain seed and once on the seed with 30 days of demo history |
+| Demo sequence | Replays §2–§6 in order and checks the quoted numbers: FW-05696, FR-03009, RCT-00001, FR-03010, FW-05697, RCT-00002, ORD-…-0001, TRIP-…-0045/0046 — once on the plain seed and once on the seed with 30 days of demo history |
 | Demo history | Every customer's open bills still add up to its outstanding; stock, odometers and next document numbers are untouched; nothing is dated today; every ledger closes at the outstanding; every closing's count matches its denominations; the opener figures are unchanged |
 | Ageing & collections | Bucket edges (0 / 1–7 / 8–15 / 16–30 / 30+ days past due) and the seeded totals; oldest-first and selected-bill allocation; over-payment refused; cheque number required; Saatvik pays FW-04987 → Warning → its next credit order is released |
 | Counter closing | The blueprint example (₹34,200 counted vs ₹34,500 expected = −₹300); expected = float + counter cash + collections + driver cash − expenses; handover only after the trip closes, once, with a note for any difference; a variance needs a note and is audited; one closing per day |
