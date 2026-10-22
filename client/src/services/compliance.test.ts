@@ -6,7 +6,7 @@ import { buildSeed } from '../data/seed';
 import { sha256Hex } from '../lib/sha256';
 import { ewayValidUpto, fullFiscalYear, irnFor, vehicleNoFor } from './compliance';
 import { getDb, resetDb } from './db';
-import * as dispatch from './dispatch';
+import { loadAndRelease } from './testkit';
 import * as inventory from './inventory';
 import * as orders from './orders';
 import { updateSettings } from './settings';
@@ -61,7 +61,7 @@ describe('dispatch mints e-Invoices and e-Way Bills', () => {
   it('gives every dispatched bill an e-Way Bill with the vehicle as Part B, and IRNs to B2B buyers only', () => {
     const b2b = deliveryOrder('cust-003', 2); // THE CHINESE BOX: registered, ₹ well under 50,000
     const walkIn = deliveryOrder('cust-006', 1); // CASH SALES: unregistered
-    const trip = dispatch.createManifest(
+    const trip = loadAndRelease(
       { vehicleId: 'veh-tata-ace', driverId: 'usr-suresh', routeName: 'Central', stops: [{ orderId: b2b, priority: 1 }, { orderId: walkIn, priority: 2 }] },
       BILLING,
     );
@@ -85,7 +85,7 @@ describe('dispatch mints e-Invoices and e-Way Bills', () => {
   it('respects a raised threshold, and counter sales get an IRN but no e-Way Bill', () => {
     updateSettings({ creditWarnPct: 80, overdueGraceDays: 30, ewayThreshold: 50000, nearExpiryDays: 30 }, 'usr-arun');
     const id = deliveryOrder('cust-003', 2);
-    dispatch.createManifest({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'Central', stops: [{ orderId: id, priority: 1 }] }, BILLING);
+    loadAndRelease({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'Central', stops: [{ orderId: id, priority: 1 }] }, BILLING);
     expect(orders.getOrder(id).ewayBill).toBeNull();
     expect(orders.getOrder(id).einvoice).not.toBeNull();
 
@@ -100,7 +100,7 @@ describe('dispatch mints e-Invoices and e-Way Bills', () => {
 
   it('uses IGST and the long distance for the inter-state buyer', () => {
     const id = deliveryOrder('cust-008', 2);
-    dispatch.createManifest({ vehicleId: 'veh-bolero', driverId: 'usr-suresh', routeName: 'Nagercoil', stops: [{ orderId: id, priority: 1 }] }, BILLING);
+    loadAndRelease({ vehicleId: 'veh-bolero', driverId: 'usr-suresh', routeName: 'Nagercoil', stops: [{ orderId: id, priority: 1 }] }, BILLING);
     const o = orders.getOrder(id);
     expect(o.isInterState).toBe(true);
     expect(o.ewayBill?.distanceKm).toBe(86);
@@ -138,7 +138,7 @@ describe('godown-to-godown transfers (delivery challan)', () => {
     expect(() => createTransfer({ ...base, lines: [{ batchId: 'batch-ft-902', qty: 1 }] }, GODOWN)).toThrow(/not stored/);
     expect(() => createTransfer({ ...base, toGodownId: 'gdn-chk', lines: [{ batchId: 'batch-ft-901', qty: 1 }] }, GODOWN)).toThrow(/different godowns/);
     const id = deliveryOrder('cust-003', 1);
-    dispatch.createManifest({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'Central', stops: [{ orderId: id, priority: 1 }] }, BILLING);
+    loadAndRelease({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'Central', stops: [{ orderId: id, priority: 1 }] }, BILLING);
     expect(() => createTransfer({ ...base, lines: [{ batchId: 'batch-ft-901', qty: 1 }] }, GODOWN)).toThrow(/is on TRIP-/);
     expect(getDb().transfers).toHaveLength(0);
   });

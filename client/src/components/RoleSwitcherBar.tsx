@@ -1,7 +1,7 @@
 // Floating demo persona switcher (frontend-ui-spec.md §2). Persona names come from the seeded users.
 import { RotateCcw } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { useOrders, usePickingQueue, useUsers } from '../hooks/useApi';
+import { useLoadingTrips, useOrders, usePickingQueue, useUsers } from '../hooks/useApi';
 import { resetDb } from '../services/db';
 import { useDraftOrder } from '../store/draftOrder';
 import { ROLE_HOME, useSession } from '../store/session';
@@ -12,6 +12,7 @@ import { cx } from './ui';
 const PERSONAS: { role: UserRole; emoji: string; desk: string }[] = [
   { role: 'BILLING', emoji: '👩‍💼', desk: 'Billing' },
   { role: 'INVENTORY', emoji: '📦', desk: 'Godown' },
+  { role: 'SECURITY', emoji: '🔐', desk: 'Security' },
   { role: 'DRIVER', emoji: '🚚', desk: 'Driver' },
   { role: 'ADMIN', emoji: '🛡️', desk: 'Supervisor' },
   { role: 'MANAGEMENT', emoji: '📊', desk: 'MD' },
@@ -32,12 +33,14 @@ export function RoleSwitcherBar() {
   const { data: discrepancies = [] } = useOrders(['DISCREPANCY_FLAGGED']);
   const { data: holds = [] } = useOrders(['CREDIT_HOLD']);
   const { data: queue = [] } = usePickingQueue();
+  const { data: loading = [] } = useLoadingTrips();
   const drivers = users.filter((u) => u.role === 'DRIVER');
 
   const counts: Partial<Record<UserRole, number>> = {
     BILLING: discrepancies.length,
     INVENTORY: queue.length,
     ADMIN: holds.length,
+    SECURITY: loading.filter((t) => t.status === 'LOADING').length,
   };
 
   const personaName = (r: UserRole) => {

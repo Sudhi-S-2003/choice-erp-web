@@ -9,7 +9,20 @@ import { formatDateTime, formatINR } from '../../lib/format';
 import type { OrderStatus, TenderMode } from '../../types';
 import { tenderLabel } from './shared';
 
-const PIPELINE: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED', 'ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'COMPLETED_COUNTER'];
+const PIPELINE: OrderStatus[] = [
+  'DRAFT',
+  'CREDIT_HOLD',
+  'PENDING_INVENTORY',
+  'DISCREPANCY_FLAGGED',
+  'RECHECK',
+  'VERIFIED',
+  'LOADING',
+  'LOAD_CHECKED',
+  'ASSIGNED_TO_VEHICLE',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'COMPLETED_COUNTER',
+];
 
 const DOT: Record<string, string> = {
   slate: 'bg-slate-400',
@@ -106,7 +119,7 @@ export default function Overview() {
               <Truck className="h-4 w-4" /> <b>{data.tripsOnRoad}</b> trip(s) on the road
             </div>
             <div className="flex items-center gap-2 rounded-xl bg-sky-50 px-3 py-2 text-sky-800">
-              <ClipboardCheck className="h-4 w-4" /> <b>{data.tripsStaged}</b> trip(s) staged
+              <ClipboardCheck className="h-4 w-4" /> <b>{data.tripsLoading}</b> loading · <b>{data.tripsStaged}</b> released
             </div>
           </div>
         </section>

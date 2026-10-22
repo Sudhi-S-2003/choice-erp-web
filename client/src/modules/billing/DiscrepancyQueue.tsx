@@ -73,7 +73,7 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
         resubmitToInventory: true,
         adjustedItems: lines
           .filter((l) => Number(l.quantity) > 0)
-          .map((l) => ({ itemId: l.itemId, godownId: l.godownId, quantity: Number(l.quantity), unitPrice: l.unitPrice })),
+          .map((l) => ({ ...(l.origin && { lineId: l.origin.id }), itemId: l.itemId, godownId: l.godownId, quantity: Number(l.quantity), unitPrice: l.unitPrice })),
       },
       actor.id,
     ),

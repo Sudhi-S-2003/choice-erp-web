@@ -12,6 +12,8 @@ export const tenderModeSchema = z.enum(['CASH', 'UPI', 'CARD', 'BANK', 'CHEQUE']
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a YYYY-MM-DD date');
 
 export const orderLineInput = z.object({
+  /** Existing order line this row edits (C1 edits keep untouched lines' pick and load checks). */
+  lineId: z.string().optional(),
   itemId: z.string().min(1),
   godownId: z.string().min(1),
   quantity: qty,
@@ -33,9 +35,17 @@ export const createOrderSchema = z.object({
 });
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;
 
+/**
+ * PUT /api/orders/:id/adjust — discrepancy resolution and (C1) any edit before release. For a draft,
+ * `resubmitToInventory` decides whether it is submitted; a submitted order is always re-routed: changed
+ * lines back to the godown, credit re-checked when the total rises.
+ */
 export const adjustOrderSchema = z.object({
   adjustedItems: z.array(orderLineInput).min(1, 'An order needs at least one line'),
   resubmitToInventory: z.boolean(),
+  priceLevel: priceLevelSchema.optional(),
+  /** Billing's reason for the supervisor, should a raised total land the order on credit hold. */
+  creditRequestNote: z.string().optional(),
 });
 export type AdjustOrderInput = z.infer<typeof adjustOrderSchema>;
 
@@ -88,19 +98,57 @@ export const manifestSchema = z.object({
 });
 export type ManifestInput = z.infer<typeof manifestSchema>;
 
+/** C1 recheck: back to the godown to re-verify (godown, billing or security). */
+export const recheckSchema = z.object({ reason: z.string().trim().min(1, 'Say why the order needs a recheck') });
+
+/** C1 security load check: tick lines as loaded (or untick them). */
+export const markLoadedSchema = z.object({ lineIds: z.array(z.string()).min(1, 'Choose a line'), loaded: z.boolean() });
+
+/** C1 security flag on one line: short (with the count on the truck) or missing. Sends the order to recheck. */
+export const loadFlagSchema = z
+  .object({
+    lineId: z.string().min(1),
+    issue: z.enum(['SHORT', 'MISSING']),
+    foundQty: z.number().finite().nonnegative().optional(),
+    reason: z.string().trim().min(1, 'Enter a reason for the godown'),
+  })
+  .refine((f) => f.issue === 'MISSING' || f.foundQty != null, { message: 'Enter how many are on the truck' });
+
+/** C1 revoke from truck before release. */
+export const revokeSchema = z.object({ reason: z.string().optional() });
+
 export const startTripSchema = z.object({ startOdometer: z.number().finite().nonnegative() });
 export const completeTripSchema = z.object({ endOdometer: z.number().finite().nonnegative() });
+
+const imageUrl = (s: string) => s.startsWith('data:image/') || /^https?:\/\//.test(s);
+
+/** Driver collection (C1 adds cheques): a cheque needs its number, bank, date and a photo of it. */
+const deliveryTender = tenderComponent
+  .extend({
+    mode: z.enum(['CASH', 'UPI', 'CHEQUE']),
+    bankName: z.string().optional(),
+    chequeDate: isoDate.optional(),
+    photoUrl: z.string().optional(),
+  })
+  .superRefine((c, ctx) => {
+    if (c.mode !== 'CHEQUE') return;
+    const issue = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+    if (!/^\d{6}$/.test(c.reference?.trim() ?? '')) issue('Enter the 6-digit cheque number');
+    else if (!c.bankName?.trim()) issue('Enter the bank the cheque is drawn on');
+    else if (!c.chequeDate) issue('Enter the date on the cheque');
+    else if (!c.photoUrl || !imageUrl(c.photoUrl)) issue('A photo of the cheque is mandatory');
+  });
 
 export const deliverSchema = z.object({
   podPhotoUrl: z
     .string()
     .min(1, 'Photo proof of delivery is mandatory')
-    .refine((s) => s.startsWith('data:image/') || /^https?:\/\//.test(s), 'POD must be an image'),
+    .refine(imageUrl, 'POD must be an image'),
   receiverName: z.string().trim().min(1, 'Enter who received the goods'),
   notes: z.string().optional(),
   geo: z.string().optional(),
-  /** Cash/UPI collected on delivery; must add up to the amount due. */
-  collection: z.array(tenderComponent.extend({ mode: z.enum(['CASH', 'UPI']) })).default([]),
+  /** Cash, UPI or cheque collected on delivery; must add up to the amount due. */
+  collection: z.array(deliveryTender).default([]),
 });
 export type DeliverInput = z.input<typeof deliverSchema>;
 

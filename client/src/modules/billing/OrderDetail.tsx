@@ -1,4 +1,4 @@
-import { Ban, Banknote, CalendarClock, FileText, MapPin, PencilLine, Truck } from 'lucide-react';
+import { AlertTriangle, Ban, Banknote, CalendarClock, FileText, Lock, MapPin, PencilLine, RotateCcw, Truck, Undo2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
@@ -13,15 +13,19 @@ import type { OrderView } from '../../services/views';
 import { useDraftOrder } from '../../store/draftOrder';
 import { toast } from '../../store/toast';
 import type { OrderStatus } from '../../types';
-import { InvoiceModal, PaymentModal, TotalsBlock, tenderLabel, type CounterPayment } from './shared';
+import { InvoiceModal, PaymentModal, TotalsBlock, tenderLabel, tenderRef, type CounterPayment } from './shared';
 
 const CANCELLABLE: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED'];
+/** C1: a recheck can be asked for from the godown's verification until release. */
+const RECHECKABLE: OrderStatus[] = ['VERIFIED', 'LOADING', 'LOAD_CHECKED'];
 
-/** Loads a saved draft back into the B.1 entry grid. */
+/** Loads a saved draft, or (C1) any order not yet released, into the B.1 entry grid. Line keys are the order's line ids. */
 export function loadDraftIntoEntry(o: OrderView) {
   const today = new Date().toLocaleDateString('en-CA');
   useDraftOrder.getState().set({
     orderId: o.id,
+    editStatus: o.status,
+    editOrderNo: o.orderNo,
     customerId: o.customerId,
     priceLevel: o.priceLevel,
     godownId: o.items[0]?.godownId ?? 'gdn-chk',
@@ -53,9 +57,23 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
 
   const cancel = useAction((reason: string) => api.cancelOrder(orderId!, reason, actor.id));
   const counter = useAction((p: CounterPayment) => api.counterComplete(orderId!, p, actor.id));
+  const recheck = useAction((reason: string) => api.requestRecheck(orderId!, reason, actor.id));
+  const revoke = useAction((reason: string) => api.revokeFromTrip(orderId!, reason, actor.id));
 
   if (!orderId) return null;
   const customerView = customers.find((c) => c.id === order?.customerId) ?? null;
+
+  const onRecheck = () => {
+    const reason = window.prompt('Why should the godown recheck this order?');
+    if (!reason?.trim()) return;
+    recheck.mutate(reason.trim(), { onSuccess: () => toast.warning('Sent to the godown for a recheck.') });
+  };
+
+  const onRevoke = () => {
+    const reason = window.prompt('Revoke this order from its truck? It goes back to dispatch staging. Reason (optional):', '');
+    if (reason === null) return;
+    revoke.mutate(reason, { onSuccess: () => toast.info('Revoked from the truck; back in dispatch staging.') });
+  };
 
   const onCancel = () => {
     const reason = window.prompt('Reason for cancelling this order?');
@@ -91,7 +109,17 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                   <Ban className="h-4 w-4" /> Cancel order
                 </Button>
               )}
-              {order.status === 'DRAFT' && (
+              {order.onLoadingTruck && (
+                <Button variant="ghost" onClick={onRevoke} disabled={revoke.isPending} className="text-rose-700 hover:bg-rose-50">
+                  <Undo2 className="h-4 w-4" /> Revoke from truck
+                </Button>
+              )}
+              {RECHECKABLE.includes(order.status) && (
+                <Button variant="secondary" onClick={onRecheck} disabled={recheck.isPending}>
+                  <RotateCcw className="h-4 w-4" /> Request recheck
+                </Button>
+              )}
+              {order.editable && (
                 <Button
                   onClick={() => {
                     loadDraftIntoEntry(order);
@@ -99,7 +127,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                     navigate('/billing/new');
                   }}
                 >
-                  <PencilLine className="h-4 w-4" /> Open in order entry
+                  <PencilLine className="h-4 w-4" /> {order.status === 'DRAFT' ? 'Open in order entry' : 'Edit order'}
                 </Button>
               )}
               {order.status === 'VERIFIED' && !order.deliveryRequired && (
@@ -157,6 +185,20 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
               </Panel>
             </div>
 
+            {order.status === 'RECHECK' && order.recheckReason && (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  <b>With the godown for a recheck</b>
+                  {order.recheckRequestedByUser && ` (asked by ${shortName(order.recheckRequestedByUser.fullName)}${order.recheckRequestedAt ? `, ${formatDateTime(order.recheckRequestedAt)}` : ''})`}: {order.recheckReason}
+                </span>
+              </div>
+            )}
+            {!order.editable && order.deliveryRequired && order.invoiceNo && (
+              <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-600 ring-1 ring-inset ring-slate-200">
+                <Lock className="h-3.5 w-3.5" /> Released with invoice {order.invoiceNo}: the order can no longer be edited, rechecked or revoked.
+              </div>
+            )}
             {(order.creditReasons.length > 0 || order.creditRequestNote || order.creditOverrideNote) && (
               <div className={cx('rounded-xl border px-3.5 py-2.5 text-sm', order.creditOverrideApproved ? 'border-violet-200 bg-violet-50 text-violet-900' : order.creditStatus === 'BLOCKED' ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-amber-200 bg-amber-50 text-amber-900')}>
                 {order.creditReasons.length > 0 && <div>Credit check: {order.creditReasons.join(' · ')}</div>}
@@ -225,7 +267,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                       <div key={i} className="flex justify-between tabular-nums">
                         <span>
                           {tenderLabel(c.mode)}
-                          {c.reference && <span className="text-slate-400"> · {c.reference}</span>}
+                          {c.reference && <span className="text-slate-400"> · {tenderRef(c)}</span>}
                         </span>
                         <span>{formatINR(c.amount)}</span>
                       </div>
@@ -259,6 +301,16 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 {order.trip.totalDistance != null && <span>· {order.trip.totalDistance} km</span>}
               </div>
             )}
+
+            {order.receipts.flatMap((r) => r.components.filter((c) => c.cheque)).map((c, i) => (
+              <div key={i} className="grid gap-3 sm:grid-cols-[220px_1fr]">
+                <img src={c.cheque!.photoUrl} alt={`Cheque ${c.reference}`} className="w-full rounded-xl border border-slate-200 object-cover" />
+                <Panel title="Cheque collected on delivery">
+                  Cheque <b className="font-mono">{c.reference}</b> on {c.cheque!.bankName}, dated {formatDate(c.cheque!.chequeDate)} · <b>{formatINR(c.amount)}</b>
+                  <div className="text-xs text-slate-500">Handed to the billing counter with the trip; not counted as cash.</div>
+                </Panel>
+              </div>
+            ))}
 
             {order.podPhotoUrl && (
               <div className="grid gap-3 sm:grid-cols-[220px_1fr]">

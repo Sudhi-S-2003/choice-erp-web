@@ -11,7 +11,7 @@ import { placeOfSupplyLabel } from '../../lib/gstStates';
 import type { CreditAssessment } from '../../services/credit';
 import type { GodownStock } from '../../services/stock';
 import type { OrderView, ReceiptView } from '../../services/views';
-import type { Company, Customer, Receipt, TenderMode } from '../../types';
+import type { Company, Customer, PaymentComponent, Receipt, TenderMode } from '../../types';
 import { OrderDocuments } from '../documents/Downloads';
 
 // ---------------------------------------------------------------------------
@@ -180,6 +180,10 @@ const TENDERS: { mode: TenderMode; label: string; Icon: typeof Banknote; refLabe
 ];
 
 export const tenderLabel = (m: TenderMode) => TENDERS.find((t) => t.mode === m)?.label ?? m;
+
+/** Reference as printed: a driver's cheque adds its bank and date (C1). */
+export const tenderRef = (c: Pick<PaymentComponent, 'reference' | 'cheque'>) =>
+  c.cheque ? `${c.reference ?? ''} · ${c.cheque.bankName} · ${formatDate(c.cheque.chequeDate)}` : c.reference;
 
 export interface CounterPayment {
   components: { mode: TenderMode; amount: number; reference?: string }[];
@@ -614,7 +618,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
             r.components.map((p, i) => (
               <div key={`${r.id}-${i}`} className="flex justify-between tabular-nums">
                 <span>
-                  {tenderLabel(p.mode)} {p.reference ? <span className="text-slate-500">({p.reference})</span> : null} · {r.receiptNo}
+                  {tenderLabel(p.mode)} {p.reference ? <span className="text-slate-500">({tenderRef(p)})</span> : null} · {r.receiptNo}
                 </span>
                 <span>{formatINR(p.amount)}</span>
               </div>
@@ -693,7 +697,7 @@ export function ReceiptSheet({ receipt, order }: { receipt: Receipt | ReceiptVie
           {receipt.components.map((c, i) => (
             <tr key={i} className="border-b border-slate-100">
               <td className="py-1.5 pl-1">{tenderLabel(c.mode)}</td>
-              <td className="font-mono text-[11px]">{c.reference ?? '—'}</td>
+              <td className="font-mono text-[11px]">{tenderRef(c) ?? '—'}</td>
               <td className="pr-1 text-right">{formatINR(c.amount)}</td>
             </tr>
           ))}
@@ -759,7 +763,7 @@ export function CollectionReceiptSheet({ receipt }: { receipt: ReceiptView }) {
           {receipt.components.map((p, i) => (
             <tr key={i} className="border-b border-slate-100">
               <td className="py-1.5 pl-1">{tenderLabel(p.mode)}</td>
-              <td className="font-mono text-[11px]">{p.reference ?? '—'}</td>
+              <td className="font-mono text-[11px]">{tenderRef(p) ?? '—'}</td>
               <td className="pr-1 text-right">{formatINR(p.amount)}</td>
             </tr>
           ))}

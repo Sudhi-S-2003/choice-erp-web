@@ -1,6 +1,6 @@
 // Billing module (B) + credit control + settlement. Mirrors api-specification.md §3.
 import { lineAmounts, orderTotals, round2 } from '../lib/calc';
-import type { AuditRefs, Customer, Database, OrderItem, OrderStatus, PaymentComponent, PaymentMode, Receipt, SalesOrder } from '../types';
+import type { AuditRefs, Customer, Database, OrderItem, OrderStatus, PaymentComponent, PaymentMode, Receipt, SalesOrder, TripStatus } from '../types';
 import { issueEInvoice, needsEInvoice, shortIrn } from './compliance';
 import { assessCredit, type CreditAssessment } from './credit';
 import { getDb, nowIso, transact, uid } from './db';
@@ -11,6 +11,8 @@ import {
   createOrderSchema,
   creditDecisionSchema,
   parse,
+  recheckSchema,
+  revokeSchema,
   type CounterPaymentInput,
   type CreateOrderInput,
 } from './schemas';
@@ -33,9 +35,13 @@ export const addDays = (iso: string, days: number) => new Date(new Date(iso).get
 // Shared helpers (also used by dispatch & inventory services)
 // ---------------------------------------------------------------------------
 
-/** Appends to the audit trail (blueprint Module L). Entries are never edited or removed. */
+/**
+ * Appends to the audit trail (blueprint Module L). Entries are never edited or removed. Order entries
+ * carry the order's status at that moment (C1), so the activity log replays before → after exactly.
+ */
 export function audit(db: Database, userId: string, orderId: string | null, action: string, detail: string, refs?: AuditRefs) {
-  db.audit.push({ id: uid('evt'), at: nowIso(), userId, orderId, action, detail, ...(refs && { refs }) });
+  const status = orderId ? db.orders.find((o) => o.id === orderId)?.status : undefined;
+  db.audit.push({ id: uid('evt'), at: nowIso(), userId, orderId, action, detail, ...(refs && { refs }), ...(status && { status }) });
 }
 
 export function findOrder(db: Database, id: string) {
@@ -92,6 +98,7 @@ function buildLines(db: Database, order: SalesOrder, inputs: CreateOrderInput['i
       discrepancyReason: null,
       discrepancyNotes: null,
       reservedQty: 0,
+      loaded: false,
     };
   });
 }
@@ -100,10 +107,14 @@ export function releaseOrder(db: Database, order: SalesOrder) {
   for (const line of order.items) releaseLine(db, line);
 }
 
-/** Allocates every line FEFO within its godown, splitting lines that span batches. */
-function allocateLines(db: Database, order: SalesOrder, onAllocate: (batchId: string, qty: number) => void) {
+/** Allocates lines FEFO within their godown (every line, or those `only` picks), splitting lines that span batches. */
+function allocateLines(db: Database, order: SalesOrder, onAllocate: (batchId: string, qty: number) => void, only: (l: OrderItem) => boolean = () => true) {
   const out: OrderItem[] = [];
   for (const line of order.items) {
+    if (!only(line)) {
+      out.push(line);
+      continue;
+    }
     allocateFefo(db, line.itemId, line.godownId, line.requestedQty).forEach((a, i) => {
       onAllocate(a.batchId, a.qty);
       out.push({
@@ -115,12 +126,19 @@ function allocateLines(db: Database, order: SalesOrder, onAllocate: (batchId: st
         isDiscrepancy: false,
         discrepancyReason: null,
         discrepancyNotes: null,
+        loaded: false,
         ...lineAmounts(a.qty, line.unitPrice, line.gstRate, order.isInterState),
       });
     });
   }
   order.items = out;
   applyTotals(order);
+}
+
+/** Reserves stock for lines that hold none yet (new or changed lines); lines still holding theirs keep it. */
+function reserveOpenLines(db: Database, order: SalesOrder) {
+  allocateLines(db, order, (batchId, qty) => reserve(db, batchId, qty), (l) => !l.batchId);
+  for (const line of order.items) if (line.reservedQty === 0) line.reservedQty = line.requestedQty;
 }
 
 export function creditCheckFor(db: Database, customer: Customer, order: SalesOrder): CreditCheck {
@@ -136,17 +154,25 @@ export function creditCheckFor(db: Database, customer: Customer, order: SalesOrd
   };
 }
 
-/** Locks stock in qty_reserved_in_progress, then routes to inventory or the credit hold queue. */
-function submit(db: Database, order: SalesOrder, actorId: string): CreditCheck {
-  releaseOrder(db, order);
-  allocateLines(db, order, (batchId, qty) => reserve(db, batchId, qty));
-  for (const line of order.items) line.reservedQty = line.requestedQty;
+/** Runs the two-stage credit check on the order's current total and records the result on it. */
+function runCreditCheck(db: Database, order: SalesOrder): CreditCheck {
   const check = creditCheckFor(db, findCustomer(db, order.customerId), order);
   order.creditReasons = check.reasons;
   if (!check.applies) order.creditStatus = 'APPROVED';
   else if (check.overrideRequired) order.creditStatus = 'BLOCKED';
   else if (check.stage === 'BLOCK') order.creditStatus = 'OVERRIDDEN';
   else order.creditStatus = check.stage === 'WARN' ? 'WARNED' : 'APPROVED';
+  return check;
+}
+
+const creditBlockedDetail = (check: CreditCheck) => `Credit blocked (${check.reasons.join('; ')}); held for supervisor approval`;
+
+/** Locks stock in qty_reserved_in_progress, then routes to inventory or the credit hold queue. */
+function submit(db: Database, order: SalesOrder, actorId: string): CreditCheck {
+  releaseOrder(db, order);
+  allocateLines(db, order, (batchId, qty) => reserve(db, batchId, qty));
+  for (const line of order.items) line.reservedQty = line.requestedQty;
+  const check = runCreditCheck(db, order);
   order.status = check.overrideRequired ? 'CREDIT_HOLD' : 'PENDING_INVENTORY';
   order.discrepancyNote = null;
   order.discrepancyFlaggedAt = null;
@@ -156,7 +182,7 @@ function submit(db: Database, order: SalesOrder, actorId: string): CreditCheck {
     order.id,
     'SUBMITTED',
     check.overrideRequired
-      ? `Credit blocked (${check.reasons.join('; ')}); held for supervisor approval`
+      ? creditBlockedDetail(check)
       : `Submitted to inventory; stock reserved${order.creditStatus === 'WARNED' ? ` — credit warning: ${check.reasons.join('; ')}` : ''}`,
   );
   return check;
@@ -340,6 +366,9 @@ function newOrder(db: Database, body: CreateOrderInput, actorId: string): SalesO
     deliveredAt: null,
     discrepancyNote: null,
     discrepancyFlaggedAt: null,
+    recheckReason: null,
+    recheckRequestedBy: null,
+    recheckRequestedAt: null,
     einvoice: null,
     ewayBill: null,
     items: [],
@@ -433,28 +462,293 @@ export function counterComplete(orderId: string, paymentInput: CounterPaymentInp
   });
 }
 
-/** PUT /api/orders/:id/adjust — discrepancy resolution (PRD B.2). */
+// ---------------------------------------------------------------------------
+// C1: edits before release, recheck, revoke from truck
+// ---------------------------------------------------------------------------
+
+/** Statuses billing can still edit: everything before release (a counter pickup: before payment). */
+export const EDITABLE_STATUSES: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED', 'RECHECK', 'LOADING', 'LOAD_CHECKED'];
+/** A trip whose load can still change: assigned, not yet released by billing. */
+export const LOADING_TRIP: TripStatus[] = ['LOADING', 'LOAD_CHECKED'];
+/** A recheck can be asked for once the godown has verified, until release. */
+export const RECHECKABLE: OrderStatus[] = ['VERIFIED', 'LOADING', 'LOAD_CHECKED'];
+
+export const isEditable = (o: Pick<SalesOrder, 'status'>) => EDITABLE_STATUSES.includes(o.status);
+
+export function findTrip(db: Database, id: string) {
+  const t = db.trips.find((x) => x.id === id);
+  if (!t) throw notFound(`Trip ${id}`);
+  return t;
+}
+
+/** Refuses any change once the order is invoiced: released on a trip (or started), paid at the counter, or cancelled. */
+export function assertBeforeRelease(db: Database, order: SalesOrder, action: string) {
+  if (isEditable(order)) return;
+  const trip = order.deliveryTripId ? db.trips.find((t) => t.id === order.deliveryTripId) : undefined;
+  const where =
+    order.status === 'COMPLETED_COUNTER'
+      ? `was completed at the counter as ${order.invoiceNo}`
+      : order.status === 'CANCELLED'
+        ? 'is cancelled'
+        : trip
+          ? `was released on ${trip.tripNumber} as ${order.invoiceNo}${order.status === 'ASSIGNED_TO_VEHICLE' ? '' : order.status === 'DELIVERED' ? ' and delivered' : ' and the trip has started'}`
+          : `is ${order.status}`;
+  throw conflict('ORDER_LOCKED', `${order.orderNo} ${where}; it can no longer be ${action}.`);
+}
+
+/**
+ * Keeps a loading trip's status in step with its orders: back to LOADING when the load of a
+ * load-checked truck changes, CANCELLED once its last order has been taken off.
+ */
+export function syncTripStatus(db: Database, tripId: string | null, actorId: string, contentsChanged = false) {
+  const trip = tripId ? db.trips.find((t) => t.id === tripId) : undefined;
+  if (!trip || !LOADING_TRIP.includes(trip.status)) return;
+  const stops = db.orders.filter((o) => o.deliveryTripId === trip.id);
+  const now = nowIso();
+  if (stops.length === 0) {
+    trip.status = 'CANCELLED';
+    trip.loadCheckedBy = null;
+    trip.loadCheckedAt = null;
+    trip.closedAt = now;
+    trip.updatedAt = now;
+    const reg = db.vehicles.find((v) => v.id === trip.vehicleId)?.regNumber ?? '';
+    audit(db, actorId, null, 'TRIP_CANCELLED', `${trip.tripNumber} cancelled before release: no orders left on ${reg}`, { tripId: trip.id });
+    return;
+  }
+  if (trip.status === 'LOAD_CHECKED' && (contentsChanged || stops.some((o) => o.status !== 'LOAD_CHECKED'))) {
+    trip.status = 'LOADING';
+    trip.loadCheckedBy = null;
+    trip.loadCheckedAt = null;
+    trip.updatedAt = now;
+  }
+}
+
+/** Takes an order off its (unreleased) trip: the stop, its freight and the load ticks go with it. */
+function detachFromTrip(order: SalesOrder) {
+  const tripId = order.deliveryTripId;
+  if (!tripId) return null;
+  order.deliveryTripId = null;
+  order.tripStopPriority = null;
+  order.extraCharges = 0;
+  for (const l of order.items) l.loaded = false;
+  applyTotals(order);
+  return tripId;
+}
+
+const qtyText = (n: number, uom: string) => `${n} ${uom}`;
+
+/**
+ * Applies edited lines to a submitted order. A line that keeps its item, godown and quantity and still
+ * holds its stock keeps its batch, reservation, pick verification and load tick (a rate change only
+ * re-prices it). Changed and new lines release what they held and wait to be re-reserved and re-picked;
+ * removed lines release their stock.
+ */
+function applyLineEdits(db: Database, order: SalesOrder, inputs: CreateOrderInput['items']) {
+  const pool = [...order.items];
+  const next: OrderItem[] = [];
+  const changes: string[] = [];
+  let contentChanged = false;
+  const itemOf = (id: string) => db.items.find((i) => i.id === id)!;
+  for (const input of inputs) {
+    const [fresh] = buildLines(db, order, [input]); // validates item, godown and UOM precision
+    const item = itemOf(input.itemId);
+    const same = (l: OrderItem) => l.itemId === input.itemId && l.godownId === input.godownId;
+    let i = input.lineId ? pool.findIndex((l) => l.id === input.lineId && same(l)) : -1;
+    if (i < 0) i = pool.findIndex((l) => same(l) && l.requestedQty === input.quantity);
+    if (i < 0 && !input.lineId) i = pool.findIndex(same);
+    const old = i >= 0 ? pool.splice(i, 1)[0] : null;
+    if (!old) {
+      changes.push(`${item.name}: added ${qtyText(input.quantity, item.primaryUom)} @ ${inr(input.unitPrice)}`);
+      contentChanged = true;
+      next.push(fresh);
+      continue;
+    }
+    const sameQty = old.requestedQty === input.quantity;
+    const rate = old.unitPrice !== input.unitPrice ? `rate ${inr(old.unitPrice)} → ${inr(input.unitPrice)}` : '';
+    if (sameQty && !old.isDiscrepancy && !!old.batchId && old.reservedQty === old.requestedQty) {
+      if (rate) {
+        changes.push(`${item.name}: ${rate}`);
+        Object.assign(old, { unitPrice: input.unitPrice }, lineAmounts(old.requestedQty, input.unitPrice, old.gstRate, order.isInterState));
+      }
+      next.push(old);
+      continue;
+    }
+    releaseLine(db, old);
+    changes.push(
+      `${item.name}: ${sameQty ? `${qtyText(old.requestedQty, item.primaryUom)} to re-pick` : `${old.requestedQty} → ${qtyText(input.quantity, item.primaryUom)}`}${rate ? `, ${rate}` : ''}`,
+    );
+    contentChanged = true;
+    next.push({ ...fresh, id: old.id });
+  }
+  for (const gone of pool) {
+    releaseLine(db, gone);
+    const item = itemOf(gone.itemId);
+    changes.push(`${item.name}: removed ${qtyText(gone.requestedQty, item.primaryUom)}`);
+    contentChanged = true;
+  }
+  order.items = next;
+  applyTotals(order);
+  return { changes, contentChanged };
+}
+
+/**
+ * Where an edited order goes next: credit hold if a raised total is now blocked, the godown for lines
+ * still to pick, otherwise back onto its truck for security's re-check, or into dispatch staging.
+ */
+function routeAfterEdit(db: Database, order: SalesOrder, prev: OrderStatus, opts: { checkCredit: boolean; contentChanged: boolean }, actorId: string) {
+  reserveOpenLines(db, order);
+  const trip = order.deliveryTripId ? db.trips.find((t) => t.id === order.deliveryTripId) : undefined;
+  const tripRef = trip ? { tripId: trip.id } : undefined;
+  if (trip && opts.contentChanged) for (const l of order.items) l.loaded = false; // security re-checks the whole order
+  let check: CreditCheck | null = null;
+  if (opts.checkCredit) {
+    check = runCreditCheck(db, order);
+    if (check.overrideRequired) {
+      order.status = 'CREDIT_HOLD';
+      order.updatedAt = nowIso();
+      audit(db, actorId, order.id, 'SUBMITTED', creditBlockedDetail(check), tripRef);
+      syncTripStatus(db, order.deliveryTripId, actorId, opts.contentChanged);
+      return check;
+    }
+  }
+  const toPick = order.items.filter((l) => l.verifiedQty == null).length;
+  const warning = check && order.creditStatus === 'WARNED' ? ` — credit warning: ${check.reasons.join('; ')}` : '';
+  if (prev === 'RECHECK') {
+    order.status = 'RECHECK'; // the godown's recheck covers every line, edited ones included
+  } else if (toPick > 0) {
+    order.status = 'PENDING_INVENTORY';
+    const kept = order.items.length - toPick;
+    audit(
+      db,
+      actorId,
+      order.id,
+      'SUBMITTED',
+      `Submitted to inventory; ${toPick} line(s) to pick${kept ? `, ${kept} kept as verified` : ''}${trip ? `; stays on ${trip.tripNumber} for the security re-check` : ''}${warning}`,
+      tripRef,
+    );
+  } else if (trip) {
+    const stay = !opts.contentChanged && (prev === 'LOADING' || prev === 'LOAD_CHECKED');
+    order.status = stay ? prev : 'LOADING';
+    if (!stay) audit(db, actorId, order.id, 'LOAD_RECHECK', `Load changed on ${trip.tripNumber}; security must re-check this order before sign-off`, tripRef);
+  } else {
+    order.status = 'VERIFIED';
+    if (prev !== 'VERIFIED') audit(db, actorId, order.id, 'RESTAGED', 'Every line is verified; back in dispatch staging');
+  }
+  order.updatedAt = nowIso();
+  syncTripStatus(db, order.deliveryTripId, actorId, opts.contentChanged);
+  return check;
+}
+
+const EDIT_MESSAGES: Partial<Record<OrderStatus, string>> = {
+  CREDIT_HOLD: 'Order adjusted but credit is blocked; sent for supervisor approval.',
+  PENDING_INVENTORY: 'Order adjusted; the changed lines are in the godown picking queue.',
+  RECHECK: 'Order adjusted; the godown recheck covers every line.',
+  LOADING: 'Order adjusted; security must re-check it on the truck.',
+  LOAD_CHECKED: 'Order adjusted; the load check still stands.',
+  VERIFIED: 'Order adjusted; it stays in dispatch staging.',
+  DRAFT: 'Draft adjusted.',
+};
+
+/**
+ * PUT /api/orders/:id/adjust — discrepancy resolution (PRD B.2) and, from C1, any edit before release:
+ * quantity, rate, removed and added lines. Changed lines go back to the godown; a raised total re-runs
+ * the credit check (an approved override still covers up to the approved amount).
+ */
 export function adjustOrder(orderId: string, input: unknown, actorId: string) {
   const body = parse(adjustOrderSchema, input);
   return transact((db) => {
     const order = findOrder(db, orderId);
-    assertStatus(order, ['DISCREPANCY_FLAGGED', 'DRAFT'], 'adjust');
-    releaseOrder(db, order);
-    order.items = buildLines(db, order, body.adjustedItems);
-    applyTotals(order);
-    audit(db, actorId, order.id, 'ADJUSTED', `Lines adjusted; new total ₹${order.grandTotal}`);
+    assertBeforeRelease(db, order, 'edited');
+    const prev = order.status;
+    const before = order.grandTotal;
+    const levelChange = body.priceLevel && body.priceLevel !== order.priceLevel ? `price level ${order.priceLevel} → ${body.priceLevel}` : null;
+    if (body.priceLevel) order.priceLevel = body.priceLevel;
+    if (body.creditRequestNote?.trim()) order.creditRequestNote = body.creditRequestNote.trim();
     let creditCheck: CreditCheck | null = null;
-    if (body.resubmitToInventory) creditCheck = submit(db, order, actorId);
+    if (prev === 'DRAFT') {
+      order.items = buildLines(db, order, body.adjustedItems);
+      applyTotals(order);
+      audit(db, actorId, order.id, 'ADJUSTED', `Lines adjusted; new total ₹${order.grandTotal}`);
+      if (body.resubmitToInventory) creditCheck = submit(db, order, actorId);
+    } else {
+      const { changes, contentChanged } = applyLineEdits(db, order, body.adjustedItems);
+      if (levelChange) changes.unshift(levelChange);
+      if (changes.length === 0) throw badRequest('NO_CHANGES', `Nothing on ${order.orderNo} was changed.`);
+      audit(
+        db,
+        actorId,
+        order.id,
+        'ADJUSTED',
+        `Lines adjusted: ${changes.join('; ')}; total ${inr(before)} → ${inr(order.grandTotal)}`,
+        order.deliveryTripId ? { tripId: order.deliveryTripId } : undefined,
+      );
+      const checkCredit = order.grandTotal > before || prev === 'CREDIT_HOLD' || prev === 'DISCREPANCY_FLAGGED';
+      creditCheck = routeAfterEdit(db, order, prev, { checkCredit, contentChanged }, actorId);
+    }
     return {
       id: order.id,
       status: order.status,
       grandTotal: order.grandTotal,
       creditCheck,
-      message:
-        order.status === 'CREDIT_HOLD'
-          ? 'Order adjusted but credit is blocked; sent for supervisor approval.'
-          : 'Order adjusted and resubmitted to godown picking queue.',
+      message: EDIT_MESSAGES[order.status] ?? 'Order adjusted.',
     };
+  });
+}
+
+/** Shared by billing / godown / security rechecks and security's line flags: the godown re-verifies every line. */
+export function startRecheck(db: Database, order: SalesOrder, reason: string, actorId: string, action: 'RECHECK_REQUESTED' | 'LOAD_LINE_FLAGGED', detail: string) {
+  const now = nowIso();
+  order.recheckReason = reason;
+  order.recheckRequestedBy = actorId;
+  order.recheckRequestedAt = now;
+  for (const l of order.items) {
+    l.verifiedQty = null;
+    l.loaded = false;
+  }
+  order.status = 'RECHECK';
+  order.updatedAt = now;
+  audit(db, actorId, order.id, action, detail, order.deliveryTripId ? { tripId: order.deliveryTripId } : undefined);
+  syncTripStatus(db, order.deliveryTripId, actorId);
+}
+
+/** POST /api/orders/:id/recheck — godown, billing or security, from VERIFIED until release. */
+export function requestRecheck(orderId: string, input: unknown, actorId: string) {
+  const { reason } = parse(recheckSchema, input);
+  return transact((db) => {
+    const order = findOrder(db, orderId);
+    assertBeforeRelease(db, order, 'sent for a recheck');
+    assertStatus(order, RECHECKABLE, 'request a recheck');
+    const trip = order.deliveryTripId ? findTrip(db, order.deliveryTripId) : null;
+    const by = db.users.find((u) => u.id === actorId);
+    startRecheck(db, order, reason, actorId, 'RECHECK_REQUESTED', `Recheck requested${by ? ` by ${by.fullName.split(' (')[0]}` : ''}${trip ? ` on ${trip.tripNumber}` : ''}: ${reason}`);
+    return toOrderView(db, order);
+  });
+}
+
+/** POST /api/orders/:id/revoke — billing takes an order off its truck before release; it returns to staging. */
+export function revokeFromTrip(orderId: string, input: unknown, actorId: string) {
+  const { reason } = parse(revokeSchema, input);
+  return transact((db) => {
+    const order = findOrder(db, orderId);
+    assertBeforeRelease(db, order, 'revoked from its truck');
+    if (!order.deliveryTripId) throw conflict('NOT_ON_TRUCK', `${order.orderNo} is not on a truck.`);
+    const trip = findTrip(db, order.deliveryTripId);
+    const reg = db.vehicles.find((v) => v.id === trip.vehicleId)?.regNumber ?? '';
+    detachFromTrip(order);
+    if (order.status === 'LOADING' || order.status === 'LOAD_CHECKED') order.status = 'VERIFIED';
+    order.updatedAt = nowIso();
+    const note = reason?.trim();
+    audit(
+      db,
+      actorId,
+      order.id,
+      'REVOKED_FROM_TRIP',
+      `Revoked from ${trip.tripNumber} on ${reg}${note ? `: ${note}` : ''}; ${order.status === 'VERIFIED' ? 'back in dispatch staging' : `stays ${order.status}`}`,
+      { tripId: trip.id },
+    );
+    // The truck's contents changed: security signs the remaining load off again.
+    syncTripStatus(db, trip.id, actorId, true);
+    return toOrderView(db, order);
   });
 }
 
@@ -463,9 +757,11 @@ export function cancelOrder(orderId: string, reason: string, actorId: string) {
     const order = findOrder(db, orderId);
     assertStatus(order, ['DRAFT', 'CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED'], 'cancel');
     releaseOrder(db, order);
+    const tripId = detachFromTrip(order);
     order.status = 'CANCELLED';
     order.updatedAt = nowIso();
-    audit(db, actorId, order.id, 'CANCELLED', reason || 'Cancelled');
+    audit(db, actorId, order.id, 'CANCELLED', reason || 'Cancelled', tripId ? { tripId } : undefined);
+    syncTripStatus(db, tripId, actorId, true);
     return toOrderView(db, order);
   });
 }
@@ -484,9 +780,11 @@ export function approveCreditOverride(orderId: string, input: unknown, adminId: 
     order.creditOverrideNote = note;
     order.creditApprovedAmount = order.grandTotal;
     order.creditStatus = 'OVERRIDDEN';
-    order.status = 'PENDING_INVENTORY';
+    // A first hold goes to the godown; a hold raised by an edit after picking returns to its truck or to staging.
+    order.status = order.items.some((l) => l.verifiedQty == null) ? 'PENDING_INVENTORY' : order.deliveryTripId ? 'LOADING' : 'VERIFIED';
     order.updatedAt = nowIso();
-    audit(db, adminId, order.id, 'CREDIT_OVERRIDE_APPROVED', note);
+    audit(db, adminId, order.id, 'CREDIT_OVERRIDE_APPROVED', note, order.deliveryTripId ? { tripId: order.deliveryTripId } : undefined);
+    syncTripStatus(db, order.deliveryTripId, adminId);
     return toOrderView(db, order);
   });
 }
@@ -498,13 +796,15 @@ export function rejectCreditOverride(orderId: string, input: unknown, adminId: s
     const order = findOrder(db, orderId);
     assertStatus(order, ['CREDIT_HOLD'], 'reject credit');
     releaseOrder(db, order);
+    const tripId = detachFromTrip(order);
     order.creditOverrideApproved = false;
     order.creditOverrideBy = adminId;
     order.creditOverrideNote = `Rejected: ${note}`;
     order.creditApprovedAmount = null;
     order.status = 'DRAFT';
     order.updatedAt = nowIso();
-    audit(db, adminId, order.id, 'CREDIT_OVERRIDE_REJECTED', note);
+    audit(db, adminId, order.id, 'CREDIT_OVERRIDE_REJECTED', tripId ? `${note} (taken off its truck)` : note, tripId ? { tripId } : undefined);
+    syncTripStatus(db, tripId, adminId, true);
     return toOrderView(db, order);
   });
 }

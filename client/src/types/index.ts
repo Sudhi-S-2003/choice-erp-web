@@ -2,26 +2,37 @@
 // additions listed in its §3 (bill-wise ageing, settings, receipts, priority, IGST).
 // Prisma `Decimal` columns are plain `number` here; ISO strings stand in for DateTime.
 
-/** MANAGEMENT = the MD persona (blueprint Module K dashboard). */
-export type UserRole = 'BILLING' | 'INVENTORY' | 'DRIVER' | 'ADMIN' | 'MANAGEMENT';
+/** MANAGEMENT = the MD persona (blueprint Module K dashboard). SECURITY = the gate's load check (C1). */
+export type UserRole = 'BILLING' | 'INVENTORY' | 'DRIVER' | 'ADMIN' | 'MANAGEMENT' | 'SECURITY';
 
 export type CustomerType = 'HORECA' | 'RETAIL' | 'SUPERMARKET' | 'WALKIN';
 
 // CREDIT_HOLD is not in the schema enum, but frontend-ui-spec.md §4.9 and the demo
 // script route over-limit orders to a manager approval queue, so it is modelled here.
+// C1 (post-MVP change list): RECHECK = back with the godown to re-verify; LOADING = on a truck
+// waiting for security's load check; LOAD_CHECKED = security signed the load off. Billing's
+// release then invoices the order (ASSIGNED_TO_VEHICLE).
 export type OrderStatus =
   | 'DRAFT'
   | 'CREDIT_HOLD'
   | 'PENDING_INVENTORY'
   | 'DISCREPANCY_FLAGGED'
+  | 'RECHECK'
   | 'VERIFIED'
+  | 'LOADING'
+  | 'LOAD_CHECKED'
   | 'COMPLETED_COUNTER'
   | 'ASSIGNED_TO_VEHICLE'
   | 'OUT_FOR_DELIVERY'
   | 'DELIVERED'
   | 'CANCELLED';
 
-export type TripStatus = 'STAGED' | 'OUT_FOR_DELIVERY' | 'TRIP_CLOSED';
+/**
+ * C1: LOADING (assigned, goods going on the truck) → LOAD_CHECKED (security signed off) → STAGED
+ * (billing released it: invoices, IRN and e-Way Bills exist; the driver may start) → OUT_FOR_DELIVERY
+ * → TRIP_CLOSED. CANCELLED = every order was revoked before release.
+ */
+export type TripStatus = 'LOADING' | 'LOAD_CHECKED' | 'STAGED' | 'OUT_FOR_DELIVERY' | 'TRIP_CLOSED' | 'CANCELLED';
 
 export type DiscrepancyReason = 'DAMAGED' | 'SHORTAGE' | 'WRONG_BRAND_BATCH' | 'EXPIRED';
 
@@ -164,6 +175,8 @@ export interface OrderItem {
   discrepancyNotes: string | null;
   /** Quantity currently held in the batch's qtyReservedInProgress for this line. */
   reservedQty: number;
+  /** Security ticked this line as loaded on the truck (C1 load check). */
+  loaded: boolean;
 }
 
 export interface SalesOrder {
@@ -217,6 +230,10 @@ export interface SalesOrder {
   deliveredAt: string | null;
   discrepancyNote: string | null;
   discrepancyFlaggedAt: string | null;
+  /** Why the order is back with the godown for a recheck, who asked and when (cleared once re-verified). */
+  recheckReason: string | null;
+  recheckRequestedBy: string | null;
+  recheckRequestedAt: string | null;
   /** IRN + signed QR for B2B invoices (blueprint Module E). */
   einvoice: EInvoiceInfo | null;
   /** e-Way Bill for dispatched invoices; Part B carries the trip's vehicle. */
@@ -229,7 +246,18 @@ export interface SalesOrder {
 export interface PaymentComponent {
   mode: TenderMode;
   amount: number;
+  /** Cheque number, UTR or UPI reference. */
   reference: string | null;
+  /** Driver-collected cheques (C1): bank, date and the mandatory photo. The cheque number is `reference`. */
+  cheque?: ChequeDetails;
+}
+
+export interface ChequeDetails {
+  bankName: string;
+  /** Date written on the cheque (YYYY-MM-DD). */
+  chequeDate: string;
+  /** Compressed JPEG data URL of the cheque, as for the POD photo. */
+  photoUrl: string;
 }
 
 /** Part of a collection receipt settled against one bill-wise entry. */
@@ -274,6 +302,12 @@ export interface DeliveryTrip {
   endOdometer: number | null;
   totalDistance: number | null;
   status: TripStatus;
+  /** Security's sign-off of the load check (cleared if the load changes before release). */
+  loadCheckedBy: string | null;
+  loadCheckedAt: string | null;
+  /** Billing's release: invoices, IRN and e-Way Bills are minted here. */
+  releasedBy: string | null;
+  releasedAt: string | null;
   startedAt: string | null;
   closedAt: string | null;
   createdAt: string;
@@ -419,6 +453,8 @@ export interface AuditEvent {
   detail: string;
   /** Phase B: the other records the action touched, so the activity log can link to them. */
   refs?: AuditRefs;
+  /** C1: the order's status right after this entry, stamped by the services (replayed by the activity log). */
+  status?: OrderStatus;
 }
 
 /** Ids only; document numbers (receipt, trip, batch) are looked up when the log is read. */

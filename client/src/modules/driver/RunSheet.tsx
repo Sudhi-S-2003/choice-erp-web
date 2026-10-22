@@ -1,5 +1,5 @@
 // Screens D.1 & D.2: Daily Trip Overview, Start Odometer, Route Stop Checklist (prd-requirements.md §4)
-import { CheckCircle2, ChevronRight, Flag, Gauge, HandCoins, MapPin, Navigation, Phone, Route, Truck } from 'lucide-react';
+import { CheckCircle2, ChevronRight, Flag, Gauge, HandCoins, Hourglass, MapPin, Navigation, Phone, Route, Truck } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
@@ -106,10 +106,34 @@ function CashHandoverCard({ trip }: { trip: TripView }) {
   ) : (
     <section className="rounded-2xl bg-yellow-300 p-4 text-yellow-950 shadow-card">
       <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider">
-        <HandCoins className="h-4 w-4" /> Hand over cash at the billing counter
+        <HandCoins className="h-4 w-4" /> Hand over {trip.cheques.length === 0 ? 'cash' : trip.cashCollected > 0 ? 'cash & cheques' : 'cheques'} at the billing counter
       </div>
       <div className="mt-1 text-3xl font-semibold tabular-nums">{formatINR(trip.cashCollected)}</div>
+      {trip.cheques.length > 0 && (
+        <div className="mt-1 text-sm font-semibold">
+          + {trip.cheques.length} cheque(s) {formatINR(trip.chequeTotal)}: {trip.cheques.map((c) => c.number).join(', ')}
+        </div>
+      )}
       <div className="text-xs">Collected on {trip.tripNumber}. Billing records it before closing the counter; UPI is already in the bank.</div>
+    </section>
+  );
+}
+
+/** C1: the trip is assigned but not released — security checks the load, then billing releases it. */
+function WaitingForRelease({ trip }: { trip: TripView }) {
+  const lines = trip.orders.flatMap((o) => o.items);
+  const ticked = lines.filter((l) => l.loaded).length;
+  return (
+    <section className="card flex items-start gap-3 p-4">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+        <Hourglass className="h-5 w-5" />
+      </span>
+      <div className="text-sm">
+        <div className="font-semibold text-slate-900">{trip.status === 'LOADING' ? 'Loading · security is checking the load' : 'Load checked · waiting for billing to release'}</div>
+        <div className="text-xs text-slate-500">
+          {trip.status === 'LOADING' ? `${ticked}/${lines.length} line(s) ticked. ` : ''}You can start once billing releases the trip with the invoices and e-Way Bills.
+        </div>
+      </div>
     </section>
   );
 }
@@ -129,7 +153,7 @@ export default function RunSheet() {
         <DriverHeader trip={null} title="Run sheet" />
         <MobileSheet>
           <div className="space-y-3">
-            {lastClosed && lastClosed.cashCollected > 0 && <CashHandoverCard trip={lastClosed} />}
+            {lastClosed && (lastClosed.cashCollected > 0 || lastClosed.cheques.length > 0) && <CashHandoverCard trip={lastClosed} />}
             <EmptyState
               icon={<Truck className="h-7 w-7" />}
               title="No trip assigned"
@@ -157,6 +181,8 @@ export default function RunSheet() {
       <MobileSheet>
         <div className="space-y-4">
           <TripCard trip={trip} />
+
+          {(trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED') && <WaitingForRelease trip={trip} />}
 
           {trip.status === 'STAGED' && (
             <section className="card space-y-3 p-4">
@@ -225,7 +251,7 @@ export default function RunSheet() {
                       {done ? <Badge tone="emerald">Delivered</Badge> : <Badge tone="amber">Pending</Badge>}
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
-                      <span className="font-mono font-semibold">{o.invoiceNo}</span>
+                      <span className="font-mono font-semibold">{o.invoiceNo ?? o.orderNo}</span>
                       <span>· {unitsSummary([o])}</span>
                       <PriorityBadge priority={o.priority} />
                     </div>

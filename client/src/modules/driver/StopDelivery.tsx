@@ -1,5 +1,5 @@
 // Screen D.3: Proof of Delivery & Recipient Sign-off (prd-requirements.md §4, frontend-ui-spec.md §4.7)
-import { ArrowLeft, Banknote, Camera, CheckCircle2, FileImage, MapPin, Phone, QrCode, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Banknote, Camera, CheckCircle2, FileImage, MapPin, Phone, QrCode, RefreshCw, ScrollText } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button, StatusBadge, cx } from '../../components/ui';
@@ -7,7 +7,7 @@ import { useActor } from '../../hooks/useActor';
 import { useAction, useOrder } from '../../hooks/useApi';
 import { round2 } from '../../lib/calc';
 import { formatINR, formatQty } from '../../lib/format';
-import { getGeo, mockReceiptPhoto, processPodPhoto } from '../../lib/pod';
+import { getGeo, mockChequePhoto, mockReceiptPhoto, processChequePhoto, processPodPhoto } from '../../lib/pod';
 import { MobileSheet } from '../../layouts/Layouts';
 import { api } from '../../services/api';
 import { toast } from '../../store/toast';
@@ -41,6 +41,13 @@ export default function StopDelivery() {
   const [cash, setCash] = useState('');
   const [upi, setUpi] = useState('');
   const [upiRef, setUpiRef] = useState('');
+  // C1: cheque collection — number, bank, date and a mandatory photo of the cheque.
+  const [chq, setChq] = useState('');
+  const [chqNo, setChqNo] = useState('');
+  const [chqBank, setChqBank] = useState('');
+  const [chqDate, setChqDate] = useState(() => new Date().toLocaleDateString('en-CA'));
+  const [chqPhoto, setChqPhoto] = useState<string | null>(null);
+  const [busyCheque, setBusyCheque] = useState(false);
 
   useEffect(() => {
     if (!order?.collectable) return;
@@ -59,6 +66,7 @@ export default function StopDelivery() {
         collection: [
           ...(Number(cash) > 0 ? [{ mode: 'CASH' as const, amount: Number(cash) }] : []),
           ...(Number(upi) > 0 ? [{ mode: 'UPI' as const, amount: Number(upi), reference: upiRef || undefined }] : []),
+          ...(Number(chq) > 0 ? [{ mode: 'CHEQUE' as const, amount: Number(chq), reference: chqNo.trim(), bankName: chqBank.trim(), chequeDate: chqDate, photoUrl: chqPhoto ?? '' }] : []),
         ],
       },
       actor.id,
@@ -90,9 +98,30 @@ export default function StopDelivery() {
 
   const allChecked = order.items.every((l) => checked[l.id]);
   const due = order.collectable;
-  const collected = round2((Number(cash) || 0) + (Number(upi) || 0));
+  const collected = round2((Number(cash) || 0) + (Number(upi) || 0) + (Number(chq) || 0));
+  const chequeOn = Number(chq) > 0;
+  const chequeOk = !chequeOn || (/^\d{6}$/.test(chqNo.trim()) && chqBank.trim().length > 0 && !!chqDate && !!chqPhoto);
   const cashOk = due === 0 || Math.abs(collected - due) < 0.005;
-  const ready = allChecked && !!photo && receiver.trim().length > 0 && cashOk;
+  const ready = allChecked && !!photo && receiver.trim().length > 0 && cashOk && chequeOk;
+
+  const captureCheque = async (file: File | undefined) => {
+    if (!file) return;
+    setBusyCheque(true);
+    try {
+      setChqPhoto(await processChequePhoto(file, chqNo.trim(), await getGeo()));
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusyCheque(false);
+    }
+  };
+
+  const sampleCheque = async () => {
+    setBusyCheque(true);
+    const g = await getGeo(1500);
+    setChqPhoto(mockChequePhoto({ number: chqNo.trim() || '000000', bank: chqBank, date: chqDate, amount: formatINR(Number(chq) || 0), payee: order.company.name, drawer: order.customer.name, geo: g }));
+    setBusyCheque(false);
+  };
 
   const capture = async (file: File | undefined) => {
     if (!file) return;
@@ -175,6 +204,49 @@ export default function StopDelivery() {
                 </label>
               </div>
               {Number(upi) > 0 && <input className="input-lg mt-2" value={upiRef} onChange={(e) => setUpiRef(e.target.value)} placeholder="UPI reference (optional)" />}
+              <label className="mt-2 block">
+                <span className="label flex items-center gap-1">
+                  <ScrollText className="h-3.5 w-3.5" /> Cheque
+                </span>
+                <input type="number" inputMode="decimal" className="input-lg text-right text-lg font-semibold" value={chq} onChange={(e) => setChq(e.target.value)} placeholder="0" />
+              </label>
+              {chequeOn && (
+                <div className="mt-2 space-y-2 rounded-xl bg-slate-50 p-3 ring-1 ring-inset ring-slate-200">
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block">
+                      <span className="label">Cheque no.</span>
+                      <input inputMode="numeric" maxLength={6} className={cx('input-lg font-mono', chqNo !== '' && !/^\d{6}$/.test(chqNo.trim()) && 'border-amber-400')} value={chqNo} onChange={(e) => setChqNo(e.target.value)} placeholder="6 digits" />
+                    </label>
+                    <label className="block">
+                      <span className="label">Cheque date</span>
+                      <input type="date" className="input-lg" value={chqDate} onChange={(e) => setChqDate(e.target.value)} />
+                    </label>
+                  </div>
+                  <label className="block">
+                    <span className="label">Bank</span>
+                    <input className="input-lg" value={chqBank} onChange={(e) => setChqBank(e.target.value)} placeholder="Federal Bank" />
+                  </label>
+                  {chqPhoto ? (
+                    <div>
+                      <img src={chqPhoto} alt="Cheque" className="w-full rounded-xl border border-slate-200" />
+                      <label htmlFor="cheque-camera" className="mt-1 inline-flex min-h-[44px] cursor-pointer items-center gap-1 text-sm font-semibold text-teal-700">
+                        <RefreshCw className="h-4 w-4" /> Retake cheque photo
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label htmlFor="cheque-camera" className={cx('inline-flex min-h-[48px] cursor-pointer items-center gap-2 rounded-xl bg-teal-600 px-4 font-semibold text-white', busyCheque && 'opacity-60')}>
+                        <Camera className="h-5 w-5" /> {busyCheque ? 'Processing…' : 'Photo of cheque'}
+                      </label>
+                      <button type="button" onClick={sampleCheque} disabled={busyCheque} className="min-h-[44px] text-sm font-semibold text-slate-600 underline">
+                        No camera? Sample cheque
+                      </button>
+                    </div>
+                  )}
+                  <input id="cheque-camera" type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => captureCheque(e.target.files?.[0])} />
+                  <p className="text-xs text-slate-500">The photo is mandatory. Hand the cheque to the billing counter with the trip; it is not counted as cash.</p>
+                </div>
+              )}
               <div className={cx('mt-2 flex justify-between rounded-xl px-3 py-2 text-sm font-semibold', cashOk ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800')}>
                 <span>{cashOk ? 'Matches amount due' : collected < due ? 'Still to collect' : 'Over by'}</span>
                 <span className="tabular-nums">{cashOk ? formatINR(collected) : formatINR(Math.abs(round2(due - collected)))}</span>
@@ -243,7 +315,13 @@ export default function StopDelivery() {
           </Button>
           {!ready && (
             <p className="text-center text-xs text-slate-500">
-              {[!allChecked && 'tick every item', due > 0 && !cashOk && 'collect the amount due', !photo && 'capture the POD photo', !receiver.trim() && 'enter who received it']
+              {[
+                !allChecked && 'tick every item',
+                due > 0 && !cashOk && 'collect the amount due',
+                !chequeOk && 'complete the cheque number, bank, date and photo',
+                !photo && 'capture the POD photo',
+                !receiver.trim() && 'enter who received it',
+              ]
                 .filter(Boolean)
                 .join(', ')}{' '}
               to finish.

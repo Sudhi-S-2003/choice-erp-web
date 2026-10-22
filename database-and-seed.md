@@ -948,7 +948,7 @@ model Settings {
 | :--- | :--- |
 | Company print details | State `32`, address, city Thiruvananthapuram, phone, e-mail, FSSAI, PAN, bank and branch. Choice Trade Links carries its real master with GSTIN, PAN and account number masked; Food Solutions is still demo placeholders (see §3.7). |
 | Customer `stateCode` | `32` (Kerala) for CUST-001 … CUST-007 |
-| New customer **CUST-008** | `Cape Comorin Caterers (Inter-State IGST Demo)`, HORECA, GSTIN `33AAKFC4471M1Z6`, Nagercoil (Tamil Nadu, state `33`), limit ₹2,00,000, outstanding ₹45,000, 21 days, INSTITUTIONAL |
+| New customer **CUST-008** | `Cape Comorin Caterers (Inter-State IGST Demo)`, HORECA, GSTIN `33AAKFC4471M1Z6`, Nagercoil (Tamil Nadu, state `33`), limit ₹2,00,000, outstanding ₹45,000, 21 days, Cash & Carry (every customer's default since C1, §3.8) |
 | Bill-wise opening balances | For each customer, the bills add up to `currentOutstanding`. Bill dates are relative to seed time, so the ageing looks the same on any demo day. OLDSKOOL's `FW-05695/26-27` is the real ₹16,924 bill from the Tally extract. |
 | Settings | warn 80%, grace 30 days, e-Way threshold `0` (every dispatched bill), supplier state `32`, invoicing company `CTL` (Choice Trade Links issues every invoice, whichever godown ships), near-expiry 30 days |
 | Number series (next to mint) | `FW-05696/26-27`, `FR-03009/26-27` (Tally already used FR-03008), `RCT-00001/26-27`, `DC-00001/26-27`; editable by the supervisor under Document numbering (§3.7) |
@@ -1214,3 +1214,71 @@ model Company {
   * `series.FR` starts at **3009**: Tally shows FR-03008/26-27 already saved on 8 Oct and FW-05695 as the last institutional voucher. `FW` stays 5696. Demo history stays below FR-03009.
 * **Printing:** the invoice footer always shows the company PAN with the bank, branch, account and IFSC.
 * **Storage:** the browser store moves to `choice-erp-mvp-db-v6`.
+
+### 3.8 C1: security load check, release, recheck, edits until release, driver cheques (22 Oct)
+
+Additive. The dispatch flow splits in three: billing **assigns** verified orders to a vehicle (no documents), **security** checks the load, and billing **releases** the trip, which is when invoices, IRNs, e-Way Bills and credit charges are created.
+
+```prisma
+enum UserRole {
+  // … BILLING, INVENTORY, DRIVER, ADMIN, MANAGEMENT …
+  SECURITY            // gate load check
+}
+
+enum OrderStatus {
+  // … §1 / §3.1 values …
+  RECHECK             // back with the godown to re-verify every line
+  LOADING             // on an assigned truck, waiting for (or under) the security check
+  LOAD_CHECKED        // security signed the load off; billing may release
+  // ASSIGNED_TO_VEHICLE now means "released": invoiced, IRN and e-Way Bill minted
+}
+
+enum TripStatus {
+  LOADING             // assigned, goods going on the truck
+  LOAD_CHECKED        // security signed off
+  STAGED              // released by billing; the driver may start
+  OUT_FOR_DELIVERY
+  TRIP_CLOSED
+  CANCELLED           // every order was revoked before release
+}
+
+model OrderItem {
+  // … §1 / §3.1 fields …
+  loaded      Boolean  @default(false)   // security ticked this line as loaded
+}
+
+model SalesOrder {
+  // … §1 / §3.1 fields …
+  recheckReason       String?
+  recheckRequestedBy  String?   // user id: godown, billing or security
+  recheckRequestedAt  DateTime?
+}
+
+model DeliveryTrip {
+  // … §1 / §3.1 fields …
+  loadCheckedBy  String?     // security user who signed off
+  loadCheckedAt  DateTime?
+  releasedBy     String?     // billing user who released (documents minted)
+  releasedAt     DateTime?
+}
+
+// Receipt components (Json) gain an optional cheque block for driver cheques:
+// { mode: 'CHEQUE', amount, reference: '<6-digit cheque no.>',
+//   cheque: { bankName, chequeDate: 'YYYY-MM-DD', photoUrl } }
+
+model AuditEvent {
+  // … §3.5 fields …
+  status  OrderStatus?   // the order's status right after the entry (replayed by the activity log)
+}
+```
+
+* **Lifecycle.** VERIFIED → *assign* → LOADING → *security ticks every line and signs off* → LOAD_CHECKED → *release* → ASSIGNED_TO_VEHICLE → *trip start* → OUT_FOR_DELIVERY → DELIVERED. Stock stays in `qtyReservedInProgress` until release, which bills it (§5 of `claude.md`). Vehicle and driver are busy from assignment.
+* **Recheck.** Godown, billing or security can send a VERIFIED, LOADING or LOAD_CHECKED order back with a reason; security's *flag* on one line (short with the count on the truck, or missing) does the same. The godown re-verifies every line; a clean result returns the order to dispatch staging (VERIFIED) or to its truck (LOADING, ticks cleared). A confirmed shortage takes the existing discrepancy route.
+* **Edits until release.** Any status before release can be edited (DRAFT … LOAD_CHECKED; a counter pickup until it is paid). A line that keeps its item, godown and quantity keeps its batch, reservation, verification and tick (a rate change only re-prices it); changed and new lines are re-reserved FEFO and re-picked; removed lines release their stock. An order on a truck stays on it and security re-checks it. A higher total re-runs the credit check (an approved override covers up to `creditApprovedAmount`). **Revoke** takes an order off a truck before release and back to VERIFIED; a trip with no orders left becomes CANCELLED. After release, edit, recheck and revoke are refused.
+* **Driver cheques.** Delivery collection accepts `CHEQUE` with a 6-digit number, bank, date and a mandatory photo (compressed like the POD). Cheques never count as driver cash: `tripCash` and the counter's expected cash are cash only; the handover card lists the trip's cheques for checking.
+* **Audit actions.** New area *Security & loading*: `ASSIGNED_FOR_LOADING`, `TRIP_ASSIGNED`, `RECHECK_REQUESTED`, `LOAD_LINE_FLAGGED`, `LOAD_RECHECK`, `LOAD_CHECKED`, `TRIP_LOAD_CHECKED`, `REVOKED_FROM_TRIP`, `TRIP_CANCELLED`. Dispatch: `ASSIGNED_TO_VEHICLE` (now *Invoiced & released*) and `TRIP_RELEASED` (replaces `MANIFEST_CREATED`). Orders: `RESTAGED`. Security's line ticks are saved but not audited one by one; the sign-off is.
+* **Seed:**
+  * New user `usr-security`, **Vinod S (Security)**, role `SECURITY` (DEMO placeholder name).
+  * **Every customer's `defaultPriceLevel` is `Cash & Carry`** (was INSTITUTIONAL for HoReCa and supermarkets, Retail for THE CHINESE BOX). Billing can still pick another level per order.
+  * The 30-day demo history prices each order at its customer's default level and records each trip's assignment, load check (by Vinod S) and release, so stage times and the activity log replay the same way as live trips.
+* **Storage:** the browser store moves to `choice-erp-mvp-db-v7`.

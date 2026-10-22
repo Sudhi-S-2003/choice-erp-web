@@ -8,7 +8,7 @@ import { getDb } from './db';
 import { localDate } from './orders';
 import { activityQuerySchema, parse, type ActivityQuery } from './schemas';
 
-export type ActivityArea = 'ORDERS' | 'CREDIT' | 'PICKING' | 'DAMAGE' | 'SALES' | 'DISPATCH' | 'DELIVERY' | 'COLLECTIONS' | 'CASH' | 'SETTINGS' | 'OTHER';
+export type ActivityArea = 'ORDERS' | 'CREDIT' | 'PICKING' | 'DAMAGE' | 'SALES' | 'LOADING' | 'DISPATCH' | 'DELIVERY' | 'COLLECTIONS' | 'CASH' | 'SETTINGS' | 'OTHER';
 
 export const AREAS: { key: ActivityArea; label: string }[] = [
   { key: 'ORDERS', label: 'Orders' },
@@ -16,6 +16,7 @@ export const AREAS: { key: ActivityArea; label: string }[] = [
   { key: 'PICKING', label: 'Godown picking' },
   { key: 'DAMAGE', label: 'Damage & quarantine' },
   { key: 'SALES', label: 'Counter sales' },
+  { key: 'LOADING', label: 'Security & loading' },
   { key: 'DISPATCH', label: 'Dispatch' },
   { key: 'DELIVERY', label: 'Driver & delivery' },
   { key: 'COLLECTIONS', label: 'Collections' },
@@ -31,6 +32,7 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   DRAFT_SAVED: { label: 'Draft saved', area: 'ORDERS' },
   SUBMITTED: { label: 'Submitted to godown', area: 'ORDERS' },
   ADJUSTED: { label: 'Lines adjusted', area: 'ORDERS' },
+  RESTAGED: { label: 'Back in dispatch staging', area: 'ORDERS' },
   CANCELLED: { label: 'Order cancelled', area: 'ORDERS' },
   CREDIT_OVERRIDE_APPROVED: { label: 'Credit override approved', area: 'CREDIT' },
   CREDIT_OVERRIDE_REJECTED: { label: 'Credit override rejected', area: 'CREDIT' },
@@ -39,8 +41,18 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   DAMAGE_LOGGED: { label: 'Stock quarantined', area: 'DAMAGE' },
   COUNTER_SALE: { label: 'Counter sale', area: 'SALES' },
   COUNTER_COMPLETE: { label: 'Counter pickup paid', area: 'SALES' },
-  MANIFEST_CREATED: { label: 'Manifest created', area: 'DISPATCH' },
-  ASSIGNED_TO_VEHICLE: { label: 'Invoiced & loaded', area: 'DISPATCH' },
+  // C1: assignment, the security load check, rechecks and revokes all happen before any document exists.
+  ASSIGNED_FOR_LOADING: { label: 'Assigned for loading', area: 'LOADING' },
+  TRIP_ASSIGNED: { label: 'Trip assigned for loading', area: 'LOADING' },
+  RECHECK_REQUESTED: { label: 'Recheck requested', area: 'LOADING' },
+  LOAD_LINE_FLAGGED: { label: 'Load line flagged', area: 'LOADING' },
+  LOAD_RECHECK: { label: 'Security re-check needed', area: 'LOADING' },
+  LOAD_CHECKED: { label: 'Load checked', area: 'LOADING' },
+  TRIP_LOAD_CHECKED: { label: 'Load check signed off', area: 'LOADING' },
+  REVOKED_FROM_TRIP: { label: 'Revoked from truck', area: 'LOADING' },
+  TRIP_CANCELLED: { label: 'Trip cancelled', area: 'LOADING' },
+  ASSIGNED_TO_VEHICLE: { label: 'Invoiced & released', area: 'DISPATCH' },
+  TRIP_RELEASED: { label: 'Trip released', area: 'DISPATCH' },
   EINVOICE_GENERATED: { label: 'e-Invoice IRN generated', area: 'DISPATCH' },
   EWAY_BILL_GENERATED: { label: 'e-Way Bill generated', area: 'DISPATCH' },
   TRANSFER_DISPATCHED: { label: 'Transfer dispatched (challan)', area: 'DISPATCH' },
@@ -61,8 +73,12 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
 export const actionMeta = (action: string) =>
   ACTIONS[action] ?? { label: action.charAt(0) + action.slice(1).toLowerCase().replace(/_/g, ' '), area: 'OTHER' as ActivityArea };
 
-/** The order status an action leaves behind, or null when it does not move the order. */
-export function statusAfter(e: Pick<AuditEvent, 'action' | 'detail'>): OrderStatus | null {
+/**
+ * The order status an action leaves behind, or null when it does not move the order. Entries written
+ * since C1 carry the status itself; older ones (and the demo history) are mapped from the action.
+ */
+export function statusAfter(e: Pick<AuditEvent, 'action' | 'detail' | 'status'>): OrderStatus | null {
+  if (e.status) return e.status;
   switch (e.action) {
     case 'DRAFT_SAVED':
     case 'CREDIT_OVERRIDE_REJECTED':
@@ -71,10 +87,20 @@ export function statusAfter(e: Pick<AuditEvent, 'action' | 'detail'>): OrderStat
       return e.detail.startsWith('Credit blocked') ? 'CREDIT_HOLD' : 'PENDING_INVENTORY';
     case 'CREDIT_OVERRIDE_APPROVED':
       return 'PENDING_INVENTORY';
+    case 'ASSIGNED_FOR_LOADING':
+    case 'LOAD_RECHECK':
+      return 'LOADING';
+    case 'RECHECK_REQUESTED':
+    case 'LOAD_LINE_FLAGGED':
+      return 'RECHECK';
+    case 'REVOKED_FROM_TRIP':
+    case 'RESTAGED':
+      return 'VERIFIED';
     case 'COUNTER_SALE':
     case 'COUNTER_COMPLETE':
       return 'COMPLETED_COUNTER';
     case 'VERIFIED':
+    case 'LOAD_CHECKED':
     case 'DISCREPANCY_FLAGGED':
     case 'ASSIGNED_TO_VEHICLE':
     case 'OUT_FOR_DELIVERY':

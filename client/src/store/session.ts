@@ -34,4 +34,5 @@ export const ROLE_HOME: Record<UserRole, string> = {
   DRIVER: '/driver/run-sheet',
   ADMIN: '/admin/overrides',
   MANAGEMENT: '/management/dashboard',
+  SECURITY: '/security/trips',
 };

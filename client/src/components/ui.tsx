@@ -74,18 +74,24 @@ export const ORDER_STATUS: Record<OrderStatus, { label: string; tone: Tone }> = 
   CREDIT_HOLD: { label: 'Credit Hold', tone: 'rose' },
   PENDING_INVENTORY: { label: 'Pending Inventory', tone: 'blue' },
   DISCREPANCY_FLAGGED: { label: 'Discrepancy', tone: 'amber' },
+  RECHECK: { label: 'Recheck', tone: 'amber' },
   VERIFIED: { label: 'Verified', tone: 'emerald' },
+  LOADING: { label: 'Loading', tone: 'indigo' },
+  LOAD_CHECKED: { label: 'Load Checked', tone: 'violet' },
   COMPLETED_COUNTER: { label: 'Counter Completed', tone: 'violet' },
-  ASSIGNED_TO_VEHICLE: { label: 'Assigned to Vehicle', tone: 'indigo' },
+  ASSIGNED_TO_VEHICLE: { label: 'Released', tone: 'indigo' },
   OUT_FOR_DELIVERY: { label: 'Out for Delivery', tone: 'teal' },
   DELIVERED: { label: 'Delivered', tone: 'emerald' },
   CANCELLED: { label: 'Cancelled', tone: 'slate' },
 };
 
 export const TRIP_STATUS: Record<TripStatus, { label: string; tone: Tone }> = {
-  STAGED: { label: 'Staged', tone: 'blue' },
+  LOADING: { label: 'Loading', tone: 'amber' },
+  LOAD_CHECKED: { label: 'Load Checked', tone: 'violet' },
+  STAGED: { label: 'Released', tone: 'blue' },
   OUT_FOR_DELIVERY: { label: 'On Route', tone: 'teal' },
   TRIP_CLOSED: { label: 'Trip Closed', tone: 'slate' },
+  CANCELLED: { label: 'Cancelled', tone: 'slate' },
 };
 
 export const StatusBadge = ({ status }: { status: OrderStatus }) => (

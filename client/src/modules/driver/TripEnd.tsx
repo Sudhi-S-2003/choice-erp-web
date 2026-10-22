@@ -1,5 +1,5 @@
 // Screen D.4: Trip Closure & End Odometer (prd-requirements.md §4, frontend-ui-spec.md §4.8)
-import { ArrowLeft, Banknote, CheckCircle2, Flag, Gauge, QrCode } from 'lucide-react';
+import { ArrowLeft, Banknote, CheckCircle2, Flag, Gauge, QrCode, ScrollText } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button, cx } from '../../components/ui';
@@ -37,10 +37,11 @@ export default function TripEnd() {
   }
 
   const pending = trip.orders.filter((o) => o.status !== 'DELIVERED');
-  const sumMode = (mode: 'CASH' | 'UPI') =>
+  const sumMode = (mode: 'CASH' | 'UPI' | 'CHEQUE') =>
     round2(trip.orders.flatMap((o) => o.receipts).reduce((s, r) => s + r.components.filter((c) => c.mode === mode).reduce((a, c) => a + c.amount, 0), 0));
   const cash = sumMode('CASH');
   const upi = sumMode('UPI');
+  const cheque = sumMode('CHEQUE');
   const start = trip.startOdometer ?? 0;
   const end = Number(odo);
   const distance = odo !== '' ? round2(end - start) : null;
@@ -90,6 +91,21 @@ export default function TripEnd() {
                 <div className="text-xl font-semibold tabular-nums">{formatINR(upi)}</div>
               </div>
             </div>
+            {trip.cheques.length > 0 && (
+              <div className="mt-2 rounded-xl bg-sky-50 px-3 py-2.5 text-sky-950">
+                <div className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider">
+                  <ScrollText className="h-3.5 w-3.5" /> Cheques to hand over · {trip.cheques.length}
+                </div>
+                <div className="text-xl font-semibold tabular-nums">{formatINR(cheque)}</div>
+                <ul className="mt-1 space-y-0.5 text-xs">
+                  {trip.cheques.map((c) => (
+                    <li key={`${c.receiptId}-${c.number}`}>
+                      {c.number} · {c.bankName} · {c.customer}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </section>
 
           {pending.length > 0 ? (
@@ -125,7 +141,7 @@ export default function TripEnd() {
                   close.mutate(undefined, {
                     onSuccess: (r) => {
                       toast.success(
-                        `${trip.tripNumber} closed · ${formatKm(r.totalDistance)} km. Vehicle is free for the next run.${cash > 0 ? ` Hand ${formatINR(cash)} cash to the billing counter.` : ''}`,
+                        `${trip.tripNumber} closed · ${formatKm(r.totalDistance)} km. Vehicle is free for the next run.${cash > 0 ? ` Hand ${formatINR(cash)} cash to the billing counter.` : ''}${trip.cheques.length ? ` Hand over ${trip.cheques.length} cheque(s) too.` : ''}`,
                       );
                       navigate('/driver/run-sheet');
                     },

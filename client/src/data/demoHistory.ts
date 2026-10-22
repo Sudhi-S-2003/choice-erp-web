@@ -9,6 +9,9 @@
 //  - Stock, vehicle odometers and credit standing are untouched: the base seed is "now". Trips
 //    are laid out backwards from each vehicle's current odometer; past damage logs are stock that
 //    has already been written off and disposed of, so it is no longer in quarantine.
+//  - Trips follow the C1 dispatch flow: assigned for loading, load-checked by security, then released
+//    by billing (invoice, IRN and e-Way Bill at release), so stage times and the activity log replay.
+//  - Every order is priced at its customer's default level (Cash & Carry for every customer since C1).
 //  - Numbering stays below what the demo script mints next: FW < 05696, FR < 03009 (skipping the
 //    opening-bill numbers) and TRIP-0001…0044 (next is 0045). Orders and receipts have no spare
 //    lower numbers, so history carries an H marker: ORD-2026-H001, RCT-H0001/26-27.
@@ -41,6 +44,7 @@ const POD_PLACEHOLDER =
 const GEO = '8.5241° N, 76.9366° E (simulated · Trivandrum)';
 
 const CHECKERS = ['usr-manoj', 'usr-manoj', 'usr-biju'];
+const SECURITY = 'usr-security';
 const RECEIVERS = ['Store manager', 'Head chef', 'Kitchen supervisor', 'Purchase in-charge', 'Owner', 'Receiving clerk'];
 const EXPENSES = ['Tea & snacks', 'Loading charges', 'Courier', 'Stationery', 'Auto fare to bank'];
 
@@ -119,6 +123,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
         discrepancyReason: null,
         discrepancyNotes: null,
         reservedQty: 0,
+        loaded: true,
       };
     });
   }
@@ -126,7 +131,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
   let orderSeq = 0;
   function newOrder(c: Customer, createdAt: Date, opts: { delivery: boolean; paymentMode: SalesOrder['paymentMode']; wantedBy: string; agent: string }): SalesOrder {
     const id = `ord-h${String(++orderSeq).padStart(3, '0')}`;
-    const level = c.customerType === 'WALKIN' ? 'Cash & Carry' : c.customerType === 'RETAIL' ? 'Retail' : 'INSTITUTIONAL';
+    const level = c.defaultPriceLevel;
     const iso = createdAt.toISOString();
     return {
       id, orderNo: '', invoiceNo: null, customerId: c.id, billingAgentId: opts.agent, inventoryCheckerId: null, priceLevel: level, status: 'DRAFT',
@@ -136,7 +141,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
       paymentMode: opts.paymentMode, paymentReference: null, amountReceived: 0, creditAmount: 0, receiptIds: [],
       creditStatus: null, creditReasons: [], creditRequestNote: null, creditOverrideApproved: false, creditOverrideBy: null, creditOverrideNote: null,
       creditApprovedAmount: null, invoicedAt: null, dueDate: null, podPhotoUrl: null, podReceiverName: null, podNotes: null, podGeo: null,
-      deliveredByDriverId: null, deliveredAt: null, discrepancyNote: null, discrepancyFlaggedAt: null, einvoice: null, ewayBill: null, items: [], createdAt: iso, updatedAt: iso,
+      deliveredByDriverId: null, deliveredAt: null, discrepancyNote: null, discrepancyFlaggedAt: null, recheckReason: null, recheckRequestedBy: null, recheckRequestedAt: null, einvoice: null, ewayBill: null, items: [], createdAt: iso, updatedAt: iso,
     };
   }
 
@@ -252,7 +257,11 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
     const drivers = dayIndex % 2 ? ['usr-rajesh', 'usr-suresh'] : ['usr-suresh', 'usr-rajesh'];
     groups.forEach((group, g) => {
       const ready = new Date(Math.max(...group.map((p) => p.verifiedAt!.getTime())));
+      // Released (invoiced) at manifestAt; assigned for loading just after the last pick, load-checked
+      // just before release. No extra random draws, so the rest of the history is unchanged.
       const manifestAt = addMin(ready, int(10, 30));
+      const assignedAt = addMin(ready, 2);
+      const loadCheckedAt = addMin(manifestAt, -3);
       const startedAt = addMin(manifestAt, int(15, 30));
       let at = startedAt;
       group.forEach((p, stop) => {
@@ -271,9 +280,13 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
         endOdometer: null,
         totalDistance: int(18, 62),
         status: 'TRIP_CLOSED',
+        loadCheckedBy: SECURITY,
+        loadCheckedAt: loadCheckedAt.toISOString(),
+        releasedBy: 'usr-anjali',
+        releasedAt: manifestAt.toISOString(),
         startedAt: startedAt.toISOString(),
         closedAt: closedAt.toISOString(),
-        createdAt: manifestAt.toISOString(),
+        createdAt: assignedAt.toISOString(),
         updatedAt: closedAt.toISOString(),
       });
       tripPlans.set(trips.length - 1, group);
@@ -357,7 +370,9 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
       log(addMin(x.adjustedAt, 1), o.billingAgentId, o.id, 'SUBMITTED', 'Submitted to inventory; stock reserved');
     }
     log(p.verifiedAt!, p.checkerId!, o.id, 'VERIFIED', 'All lines picked and verified; staged at dispatch bay');
-    log(o.invoicedAt!, 'usr-anjali', o.id, 'ASSIGNED_TO_VEHICLE', `Invoice ${o.invoiceNo}; ${trip.tripNumber} stop ${o.tripStopPriority} on ${vehicle.regNumber}`, { tripId: trip.id });
+    log(trip.createdAt, 'usr-anjali', o.id, 'ASSIGNED_FOR_LOADING', `${trip.tripNumber} stop ${o.tripStopPriority} on ${vehicle.regNumber}; waiting for the security load check`, { tripId: trip.id });
+    log(trip.loadCheckedAt!, SECURITY, o.id, 'LOAD_CHECKED', `${o.items.length} line(s) checked on ${vehicle.regNumber} (${trip.tripNumber} stop ${o.tripStopPriority})`, { tripId: trip.id });
+    log(o.invoicedAt!, 'usr-anjali', o.id, 'ASSIGNED_TO_VEHICLE', `Invoice ${o.invoiceNo}; released on ${trip.tripNumber} stop ${o.tripStopPriority} on ${vehicle.regNumber}`, { tripId: trip.id });
     log(trip.startedAt!, trip.driverId, o.id, 'OUT_FOR_DELIVERY', `${trip.tripNumber} departed at ${trip.startOdometer} km`, { tripId: trip.id });
 
     let delivery = '';
@@ -397,7 +412,9 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
     const stops = [...tripPlans.get(i)!].sort((a, b) => a.order.tripStopPriority! - b.order.tripStopPriority!);
     const reg = db.vehicles.find((v) => v.id === t.vehicleId)!.regNumber;
     const driverName = db.users.find((u) => u.id === t.driverId)!.fullName.split(' (')[0];
-    log(t.createdAt, 'usr-anjali', null, 'MANIFEST_CREATED', `${t.tripNumber} (${t.routeName}) on ${reg} with ${driverName}; ${stops.length} stop(s): ${stops.map((p) => p.order.invoiceNo).join(', ')}`, { tripId: t.id });
+    log(t.createdAt, 'usr-anjali', null, 'TRIP_ASSIGNED', `${t.tripNumber} (${t.routeName}) on ${reg} with ${driverName}; ${stops.length} stop(s) loading: ${stops.map((p) => p.order.orderNo).join(', ')}`, { tripId: t.id });
+    log(t.loadCheckedAt!, SECURITY, null, 'TRIP_LOAD_CHECKED', `${t.tripNumber} on ${reg}: load check signed off, ${stops.length} order(s); ready for billing to release`, { tripId: t.id });
+    log(t.releasedAt!, 'usr-anjali', null, 'TRIP_RELEASED', `${t.tripNumber} (${t.routeName}) on ${reg} with ${driverName}; ${stops.length} stop(s): ${stops.map((p) => p.order.invoiceNo).join(', ')}`, { tripId: t.id });
     log(t.startedAt!, t.driverId, null, 'TRIP_STARTED', `${t.tripNumber} left on ${reg} at ${t.startOdometer} km with ${stops.length} stop(s)`, { tripId: t.id });
     log(t.closedAt!, t.driverId, null, 'TRIP_CLOSED', `${t.tripNumber} closed; ${t.totalDistance} km`, { tripId: t.id });
     const cash = round2(

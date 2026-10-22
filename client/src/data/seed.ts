@@ -46,6 +46,8 @@ export function buildSeed(now: Date = new Date()): Database {
     { id: 'usr-mohan', username: 'mohan.md', fullName: 'Mohan Krishnan (MD)', role: 'MANAGEMENT' as const, phone: '9847000001' },
     { id: 'usr-divya', username: 'divya.counter', fullName: 'Divya R (Counter)', role: 'BILLING' as const, phone: '9847011002' },
     { id: 'usr-biju', username: 'biju.godown', fullName: 'Biju Thomas (Inventory)', role: 'INVENTORY' as const, phone: '9847022003' },
+    // C1: the gate's load check before billing releases a trip. DEMO placeholder name.
+    { id: 'usr-security', username: 'vinod.security', fullName: 'Vinod S (Security)', role: 'SECURITY' as const, phone: '9847055005' },
   ];
 
   const vehicles = [
@@ -54,31 +56,33 @@ export function buildSeed(now: Date = new Date()): Database {
     { id: 'veh-dost', regNumber: 'KL-01-BW-8821', model: 'Ashok Leyland Dost', payloadCapacity: 1250, currentOdometer: 62890 },
   ];
 
+  // C1 (22 Oct): Cash & Carry is every customer's default price level; billing can still pick
+  // another level on the order.
   const customers: Customer[] = [
     {
       id: 'cust-001', code: 'CUST-001', name: 'OLDSKOOL CAFE - UD', customerType: 'HORECA', gstin: '32AAJFO9812K1Z4',
       address: 'Near Cafe Coffee Day, Kuravankonam', area: 'Kuravankonam', pincode: '695003', distanceKm: 7, phone: '9447102938', stateCode: '32',
-      creditLimit: 300000, currentOutstanding: 286223, creditDays: 15, defaultPriceLevel: 'INSTITUTIONAL',
+      creditLimit: 300000, currentOutstanding: 286223, creditDays: 15, defaultPriceLevel: 'Cash & Carry',
     },
     {
       id: 'cust-002', code: 'CUST-002', name: 'ABC Food Services', customerType: 'HORECA', gstin: '32AAJFA4521K1Z8',
       address: 'Technopark Phase 1, Kazhakkoottam', area: 'Kazhakkoottam', pincode: '695581', distanceKm: 11, phone: '9847123456', stateCode: '32',
-      creditLimit: 500000, currentOutstanding: 492000, creditDays: 30, defaultPriceLevel: 'INSTITUTIONAL',
+      creditLimit: 500000, currentOutstanding: 492000, creditDays: 30, defaultPriceLevel: 'Cash & Carry',
     },
     {
       id: 'cust-003', code: 'CUST-003', name: 'THE CHINESE BOX', customerType: 'RETAIL', gstin: '32BBBPK8821L1Z2',
       address: 'MG Road, Statue Junction', area: 'Trivandrum Central', pincode: '695001', distanceKm: 5, phone: '9744556677', stateCode: '32',
-      creditLimit: 50000, currentOutstanding: 5835, creditDays: 7, defaultPriceLevel: 'Retail',
+      creditLimit: 50000, currentOutstanding: 5835, creditDays: 7, defaultPriceLevel: 'Cash & Carry',
     },
     {
       id: 'cust-004', code: 'CUST-004', name: 'Lulu Hypermarket (Kottiyam)', customerType: 'SUPERMARKET', gstin: '32AACCL2341M1Z1',
       address: 'National Highway 66, Kottiyam', area: 'Kollam / Kottiyam', pincode: '691571', distanceKm: 62, phone: '9995123123', stateCode: '32',
-      creditLimit: 2500000, currentOutstanding: 1420000, creditDays: 45, defaultPriceLevel: 'INSTITUTIONAL',
+      creditLimit: 2500000, currentOutstanding: 1420000, creditDays: 45, defaultPriceLevel: 'Cash & Carry',
     },
     {
       id: 'cust-005', code: 'CUST-005', name: 'Hotel Sea Pearl', customerType: 'HORECA', gstin: '32AAEFH6612M1Z3',
       address: 'Lighthouse Beach Road, Kovalam', area: 'Kovalam', pincode: '695527', distanceKm: 14, phone: '9895001122', stateCode: '32',
-      creditLimit: 300000, currentOutstanding: 120000, creditDays: 21, defaultPriceLevel: 'INSTITUTIONAL',
+      creditLimit: 300000, currentOutstanding: 120000, creditDays: 21, defaultPriceLevel: 'Cash & Carry',
     },
     {
       id: 'cust-006', code: 'CUST-006', name: 'CASH SALES (Counter)', customerType: 'WALKIN', gstin: null,
@@ -88,13 +92,13 @@ export function buildSeed(now: Date = new Date()): Database {
     {
       id: 'cust-007', code: 'CUST-007', name: 'Saatvik Foods (Blocked Overdue Demo)', customerType: 'HORECA', gstin: '32AADFS1122K1Z9',
       address: 'Pettah Junction', area: 'Pettah', pincode: '695024', distanceKm: 3, phone: '9846098765', stateCode: '32',
-      creditLimit: 100000, currentOutstanding: 115400, creditDays: 15, defaultPriceLevel: 'INSTITUTIONAL',
+      creditLimit: 100000, currentOutstanding: 115400, creditDays: 15, defaultPriceLevel: 'Cash & Carry',
     },
     {
       // MVP addition: an out-of-state buyer so the IGST / place-of-supply path can be demonstrated.
       id: 'cust-008', code: 'CUST-008', name: 'Cape Comorin Caterers (Inter-State IGST Demo)', customerType: 'HORECA', gstin: '33AAKFC4471M1Z6',
       address: 'Court Road, Nagercoil, Kanyakumari District', area: 'Nagercoil (Tamil Nadu)', pincode: '629001', distanceKm: 86, phone: '9443065512', stateCode: '33',
-      creditLimit: 200000, currentOutstanding: 45000, creditDays: 21, defaultPriceLevel: 'INSTITUTIONAL',
+      creditLimit: 200000, currentOutstanding: 45000, creditDays: 21, defaultPriceLevel: 'Cash & Carry',
     },
   ];
 

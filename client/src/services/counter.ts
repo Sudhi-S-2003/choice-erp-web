@@ -1,13 +1,14 @@
 // Counter closing & driver cash handover (blueprint Module H).
 //   Expected cash = opening float + counter cash receipts + driver cash handed over − cash expenses
 //   Physical cash = Σ(count × denomination);  Variance = Physical − Expected (logged to the audit trail)
+// Driver cheques (C1) are never cash: they show on the handover card for the receiver to check.
 import { round2 } from '../lib/calc';
 import type { CounterClosing, Database, Receipt } from '../types';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, notFound } from './errors';
 import { audit, inr, localDate } from './orders';
 import { counterClosingSchema, handoverSchema, parse } from './schemas';
-import { toTripView, tripCash } from './views';
+import { toTripView, tripCash, tripCheques } from './views';
 
 /** Notes and coins counted at closing, ₹500 down to ₹1. */
 export const DENOMINATIONS = [500, 200, 100, 50, 20, 10, 5, 2, 1] as const;
@@ -53,14 +54,16 @@ export function expectedCash(f: { openingFloat: number; cashSales: number; cashC
 export function counterDay(date = localDate()) {
   const db = getDb();
   const f = dayFigures(db, date);
-  const holding = db.trips.filter((t) => t.status !== 'STAGED' && !db.cashHandovers.some((h) => h.tripId === t.id) && tripCash(db, t.id) > 0);
+  const holding = db.trips.filter(
+    (t) => (t.status === 'OUT_FOR_DELIVERY' || t.status === 'TRIP_CLOSED') && !db.cashHandovers.some((h) => h.tripId === t.id) && (tripCash(db, t.id) > 0 || tripCheques(db, t.id).length > 0),
+  );
   return {
     date,
     counterId: COUNTER_ID,
     ...f,
     receipts: f.receipts.map((r) => ({ ...r, cash: cashIn(r), customer: db.customers.find((c) => c.id === r.customerId)!, invoiceNo: db.orders.find((o) => o.id === r.orderId)?.invoiceNo ?? null })),
     handovers: f.handovers.map((h) => ({ ...h, trip: db.trips.find((t) => t.id === h.tripId)!, driver: db.users.find((u) => u.id === h.driverId)! })),
-    /** Closed trips whose cash can be received now. */
+    /** Closed trips whose cash (and cheques) can be received now. */
     pendingHandovers: holding.filter((t) => t.status === 'TRIP_CLOSED').map((t) => toTripView(db, t)),
     /** Trips still on the road with cash already collected. */
     onRoad: holding.filter((t) => t.status === 'OUT_FOR_DELIVERY').map((t) => toTripView(db, t)),
@@ -81,7 +84,8 @@ export function receiveHandover(input: unknown, actorId: string) {
     if (db.cashHandovers.some((h) => h.tripId === trip.id)) throw conflict('ALREADY_HANDED_OVER', `Cash for ${trip.tripNumber} was already received.`);
     if (db.counterClosings.some((c) => c.date === localDate())) throw conflict('COUNTER_CLOSED', "Today's counter is already closed; receive this cash in tomorrow's drawer.");
     const expected = tripCash(db, trip.id);
-    if (expected <= 0) throw badRequest('NO_CASH', `No cash was collected on ${trip.tripNumber}.`);
+    const cheques = tripCheques(db, trip.id);
+    if (expected <= 0 && cheques.length === 0) throw badRequest('NO_CASH', `No cash or cheques were collected on ${trip.tripNumber}.`);
     const amount = round2(body.amount);
     const diff = round2(amount - expected);
     const note = body.note?.trim() || null;
@@ -94,7 +98,9 @@ export function receiveHandover(input: unknown, actorId: string) {
       actorId,
       null,
       'CASH_HANDOVER',
-      `${driver.fullName.split(' (')[0]} handed over ${inr(amount)} for ${trip.tripNumber}${diff !== 0 ? ` — ${diff < 0 ? 'short' : 'excess'} ${inr(Math.abs(diff))}: ${note}` : ''}`,
+      `${driver.fullName.split(' (')[0]} handed over ${inr(amount)} for ${trip.tripNumber}${diff !== 0 ? ` — ${diff < 0 ? 'short' : 'excess'} ${inr(Math.abs(diff))}: ${note}` : ''}${
+        cheques.length ? `; ${cheques.length} cheque(s) ${cheques.map((c) => `${c.number} ${inr(c.amount)}`).join(', ')} checked (not cash)` : ''
+      }`,
       { tripId: trip.id },
     );
     return handover;

@@ -1,29 +1,28 @@
 // Dispatch (B.3) and Driver (D) modules. Mirrors api-specification.md §5.
+// C1 splits the old one-click manifest in two: billing ASSIGNS verified orders to a vehicle (the trip
+// is LOADING, no documents yet), security checks the load (services/security.ts), and billing RELEASES
+// the load-checked trip — that is where invoices, IRNs, e-Way Bills and credit charges are created.
 import { round2 } from '../lib/calc';
-import type { Database, SalesOrder } from '../types';
+import type { Database, DeliveryTrip, PaymentComponent, SalesOrder } from '../types';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, notFound } from './errors';
 import { dispatchGodownFor, issueEwayBill, needsEwayBill } from './compliance';
-import { applyTotals, assertStatus, audit, auditEInvoice, chargeToAccount, finalizeBilling, findCustomer, findOrder, issueReceipt } from './orders';
+import { applyTotals, assertStatus, audit, auditEInvoice, chargeToAccount, finalizeBilling, findCustomer, findOrder, findTrip, issueReceipt } from './orders';
 import { completeTripSchema, deliverSchema, manifestSchema, parse, startTripSchema } from './schemas';
 import { toOrderView, toTripView } from './views';
 
-const ACTIVE_TRIP = ['STAGED', 'OUT_FOR_DELIVERY'];
-
-function findTrip(db: Database, id: string) {
-  const t = db.trips.find((x) => x.id === id);
-  if (!t) throw notFound(`Trip ${id}`);
-  return t;
-}
+/** A vehicle and its driver are busy from assignment until the trip closes. */
+export const ACTIVE_TRIP: DeliveryTrip['status'][] = ['LOADING', 'LOAD_CHECKED', 'STAGED', 'OUT_FOR_DELIVERY'];
 
 /** Urgent first, then the soonest wanted-by date, then oldest. */
 export const byUrgency = (a: SalesOrder, b: SalesOrder) =>
   Number(b.priority === 'URGENT') - Number(a.priority === 'URGENT') || a.wantedBy.localeCompare(b.wantedBy) || a.updatedAt.localeCompare(b.updatedAt);
 
+/** Verified delivery orders not yet on a truck. */
 export function dispatchStaging() {
   const db = getDb();
   return db.orders
-    .filter((o) => o.status === 'VERIFIED' && o.deliveryRequired)
+    .filter((o) => o.status === 'VERIFIED' && o.deliveryRequired && !o.deliveryTripId)
     .sort(byUrgency)
     .map((o) => toOrderView(db, o));
 }
@@ -44,8 +43,11 @@ export function fleet() {
   };
 }
 
-/** POST /api/dispatch/create-manifest */
-export function createManifest(input: unknown, actorId: string) {
+/**
+ * POST /api/dispatch/assign — billing loads verified delivery orders onto a vehicle and driver, with
+ * the stop order and freight. The trip and its orders are LOADING; no invoice, IRN or e-Way Bill yet.
+ */
+export function assignTrip(input: unknown, actorId: string) {
   const body = parse(manifestSchema, input);
   return transact((db) => {
     const vehicle = db.vehicles.find((v) => v.id === body.vehicleId);
@@ -62,7 +64,7 @@ export function createManifest(input: unknown, actorId: string) {
     if (new Set(priorities).size !== priorities.length) throw badRequest('DUPLICATE_PRIORITY', 'Each stop needs a unique priority.');
 
     const now = nowIso();
-    const trip = {
+    const trip: DeliveryTrip = {
       id: uid('trip'),
       tripNumber: `TRIP-${new Date().getFullYear()}-${String(db.series.tripNo++).padStart(4, '0')}`,
       vehicleId: vehicle.id,
@@ -71,7 +73,11 @@ export function createManifest(input: unknown, actorId: string) {
       startOdometer: null,
       endOdometer: null,
       totalDistance: null,
-      status: 'STAGED' as const,
+      status: 'LOADING',
+      loadCheckedBy: null,
+      loadCheckedAt: null,
+      releasedBy: null,
+      releasedAt: null,
       startedAt: null,
       closedAt: null,
       createdAt: now,
@@ -79,44 +85,90 @@ export function createManifest(input: unknown, actorId: string) {
     };
     db.trips.push(trip);
 
-    // Invoices are minted in stop order so FW/FR numbers follow the route sequence.
-    const generatedInvoices = [...body.stops]
+    const stops = [...body.stops]
       .sort((a, b) => a.priority - b.priority)
       .map((stop) => {
         const order = findOrder(db, stop.orderId);
-        assertStatus(order, ['VERIFIED'], 'dispatch');
+        assertStatus(order, ['VERIFIED'], 'assign to a vehicle');
         if (!order.deliveryRequired) throw conflict('COUNTER_ORDER', `${order.orderNo} is a counter pickup.`);
+        if (order.deliveryTripId) throw conflict('ALREADY_ON_TRUCK', `${order.orderNo} is already on a truck.`);
         order.extraCharges = round2(stop.extraCharges ?? 0);
         applyTotals(order);
-        const invoiceNo = finalizeBilling(db, order);
-        if (order.paymentMode === 'CREDIT') chargeToAccount(db, order, order.grandTotal);
-        order.status = 'ASSIGNED_TO_VEHICLE';
+        order.status = 'LOADING';
         order.deliveryTripId = trip.id;
         order.tripStopPriority = stop.priority;
-        audit(db, actorId, order.id, 'ASSIGNED_TO_VEHICLE', `Invoice ${invoiceNo}; ${trip.tripNumber} stop ${stop.priority} on ${vehicle.regNumber}`, { tripId: trip.id });
-        auditEInvoice(db, actorId, order, { tripId: trip.id });
-        // e-Way Bill Part A from the invoice, Part B from the vehicle chosen for this trip.
-        if (needsEwayBill(db, order)) {
-          order.ewayBill = issueEwayBill(db, {
+        for (const l of order.items) l.loaded = false;
+        audit(db, actorId, order.id, 'ASSIGNED_FOR_LOADING', `${trip.tripNumber} stop ${stop.priority} on ${vehicle.regNumber}; waiting for the security load check`, { tripId: trip.id });
+        return { orderId: order.id, orderNo: order.orderNo, priority: stop.priority };
+      });
+    // Trip-level entry after the per-order ones, so the newest-first log leads with it.
+    audit(
+      db,
+      actorId,
+      null,
+      'TRIP_ASSIGNED',
+      `${trip.tripNumber} (${trip.routeName}) on ${vehicle.regNumber} with ${driver.fullName.split(' (')[0]}; ${stops.length} stop(s) loading: ${stops.map((s) => s.orderNo).join(', ')}`,
+      { tripId: trip.id },
+    );
+    return { tripId: trip.id, tripNumber: trip.tripNumber, vehicleReg: vehicle.regNumber, stops, status: trip.status };
+  });
+}
+
+/**
+ * POST /api/dispatch/trips/:id/release — billing, only for a load-checked trip. Invoices are minted in
+ * stop order (FW/FR), with an IRN for B2B buyers and an e-Way Bill per order (Part B = the vehicle);
+ * credit orders are charged to account. The orders become ASSIGNED_TO_VEHICLE and the driver may start.
+ */
+export function releaseTrip(tripId: string, actorId: string) {
+  return transact((db) => {
+    const trip = findTrip(db, tripId);
+    if (trip.status === 'LOADING') throw conflict('NOT_LOAD_CHECKED', `${trip.tripNumber} has not been load-checked by security yet.`);
+    if (trip.status !== 'LOAD_CHECKED') throw conflict('INVALID_STATE', `${trip.tripNumber} is already released.`);
+    const vehicle = db.vehicles.find((v) => v.id === trip.vehicleId)!;
+    const driver = db.users.find((u) => u.id === trip.driverId)!;
+    const stops = db.orders.filter((o) => o.deliveryTripId === trip.id).sort((a, b) => (a.tripStopPriority ?? 0) - (b.tripStopPriority ?? 0));
+    const unchecked = stops.filter((o) => o.status !== 'LOAD_CHECKED');
+    if (stops.length === 0 || unchecked.length) {
+      throw conflict('NOT_LOAD_CHECKED', `${unchecked.map((o) => o.orderNo).join(', ') || 'The trip'} still need${unchecked.length === 1 ? 's' : ''} the security load check.`);
+    }
+
+    // Invoices are minted in stop order so FW/FR numbers follow the route sequence.
+    const generatedInvoices = stops.map((order) => {
+      const invoiceNo = finalizeBilling(db, order);
+      if (order.paymentMode === 'CREDIT') chargeToAccount(db, order, order.grandTotal);
+      order.status = 'ASSIGNED_TO_VEHICLE';
+      order.updatedAt = nowIso();
+      audit(db, actorId, order.id, 'ASSIGNED_TO_VEHICLE', `Invoice ${invoiceNo}; released on ${trip.tripNumber} stop ${order.tripStopPriority} on ${vehicle.regNumber}`, { tripId: trip.id });
+      auditEInvoice(db, actorId, order, { tripId: trip.id });
+      // e-Way Bill Part A from the invoice, Part B from the vehicle chosen for this trip.
+      if (needsEwayBill(db, order)) {
+        order.ewayBill = issueEwayBill(
+          db,
+          {
             docType: 'INV',
             docNo: invoiceNo,
             fromGodownId: dispatchGodownFor(order),
             distanceKm: findCustomer(db, order.customerId).distanceKm,
             vehicleRegNumber: vehicle.regNumber,
-          }, new Date(order.invoicedAt!));
-          audit(db, actorId, order.id, 'EWAY_BILL_GENERATED', `EWB ${order.ewayBill.ewbNo} for ${invoiceNo}; Part B ${order.ewayBill.vehicleNo} (DEMO)`, { tripId: trip.id });
-        }
-        return { orderId: order.id, invoiceNo, irn: order.einvoice?.irn ?? null, ewbNo: order.ewayBill?.ewbNo ?? null };
-      });
+          },
+          new Date(order.invoicedAt!),
+        );
+        audit(db, actorId, order.id, 'EWAY_BILL_GENERATED', `EWB ${order.ewayBill.ewbNo} for ${invoiceNo}; Part B ${order.ewayBill.vehicleNo} (DEMO)`, { tripId: trip.id });
+      }
+      return { orderId: order.id, invoiceNo, irn: order.einvoice?.irn ?? null, ewbNo: order.ewayBill?.ewbNo ?? null };
+    });
+    trip.status = 'STAGED';
+    trip.releasedBy = actorId;
+    trip.releasedAt = nowIso();
+    trip.updatedAt = trip.releasedAt;
     audit(
       db,
       actorId,
       null,
-      'MANIFEST_CREATED',
+      'TRIP_RELEASED',
       `${trip.tripNumber} (${trip.routeName}) on ${vehicle.regNumber} with ${driver.fullName.split(' (')[0]}; ${generatedInvoices.length} stop(s): ${generatedInvoices.map((g) => g.invoiceNo).join(', ')}`,
       { tripId: trip.id },
     );
-
     return { tripId: trip.id, tripNumber: trip.tripNumber, vehicleReg: vehicle.regNumber, generatedInvoices, status: trip.status };
   });
 }
@@ -128,24 +180,27 @@ export function listTrips() {
 
 export function getTrip(id: string) {
   const db = getDb();
-  return toTripView(db, findTrip(db, id));
+  return toTripView(db, findTrip(db as Database, id));
 }
 
-/** The driver's current trip (staged or running), or their most recent closed one. */
+/** The driver's trips, newest first: loading, released, on the road, or closed (cancelled trips are left out). */
 export function driverTrips(driverId: string) {
   const db = getDb();
   return db.trips
-    .filter((t) => t.driverId === driverId)
+    .filter((t) => t.driverId === driverId && t.status !== 'CANCELLED')
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map((t) => toTripView(db, t));
 }
 
-/** POST /api/driver/trips/:tripId/start */
+/** POST /api/driver/trips/:tripId/start — only once billing has released the trip. Starting locks its orders. */
 export function startTrip(tripId: string, input: unknown, driverId: string) {
   const { startOdometer } = parse(startTripSchema, input);
   return transact((db) => {
     const trip = findTrip(db, tripId);
     if (trip.driverId !== driverId) throw conflict('NOT_YOUR_TRIP', 'This trip is assigned to another driver.');
+    if (trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED') {
+      throw conflict('NOT_RELEASED', `${trip.tripNumber} is not released yet: security checks the load, then billing releases it with the invoices.`);
+    }
     if (trip.status !== 'STAGED') throw conflict('INVALID_STATE', `${trip.tripNumber} has already started.`);
     const vehicle = db.vehicles.find((v) => v.id === trip.vehicleId)!;
     if (startOdometer < vehicle.currentOdometer) {
@@ -161,13 +216,15 @@ export function startTrip(tripId: string, input: unknown, driverId: string) {
       o.updatedAt = trip.startedAt;
       audit(db, driverId, o.id, 'OUT_FOR_DELIVERY', `${trip.tripNumber} departed at ${startOdometer} km`, { tripId: trip.id });
     }
-    // Trip-level entry after the per-order ones, as for the manifest, so the newest-first log leads with it.
+    // Trip-level entry after the per-order ones, as for the release, so the newest-first log leads with it.
     audit(db, driverId, null, 'TRIP_STARTED', `${trip.tripNumber} left on ${vehicle.regNumber} at ${startOdometer} km with ${stops.length} stop(s)`, { tripId: trip.id });
     return { tripId: trip.id, status: trip.status, startedAt: trip.startedAt };
   });
 }
 
-/** POST /api/driver/orders/:orderId/deliver — POD photo is mandatory (claude.md §6.3). */
+const chequeText = (c: PaymentComponent) => (c.cheque ? `cheque ${c.reference}, ${c.cheque.bankName}, dated ${c.cheque.chequeDate}` : '');
+
+/** POST /api/driver/orders/:orderId/deliver — POD photo is mandatory (claude.md §6.3); a cheque needs its own photo (C1). */
 export function deliverOrder(orderId: string, input: unknown, driverId: string) {
   const body = parse(deliverSchema, input);
   return transact((db) => {
@@ -176,7 +233,12 @@ export function deliverOrder(orderId: string, input: unknown, driverId: string) 
     const trip = findTrip(db, order.deliveryTripId!);
     if (trip.driverId !== driverId) throw conflict('NOT_YOUR_TRIP', 'This stop is on another driver’s trip.');
     const due = toOrderView(db, order).collectable;
-    const collection = body.collection.map((c) => ({ mode: c.mode, amount: round2(c.amount), reference: c.reference?.trim() || null }));
+    const collection: PaymentComponent[] = body.collection.map((c) => ({
+      mode: c.mode,
+      amount: round2(c.amount),
+      reference: c.reference?.trim() || null,
+      ...(c.mode === 'CHEQUE' && { cheque: { bankName: c.bankName!.trim(), chequeDate: c.chequeDate!, photoUrl: c.photoUrl! } }),
+    }));
     const collected = round2(collection.reduce((s, c) => s + c.amount, 0));
     if (due > 0 && Math.abs(collected - due) > 0.005) {
       throw badRequest(
@@ -192,16 +254,18 @@ export function deliverOrder(orderId: string, input: unknown, driverId: string) 
     order.podGeo = body.geo ?? null;
     if (collection.length > 1) order.paymentMode = 'SPLIT';
     else if (collection.length === 1) order.paymentMode = collection[0].mode;
+    order.paymentReference = collection.map((c) => c.reference).filter(Boolean).join(', ') || order.paymentReference;
     order.deliveredByDriverId = driverId;
     order.deliveredAt = nowIso();
     order.status = 'DELIVERED';
     order.updatedAt = order.deliveredAt;
+    const cheques = collection.filter((c) => c.cheque).map(chequeText);
     audit(
       db,
       driverId,
       order.id,
       'DELIVERED',
-      `Received by ${order.podReceiverName}; POD photo captured${receipt ? `; ${receipt.receiptNo} for ₹${receipt.total}` : ''}`,
+      `Received by ${order.podReceiverName}; POD photo captured${receipt ? `; ${receipt.receiptNo} for ₹${receipt.total}` : ''}${cheques.length ? ` (${cheques.join('; ')}; cheque photo captured)` : ''}`,
       { tripId: order.deliveryTripId ?? undefined, receiptId: receipt?.id },
     );
     return { orderId: order.id, status: order.status, deliveredAt: order.deliveredAt, receiptNo: receipt?.receiptNo ?? null };

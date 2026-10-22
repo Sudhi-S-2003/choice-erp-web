@@ -497,7 +497,9 @@ export function ManifestSheet({ trip }: { trip: TripView }) {
     <div className="bg-white text-sm text-slate-900">
       <div className="mb-3 flex flex-wrap justify-between gap-2 border-b border-slate-300 pb-2">
         <div>
-          <div className="text-lg font-black">TRIP MANIFEST · {trip.tripNumber}</div>
+          <div className="text-lg font-black">
+            {trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED' || trip.status === 'CANCELLED' ? 'LOADING LIST' : 'TRIP MANIFEST'} · {trip.tripNumber}
+          </div>
           <div className="text-xs text-slate-500">{trip.routeName}</div>
         </div>
         <div className="text-right text-xs">
@@ -538,7 +540,7 @@ export function ManifestSheet({ trip }: { trip: TripView }) {
             <tr key={o.id} className="border-b border-slate-100 align-top">
               <td className="py-1.5 font-bold">{o.tripStopPriority}</td>
               <td className="font-mono">
-                {o.invoiceNo}
+                {o.invoiceNo ?? o.orderNo}
                 {o.ewayBill ? (
                   <div className="whitespace-nowrap font-sans text-[10px] font-semibold text-violet-700">EWB {groupEwb(o.ewayBill.ewbNo)}</div>
                 ) : (

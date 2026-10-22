@@ -3,7 +3,7 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { RoleSwitcherBar } from './components/RoleSwitcherBar';
 import { Toaster } from './components/ui';
 import { useLiveData } from './hooks/useApi';
-import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout } from './layouts/Layouts';
+import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout, SecurityLayout } from './layouts/Layouts';
 import CreditOverrides from './modules/admin/CreditOverrides';
 import CompanyMaster from './modules/admin/CompanyMaster';
 import DocumentNumbering from './modules/admin/DocumentNumbering';
@@ -28,6 +28,8 @@ import Dashboard from './modules/management/Dashboard';
 import Reports from './modules/management/Reports';
 import PickingQueue from './modules/inventory/PickingQueue';
 import PickVerify from './modules/inventory/PickVerify';
+import LoadCheck from './modules/security/LoadCheck';
+import LoadingTrips from './modules/security/LoadingTrips';
 import StockView from './modules/inventory/StockView';
 import { ROLE_HOME, useSession } from './store/session';
 
@@ -79,6 +81,11 @@ export default function App() {
           <Route path="/inventory/damaged" element={<DamageLogger />} />
           <Route path="/inventory/transfers" element={<Transfers />} />
           <Route path="/inventory/stock" element={<StockView />} />
+        </Route>
+        <Route element={<SecurityLayout />}>
+          <Route path="/security" element={<Navigate to="/security/trips" replace />} />
+          <Route path="/security/trips" element={<LoadingTrips />} />
+          <Route path="/security/trips/:id" element={<LoadCheck />} />
         </Route>
         <Route element={<DriverLayout />}>
           <Route path="/driver" element={<Navigate to="/driver/run-sheet" replace />} />

@@ -25,6 +25,7 @@ export const AREA_TONE: Record<ActivityArea, Tone> = {
   PICKING: 'blue',
   DAMAGE: 'rose',
   SALES: 'emerald',
+  LOADING: 'amber',
   DISPATCH: 'teal',
   DELIVERY: 'teal',
   COLLECTIONS: 'emerald',
@@ -33,7 +34,7 @@ export const AREA_TONE: Record<ActivityArea, Tone> = {
   OTHER: 'slate',
 };
 
-const ROLE_SHORT: Record<UserRole, string> = { BILLING: 'Billing', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'MD' };
+const ROLE_SHORT: Record<UserRole, string> = { BILLING: 'Billing', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'MD', SECURITY: 'Security' };
 
 const PAGE = 100;
 

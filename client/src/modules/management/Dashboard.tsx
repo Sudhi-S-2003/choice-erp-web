@@ -43,7 +43,7 @@ const TYPE_SERIES: Series[] = [
   { key: 'WALKIN', label: CUSTOMER_TYPE_LABEL.WALKIN, color: '#eda100' },
 ];
 
-const FLOW: OrderStatus[] = ['CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED', 'ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY'];
+const FLOW: OrderStatus[] = ['CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'RECHECK', 'VERIFIED', 'LOADING', 'LOAD_CHECKED', 'ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY'];
 
 const PERIOD_LABEL: Record<DashboardPeriod, string> = { TODAY: 'today', MTD: 'month to date', L30: 'last 30 days' };
 
@@ -245,7 +245,7 @@ export default function Dashboard() {
       </div>
 
       <Card title={`Order flow · stage times ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={() => navigate('/billing/orders')}>All orders</DrillLink>}>
-        <div className="grid gap-2 sm:grid-cols-3 xl:grid-cols-6">
+        <div className="grid gap-2 sm:grid-cols-3 xl:grid-cols-9">
           {FLOW.map((s) => (
             <button key={s} type="button" onClick={() => orders({ status: s })} className="rounded-xl border border-slate-200 px-3 py-2 text-left transition hover:border-brand-200 hover:bg-brand-50/40">
               <span className="block text-xs text-slate-500">{ORDER_STATUS[s].label}</span>
@@ -343,10 +343,11 @@ export default function Dashboard() {
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
         <Card title="Fleet today" action={<DrillLink onClick={() => navigate('/billing/dispatch')}>Dispatch</DrillLink>}>
-          <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
             {[
               ['On the road', d.fleet.tripsOnRoad, `of ${d.fleet.vehicles} vehicles`],
-              ['Staged', d.fleet.tripsStaged, 'waiting to start'],
+              ['Loading', d.fleet.tripsLoading, 'security check / release'],
+              ['Released', d.fleet.tripsStaged, 'waiting to start'],
               ['Km today', formatKm(d.fleet.kmToday), `${d.fleet.tripsClosedToday} trip(s) closed`],
             ].map(([label, v, sub]) => (
               <div key={label as string} className="rounded-xl bg-slate-50 px-2 py-3">

@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { Combobox, tokenMatch } from '../../components/Combobox';
 import { Badge, Button, CreditStageBadge, Modal, Segmented, StatusBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useCustomers, useGodowns, useItems, useOrders, useSettings } from '../../hooks/useApi';
+import { useAction, useCustomers, useGodowns, useItems, useOrder, useOrders, useSettings } from '../../hooks/useApi';
 import { lineAmounts, orderTotals, round3 } from '../../lib/calc';
 import { formatDateTime, formatINR, formatLedger, formatQty, formatSigned } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
@@ -48,6 +48,16 @@ export default function OrderEntry() {
   const [requestNote, setRequestNote] = useState('');
   const [result, setResult] = useState<(OrderView & { creditCheck: CreditCheck | null }) | null>(null);
   const [invoice, setInvoice] = useState<OrderView | null>(null);
+  // C1: editing a submitted order (anything before release) instead of a new order or a draft.
+  const editing = !!draft.orderId && !!draft.editStatus && draft.editStatus !== 'DRAFT';
+  const { data: editedOrder } = useOrder(editing ? draft.orderId! : undefined);
+  const lineIds = useMemo(() => new Set(editedOrder?.items.map((l) => l.id) ?? []), [editedOrder]);
+  /** Stock the edited order already holds counts as available to its own lines. */
+  const ownReserved = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const l of editedOrder?.items ?? []) m.set(`${l.itemId}|${l.godownId}`, round3((m.get(`${l.itemId}|${l.godownId}`) ?? 0) + l.reservedQty));
+    return m;
+  }, [editedOrder]);
 
   const customer = customers.find((c) => c.id === draft.customerId) ?? null;
   const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
@@ -66,17 +76,19 @@ export default function OrderEntry() {
     for (const l of base) if (l.item) demand.set(`${l.itemId}|${l.godownId}`, round3((demand.get(`${l.itemId}|${l.godownId}`) ?? 0) + l.qty));
     for (const l of base) {
       if (!l.item) continue;
-      const avail = l.item.stock.find((s) => s.godownId === l.godownId)?.available ?? 0;
+      const avail = round3((l.item.stock.find((s) => s.godownId === l.godownId)?.available ?? 0) + (ownReserved.get(`${l.itemId}|${l.godownId}`) ?? 0));
       l.overBy = Math.max(0, round3((demand.get(`${l.itemId}|${l.godownId}`) ?? 0) - avail));
     }
     return base;
-  }, [draft.lines, itemById, interState]);
+  }, [draft.lines, itemById, interState, ownReserved]);
 
   const validLines = lines.filter((l) => l.item && l.qty > 0);
   const totals = orderTotals(validLines.map((l) => l.amounts!));
   const stockBlocked = validLines.some((l) => l.overBy > 0);
   const credit = customer && settings ? assessCredit(customer, customer.standing.bills, settings, totals.grandTotal, draft.paymentMode) : null;
-  const willHold = !!credit && credit.applies && credit.stage === 'BLOCK' && validLines.length > 0;
+  const coveredByOverride = !!editedOrder?.creditOverrideApproved && editedOrder.creditApprovedAmount != null && totals.grandTotal <= editedOrder.creditApprovedAmount;
+  const creditRechecked = !editing || !editedOrder || totals.grandTotal > editedOrder.grandTotal || editedOrder.status === 'CREDIT_HOLD' || editedOrder.status === 'DISCREPANCY_FLAGGED';
+  const willHold = !!credit && credit.applies && credit.stage === 'BLOCK' && validLines.length > 0 && creditRechecked && !coveredByOverride;
   const canSubmit = !!customer && validLines.length > 0 && !stockBlocked;
 
   // Blueprint Module B: duplicate warning for the same customer & items inside 24 hours.
@@ -184,6 +196,31 @@ export default function OrderEntry() {
   });
 
   const submit = useAction((submitToInventory: boolean) => api.createOrder(payload(submitToInventory), actor.id));
+  const saveEdit = useAction(() =>
+    api.adjustOrder(
+      draft.orderId!,
+      {
+        resubmitToInventory: true,
+        priceLevel: draft.priceLevel,
+        creditRequestNote: requestNote.trim() || undefined,
+        adjustedItems: validLines.map((l) => ({ ...(lineIds.has(l.key) && { lineId: l.key }), itemId: l.itemId!, godownId: l.godownId, quantity: l.qty, unitPrice: l.price })),
+      },
+      actor.id,
+    ),
+  );
+  const onSaveEdit = () => {
+    if (!canSubmit || saveEdit.isPending) return;
+    const no = draft.editOrderNo;
+    saveEdit.mutate(undefined, {
+      onSuccess: (r) => {
+        if (r.status === 'CREDIT_HOLD') toast.warning(`${no}: ${r.message}`);
+        else toast.success(`${no}: ${r.message}`);
+        setRequestNote('');
+        draft.reset();
+        navigate('/billing/orders');
+      },
+    });
+  };
   const counterSale = useAction((p: CounterPayment) => api.counterSale(payload(false), p, actor.id));
 
   const onSubmit = () => {
@@ -207,7 +244,7 @@ export default function OrderEntry() {
 
   // ---- global shortcuts: F2/Ctrl+K customer, F4/Ctrl+Enter submit --------------------
   const submitRef = useRef(onSubmit);
-  submitRef.current = onSubmit;
+  submitRef.current = editing ? onSaveEdit : onSubmit;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'F2' || (e.ctrlKey && e.key.toLowerCase() === 'k')) {
@@ -227,23 +264,44 @@ export default function OrderEntry() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="mb-1 text-xs font-semibold uppercase tracking-wider text-brand-600">Billing · B.1</div>
-          <h1 className="text-2xl font-semibold tracking-tight">{draft.orderId ? 'Edit draft order' : 'New sales order'}</h1>
+          <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
+            {editing ? (
+              <>
+                Edit {draft.editOrderNo} {editedOrder && <StatusBadge status={editedOrder.status} />}
+              </>
+            ) : draft.orderId ? (
+              'Edit draft order'
+            ) : (
+              'New sales order'
+            )}
+          </h1>
           <p className="mt-1 flex flex-wrap items-center gap-1.5 text-sm text-slate-500">
             <span className="kbd">F2</span> customer <span className="kbd">Enter</span> next field <span className="kbd">F4</span> submit
           </p>
         </div>
         {draft.orderId && (
           <Button variant="ghost" size="sm" onClick={draft.reset}>
-            <X className="h-3.5 w-3.5" /> Discard draft edits
+            <X className="h-3.5 w-3.5" /> {editing ? 'Discard changes' : 'Discard draft edits'}
           </Button>
         )}
       </div>
+
+      {editing && editedOrder && (
+        <Alert tone="amber" icon={<AlertTriangle className="h-4 w-4" />}>
+          <b>Editing a submitted order.</b> Changed and new lines go back to the godown to pick; untouched lines keep their pick verification.
+          {editedOrder.onLoadingTruck && ` It stays on ${editedOrder.trip?.tripNumber}, and security re-checks it before the trip can be released.`} A higher total re-runs the credit check
+          {editedOrder.creditApprovedAmount != null && ` (the supervisor approved up to ${formatINR(editedOrder.creditApprovedAmount)})`}. Customer, terms and fulfilment stay as raised.
+        </Alert>
+      )}
 
       {/* ---------- Customer & terms ---------- */}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
         <section className="card space-y-4 p-5">
           <div>
             <span className="label">Customer</span>
+            {editing && customer ? (
+              <div className="input flex h-11 items-center bg-slate-50 text-base font-semibold text-slate-900">{customer.name}</div>
+            ) : (
             <Combobox<CustomerView>
               ref={customerRef}
               autoFocus={!draft.customerId}
@@ -270,6 +328,7 @@ export default function OrderEntry() {
                 </div>
               )}
             />
+            )}
             {customer && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                 <Badge tone="slate">{customer.customerType}</Badge>
@@ -296,6 +355,7 @@ export default function OrderEntry() {
                 ))}
               </select>
             </label>
+            <fieldset disabled={editing} className={cx('contents', editing && '[&>div]:opacity-60')}>
             <div>
               <span className="label">Payment terms</span>
               <Segmented<PaymentMode>
@@ -345,6 +405,7 @@ export default function OrderEntry() {
               <span className="label">Wanted by</span>
               <input type="date" className="input" min={isoDay(0)} value={wantedBy} onChange={(e) => draft.set({ wantedBy: e.target.value })} />
             </label>
+            </fieldset>
           </div>
         </section>
 
@@ -535,6 +596,16 @@ export default function OrderEntry() {
         </div>
         <div className="flex flex-col items-end gap-4">
           <TotalsBlock order={totals} interState={interState} />
+          {editing ? (
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="ghost" onClick={draft.reset}>
+                Discard changes
+              </Button>
+              <Button onClick={onSaveEdit} disabled={!canSubmit || saveEdit.isPending}>
+                <Save className="h-4 w-4" /> Save changes <span className="kbd ml-1 border-brand-400 bg-brand-500 text-brand-50">F4</span>
+              </Button>
+            </div>
+          ) : (
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" onClick={draft.reset}>
               Clear
@@ -549,6 +620,7 @@ export default function OrderEntry() {
               <Send className="h-4 w-4" /> Submit to inventory <span className="kbd ml-1 border-brand-400 bg-brand-500 text-brand-50">F4</span>
             </Button>
           </div>
+          )}
         </div>
       </section>
 

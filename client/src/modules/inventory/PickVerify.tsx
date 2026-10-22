@@ -1,5 +1,5 @@
 // Screen I.2: Line-by-Line Pick Verification (prd-requirements.md §3, frontend-ui-spec.md §4.4)
-import { AlertTriangle, ArrowLeft, Check, CheckCircle2, ChevronDown, PackageCheck, Send } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, CheckCircle2, ChevronDown, PackageCheck, RotateCcw, Send } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Badge, Button, PriorityBadge, StatusBadge, cx } from '../../components/ui';
@@ -38,11 +38,13 @@ export default function PickVerify() {
   const [checks, setChecks] = useState<Record<string, LineCheck>>({});
   const [open, setOpen] = useState<string | null>(null);
 
+  const recheck = useAction((reason: string) => api.requestRecheck(id!, reason, actor.id));
   const verify = useAction(() =>
     api.verifyOrder(
       id!,
       {
-        verificationResults: order!.items.map((l) => {
+        // C1: only the lines still to pick; lines kept from an earlier pick keep their verification.
+        verificationResults: order!.items.filter((l) => l.verifiedQty == null).map((l) => {
           const c = checks[l.id];
           return c?.mode === 'flag'
             ? { orderItemId: l.id, verifiedQty: Number(c.qty), isDiscrepancy: true, reason: c.reason ?? undefined, notes: c.notes }
@@ -56,12 +58,27 @@ export default function PickVerify() {
   if (isLoading) return null;
   if (!order) return <p className="text-slate-500">Order not found.</p>;
 
-  if (order.status !== 'PENDING_INVENTORY') {
+  if (order.status !== 'PENDING_INVENTORY' && order.status !== 'RECHECK') {
+    const canRecheck = order.status === 'VERIFIED' || order.status === 'LOADING' || order.status === 'LOAD_CHECKED';
     return (
       <div className="mx-auto mt-10 max-w-md px-3">
         <div className="card p-6 text-center">
           <p className="mb-2 font-semibold">{order.orderNo} is no longer in the picking queue.</p>
           <StatusBadge status={order.status} />
+          {canRecheck && (
+            <Button
+              size="lg"
+              variant="secondary"
+              className="mt-4 w-full text-rose-700"
+              disabled={recheck.isPending}
+              onClick={() => {
+                const reason = window.prompt('Why does this order need a recheck?');
+                if (reason?.trim()) recheck.mutate(reason.trim(), { onSuccess: () => toast.warning(`${order.orderNo} is back in the queue for a recheck.`) });
+              }}
+            >
+              <RotateCcw className="h-5 w-5" /> Request recheck
+            </Button>
+          )}
           <div className="mt-4">
             <Link to="/inventory/queue" className="font-semibold text-brand-700">
               Back to queue
@@ -72,7 +89,8 @@ export default function PickVerify() {
     );
   }
 
-  const lines = [...order.items].sort((a, b) => a.godownId.localeCompare(b.godownId));
+  const lines = order.items.filter((l) => l.verifiedQty == null).sort((a, b) => a.godownId.localeCompare(b.godownId));
+  const kept = order.items.filter((l) => l.verifiedQty != null);
   const flagValid = (l: OrderLineView, c: LineCheck) => {
     if (c.mode !== 'flag') return true;
     const q = Number(c.qty);
@@ -122,6 +140,30 @@ export default function PickVerify() {
           <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${(doneCount / lines.length) * 100}%` }} />
         </div>
       </div>
+
+      {order.status === 'RECHECK' && (
+        <div className="mb-3 flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          <RotateCcw className="mt-0.5 h-4 w-4 shrink-0" />
+          <div className="min-w-0">
+            <b>Recheck every line</b>
+            {order.recheckRequestedByUser && <span> · asked by {order.recheckRequestedByUser.fullName.split(' (')[0]}</span>}
+            <div className="break-words">{order.recheckReason}</div>
+            <div className="mt-1 text-xs text-amber-800">Confirm what is right, or flag a shortage: it goes to billing as a discrepancy.</div>
+          </div>
+        </div>
+      )}
+      {kept.length > 0 && (
+        <div className="mb-3 rounded-2xl bg-white p-4 text-sm text-slate-600 shadow-card">
+          <div className="font-semibold text-slate-800">Billing changed this order: pick {lines.length} line(s).</div>
+          <ul className="mt-1 space-y-0.5 text-xs">
+            {kept.map((l) => (
+              <li key={l.id} className="flex items-center gap-1.5">
+                <Check className="h-3.5 w-3.5 text-emerald-600" /> {formatQty(l.requestedQty, l.item.uomPrecision)} {l.item.primaryUom} {l.item.name} — already verified, unchanged
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <ul className="space-y-3">
         {lines.map((l) => {
@@ -266,7 +308,7 @@ export default function PickVerify() {
             </Button>
           ) : (
             <Button size="xl" variant="success" className="w-full" disabled={!allDone || verify.isPending} onClick={submit}>
-              <PackageCheck className="h-5 w-5" /> Complete Pick & Stage for Dispatch
+              <PackageCheck className="h-5 w-5" /> {order.onLoadingTruck ? `Complete Pick & Return to ${order.trip?.tripNumber}` : 'Complete Pick & Stage for Dispatch'}
             </Button>
           )}
           {!allDone && <p className="mt-1 text-center text-xs text-slate-500">Confirm or flag every line to continue.</p>}

@@ -54,7 +54,8 @@ export const isLate = (o: Pick<SalesOrder, 'deliveredAt' | 'wantedBy'>) => !!o.d
 
 /**
  * Average minutes between lifecycle stamps in the audit log: first submit → final verify →
- * dispatch (manifest) → delivery. A segment counts when its closing stamp falls in the period.
+ * dispatch (C1: billing's release, where the invoice is minted) → delivery. A segment counts when
+ * its closing stamp falls in the period.
  */
 export function stageTimes(audit: AuditEvent[], from: string) {
   const byOrder = new Map<string, AuditEvent[]>();
@@ -183,7 +184,7 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
 
   // --- Fleet --------------------------------------------------------------------------------
   const holding = db.trips
-    .filter((t) => t.status !== 'STAGED' && !db.cashHandovers.some((h) => h.tripId === t.id))
+    .filter((t) => (t.status === 'OUT_FOR_DELIVERY' || t.status === 'TRIP_CLOSED') && !db.cashHandovers.some((h) => h.tripId === t.id))
     .map((t) => ({ tripId: t.id, tripNumber: t.tripNumber, status: t.status, driverId: t.driverId, driver: userName(t.driverId), amount: tripCash(db, t.id) }))
     .filter((h) => h.amount > 0);
   const closedToday = db.trips.filter((t) => since(t.closedAt, today));
@@ -191,6 +192,8 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
     vehicles: db.vehicles.length,
     tripsOnRoad: db.trips.filter((t) => t.status === 'OUT_FOR_DELIVERY').length,
     tripsStaged: db.trips.filter((t) => t.status === 'STAGED').length,
+    /** C1: assigned trips still loading or waiting for release. */
+    tripsLoading: db.trips.filter((t) => t.status === 'LOADING' || t.status === 'LOAD_CHECKED').length,
     tripsClosedToday: closedToday.length,
     kmToday: sumBy(closedToday, (t) => t.totalDistance ?? 0),
     cashWithDrivers: sumBy(holding, (h) => h.amount),

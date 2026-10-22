@@ -33,7 +33,7 @@ function HandoverRow({ trip }: { trip: TripView }) {
         <span>
           <b>{shortName(trip.driver.fullName)}</b> · <span className="font-mono text-xs">{trip.tripNumber}</span>
           <span className="block text-xs text-slate-500">
-            Collected {formatINR(trip.cashCollected)} cash · closed {trip.closedAt && formatDateTime(trip.closedAt)}
+            Collected {formatINR(trip.cashCollected)} cash{trip.cheques.length > 0 && ` + ${trip.cheques.length} cheque(s) ${formatINR(trip.chequeTotal)}`} · closed {trip.closedAt && formatDateTime(trip.closedAt)}
           </span>
         </span>
       </span>
@@ -45,8 +45,27 @@ function HandoverRow({ trip }: { trip: TripView }) {
         disabled={amount === '' || (diff !== 0 && !note.trim()) || receive.isPending}
         onClick={() => receive.mutate(undefined, { onSuccess: (h) => toast.success(`${formatINR(h.amount)} received from ${shortName(trip.driver.fullName)} for ${trip.tripNumber}.`) })}
       >
-        <Banknote className="h-3.5 w-3.5" /> Receive cash
+        <Banknote className="h-3.5 w-3.5" /> {trip.cheques.length ? 'Receive cash & cheques' : 'Receive cash'}
       </Button>
+      {trip.cheques.length > 0 && (
+        <div className="w-full space-y-1.5 border-t border-yellow-200 pt-2">
+          <div className="text-xs font-semibold text-slate-700">Cheques to check against the photos — not counted in the drawer</div>
+          {trip.cheques.map((c) => (
+            <div key={`${c.receiptId}-${c.number}`} className="flex flex-wrap items-center gap-3 rounded-lg bg-white p-2 text-xs ring-1 ring-inset ring-slate-200">
+              <a href={c.photoUrl} target="_blank" rel="noreferrer" title="Open cheque photo">
+                <img src={c.photoUrl} alt={`Cheque ${c.number}`} className="h-12 w-24 rounded object-cover ring-1 ring-slate-200" />
+              </a>
+              <span className="min-w-0 flex-1">
+                <b className="font-mono">{c.number}</b> · {c.bankName} · dated {formatDate(c.chequeDate)}
+                <span className="block text-slate-500">
+                  {c.customer} · {c.invoiceNo} · {c.receiptNo}
+                </span>
+              </span>
+              <b className="tabular-nums">{formatINR(c.amount)}</b>
+            </div>
+          ))}
+        </div>
+      )}
     </li>
   );
 }

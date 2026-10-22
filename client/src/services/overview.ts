@@ -33,6 +33,7 @@ export function overview() {
     overdueCustomers: new Set(overdue.map((b) => b.customerId)).size,
     tripsOnRoad: db.trips.filter((t) => t.status === 'OUT_FOR_DELIVERY').length,
     tripsStaged: db.trips.filter((t) => t.status === 'STAGED').length,
+    tripsLoading: db.trips.filter((t) => t.status === 'LOADING' || t.status === 'LOAD_CHECKED').length,
     recent: [...db.audit]
       .sort((a, b) => b.at.localeCompare(a.at))
       .slice(0, 8)

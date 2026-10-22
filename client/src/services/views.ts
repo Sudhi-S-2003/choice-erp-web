@@ -52,6 +52,25 @@ export interface OrderView extends Omit<SalesOrder, 'items'> {
   ewayBillRequired: boolean;
   /** Reasons the godown flagged on this order, even after billing adjusted the lines. */
   discrepancyReasons: DiscrepancyReason[];
+  /** C1: billing can still edit / revoke / ask for a recheck (nothing is invoiced yet). */
+  editable: boolean;
+  /** On a truck that is still loading (assigned, not released). */
+  onLoadingTruck: boolean;
+  recheckRequestedByUser: User | null;
+}
+
+/** A cheque the driver collected on delivery (C1), for the counter to verify at handover. */
+export interface TripCheque {
+  receiptId: string;
+  receiptNo: string;
+  orderId: string;
+  invoiceNo: string | null;
+  customer: string;
+  number: string;
+  bankName: string;
+  chequeDate: string;
+  amount: number;
+  photoUrl: string;
 }
 
 export interface TripView extends DeliveryTrip {
@@ -62,6 +81,11 @@ export interface TripView extends DeliveryTrip {
   cashCollected: number;
   /** Set once the driver hands the cash over at the billing counter. */
   handover: CashHandover | null;
+  /** Cheques collected on this trip's deliveries; never part of the cash to hand over. */
+  cheques: TripCheque[];
+  chequeTotal: number;
+  loadCheckedByUser: User | null;
+  releasedByUser: User | null;
 }
 
 export interface CustomerView extends Customer {
@@ -112,7 +136,39 @@ export function toOrderView(db: Database, o: SalesOrder): OrderView {
     collectable: o.deliveryRequired && o.paymentMode !== 'CREDIT' ? Math.max(0, round2(o.grandTotal - o.amountReceived)) : 0,
     ewayBillRequired: o.deliveryRequired && o.grandTotal > db.settings.ewayThreshold,
     discrepancyReasons: [...new Set(db.discrepancies.filter((d) => d.orderId === o.id).map((d) => d.reason))],
+    editable: EDITABLE.includes(o.status),
+    onLoadingTruck: !!trip && (trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED'),
+    recheckRequestedByUser: userById(db, o.recheckRequestedBy),
   };
+}
+
+/** Same list as orders.EDITABLE_STATUSES (kept here so the read models do not import the order services). */
+const EDITABLE: SalesOrder['status'][] = ['DRAFT', 'CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED', 'RECHECK', 'LOADING', 'LOAD_CHECKED'];
+
+/** Cheques on the delivery receipts of one trip. */
+export function tripCheques(db: Database, tripId: string): TripCheque[] {
+  const byId = new Map(db.orders.filter((o) => o.deliveryTripId === tripId).map((o) => [o.id, o]));
+  return db.receipts
+    .filter((r) => r.context === 'DELIVERY' && r.orderId && byId.has(r.orderId))
+    .flatMap((r) =>
+      r.components
+        .filter((c) => c.mode === 'CHEQUE')
+        .map((c) => {
+          const o = byId.get(r.orderId!)!;
+          return {
+            receiptId: r.id,
+            receiptNo: r.receiptNo,
+            orderId: o.id,
+            invoiceNo: o.invoiceNo,
+            customer: db.customers.find((x) => x.id === o.customerId)?.name ?? '',
+            number: c.reference ?? '',
+            bankName: c.cheque?.bankName ?? '',
+            chequeDate: c.cheque?.chequeDate ?? '',
+            amount: c.amount,
+            photoUrl: c.cheque?.photoUrl ?? '',
+          };
+        }),
+    );
 }
 
 /** Cash components of the delivery receipts on one trip. */
@@ -126,6 +182,7 @@ export function tripCash(db: Database, tripId: string) {
 }
 
 export function toTripView(db: Database, t: DeliveryTrip): TripView {
+  const cheques = tripCheques(db, t.id);
   return {
     ...t,
     vehicle: db.vehicles.find((v) => v.id === t.vehicleId)!,
@@ -136,6 +193,10 @@ export function toTripView(db: Database, t: DeliveryTrip): TripView {
       .map((o) => toOrderView(db, o)),
     cashCollected: tripCash(db, t.id),
     handover: db.cashHandovers.find((h) => h.tripId === t.id) ?? null,
+    cheques,
+    chequeTotal: round2(cheques.reduce((s, c) => s + c.amount, 0)),
+    loadCheckedByUser: userById(db, t.loadCheckedBy),
+    releasedByUser: userById(db, t.releasedBy),
   };
 }
 

@@ -13,6 +13,7 @@ import * as lookups from './lookups';
 import * as orders from './orders';
 import * as overviewSvc from './overview';
 import * as reports from './reports';
+import * as security from './security';
 import type { ActivityQuery, CounterPaymentInput, DeliverInput, ReportQuery } from './schemas';
 import * as settings from './settings';
 import * as transfers from './transfers';
@@ -36,6 +37,8 @@ export const api = {
   counterComplete: (id: string, payment: CounterPaymentInput, actorId: string) =>
     call(() => orders.counterComplete(id, payment, actorId)),
   adjustOrder: (id: string, body: unknown, actorId: string) => call(() => orders.adjustOrder(id, body, actorId)),
+  requestRecheck: (id: string, reason: string, actorId: string) => call(() => orders.requestRecheck(id, { reason }, actorId)),
+  revokeFromTrip: (id: string, reason: string, actorId: string) => call(() => orders.revokeFromTrip(id, { reason }, actorId)),
   cancelOrder: (id: string, reason: string, actorId: string) => call(() => orders.cancelOrder(id, reason, actorId)),
   approveCredit: (id: string, note: string, actorId: string) => call(() => orders.approveCreditOverride(id, { note }, actorId)),
   rejectCredit: (id: string, note: string, actorId: string) => call(() => orders.rejectCreditOverride(id, { note }, actorId)),
@@ -59,7 +62,12 @@ export const api = {
   dispatchStaging: () => call(dispatch.dispatchStaging),
   counterPickups: () => call(dispatch.counterPickups),
   fleet: () => call(dispatch.fleet),
-  createManifest: (body: unknown, actorId: string) => call(() => dispatch.createManifest(body, actorId)),
+  assignTrip: (body: unknown, actorId: string) => call(() => dispatch.assignTrip(body, actorId)),
+  releaseTrip: (id: string, actorId: string) => call(() => dispatch.releaseTrip(id, actorId)),
+  loadingTrips: () => call(security.loadingTrips),
+  markLoaded: (orderId: string, lineIds: string[], loaded: boolean, actorId: string) => call(() => security.markLoaded(orderId, { lineIds, loaded }, actorId)),
+  flagLoadLine: (orderId: string, body: unknown, actorId: string) => call(() => security.flagLoadLine(orderId, body, actorId)),
+  signOffLoad: (tripId: string, actorId: string) => call(() => security.signOffLoad(tripId, actorId)),
   trips: () => call(dispatch.listTrips),
   trip: (id: string) => call(() => dispatch.getTrip(id)),
   driverTrips: (driverId: string) => call(() => dispatch.driverTrips(driverId)),

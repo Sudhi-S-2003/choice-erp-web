@@ -1,7 +1,7 @@
 // Active order being keyed at the billing desk (claude.md §2: Zustand for draft orders).
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { OrderPriority, PaymentMode, PriceLevel } from '../types';
+import type { OrderPriority, OrderStatus, PaymentMode, PriceLevel } from '../types';
 
 export interface DraftLine {
   key: string;
@@ -13,6 +13,9 @@ export interface DraftLine {
 
 interface DraftFields {
   orderId: string | null;
+  /** C1: status of the submitted order being edited (null for a new order; 'DRAFT' for a saved draft). */
+  editStatus: OrderStatus | null;
+  editOrderNo: string | null;
   customerId: string | null;
   priceLevel: PriceLevel;
   godownId: string;
@@ -36,10 +39,13 @@ let seq = 0;
 const lineKey = () => `ln-${Date.now().toString(36)}-${seq++}`;
 export const blankLine = (godownId: string): DraftLine => ({ key: lineKey(), itemId: null, godownId, quantity: '', unitPrice: '' });
 
+// C1: Cash & Carry is every customer's default level; selecting a customer applies theirs.
 const initial = {
   orderId: null,
+  editStatus: null,
+  editOrderNo: null,
   customerId: null,
-  priceLevel: 'INSTITUTIONAL' as PriceLevel,
+  priceLevel: 'Cash & Carry' as PriceLevel,
   godownId: 'gdn-chk',
   deliveryRequired: true,
   paymentMode: 'CREDIT' as PaymentMode,
@@ -68,6 +74,6 @@ export const useDraftOrder = create<DraftState>()(
       },
       reset: () => set({ ...initial, godownId: get().godownId, lines: [blankLine(get().godownId)] }),
     }),
-    { name: 'choice-erp-draft-order-v2' },
+    { name: 'choice-erp-draft-order-v3' },
   ),
 );

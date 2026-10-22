@@ -245,6 +245,8 @@ export interface CollectionRow {
   card: number;
   bank: number;
   cheque: number;
+  /** Cheque no. · bank · date for each cheque on the receipt (driver cheques carry all three, C1). */
+  chequeDetails: string;
   total: number;
   reference: string;
   receivedBy: string;
@@ -265,6 +267,7 @@ export const COLLECTION_COLUMNS: ReportColumn<CollectionRow>[] = [
   { key: 'card', label: 'Card', kind: 'money', total: true },
   { key: 'bank', label: 'Bank', kind: 'money', total: true },
   { key: 'cheque', label: 'Cheque', kind: 'money', total: true },
+  { key: 'chequeDetails', label: 'Cheque no. · bank · date' },
   { key: 'total', label: 'Total', kind: 'money', total: true },
   { key: 'reference', label: 'Reference', csvOnly: true },
   { key: 'receivedBy', label: 'Received by' },
@@ -288,6 +291,10 @@ export function collectionsRegister(db: Database, from: string, to: string): Col
         card: mode('CARD'),
         bank: mode('BANK'),
         cheque: mode('CHEQUE'),
+        chequeDetails: r.components
+          .filter((c) => c.mode === 'CHEQUE')
+          .map((c) => [c.reference, c.cheque?.bankName, c.cheque?.chequeDate].filter(Boolean).join(' · '))
+          .join('; '),
         total: r.total,
         reference: r.components.map((c) => c.reference).filter(Boolean).join(', '),
         receivedBy: userName(db, r.createdBy),

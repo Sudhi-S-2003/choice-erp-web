@@ -37,7 +37,7 @@ interface NavItem {
   tone?: 'rose' | 'amber';
 }
 
-const ROLE_LABEL: Record<UserRole, string> = { BILLING: 'Billing desk', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'Management' };
+const ROLE_LABEL: Record<UserRole, string> = { BILLING: 'Billing desk', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'Management', SECURITY: 'Security' };
 
 /** PRD §1: each role sees its own module; the Supervisor and the MD can view every screen. */
 export function RoleGate({ role, children }: { role: UserRole; children: ReactNode }) {
@@ -285,6 +285,17 @@ export function InventoryLayout() {
 /** Content sheet that overlaps the gradient header, app-style. */
 export function MobileSheet({ children, wide }: { children: ReactNode; wide?: boolean }) {
   return <div className={cx('relative mx-auto -mt-12 px-3', wide ? 'max-w-3xl' : 'max-w-md')}>{children}</div>;
+}
+
+/** C1 security load check: a phone app like the godown's, one screen per loading trip. */
+export function SecurityLayout() {
+  return (
+    <RoleGate role="SECURITY">
+      <div className="pb-28">
+        <Outlet />
+      </div>
+    </RoleGate>
+  );
 }
 
 export function DriverLayout() {

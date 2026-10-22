@@ -9,7 +9,9 @@ import type { Database } from '../types';
 // v5: e-Invoice / e-Way Bill on orders, G2G transfers with delivery challans, distances, e-Way threshold 0.
 // v6: real CTL company master (masked GSTIN / PAN / account, plus PAN and bank branch fields) and
 //     FR numbering from 03009 (Tally already used FR-03008).
-const STORAGE_KEY = 'choice-erp-mvp-db-v6';
+// v7: C1 — loading / load-checked / recheck statuses, security load ticks, trips released by billing,
+//     driver cheques, the security user, and Cash & Carry as every customer's default price level.
+const STORAGE_KEY = 'choice-erp-mvp-db-v7';
 
 const storage = (): Storage | null => {
   try {

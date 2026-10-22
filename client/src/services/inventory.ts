@@ -4,7 +4,7 @@ import type { DiscrepancyReason } from '../types';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, notFound } from './errors';
 import { byUrgency } from './dispatch';
-import { assertStatus, audit, findOrder } from './orders';
+import { assertStatus, audit, findOrder, syncTripStatus } from './orders';
 import { damageLogSchema, parse, verifySchema } from './schemas';
 import { availableQty, batchById, releaseLine } from './stock';
 import { toItemView, toOrderView } from './views';
@@ -18,18 +18,22 @@ export const DISCREPANCY_LABELS: Record<DiscrepancyReason, string> = {
 
 /**
  * GET /api/inventory/queue — PRD I.1 priority order: counter pickups (customer waiting) first,
- * then Urgent, then the soonest wanted-by date, then oldest.
+ * then Urgent, then the soonest wanted-by date, then oldest. C1: rechecks join the queue.
  */
 export function pickingQueue() {
   const db = getDb();
   return db.orders
-    .filter((o) => o.status === 'PENDING_INVENTORY')
+    .filter((o) => o.status === 'PENDING_INVENTORY' || o.status === 'RECHECK')
     .sort((a, b) => Number(a.deliveryRequired) - Number(b.deliveryRequired) || byUrgency(a, b))
     .map((o) => toOrderView(db, o));
 }
 
 /**
  * POST /api/inventory/orders/:id/verify
+ *
+ * C1: only lines still to pick need a result (an edit keeps the untouched lines' verification); a
+ * recheck re-verifies every line. A clean result returns the order to its truck (LOADING, for
+ * security) when it is on one, otherwise to dispatch staging.
  *
  * Shortfall handling per reason (the units no longer sold on this order):
  *  - DAMAGED / EXPIRED     → moved to qty_quarantined_damaged (never sellable)
@@ -40,13 +44,17 @@ export function verifyOrder(orderId: string, input: unknown, actorId: string) {
   const { verificationResults } = parse(verifySchema, input);
   return transact((db) => {
     const order = findOrder(db, orderId);
-    assertStatus(order, ['PENDING_INVENTORY'], 'verify');
+    assertStatus(order, ['PENDING_INVENTORY', 'RECHECK'], 'verify');
+    const wasRecheck = order.status === 'RECHECK';
     const byLine = new Map(verificationResults.map((r) => [r.orderItemId, r]));
 
     for (const line of order.items) {
       const r = byLine.get(line.id);
       const item = db.items.find((i) => i.id === line.itemId)!;
-      if (!r) throw badRequest('INCOMPLETE', `${item.name} has not been checked yet.`);
+      if (!r) {
+        if (line.verifiedQty == null) throw badRequest('INCOMPLETE', `${item.name} has not been checked yet.`);
+        continue; // verified before this edit and untouched since
+      }
       if (r.verifiedQty > line.requestedQty) throw badRequest('OVER_PICK', `${item.name}: cannot verify more than requested.`);
       // Guard from claude.md §6.3: no silent short-picks into VERIFIED.
       if (r.verifiedQty < line.requestedQty && !r.isDiscrepancy) {
@@ -61,12 +69,25 @@ export function verifyOrder(orderId: string, input: unknown, actorId: string) {
 
     order.inventoryCheckerId = actorId;
     order.updatedAt = nowIso();
+    const recheck = wasRecheck ? `Recheck (${order.recheckReason}): ` : '';
+    order.recheckReason = null;
+    order.recheckRequestedBy = null;
+    order.recheckRequestedAt = null;
     const flagged = order.items.filter((l) => l.isDiscrepancy);
+    const trip = order.deliveryTripId ? db.trips.find((t) => t.id === order.deliveryTripId) : undefined;
 
     if (flagged.length === 0) {
-      order.status = 'VERIFIED';
-      audit(db, actorId, order.id, 'VERIFIED', 'All lines picked and verified; staged at dispatch bay');
-      return { orderId: order.id, status: order.status, notification: 'Order staged for dispatch.' };
+      order.status = trip ? 'LOADING' : 'VERIFIED';
+      audit(
+        db,
+        actorId,
+        order.id,
+        'VERIFIED',
+        `${recheck}All lines picked and verified; ${trip ? `back on ${trip.tripNumber} for the security check` : 'staged at dispatch bay'}`,
+        trip ? { tripId: trip.id } : undefined,
+      );
+      syncTripStatus(db, order.deliveryTripId, actorId);
+      return { orderId: order.id, status: order.status, notification: trip ? `Back on ${trip.tripNumber}; security checks it before release.` : 'Order staged for dispatch.' };
     }
 
     for (const line of flagged) {
@@ -102,7 +123,8 @@ export function verifyOrder(orderId: string, input: unknown, actorId: string) {
         return `${item.name}: requested ${l.requestedQty}, found ${l.verifiedQty} sound — ${DISCREPANCY_LABELS[l.discrepancyReason!]}${l.discrepancyNotes ? `. ${l.discrepancyNotes}` : ''}`;
       })
       .join('\n');
-    audit(db, actorId, order.id, 'DISCREPANCY_FLAGGED', order.discrepancyNote);
+    audit(db, actorId, order.id, 'DISCREPANCY_FLAGGED', `${recheck}${order.discrepancyNote}`, trip ? { tripId: trip.id } : undefined);
+    syncTripStatus(db, order.deliveryTripId, actorId);
     const agent = db.users.find((u) => u.id === order.billingAgentId);
     return {
       orderId: order.id,

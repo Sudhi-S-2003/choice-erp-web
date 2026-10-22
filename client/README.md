@@ -10,14 +10,14 @@ for real `fetch` calls without touching screens or hooks.
 ```bash
 npm install
 npm run dev      # http://localhost:3000
-npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, demo scenarios)
+npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, demo scenarios)
 npm run build
 ```
 
-Use the persona bar at the top to switch between Anjali (Billing), Manoj (Godown), Suresh/Rajesh
-(Driver), Arun (Supervisor) and Mohan (MD). Data persists in `localStorage` (key
-`choice-erp-mvp-db-v4`) and syncs across tabs, so you can keep billing on a desktop tab and the
-godown/driver views on a phone-sized tab. **Reset demo** restores the seed and rebuilds the demo history.
+Use the persona bar at the top to switch between Anjali (Billing), Manoj (Godown), Vinod (Security),
+Suresh/Rajesh (Driver), Arun (Supervisor) and Mohan (MD). Data persists in `localStorage` (key
+`choice-erp-mvp-db-v7`) and syncs across tabs, so you can keep billing on a desktop tab and the
+godown/security/driver views on a phone-sized tab. **Reset demo** restores the seed and rebuilds the demo history.
 
 ### Demo history (not real data)
 
@@ -37,11 +37,12 @@ otherwise.
 | --- | --- |
 | `src/data/seed.ts` | Seed dataset from `database-and-seed.md` §2, plus the MVP additions in its §3 |
 | `src/data/demoHistory.ts` | 30 days of DEMO history layered on the seed (`buildDemoSeed`) |
-| `src/services/` | Mock API: `orders` (billing, credit, counter, receipts), `credit` (dual-stage assessment), `inventory`, `dispatch` (dispatch + driver), `stock` (reservation rules), `overview`, `settings`, `collections` (ledger, ageing, payments against bills), `counter` (closing, driver handover), `dashboard` (Module K figures), `reports` (Module K registers + CSV), `alerts` (godown low stock / expiry), `activity` (Module L audit trail), `schemas` (Zod request contracts) |
+| `src/services/` | Mock API: `orders` (billing, credit, counter, receipts; C1 edits, recheck, revoke), `credit` (dual-stage assessment), `inventory`, `dispatch` (assign, release + driver), `security` (C1 load check), `stock` (reservation rules), `overview`, `settings`, `collections` (ledger, ageing, payments against bills), `counter` (closing, driver handover), `dashboard` (Module K figures), `reports` (Module K registers + CSV), `alerts` (godown low stock / expiry), `activity` (Module L audit trail), `schemas` (Zod request contracts) |
 | `src/lib/csv.ts` | CSV writer (RFC 4180 quoting, UTF-8 BOM, plain-decimal ₹) and the Blob download |
 | `src/modules/billing` | Overview, B.1 order entry, orders, B.2 discrepancies, B.3 dispatch + manifest, receipts, customers & dues, customer ledger, counter closing, invoice/receipt print |
 | `src/modules/management` | MD dashboard and its inline SVG charts, reports, activity log |
 | `src/modules/inventory` | I.1 picking queue, I.2 pick verification, I.3 damage logger, stock ledger, stock alerts |
+| `src/modules/security` | C1 load check: trucks loading, per-line ticks and flags, sign-off |
 | `src/modules/driver` | D.1/D.2 run sheet, D.3 POD capture + collection, D.4 trip close |
 | `src/modules/admin` | Credit approvals, rules & settings, stock ledger |
 
@@ -63,7 +64,7 @@ otherwise.
   - Notes tendered work out the change to return.
   - Every non-credit settlement issues a receipt numbered `RCT-00001/26-27`.
   - The on-account part creates a bill, due after the customer's credit days.
-  - Drivers can collect cash on delivery as cash, UPI or both. The trip close shows cash to hand over separately from UPI.
+  - Drivers can collect cash on delivery as cash, UPI, a cheque (C1) or a mix. The trip close shows cash to hand over separately from UPI and cheques.
 - **Printed invoice.** It includes:
   - company GSTIN, FSSAI and contact details
   - place of supply
@@ -171,6 +172,24 @@ Two more tabs under **Rules & settings** (`/admin/settings/…`):
 - **Document numbering** (supervisor only): next number for FW, FR, RCT and DC with a live preview. A new value must be above the highest number already used this financial year (invoices, opening bills, receipts, challans), so FR cannot go back to 03008. Changes log `NUMBERING_CHANGED`, e.g. `FR next 3009 → 3150`.
 - Seed: `series.FR` starts at **3009**, so the demo counter sale is **FR-03009** and the Chinese Box delivery **FR-03010**. FW and RCT numbers are unchanged.
 - **Storage key** moves to `choice-erp-mvp-db-v6`.
+
+## C1: security load check, recheck, edits until release, driver cheques (22 Oct)
+
+Batch C1 of the 18-point post-MVP change list.
+
+- **Dispatch in three steps** (`services/dispatch.ts`, `services/security.ts`):
+  1. **Assign** (billing, Dispatch board): verified delivery orders go onto a vehicle and driver with the stop order and freight. Orders and trip are **LOADING**. No invoice, IRN or e-Way Bill yet; the stock stays reserved. Vehicle and driver are busy from here.
+  2. **Security load check** (new **Security** persona, Vinod S, phone app at `/security/trips`): every order's lines with item, batch, quantity and unit. Security ticks each line as loaded, or flags it **short** (with the count on the truck) or **missing** with a reason, which sends that order to **RECHECK**. **Sign off load check** is enabled only when every order is on the truck with every line ticked; orders and trip become **LOAD_CHECKED**. Only a `SECURITY` user can tick or sign off (separation of duties).
+  3. **Release** (billing, one click on the loading bay): only for a load-checked trip. This is the old manifest logic: invoices minted in stop order (FW/FR), IRN for B2B buyers, an e-Way Bill per order with the vehicle as Part B, credit charged to account. Orders become ASSIGNED_TO_VEHICLE (shown as **Released**), the trip **STAGED** (shown as **Released**), and the Trip documents downloads appear. The driver can start only after release.
+- **Recheck** (`requestRecheck`): godown (picking queue → *Picked, not yet released*, or the pick screen), billing (order detail) and security, on VERIFIED, LOADING or LOAD_CHECKED orders. The order shows in the picking queue with a **Recheck** badge and the reason; the godown re-verifies every line with the normal pick screen. Clean → back to staging or onto its truck (security re-checks it); a confirmed shortage → the normal discrepancy flow to billing.
+- **Edits until release** (`adjustOrder`, reused from discrepancy resolution; *Edit order* in the order detail opens order entry in edit mode): change quantity or rate, remove lines, add items, in any status before release (a counter pickup until it is paid). Untouched lines keep their batch, reservation, verification and load tick; a rate-only change re-prices without a re-pick; changed and new lines are re-reserved (FEFO, available-stock guard, split across godowns) and go back to the godown (*Re-pick 1 of 2*). An order on a truck stays on it; security re-checks it. A higher total re-runs the credit check (an approved override still covers up to the approved amount). The audit entry lists each change, old → new. The discrepancy re-submit uses the same rule, so in Scenario 1 only the changed Chackai line is re-picked.
+- **Revoke from truck** (loading bay or order detail): before release, back to dispatch staging as VERIFIED (freight and ticks cleared). The truck's remaining load must be signed off again; a trip with no orders left is **CANCELLED** and frees the vehicle.
+- **Locked after release.** Edit, recheck and revoke buttons are hidden once the order is invoiced, and the services refuse with a clear error (e.g. *"ORD-2026-0001 was released on TRIP-2026-0045 as FW-05696/26-27; it can no longer be edited."*). Trip start therefore finds nothing editable.
+- **Cash & Carry for every customer.** `defaultPriceLevel` is `Cash & Carry` for all eight customers; order entry starts from it and billing can pick another level per order. Every demo figure changed (Scenario 1 ₹11,067 → ₹9,765, Scenario 5 ₹1,481 and ₹1,890, sales today ₹13,504, collected ₹82,258 at day end…); see the demo script.
+- **Driver cheques.** Delivery collection adds **Cheque**: 6-digit number, bank, date and a **mandatory photo** (same camera/file input and compression as the POD, `processChequePhoto` in `lib/pod.ts`, with a *Sample cheque* fallback). The cheque shows on the delivery receipt and invoice, the order detail (with the photo), the collections register (*Cheque no. · bank · date* column) and the activity log. Driver cash stays **cash only**: trip close, the run sheet and the counter list the trip's cheques separately, and the handover card shows them (with photos) for the receiver to check. A cheque-only trip hands over with ₹0 cash.
+- **Activity log.** New area **Security & loading**: assigned for loading, trip assigned, recheck requested, load line flagged, security re-check needed, load checked, load check signed off, revoked from truck, trip cancelled. Dispatch has *Invoiced & released* and *Trip released* (which replaces *Manifest created*). Order entries now carry the status they leave (`AuditEvent.status`), so before → after replays exactly however an edit or recheck routes the order; older entries and the demo history fall back to the action.
+- **Dashboard and history.** Order-flow tiles add Recheck, Loading and Load Checked; Fleet adds *Loading*. *Verified → dispatched* now ends at billing's release (the invoice). The 30-day demo history records each trip's assignment, load check (Vinod S) and release, prices each order at its customer's default (Cash & Carry), and still leaves every opener figure unchanged.
+- **Storage key** moves to `choice-erp-mvp-db-v7`; the draft-order store to `choice-erp-draft-order-v3` (its default price level is Cash & Carry).
 
 ## Where the specs disagreed, and what the MVP does
 

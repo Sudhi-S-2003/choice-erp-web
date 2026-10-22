@@ -35,7 +35,9 @@ export const useStock = () => useQuery({ queryKey: ['stock'], queryFn: api.stock
 export const useDispatchStaging = () => useQuery({ queryKey: ['dispatch-staging'], queryFn: api.dispatchStaging });
 export const useCounterPickups = () => useQuery({ queryKey: ['counter-pickups'], queryFn: api.counterPickups });
 export const useFleet = () => useQuery({ queryKey: ['fleet'], queryFn: api.fleet });
+export const useLoadingTrips = () => useQuery({ queryKey: ['loading-trips'], queryFn: api.loadingTrips });
 export const useTrips = () => useQuery({ queryKey: ['trips'], queryFn: api.trips });
+export const useTrip = (id: string | undefined) => useQuery({ queryKey: ['trip', id], queryFn: () => api.trip(id!), enabled: !!id });
 export const useReceipts = () => useQuery({ queryKey: ['receipts'], queryFn: api.receipts });
 export const useOverview = () => useQuery({ queryKey: ['overview'], queryFn: api.overview });
 export const useSettings = () => useQuery({ queryKey: ['settings'], queryFn: api.settings });

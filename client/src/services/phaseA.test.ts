@@ -9,6 +9,7 @@ import { cashVariance, closeCounter, counterDay, countCash, receiveHandover } fr
 import { buildDashboard, marginOf, onTimeStats, stageTimes } from './dashboard';
 import { getDb, resetDb } from './db';
 import * as dispatch from './dispatch';
+import { loadAndRelease } from './testkit';
 import * as inventory from './inventory';
 import * as orders from './orders';
 import { localDate } from './orders';
@@ -140,12 +141,12 @@ describe('collections against old bills', () => {
 
     const o = orders.createOrder(
       {
-        customerId: 'cust-007', priceLevel: 'INSTITUTIONAL', deliveryRequired: true, paymentMode: 'CREDIT', submitToInventory: true,
-        items: [{ itemId: 'item-mcc-9mm', godownId: 'gdn-chk', quantity: 10, unitPrice: 135 }],
+        customerId: 'cust-007', priceLevel: 'Cash & Carry', deliveryRequired: true, paymentMode: 'CREDIT', submitToInventory: true,
+        items: [{ itemId: 'item-mcc-9mm', godownId: 'gdn-chk', quantity: 10, unitPrice: 141 }],
       },
       BILLING,
     );
-    expect(o).toMatchObject({ status: 'PENDING_INVENTORY', creditStatus: 'WARNED', grandTotal: 1418 });
+    expect(o).toMatchObject({ status: 'PENDING_INVENTORY', creditStatus: 'WARNED', grandTotal: 1481 });
     expect(buildLedger(getDb(), 'cust-007').closingBalance).toBe(35400);
   });
 
@@ -176,15 +177,15 @@ describe('counter closing & driver cash handover', () => {
     );
     // Old bill collected in cash at the counter.
     recordCollection({ customerId: 'cust-003', allocation: 'OLDEST_FIRST', components: [{ mode: 'CASH', amount: 5835 }] }, BILLING);
-    // COD delivery: ₹1,000 cash + ₹995 UPI; the cash stays with the driver until handover.
+    // COD delivery: ₹1,000 cash + ₹890 UPI; the cash stays with the driver until handover.
     const box = orders.createOrder(
-      { customerId: 'cust-003', priceLevel: 'Retail', deliveryRequired: true, paymentMode: 'CASH', submitToInventory: true, items: [{ itemId: 'item-fort-sun', godownId: 'gdn-chk', quantity: 10, unitPrice: 190 }] },
+      { customerId: 'cust-003', priceLevel: 'Cash & Carry', deliveryRequired: true, paymentMode: 'CASH', submitToInventory: true, items: [{ itemId: 'item-fort-sun', godownId: 'gdn-chk', quantity: 10, unitPrice: 180 }] },
       BILLING,
     );
     verifyAll(box.id);
-    const t = dispatch.createManifest({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'Central', stops: [{ orderId: box.id, priority: 1 }] }, BILLING);
+    const t = loadAndRelease({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'Central', stops: [{ orderId: box.id, priority: 1 }] }, BILLING);
     dispatch.startTrip(t.tripId, { startOdometer: 62890 }, 'usr-rajesh');
-    dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 995, reference: 'UPI/88213' }] }, 'usr-rajesh');
+    dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 890, reference: 'UPI/88213' }] }, 'usr-rajesh');
     expect(buildDashboard(getDb(), 'TODAY').fleet).toMatchObject({ cashWithDrivers: 1000, tripsOnRoad: 1 });
     expect(() => receiveHandover({ tripId: t.tripId, amount: 1000 }, BILLING)).toThrow(/still on the road/);
     dispatch.completeTrip(t.tripId, { endOdometer: 62912 }, 'usr-rajesh');
@@ -262,13 +263,13 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
     const settings = { creditWarnPct: 80, ewayThreshold: 0, nearExpiryDays: 30 };
 
     // §2 Scenario 1: ABC Food Services, override, damage flagged, FW-05696 on TRIP-0045, delivered, closed at 48,278 km
-    const s1 = orders.createOrder({ ...base, customerId: 'cust-002', priceLevel: 'INSTITUTIONAL', paymentMode: 'CREDIT', priority: 'URGENT', items: [line('item-ctl1001', 'gdn-chk', 12, 580), line('item-ctl1001', 'gdn-ptt', 5, 580)] }, BILLING);
+    const s1 = orders.createOrder({ ...base, customerId: 'cust-002', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', priority: 'URGENT', items: [line('item-ctl1001', 'gdn-chk', 12, 620), line('item-ctl1001', 'gdn-ptt', 5, 620)] }, BILLING);
     orders.approveCreditOverride(s1.id, { note: 'Approved by MD - key institutional account' }, 'usr-arun');
     const [chk, ptt] = orders.getOrder(s1.id).items;
     inventory.verifyOrder(s1.id, { verificationResults: [{ orderItemId: chk.id, verifiedQty: 10, isDiscrepancy: true, reason: 'DAMAGED' }, { orderItemId: ptt.id, verifiedQty: 5, isDiscrepancy: false }] }, GODOWN);
-    orders.adjustOrder(s1.id, { resubmitToInventory: true, adjustedItems: [line('item-ctl1001', 'gdn-chk', 10, 580), line('item-ctl1001', 'gdn-ptt', 5, 580)] }, BILLING);
+    orders.adjustOrder(s1.id, { resubmitToInventory: true, adjustedItems: [line('item-ctl1001', 'gdn-chk', 10, 620), line('item-ctl1001', 'gdn-ptt', 5, 620)] }, BILLING);
     verifyAll(s1.id);
-    const t1 = dispatch.createManifest({ vehicleId: 'veh-tata-ace', driverId: 'usr-suresh', routeName: 'r', stops: [{ orderId: s1.id, priority: 1 }] }, BILLING);
+    const t1 = loadAndRelease({ vehicleId: 'veh-tata-ace', driverId: 'usr-suresh', routeName: 'r', stops: [{ orderId: s1.id, priority: 1 }] }, BILLING);
     dispatch.startTrip(t1.tripId, { startOdometer: 48250 }, 'usr-suresh');
     dispatch.deliverOrder(s1.id, { podPhotoUrl: POD, receiverName: 'Chef Rajesh (Head Kitchen)' }, 'usr-suresh');
     dispatch.completeTrip(t1.tripId, { endOdometer: 48278 }, 'usr-suresh');
@@ -281,35 +282,35 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
     // §4 Scenario 3: 2 kg of green peas quarantined
     inventory.logDamage({ godownId: 'gdn-chk', batchId: 'batch-exp-batch-09', quantity: 2, category: 'CARTON_CRUSHED', remarks: 'Carton crushed during pallet restack.' }, GODOWN);
     // §5 Scenario 4: Saatvik credit order rejected, re-raised as COD
-    const s4 = orders.createOrder({ ...base, customerId: 'cust-007', priceLevel: 'INSTITUTIONAL', paymentMode: 'CREDIT', items: [line('item-mcc-9mm', 'gdn-chk', 10, 135)] }, BILLING);
+    const s4 = orders.createOrder({ ...base, customerId: 'cust-007', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', items: [line('item-mcc-9mm', 'gdn-chk', 10, 141)] }, BILLING);
     orders.rejectCreditOverride(s4.id, { note: 'Collect advance - account overdue' }, 'usr-arun');
-    orders.createOrder({ ...base, orderId: s4.id, customerId: 'cust-007', priceLevel: 'INSTITUTIONAL', paymentMode: 'CASH', items: [line('item-mcc-9mm', 'gdn-chk', 10, 135)] }, BILLING);
+    orders.createOrder({ ...base, orderId: s4.id, customerId: 'cust-007', priceLevel: 'Cash & Carry', paymentMode: 'CASH', items: [line('item-mcc-9mm', 'gdn-chk', 10, 141)] }, BILLING);
     // §6 Scenario 5: Cape Comorin (IGST, credit) + THE CHINESE BOX (COD) on Rajesh's TRIP-0046
-    const cape = orders.createOrder({ ...base, customerId: 'cust-008', priceLevel: 'INSTITUTIONAL', paymentMode: 'CREDIT', items: [line('item-mcc-9mm', 'gdn-chk', 10, 135)] }, BILLING);
-    const box = orders.createOrder({ ...base, customerId: 'cust-003', priceLevel: 'Retail', paymentMode: 'CASH', items: [line('item-fort-sun', 'gdn-chk', 10, 190)] }, BILLING);
+    const cape = orders.createOrder({ ...base, customerId: 'cust-008', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', items: [line('item-mcc-9mm', 'gdn-chk', 10, 141)] }, BILLING);
+    const box = orders.createOrder({ ...base, customerId: 'cust-003', priceLevel: 'Cash & Carry', paymentMode: 'CASH', items: [line('item-fort-sun', 'gdn-chk', 10, 180)] }, BILLING);
     verifyAll(cape.id);
     verifyAll(box.id);
-    const t2 = dispatch.createManifest({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'r', stops: [{ orderId: box.id, priority: 1 }, { orderId: cape.id, priority: 2 }] }, BILLING);
+    const t2 = loadAndRelease({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'r', stops: [{ orderId: box.id, priority: 1 }, { orderId: cape.id, priority: 2 }] }, BILLING);
     dispatch.startTrip(t2.tripId, { startOdometer: 62890 }, 'usr-rajesh');
-    dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 995, reference: 'UPI/88213' }] }, 'usr-rajesh');
+    dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 890, reference: 'UPI/88213' }] }, 'usr-rajesh');
     dispatch.deliverOrder(cape.id, { podPhotoUrl: POD, receiverName: 'Chef' }, 'usr-rajesh');
     // §7 Scenario 6: grace 10 days blocks an OLDSKOOL credit order, then back to 30
     updateSettings({ ...settings, overdueGraceDays: 10 }, 'usr-arun');
-    expect(orders.createOrder({ ...base, customerId: 'cust-001', priceLevel: 'INSTITUTIONAL', paymentMode: 'CREDIT', items: [line('item-fort-sun', 'gdn-chk', 1, 172)] }, BILLING).status).toBe('CREDIT_HOLD');
+    expect(orders.createOrder({ ...base, customerId: 'cust-001', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', items: [line('item-fort-sun', 'gdn-chk', 1, 180)] }, BILLING).status).toBe('CREDIT_HOLD');
     updateSettings({ ...settings, overdueGraceDays: 30 }, 'usr-arun');
 
     // §8 Scenario 7: the MD dashboard after Scenarios 1–6 (Rajesh still on the road)
     const tour = buildDashboard(getDb(), 'TODAY');
-    expect(tour.kpis).toMatchObject({ salesToday: 12916, invoicesToday: 4, collectionsToday: 2363, receiptsToday: 2, receivables: 2495011, overdue: 716249, overdueCustomers: 4 });
+    expect(tour.kpis).toMatchObject({ salesToday: 13504, invoicesToday: 4, collectionsToday: 2258, receiptsToday: 2, receivables: 2495704, overdue: 716249, overdueCustomers: 4 });
     expect(tour.fleet).toMatchObject({ tripsOnRoad: 1, kmToday: 28, cashWithDrivers: 1000 });
     expect(tour.flow.byStatus).toMatchObject({ CREDIT_HOLD: 1, PENDING_INVENTORY: 1 });
     expect(tour.godowns[0]).toMatchObject({ quarantinedValue: 1192 });
     expect(tour.lowStock.map((i) => [i.sku, i.available, i.reorderLevel])).toEqual([['CTL1001', 0, 20], ['EXP-TEST', 6, 10]]);
-    expect(tour.exceptions.creditOverrides).toEqual({ count: 1, value: 10353 });
+    expect(tour.exceptions.creditOverrides).toEqual({ count: 1, value: 11067 });
     expect(tour.exceptions.discrepancies.find((d) => d.reason === 'DAMAGED')).toEqual({ reason: 'DAMAGED', count: 1, value: 1024 });
     expect(tour.exceptions.damage.find((d) => d.category === 'CARTON_CRUSHED')).toEqual({ category: 'CARTON_CRUSHED', count: 1, value: 168 });
     expect(tour.flow.onTime).toMatchObject({ delivered: 3, onTime: 3 });
-    expect(tour.ageing.map((a) => a.amount)).toEqual([1778762, 400849, 235400, 0, 80000]);
+    expect(tour.ageing.map((a) => a.amount)).toEqual([1779455, 400849, 235400, 0, 80000]);
     expect(tour.topRisk[0].customer.id).toBe('cust-007');
 
     // §9 Scenario 8: Saatvik pays FW-04987 — ₹30,000 cash + ₹50,000 cheque → RCT-00003, Blocked → Warning
@@ -322,10 +323,10 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
     );
     expect(r.receipt.receiptNo).toBe('RCT-00003/26-27');
     expect(r.standing).toMatchObject({ stage: 'WARN', overdueAmount: 35400, oldestOverdueDays: 9, available: 64600 });
-    const again = orders.createOrder({ ...base, customerId: 'cust-007', priceLevel: 'INSTITUTIONAL', paymentMode: 'CREDIT', items: [line('item-mcc-9mm', 'gdn-chk', 10, 135)] }, BILLING);
-    expect(again).toMatchObject({ status: 'PENDING_INVENTORY', creditStatus: 'WARNED', grandTotal: 1418 });
+    const again = orders.createOrder({ ...base, customerId: 'cust-007', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', items: [line('item-mcc-9mm', 'gdn-chk', 10, 141)] }, BILLING);
+    expect(again).toMatchObject({ status: 'PENDING_INVENTORY', creditStatus: 'WARNED', grandTotal: 1481 });
     const paid = buildDashboard(getDb(), 'TODAY');
-    expect(paid.kpis).toMatchObject({ receivables: 2415011, overdue: 636249, overdueCustomers: 4, collectionsToday: 82363 });
+    expect(paid.kpis).toMatchObject({ receivables: 2415704, overdue: 636249, overdueCustomers: 4, collectionsToday: 82258 });
     expect(paid.ageing.find((a) => a.key === 'D30_PLUS')!.amount).toBe(0);
 
     // §10 Scenario 9: Rajesh closes at 62,912 km; the counter receives ₹1,000 and closes ₹100 short

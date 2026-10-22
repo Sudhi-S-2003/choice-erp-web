@@ -1,10 +1,11 @@
 // Screen B.3: Dispatch Assignment & Consolidated Manifest (prd-requirements.md §2, frontend-ui-spec.md §4.3)
-import { FileText, PackageCheck, Printer, QrCode, Truck, Zap } from 'lucide-react';
+// C1: assign → security load check (security app) → release. Documents are minted only at release.
+import { FileText, PackageCheck, Printer, QrCode, ShieldCheck, Truck, Undo2, Zap } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { shortName } from '../../components/RoleSwitcherBar';
-import { Badge, Button, EmptyState, Modal, PageHeader, PriorityBadge, TripBadge, cx } from '../../components/ui';
+import { Badge, Button, EmptyState, Modal, PageHeader, PriorityBadge, StatusBadge, TripBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useDispatchStaging, useFleet, useTrips } from '../../hooks/useApi';
+import { useAction, useDispatchStaging, useFleet, useLoadingTrips, useTrips } from '../../hooks/useApi';
 import { formatDate, formatINR, formatQty } from '../../lib/format';
 import { unitsSummary } from '../../lib/units';
 import { api } from '../../services/api';
@@ -23,6 +24,7 @@ export default function DispatchBoard() {
   const { data: staging = [] } = useDispatchStaging();
   const { data: fleet } = useFleet();
   const { data: trips = [] } = useTrips();
+  const { data: loadingTrips = [] } = useLoadingTrips();
   const [showAllTrips, setShowAllTrips] = useState(false);
   const [selected, setSelected] = useState<Record<string, Selection>>({});
   const [vehicleId, setVehicleId] = useState('');
@@ -53,7 +55,7 @@ export default function DispatchBoard() {
   const collectable = chosen.reduce((s, o) => s + (o.paymentMode === 'CREDIT' ? 0 : o.grandTotal + (Number(selected[o.id].extraCharges) || 0)), 0);
 
   const create = useAction(() =>
-    api.createManifest(
+    api.assignTrip(
       {
         vehicleId,
         driverId,
@@ -67,20 +69,21 @@ export default function DispatchBoard() {
   const generate = () =>
     create.mutate(undefined, {
       onSuccess: (r) => {
-        const ewbs = r.generatedInvoices.filter((g) => g.ewbNo).length;
-        const irns = r.generatedInvoices.filter((g) => g.irn).length;
-        toast.success(`${r.tripNumber} staged on ${r.vehicleReg}: ${r.generatedInvoices.length} invoice(s), ${irns} e-Invoice(s), ${ewbs} e-Way Bill(s). Download them below.`);
+        toast.success(`${r.tripNumber} is loading on ${r.vehicleReg} with ${r.stops.length} order(s). Security checks the load; then release it here to mint the documents.`);
         setSelected({});
         setVehicleId('');
         setDriverId('');
         setRouteTouched(false);
-        setManifestTrip(r.tripId);
       },
     });
 
   return (
     <div>
-      <PageHeader eyebrow="Billing · B.3" title="Dispatch assignment" subtitle="Load verified orders onto a vehicle, set the stop sequence, and mint invoices, e-Invoices and e-Way Bills in one click." />
+      <PageHeader
+        eyebrow="Billing · B.3"
+        title="Dispatch assignment"
+        subtitle="Assign verified orders to a vehicle and set the stop sequence. Security checks the load; releasing the trip then mints invoices, e-Invoices and e-Way Bills in one click."
+      />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         {/* Left: staging */}
         <section className="card">
@@ -216,7 +219,8 @@ export default function DispatchBoard() {
 
           {chosen.length > 0 && (
             <div className="rounded-lg bg-violet-50 px-3 py-2 text-xs text-violet-900">
-              <div className="mb-1 font-semibold">Generated with this trip</div>
+              <div className="mb-1 font-semibold">Generated with this trip — at release</div>
+              <div className="mb-1 text-[11px] text-violet-700">Assigning creates no invoice. Security ticks the load, then <b>Release</b> below mints:</div>
               <ul className="space-y-0.5">
                 <li className="flex items-center gap-1.5">
                   <FileText className="h-3.5 w-3.5" /> {chosen.length} tax invoice(s), FW/FR numbered in stop order
@@ -228,7 +232,7 @@ export default function DispatchBoard() {
                   <Truck className="h-3.5 w-3.5" /> {chosen.filter((o) => o.ewayBillRequired).length} e-Way Bill(s), Part B {vehicle ? <b className="font-mono">{vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b> : 'from the vehicle above'}
                 </li>
               </ul>
-              <div className="mt-1 text-[11px] text-violet-700">Download them as merged PDFs from the manifest that opens next. IRN / e-Way Bill numbers are DEMO until the GSP API is connected.</div>
+              <div className="mt-1 text-[11px] text-violet-700">Download them as merged PDFs from the manifest that opens on release. IRN / e-Way Bill numbers are DEMO until the GSP API is connected.</div>
             </div>
           )}
           <button
@@ -237,10 +241,12 @@ export default function DispatchBoard() {
             disabled={!vehicleId || !driverId || !routeName.trim() || chosen.length === 0 || !!priorityError || create.isPending}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3.5 font-semibold text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-emerald-300 disabled:shadow-none"
           >
-            <Zap className="h-5 w-5" /> 1-Click Generate Trip Manifest, Invoices &amp; e-Way Bills
+            <Truck className="h-5 w-5" /> Assign to vehicle for loading
           </button>
         </section>
       </div>
+
+      <LoadingBay trips={loadingTrips} onReleased={setManifestTrip} />
 
       {/* Recent trips */}
       <section className="mt-6">
@@ -301,6 +307,106 @@ export default function DispatchBoard() {
   );
 }
 
+/** C1: trips assigned but not released — security's progress, revoke, and the one-click release. */
+function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tripId: string) => void }) {
+  const actor = useActor();
+  const release = useAction((tripId: string) => api.releaseTrip(tripId, actor.id));
+  const revoke = useAction((v: { orderId: string; reason: string }) => api.revokeFromTrip(v.orderId, v.reason, actor.id));
+  if (trips.length === 0) return null;
+
+  const onRevoke = (o: OrderView) => {
+    const reason = window.prompt(`Revoke ${o.orderNo} (${o.customer.name}) from the truck? It goes back to dispatch staging. Reason (optional):`, '');
+    if (reason === null) return;
+    revoke.mutate({ orderId: o.id, reason }, { onSuccess: () => toast.info(`${o.orderNo} revoked from the truck; back in dispatch staging.`) });
+  };
+
+  return (
+    <section className="mt-6">
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="text-sm font-semibold text-slate-900">On the loading bay</h2>
+        <span className="text-xs text-slate-500">Security ticks every line and signs off; then release mints the documents</span>
+      </div>
+      <div className="grid gap-4 lg:grid-cols-2">
+        {trips.map((t) => {
+          const lines = t.orders.flatMap((o) => o.items);
+          const ticked = lines.filter((l) => l.loaded).length;
+          const ewbs = t.orders.filter((o) => o.ewayBillRequired).length;
+          return (
+            <div key={t.id} className={cx('card overflow-hidden', t.status === 'LOAD_CHECKED' && 'ring-1 ring-violet-200')}>
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-sm font-semibold">{t.tripNumber}</span>
+                    <TripBadge status={t.status} />
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    {t.vehicle.regNumber} · {shortName(t.driver.fullName)} · {t.routeName}
+                  </div>
+                </div>
+                <div className="text-right text-xs text-slate-500">
+                  {t.status === 'LOAD_CHECKED' ? (
+                    <span className="inline-flex items-center gap-1 font-semibold text-violet-700">
+                      <ShieldCheck className="h-3.5 w-3.5" /> Checked by {t.loadCheckedByUser ? shortName(t.loadCheckedByUser.fullName) : 'security'}
+                    </span>
+                  ) : (
+                    <span>
+                      Security: {ticked}/{lines.length} line(s) ticked
+                    </span>
+                  )}
+                </div>
+              </div>
+              <ul className="divide-y divide-slate-100">
+                {t.orders.map((o) => (
+                  <li key={o.id} className="flex flex-wrap items-center gap-2 px-4 py-2.5 text-sm">
+                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-[11px] font-bold text-slate-600">{o.tripStopPriority}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-xs font-semibold">{o.orderNo}</span>
+                        <span className="font-medium">{o.customer.name}</span>
+                        <StatusBadge status={o.status} />
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {unitsSummary([o])} · {formatINR(o.grandTotal)}
+                        {o.status === 'RECHECK' && o.recheckReason && <span className="text-rose-700"> · {o.recheckReason}</span>}
+                      </div>
+                    </div>
+                    <Button size="sm" variant="ghost" className="text-rose-700" disabled={revoke.isPending} onClick={() => onRevoke(o)}>
+                      <Undo2 className="h-3.5 w-3.5" /> Revoke
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+              <div className="border-t border-slate-100 bg-slate-50/60 px-4 py-3">
+                <div className="mb-2 text-[11px] text-slate-500">
+                  Release mints {t.orders.length} tax invoice(s) in stop order, {t.orders.filter((o) => o.customer.gstin).length} e-Invoice(s) and {ewbs} e-Way Bill(s) with Part B{' '}
+                  <b className="font-mono">{t.vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b>; credit orders are charged to account.
+                </div>
+                <Button
+                  variant="success"
+                  className="w-full"
+                  disabled={t.status !== 'LOAD_CHECKED' || release.isPending}
+                  onClick={() =>
+                    release.mutate(t.id, {
+                      onSuccess: (r) => {
+                        const irns = r.generatedInvoices.filter((g) => g.irn).length;
+                        const ewb = r.generatedInvoices.filter((g) => g.ewbNo).length;
+                        toast.success(`${r.tripNumber} released on ${r.vehicleReg}: ${r.generatedInvoices.length} invoice(s), ${irns} e-Invoice(s), ${ewb} e-Way Bill(s). The driver can start.`);
+                        onReleased(r.tripId);
+                      },
+                    })
+                  }
+                >
+                  <Zap className="h-4 w-4" /> {t.status === 'LOAD_CHECKED' ? 'Release trip: invoices, e-Invoices & e-Way Bills' : 'Release after the security load check'}
+                </Button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function ManifestModal({ trip, onClose }: { trip: TripView | null; onClose: () => void }) {
   return (
     <Modal
@@ -325,7 +431,15 @@ export function ManifestModal({ trip, onClose }: { trip: TripView | null; onClos
     >
       {trip && (
         <div className="space-y-4">
-          <TripDocuments trip={trip} />
+          {trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED' || trip.status === 'CANCELLED' ? (
+            <div className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-inset ring-amber-200 no-print">
+              {trip.status === 'CANCELLED'
+                ? 'This trip was cancelled before release; it has no documents.'
+                : 'Loading list. Invoices, e-Invoices and e-Way Bills are created when billing releases the trip after the security load check.'}
+            </div>
+          ) : (
+            <TripDocuments trip={trip} />
+          )}
           <div className="print-area">
             <ManifestSheet trip={trip} />
           </div>

@@ -13,7 +13,8 @@ import { audit, fiscalYear } from './orders';
 import { parse, transferSchema } from './schemas';
 import { availableQty, batchById } from './stock';
 
-const ACTIVE_TRIP = ['STAGED', 'OUT_FOR_DELIVERY'];
+// A vehicle is busy from assignment (C1: loading) until the trip closes.
+const ACTIVE_TRIP = ['LOADING', 'LOAD_CHECKED', 'STAGED', 'OUT_FOR_DELIVERY'];
 
 function findTransfer(db: Database, id: string) {
   const t = db.transfers.find((x) => x.id === id);
