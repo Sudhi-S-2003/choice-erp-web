@@ -6,6 +6,8 @@
 > The app also carries **30 days of demo history** (§3.4 of `DATABASE_AND_SEED.md`) so the MD dashboard and ledgers are not empty. It is simulated, never dated today, and leaves every number quoted in Scenarios 1–6 unchanged.
 >
 > **C1 (22 Oct):** every customer now defaults to the **Cash & Carry** price level, so the totals below are at Cash & Carry rates. Dispatch is three steps: billing **assigns** the orders to a vehicle, **security** (Vinod S) checks the load on a phone, and billing **releases** the trip, which is when the invoices, IRNs and e-Way Bills are created. Scenario 14 covers the rest of C1: recheck, editing an order with an added item, revoking an order from the truck, and a driver cheque.
+>
+> **C2 (22 Oct):** the counter keeps a **₹4,000 change float outside the books**: it is counted at opening, set aside at closing, and never part of expected cash, so Scenario 9's figures changed (expected **₹31,048**, not ₹33,048). Scenario 15 covers the rest of C2: a person with two roles, a trip collector holding cash for billing, responsibility handovers, the crew board and 3-letter product codes.
 
 ---
 
@@ -24,9 +26,10 @@ npm run dev      # http://localhost:3000
   * `[ 👩‍💼 Anjali M · Billing ]`
   * `[ 📦 Manoj K · Godown ]`
   * `[ 🔐 Vinod S · Security ]` (the gate's load check, C1)
-  * `[ 🚚 Suresh Kumar · Driver ]` (a dropdown next to it switches to Rajesh Nair)
+  * `[ 🚚 Suresh Kumar · Driver ]`
   * `[ 🛡️ Arun Varma · Supervisor ]`
   * `[ 📊 Mohan Krishnan · MD ]`
+* A desk with more than one person gets a **person** dropdown next to the buttons (Driver: Suresh / Rajesh; Billing: Anjali / Divya; Godown: Manoj / Biju; Security: Vinod / Biju). A person with several roles also gets an **Acting as** switch (C2: Biju Thomas holds Godown and Security).
 * Click **`Reset demo`** (top right) and confirm. This restores the original seed.
 
 ### 1.3 Demo Tips
@@ -305,23 +308,26 @@ Run it after Scenarios 1–6, while Rajesh is still on the road (before he close
 **Goal:** Driver cash reaches the drawer, the cashier counts by denomination, and a shortage is logged for management.
 
 1. Click **`[ 🚚 Rajesh Nair ]`** at phone width → **All stops done — close trip**. End odometer `62912` (**22 km**) → **`[ Close trip & submit run-sheet ]`**. The toast reminds him to hand `₹1,000.00` to the billing counter.
-2. **Verify** the run sheet now shows a yellow card **"Hand over cash at the billing counter · ₹1,000.00"** for TRIP-2026-0046. On the MD dashboard, cash with drivers still reads `₹1,000.00` (back, not handed over) and km today is `50`.
-3. Click **`[ 👩‍💼 Anjali M ]`** → **Counter closing** (`/billing/counter`). Under **Driver cash handover**, Rajesh · TRIP-2026-0046 shows `₹1,000`.
+2. **Verify** the run sheet now shows a yellow card **"Hand over cash at the billing counter · ₹1,000.00"** for TRIP-2026-0046 (the trip's collector is the billing counter, the default). On the MD dashboard, cash with drivers still reads `₹1,000.00` (back, not handed over) and km today is `50`.
+3. Click **`[ 👩‍💼 Anjali M ]`** → **Counter closing** (`/billing/counter`).
+   * **Change float ₹4,000.00 (C2):** count the opening float. Click **Fill the usual make-up** (₹100 × `20`, ₹50 × `20`, ₹20 × `25`, ₹10 × `50`; the total turns green at `₹4,000.00`) → **`[ Open counter ]`**. A count that is not exactly ₹4,000 cannot open the counter. The float is kept out of the books: it is in no expected figure, report or dashboard tile.
+   * Under **Driver cash handover**, Rajesh · TRIP-2026-0046 shows `₹1,000`.
    * Change the amount to `900`: a note becomes mandatory (*"Why short ₹100.00?"*). Put it back to `1000`.
    * Click **`[ Receive cash ]`**. Rajesh's run sheet now shows *"₹1,000.00 handed over"*; the dashboard's cash with drivers drops to `₹0.00`.
-4. **Expected cash in drawer:**
-   * Opening float **`₹2,000.00`** (carried forward from the last closing)
-   * \+ Counter sales — cash **`₹168.00`** (Scenario 2)
+4. **Expected collected cash** (the float is not in it):
+   * Counter sales — cash **`₹168.00`** (Scenario 2)
    * \+ Old-bill collections — cash **`₹30,000.00`** (Scenario 8)
-   * \+ Driver cash handed over **`₹1,000.00`**
+   * \+ Driver cash received by billing **`₹1,000.00`**
    * − Cash expenses: **Add cash expense** → *"Tea & snacks"* `120`
-   * = Expected cash **`₹33,048.00`**
-5. **Physical count:** ₹500 × `65`, ₹200 × `2`, ₹20 × `2`, ₹5 × `1`, ₹2 × `1`, ₹1 × `1` → Physical cash **`₹32,948.00`**, **Shortage `₹100.00`**.
-6. **`[ Close counter for today ]`** stays disabled until a closing note is entered: *"₹100 short — checked against the day book"*. Cash handed to MD defaults to **`₹30,948.00`**, leaving a float of **`₹2,000.00`**.
+   * = Expected collected cash **`₹31,048.00`**
+5. **Closing count:**
+   * **1. Change float set aside:** ₹100 × `20`, ₹50 × `20`, ₹20 × `25`, ₹10 × `50` = **`₹4,000.00`** (green). Any other total keeps **Close** disabled (*"Set aside exactly ₹4,000.00 as the float."*).
+   * **2. Collected cash (everything else):** ₹500 × `61`, ₹200 × `2`, ₹20 × `2`, ₹5 × `1`, ₹2 × `1`, ₹1 × `1` → **`₹30,948.00`**, **Shortage `₹100.00`**. A missing note always shows here, as a collected-cash shortage, because the float is set aside whole first.
+6. **`[ Close counter for today ]`** stays disabled until a closing note is entered: *"₹100 short — checked against the day book"*. All the collected cash, **`₹30,948.00`**, goes to the MD; the ₹4,000 float stays in the drawer for tomorrow.
 7. Click **`[ Close counter for today ]`**.
 8. **Verify:**
-   * The toast warns *"Shortage of ₹100.00 logged for management."*
-   * The closing card shows Expected `₹33,048.00`, Counted `₹32,948.00`, Variance `-₹100.00`, Handed to MD `₹30,948.00`, the notes counted, and the note.
+   * The toast reads *"Counter closed; ₹30,948.00 to the MD. Shortage of ₹100.00 logged for management."*
+   * The closing card shows Expected (collected) `₹31,048.00`, Counted (collected) `₹30,948.00`, Variance `-₹100.00`, Handed to MD `₹30,948.00`, the notes counted, the float set aside, and the note.
    * **Recent closings** has today on top with **Short ₹100.00**; earlier days come from the demo history.
    * A second closing for today is refused, and further driver cash goes into tomorrow's drawer.
    * **MD dashboard → Exceptions → Counter cash variance:** `1` of `1` closings, short `₹100.00`; the activity log has a `CASH_VARIANCE` entry.
@@ -336,9 +342,9 @@ Run it right after Scenario 9.
 
 1. Click **`[ 🛡️ Arun Varma ]`** → **Management → Activity log** (`/admin/activity`). The MD sees it too: use **Activity log** in the dashboard header, or the **Activity log** link on the *Exceptions* card.
 2. Read the grey banner: *Read-only … cannot be edited or deleted by anyone.* No row has an edit or delete control.
-3. Click **Today**. You should see **54 entries**. The area chips read:
+3. Click **Today**. You should see **55 entries**. The area chips read:
    * Orders `9` · Credit control `2` · Godown picking `4` · Damage & quarantine `1` · Counter sales `1`
-   * Security & loading `10` · Dispatch `11` · Driver & delivery `10` · Collections `1` · Cash & counter `3` · Rules & settings `2`
+   * Security & loading `10` · Dispatch `11` · Driver & delivery `10` · Collections `1` · Cash & counter `4` · Staff & handovers `0` · Rules & settings `2`
 
    Security & loading holds, for Scenarios 1 and 5, the three **Assigned for loading** and three **Load checked** order entries plus each trip's **Trip assigned for loading** and **Load check signed off**. Dispatch holds the three **Invoiced & released**, three **e-Invoice IRN generated** and three **e-Way Bill generated** entries and the two **Trip released** entries (Scenario 13).
 4. Type **`FW-05696`** in the search box. ABC Food Services' order trail reads, oldest at the bottom:
@@ -359,8 +365,9 @@ Run it right after Scenario 9.
    | Trip released | (trip-level) | Anjali M |
    | Out for delivery | Released → Out for Delivery | Suresh Kumar |
    | Delivered with POD | Out for Delivery → Delivered | Suresh Kumar |
-5. Clear the search and click **Cash & counter**. Three entries:
+5. Clear the search and click **Cash & counter**. Four entries:
    * **Driver cash received**, Rajesh, with a `TRIP-2026-0046` chip.
+   * **Counter opened (float counted)**, with an *Opening* chip.
    * **Counter closed**.
    * **Cash variance**, *Shortage of ₹100.00 …*.
 
@@ -522,10 +529,31 @@ Run it right after Scenario 9.
     * Mark all delivered. Clear Cash and enter **Cheque `2223`**: cheque no. `004517`, cheque date today, bank `Federal Bank`, then **Photo of cheque** (or *No camera? Sample cheque*). ✅ The photo is mandatory: submit stays disabled until it is there.
     * Add the POD photo and receiver *Head chef* → submit. ✅ *Receipt RCT-00001/26-27 issued.*
     * **Close trip** at `31432` (22 km). ✅ *Cash to hand over ₹0.00*, *Cheques to hand over · 1 · ₹2,223.00 · 004517 · Federal Bank · Hotel Sea Pearl*. The run sheet card reads **Hand over cheques at the billing counter**.
-12. **Anjali → Counter closing:** the handover card shows *Collected ₹0.00 cash + 1 cheque(s) ₹2,223.00* and the cheque with its photo, number, bank, date, invoice and receipt. Click **Receive cash & cheques** with ₹0. ✅ Expected cash stays **₹2,000.00** (the float): cheques never count as drawer cash.
+12. **Anjali → Counter closing:** the handover card shows *Collected ₹0.00 cash + 1 cheque(s) ₹2,223.00* and the cheque with its photo, number, bank, date, invoice and receipt. Click **Receive cash & cheques** with ₹0. ✅ Expected collected cash stays **₹0.00**: cheques never count as drawer cash, and the change float is not in the figure (C2).
 13. **Arun:**
     * **Reports → Collections register, Today:** RCT-00001, Cheque `2,223.00`, *Cheque no. · bank · date* `004517 · Federal Bank · <today>`.
     * **Activity log → Security & loading, Today:** *Assigned for loading* ×2, *Trip assigned for loading*, *Load line flagged* (Loading → Recheck, Vinod S), *Revoked from truck* (Loading → Verified), *Load checked*, *Load check signed off*. The *Delivered with POD* entry names the cheque.
+
+---
+
+## 15a. Scenario 15: Several Roles, a Collector Holding Cash, Handovers, the Crew Board and Product Codes (C2)
+
+**Goal:** Show C2: one person acting in two roles, driver cash collected by a colleague and carried to billing, responsibility passed between colleagues (accepted, and forced by the supervisor), the read-only crew board, and 3-letter product codes.
+
+> Run this on its own: click **Reset demo** first. Its numbers start fresh (ORD-2026-0001, TRIP-2026-0045, FR-03009, RCT-00001), so they repeat numbers from other runs.
+
+1. **Several roles (persona bar):** click **📦 Godown**, then pick **Biju Thomas** in the person dropdown. ✅ An **Acting as Godown | Security** switch appears. Click **Security**: ✅ Biju's Security screen (*Security · Biju Thomas*, Load check + Crew tabs). Click **Godown** to switch back. Opening a security link while acting as Godown also switches him to Security.
+2. **Product code (Anjali, New order):** THE CHINESE BOX, **Cash (COD)**. In the product cell type **`ffs`**: ✅ **FORTUNE FRYOLA SUN 1 LTR** with its `FFS` chip comes up first. Qty `10` → **`₹1,890.00`** → `F4`. ✅ `ORD-2026-0001`. (Sales desk → **Product codes** lists every code with **Suggest**, **Save** and **Clear**; codes are 3 letters A–Z and unique.)
+3. **Handover accepted:** **Manoj** opens ORD-2026-0001 → **Claim pick** (✅ *You have this*) → **Hand over** → colleague **Biju Thomas** (the only other Godown holder; Vinod and the MD are not offered), reason *"Going off shift at 2 pm"* → **Send request**. ✅ *Handover to Biju Thomas pending*; Manoj stays responsible until Biju answers.
+   * **Biju (Godown):** ✅ *Handed over to you · 1* at the top of the queue. **Accept**. ✅ The queue card shows **You**. Confirm the pick (`10`) → **Complete Pick & Stage for Dispatch**. Manoj could no longer complete it.
+4. **Collector (Anjali → Dispatch):** tick ORD-2026-0001, vehicle **KL-01-BW-8821**, driver **Rajesh Nair**, **Driver's cash goes to → Vinod S** → **Assign to vehicle for loading**. ✅ **TRIP-2026-0045**.
+5. **Vinod:** tick the line → **Sign off load check**. **Anjali → Release.** ✅ **FR-03009/26-27**.
+6. **Rajesh:** start at `62890`; deliver with **Cash `1000` + UPI `890`** (ref `UPI/88213`) → ✅ **RCT-00001/26-27**; close at `62912`. ✅ The run sheet reads **Hand over cash to Vinod S (collector) · ₹1,000.00**. The MD dashboard shows cash with drivers **`₹1,000.00`**.
+7. **Vinod (his Load check screen):** ✅ *Cash to receive from drivers · Rajesh Nair · TRIP-2026-0045 · ₹1,000.00*. Try `950`: a note becomes mandatory. Put back `1000` → **Receive cash**. ✅ A yellow card: **Cash you hold for billing · ₹1,000.00**. ✅ MD dashboard: cash with drivers **`₹0.00`**, *+ ₹1,000.00 with collectors*; the Fleet card lists *Vinod S · collector · TRIP-2026-0045*.
+8. **Handover forced:** Anjali saves a draft for ABC Food Services (FRUIT-88 ×12) → ✅ `ORD-2026-0002`. **Orders → ORD-2026-0002 → Hand over** → **Divya R**, *"Leaving early today"*. **Arun → Supervisor → Staff & roles**: the table shows Biju with Godown and Security ticked (MD role locked). Under **Responsibility handovers**, click **Force handover**. ✅ *Forced by supervisor*; the order's chain of custody reads *responsible now Divya R*.
+9. **Anjali → Counter closing:** **Fill the usual make-up → Open counter** (₹4,000 float). Under Driver cash handover, ✅ *Vinod S · TRIP-2026-0045 · Collector · Received ₹1,000.00 from Rajesh Nair* → **Receive from Vinod** (a different amount needs a note). ✅ Expected collected cash **`₹1,000.00`**. Float set aside: the usual make-up (`₹4,000.00`); collected cash ₹500 × `2` → **Balanced** → **Close counter**. ✅ Handed to MD **`₹1,000.00`**; the dashboard's cash with collectors is `₹0.00`.
+10. **Crew board (Rajesh, 375 px) → Crew tab:** ✅ Delivered: **TRIP-2026-0045 · KL-01-BW-8821 · Rajesh Nair · 1/1 delivered** and **FR-03009/26-27 · THE CHINESE BOX · Trivandrum Central · 9744556677**. Tap **Items · 1** on the order: ✅ `FFS` FORTUNE FRYOLA SUN 1 LTR · Godown 1 (Chackai) · **10 Nos**. Tap **Load list · 1 product(s)** on the trip: ✅ `FFS` … **10 Nos**. No prices, totals, credit or balances anywhere; no sideways scrolling. The Godown, Security and Billing apps have the same board.
+11. **Arun → Activity log → Staff & handovers, Today:** *Handover requested* (Manoj K, as Godown), *Handover accepted* (Biju Thomas, as Godown), *Handover requested* (Anjali M), *Handover forced by supervisor* (Arun Varma, as Supervisor). Every entry shows the role the person acted as; **Cash & counter** shows *Driver cash received* (Vinod S, as Security), *Collector cash received by billing*, *Counter opened* and *Counter closed*.
 
 ---
 
@@ -536,7 +564,7 @@ cd client
 npm test
 ```
 
-| Area | What the 104 tests assert |
+| Area | What the 131 tests assert |
 | :--- | :--- |
 | Calculation engine | The API spec's `17 × ₹580 @ 5%` = `₹10,353.00`; counter sale `₹368.00`; IGST `10 × ₹135 @ 5%` = `₹67.50`; amount in Indian words |
 | Seed integrity | For every customer, the bill-wise balances add up to `currentOutstanding` |
@@ -552,7 +580,7 @@ npm test
 | Demo sequence | Replays §2–§6 in order at Cash & Carry prices and checks the quoted numbers: FW-05696, FR-03009, RCT-00001, FR-03010, FW-05697, RCT-00002, ORD-…-0001, TRIP-…-0045/0046 — once on the plain seed and once on the seed with 30 days of demo history |
 | Demo history | Every customer's open bills still add up to its outstanding; stock, odometers and next document numbers are untouched; nothing is dated today; every ledger closes at the outstanding; every closing's count matches its denominations; the opener figures are unchanged |
 | Ageing & collections | Bucket edges (0 / 1–7 / 8–15 / 16–30 / 30+ days past due) and the seeded totals; oldest-first and selected-bill allocation; over-payment refused; cheque number required; Saatvik pays FW-04987 → Warning → its next credit order is released |
-| Counter closing | The blueprint example (₹34,200 counted vs ₹34,500 expected = −₹300); expected = float + counter cash + collections + driver cash − expenses; handover only after the trip closes, once, with a note for any difference; a variance needs a note and is audited; one closing per day |
+| Counter closing | The blueprint example (₹34,200 counted vs ₹34,500 expected = −₹300); C2: the counter opens with a float count that must total ₹4,000; expected = counter cash + collections + driver cash billing received − expenses, never the float; the float set aside at closing must total the day's float; handed to MD = counted collected cash; handover only after the trip closes, once, with a note for any difference; a variance needs a note and is audited; one closing per day |
 | Dashboard maths | Margin at estimated cost; on-time %; stage times from the audit trail (re-verification counts from the first submit); low-stock list; cash with drivers clears on handover |
 | Phase A sequence | Replays §2–§7 on the demo seed, then checks every figure quoted in §8–§10 |
 | CSV export | Commas, quotes, line breaks and ₹ survive a write → parse round trip. Amounts are plain decimals (`286223.00`), quantities are not padded (`2.375`, `17`), and there is no `-0.00`. Text starting with `= + - @` is neutralised. The file starts with a UTF-8 BOM and uses CRLF; file names follow the report and range |
@@ -569,6 +597,13 @@ npm test
 | C1 revoke & lock | Revoke returns the order to staging and makes security sign the rest off again; revoking the last order cancels the trip and frees the vehicle; after release (and after the trip starts) edit, recheck and revoke are refused; counter pickups stay editable until paid |
 | C1 cheques | A driver cheque needs a 6-digit number, the bank, the date and a photo; it shows on the receipt, the order, the collections register and the activity log; cheques stay out of the cash to hand over and the counter's expected cash; a cheque-only trip hands over with ₹0 cash |
 | Scenario 14 | Replays §15 on a fresh seed with the numbers it quotes |
+| C2 roles | Biju holds Godown + Security and passes both gates; roles granted on Staff & roles open the supervisor and driver gates; at least one role; the MD role is fixed; a supervisor keeps their own role; `ROLES_CHANGED` is audited |
+| C2 acting role | Audit entries record the role the person acted as: the gate's role, else the acting role if held, else the primary role; the activity log shows it |
+| C2 collector & custody | Only staff other than billing, the trip's driver and the MD can collect; driver → collector → billing, a note for any difference at each step; only billing-received cash counts in the drawer; cash held per person on the dashboard; the counter flow stays one step |
+| C2 float | Float counts at opening and closing must total the float; expected excludes it; a missing note is a collected-cash shortage; a new float amount applies from the next opening; the demo history follows the same model |
+| C2 handovers | The MD neither sends nor receives; the receiver must hold the stage's role; accept / decline / supervisor force; a claimed pick or load check is that person's; a driver changes only before the trip starts and only to a free driver; stale requests are refused |
+| C2 crew board & codes | The crew board carries no money field; each order lists its items (code, name, quantity, godown; the ordered quantity beside a short pick) and each trip a load list summed per product; codes are 3 letters, unique, set by billing or the supervisor, suggested from the name; an exact code match ranks first |
+| Scenario 15 | Replays §15a on a fresh seed with the numbers it quotes |
 
 > The REST endpoints in `API_SPECIFICATION.md` arrive with the Phase 2 backend. The mock API in `client/src/services/` uses the same request and response shapes.
 
@@ -597,7 +632,12 @@ npm test
 | **MD Dashboard** | Sales, margin (marked estimate), collections, receivables, ageing, order flow, godown health, fleet, staff and exceptions are live; every tile drills down to its list; billing cannot open it. | [ ] |
 | **Collections** | A payment against old bills settles them oldest-first or as selected, issues an `RCT-` receipt naming the bills, and the credit standing recomputes at once. | [ ] |
 | **Driver Handover** | Cash collected on delivery shows as "with drivers" until the counter receives it after the trip closes; a different amount needs a note. The trip's cheques show on the handover card to check against their photos and never count as drawer cash. | [ ] |
-| **Counter Closing** | Expected = float + counter cash + driver cash − expenses; the denomination count gives the variance; a variance needs a note and is logged; one closing per day. | [ ] |
+| **Counter Closing** | The ₹4,000 change float is counted at opening and set aside at closing, by denomination, and kept out of the books. Expected = counter cash + collections + driver cash received by billing − expenses; the collected-cash count gives the variance; a variance needs a note and is logged; all collected cash goes to the MD; one closing per day. | [ ] |
+| **Several Roles (C2)** | A person can hold several roles; the persona bar picks the person and the role they act as; every screen of a held role opens; the activity log shows the acting role. The supervisor sets roles on Staff & roles. | [ ] |
+| **Trip Collector (C2)** | Billing picks who collects each trip's driver cash (the counter by default). A named collector receives it on their own screen, holds it until billing confirms receipt, and the MD dashboard shows cash held per person. | [ ] |
+| **Responsibility Handover (C2)** | Anyone except the MD can hand a stage to a colleague who holds its role; the receiver accepts or declines; the supervisor can force a pending request; a trip's driver changes only before the start and only to a free driver. | [ ] |
+| **Crew Board (C2)** | Drivers, godown and security (and billing) see today's orders and trips by stage with customer, area, phone, items, vehicle, driver and trip — and no money — at 375 px. | [ ] |
+| **Product Codes (C2)** | Billing sets 3-letter codes (Suggest, unique, A–Z); typing a code in order entry brings that product first. | [ ] |
 | **Activity Log** | Every action on every desk appears with user, time, area and links to the order, customer, trip, receipt, batch or closing it touched. Order entries show the status before → after. It filters by user, area, dates and document number. There is no way to edit or delete an entry, and billing cannot open it. | [ ] |
 | **Reports & CSV** | Sales register, HSN summary, collections, receivables ageing, stock position and damage register show on screen for any date range. Their totals equal the MD dashboard for the same dates. Each downloads as a CSV that opens cleanly in Excel (₹, commas and quotes intact, numbers summable, TOTAL row). | [ ] |
 | **Godown Alerts** | The godown's Alerts tab badges and lists items at or below reorder level (by godown and in total, with the shortfall) and batches within the near-expiry window or expired. Tapping a batch opens the damage logger pre-filled as Expired. Quarantining it clears the alert. | [ ] |

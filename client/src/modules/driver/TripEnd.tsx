@@ -141,7 +141,7 @@ export default function TripEnd() {
                   close.mutate(undefined, {
                     onSuccess: (r) => {
                       toast.success(
-                        `${trip.tripNumber} closed · ${formatKm(r.totalDistance)} km. Vehicle is free for the next run.${cash > 0 ? ` Hand ${formatINR(cash)} cash to the billing counter.` : ''}${trip.cheques.length ? ` Hand over ${trip.cheques.length} cheque(s) too.` : ''}`,
+                        `${trip.tripNumber} closed · ${formatKm(r.totalDistance)} km. Vehicle is free for the next run.${cash > 0 ? ` Hand ${formatINR(cash)} cash to ${trip.collector ? `${trip.collector.fullName.split(' (')[0]} (collector)` : 'the billing counter'}.` : ''}${trip.cheques.length ? ` Hand over ${trip.cheques.length} cheque(s) too.` : ''}`,
                       );
                       navigate('/driver/run-sheet');
                     },

@@ -57,6 +57,10 @@ export interface OrderView extends Omit<SalesOrder, 'items'> {
   /** On a truck that is still loading (assigned, not released). */
   onLoadingTruck: boolean;
   recheckRequestedByUser: User | null;
+  /** C2: the billing clerk responsible now (after any handover; else the clerk who raised it). */
+  billingOwner: User | null;
+  /** C2: the godown person who claimed the pick or recheck. */
+  picker: User | null;
 }
 
 /** A cheque the driver collected on delivery (C1), for the counter to verify at handover. */
@@ -86,6 +90,10 @@ export interface TripView extends DeliveryTrip {
   chequeTotal: number;
   loadCheckedByUser: User | null;
   releasedByUser: User | null;
+  /** C2: security person who claimed the load check. */
+  securityUser: User | null;
+  /** C2: who receives the driver's cash; null = the billing counter. */
+  collector: User | null;
 }
 
 export interface CustomerView extends Customer {
@@ -139,6 +147,8 @@ export function toOrderView(db: Database, o: SalesOrder): OrderView {
     editable: EDITABLE.includes(o.status),
     onLoadingTruck: !!trip && (trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED'),
     recheckRequestedByUser: userById(db, o.recheckRequestedBy),
+    billingOwner: userById(db, o.billingOwnerId ?? o.billingAgentId),
+    picker: userById(db, o.pickerId),
   };
 }
 
@@ -197,6 +207,8 @@ export function toTripView(db: Database, t: DeliveryTrip): TripView {
     chequeTotal: round2(cheques.reduce((s, c) => s + c.amount, 0)),
     loadCheckedByUser: userById(db, t.loadCheckedBy),
     releasedByUser: userById(db, t.releasedBy),
+    securityUser: userById(db, t.securityId),
+    collector: userById(db, t.collectorId),
   };
 }
 

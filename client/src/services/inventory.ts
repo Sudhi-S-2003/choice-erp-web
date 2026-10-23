@@ -4,6 +4,7 @@ import type { DiscrepancyReason } from '../types';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, notFound } from './errors';
 import { byUrgency } from './dispatch';
+import { assertClaim } from './duties';
 import { assertStatus, audit, findOrder, syncTripStatus } from './orders';
 import { damageLogSchema, parse, verifySchema } from './schemas';
 import { availableQty, batchById, releaseLine } from './stock';
@@ -45,6 +46,7 @@ export function verifyOrder(orderId: string, input: unknown, actorId: string) {
   return transact((db) => {
     const order = findOrder(db, orderId);
     assertStatus(order, ['PENDING_INVENTORY', 'RECHECK'], 'verify');
+    assertClaim(db, order.pickerId, actorId, `the pick of ${order.orderNo}`); // C2: a claimed pick is that person's
     const wasRecheck = order.status === 'RECHECK';
     const byLine = new Map(verificationResults.map((r) => [r.orderItemId, r]));
 
@@ -68,6 +70,7 @@ export function verifyOrder(orderId: string, input: unknown, actorId: string) {
     }
 
     order.inventoryCheckerId = actorId;
+    order.pickerId = null; // the pick is done; a later recheck or re-pick starts unclaimed
     order.updatedAt = nowIso();
     const recheck = wasRecheck ? `Recheck (${order.recheckReason}): ` : '';
     order.recheckReason = null;

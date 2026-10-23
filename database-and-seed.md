@@ -1282,3 +1282,99 @@ model AuditEvent {
   * **Every customer's `defaultPriceLevel` is `Cash & Carry`** (was INSTITUTIONAL for HoReCa and supermarkets, Retail for THE CHINESE BOX). Billing can still pick another level per order.
   * The 30-day demo history prices each order at its customer's default level and records each trip's assignment, load check (by Vinod S) and release, so stage times and the activity log replay the same way as live trips.
 * **Storage:** the browser store moves to `choice-erp-mvp-db-v7`.
+
+### 3.9 C2: several roles per person, trip collectors, the change float, handovers, crew board, product codes (22 Oct)
+
+Additive, except that `User.role` becomes a list and the counter closing drops its carried-forward float.
+
+```prisma
+model User {
+  // … §1 fields, without `role` …
+  roles  UserRole[]          // at least one; roles[0] is the primary role shown where one label fits
+}
+
+model AuditEvent {
+  // … §3.5 / §3.8 fields …
+  role  UserRole?           // the role the person acted as (older entries: their primary role)
+}
+
+model StockItem {
+  // … §1 / §3.3 fields …
+  shortCode  String?  @unique   // exactly 3 letters A–Z, stored upper case
+}
+
+model SalesOrder {
+  // … §1 / §3.1 / §3.8 fields …
+  billingOwnerId  String?   // clerk responsible at billing stages after a handover (null = billingAgentId)
+  pickerId        String?   // godown person who claimed the pick / recheck (cleared once verified)
+}
+
+model DeliveryTrip {
+  // … §1 / §3.8 fields …
+  securityId   String?    // security person who claimed the load check
+  collectorId  String?    // who receives the driver's cash; null = the billing counter
+}
+
+model CashHandover {
+  // … §3.3 fields (step 1: driver → collector: expected, amount, note, receivedBy, at) …
+  collectorId        String?
+  billingAmount      Decimal?   // step 2: what billing received (same as amount when billing collected)
+  billingNote        String?
+  billingReceivedBy  String?
+  billingAt          DateTime?  // null while a collector holds the cash
+}
+
+model CounterOpening {          // the change float counted at the start of a business day
+  id             String   @id
+  date           String   // YYYY-MM-DD, one per day
+  counterId      String
+  changeFloat    Decimal  // settings.changeFloat at opening; closing must set aside exactly this
+  denominations  Json     // { "100": 20, "50": 20, "20": 25, "10": 50 }
+  openedBy       String
+  openedAt       DateTime
+}
+
+model CounterClosing {
+  // … §3.3 fields, minus openingFloat and carryForward …
+  changeFloat         Decimal  // set aside, outside the books
+  floatDenominations  Json     // must total changeFloat
+  // expectedCash, denominations, countedCash, variance: collected cash only
+  // cashHandedToMd = countedCash
+}
+
+enum DutyKind { ORDER_BILLING  PICK  LOAD_CHECK  TRIP }
+enum HandoverStatus { PENDING  ACCEPTED  DECLINED  FORCED }
+
+model HandoverRequest {
+  id            String          @id
+  kind          DutyKind
+  orderId       String?         // ORDER_BILLING, PICK
+  tripId        String?         // LOAD_CHECK, TRIP
+  fromUserId    String
+  toUserId      String
+  reason        String
+  status        HandoverStatus
+  requestedAt   DateTime
+  decidedBy     String?
+  decidedAt     DateTime?
+  decisionNote  String?         // decline reason or the supervisor's note when forcing
+}
+
+model Settings {
+  // … §3.3 fields, minus counterOpeningFloat …
+  changeFloat  Decimal  @default(4000)
+}
+```
+
+* **Roles.** Role gates check the roles a person holds (`requireRole`); ADMIN and MANAGEMENT keep their access to every screen. The app sends the acting role with each call (as a request header would) and audit entries record it: the role the gate accepted, else the acting role if held, else the primary role. **Staff & roles** (supervisor) ticks roles per person; at least one is required, MANAGEMENT can be neither granted nor removed there, and a supervisor cannot remove their own supervisor role. Logged as `ROLES_CHANGED`.
+* **Trip collector (point 10).** Billing picks the collector at assignment: the billing counter (default, `null`) or any staff member except billing (who *is* the counter), the trip's driver and the MD. A named collector receives the cash (and checks the cheques) after the trip closes, with a note for any difference (`CASH_HANDOVER`); it is then in their custody until billing confirms receipt from them, again with a note for any difference (`COLLECTOR_CASH_RECEIVED`). Only cash billing has received counts in the counter closing. The MD dashboard lists cash held per person: drivers, and collectors who have not handed it over.
+* **Change float (point 14).** `settings.changeFloat` (₹4,000, editable; a new amount applies from the next opening) replaces the carried-forward opening float. The clerk counts it by denomination to open the counter (`COUNTER_OPENED`, must total the float) and sets it aside by denomination at closing (must total the day's float). Expected cash = counter cash sales + old-bill collection cash + driver cash received by billing − cash expenses; variance is on collected cash only; handed to MD = counted collected cash. The float never reaches the books, reports or dashboard cash figures.
+* **Handovers (point 16).** One light responsible-person field per stage: billing stages (DRAFT, CREDIT_HOLD, DISCREPANCY_FLAGGED, VERIFIED) → `billingOwnerId ?? billingAgentId`, needs BILLING; pick / recheck → `pickerId` (claimed), needs INVENTORY; load check (trip LOADING) → `securityId` (claimed, or by the first tick), needs SECURITY; trip before start → `driverId`, needs DRIVER and a driver with no other open trip. The responsible person asks a named colleague with a reason; the receiver accepts or declines; the supervisor can force a pending request. The MD can neither send nor receive. Acceptance re-checks every rule. A claimed pick or load check can only be worked by that person. Audit: `PICK_CLAIMED`, `LOAD_CHECK_CLAIMED`, `HANDOVER_REQUESTED`, `HANDOVER_ACCEPTED`, `HANDOVER_DECLINED`, `HANDOVER_FORCED` (new area *Staff & handovers*, with `ROLES_CHANGED`).
+* **Crew board (point 15).** A read model, not a table: today's orders and trips grouped by stage (waiting for pick, recheck, verified/staging, loading, load checked, released, on the road, delivered) with customer, area, phone, vehicle, driver and trip number, each order's item lines (code, name, quantity — verified once picked, with the ordered quantity when it differs — and godown) and each trip's load list summed per product, built field by field so it carries no prices, totals, credit or balances.
+* **Product codes (point 17).** Billing staff or the supervisor set or clear `shortCode` (`SHORTCODE_SET`); **Suggest** derives an unused code from the name (initials first). The product search matches the code, name or SKU and puts an exact code match first.
+* **Seed:**
+  * **Biju Thomas** holds `['INVENTORY', 'SECURITY']`; everyone else keeps one role.
+  * Product codes: CTL1001 `CBB`, CTL1002 `CNG`, MCC-9MM `MFF`, MILK-UHT `MMC`, FORT-SUN `FFS`, FRUIT-88 `FSC`, CUIS-MAYO `CVM`, 2M-WHITE `WCC`, EXP-TEST `PGP`.
+  * `settings.changeFloat = 4000`.
+  * The 30-day demo history opens every day with the ₹4,000 float (₹100 × 20, ₹50 × 20, ₹20 × 25, ₹10 × 50), closes it on the new model (expenses only out of takings, all collected cash to the MD), sends every trip's cash straight to the counter (`collectorId` null) and records each trip's load check as claimed by Vinod S.
+* **Storage:** the browser store moves to `choice-erp-mvp-db-v8`; the session store to `choice-erp-session-v2` (a person plus an acting role).

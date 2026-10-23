@@ -1,6 +1,6 @@
 # Choice ERP MVP: Combined Test Run
 
-One pass through every feature, from MVP through Phase A, Phase B, the compliance add-on and C1 (security load check, recheck, edits until release, revoke, driver cheques). It takes about an hour.
+One pass through every feature, from MVP through Phase A, Phase B, the compliance add-on, C1 (security load check, recheck, edits until release, revoke, driver cheques) and C2 (several roles per person, trip collectors, the change float, handovers, the crew board, product codes). It takes about an hour and a quarter.
 
 The full narrative, with every expected value spelled out, is in `testing-and-demo-script.md` (§ numbers are given in brackets). This checklist runs the same steps once, in one order, and checks each figure in one place.
 
@@ -9,6 +9,8 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
 > * Run the parts **in order**: invoice, receipt, trip and challan numbers depend on it.
 > * Godown (Manoj), Security (Vinod) and Driver (Suresh / Rajesh) are phone apps, so use a 375 px window for them. Billing, Supervisor (Arun) and MD (Mohan) use a desktop window. The two windows stay in sync.
 > * Every customer defaults to the **Cash & Carry** price level (C1), so the amounts below are at Cash & Carry rates.
+> * The persona bar picks a **person** (dropdown beside the desk buttons when a desk has several people) and, for someone with several roles, the role they **act as** (C2: Biju Thomas, Godown + Security).
+> * The counter's **₹4,000 change float** is kept out of the books (C2): counted at opening, set aside at closing, never in expected cash.
 > * e-Invoice Ack and e-Way Bill numbers are DEMO series that continue after the 30-day demo history. Check their format, not the exact digits.
 
 ---
@@ -128,17 +130,18 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
 1. **Rajesh:** **All stops done — close trip**, end odometer `62912`. ✅ 22 km.
    * ✅ A yellow **Hand over ₹1,000.00** card appears.
    * ✅ The MD dashboard shows cash with drivers **₹1,000** and **50 km** today.
-2. **Anjali → Counter closing:** TRIP-2026-0046 shows ₹1,000.
-   * Type `900`: ✅ a note becomes required. Put it back to `1000`.
+2. **Anjali → Counter closing:**
+   * **Change float:** type ₹500 × 7 → ✅ the total shows ₹3,500 of ₹4,000 and **Open counter** stays disabled. Click **Fill the usual make-up** (₹100 × 20, ₹50 × 20, ₹20 × 25, ₹10 × 50) → **Open counter**. ✅ *Counted at opening by Anjali M*.
+   * TRIP-2026-0046 shows ₹1,000. Type `900`: ✅ a note becomes required. Put it back to `1000`.
    * Click **Receive cash**. ✅ Cash with drivers is ₹0.
-3. Add expense *Tea & snacks* `120`. ✅ Expected **₹33,048** (2,000 + 168 + 30,000 + 1,000 − 120).
-4. Count: ₹500 × 65, ₹200 × 2, ₹20 × 2, ₹5 × 1, ₹2 × 1, ₹1 × 1.
-   * ✅ ₹32,948, **short ₹100**.
+3. Add expense *Tea & snacks* `120`. ✅ Expected collected cash **₹31,048** (168 + 30,000 + 1,000 − 120; the float is not in it).
+4. Count:
+   * **Float set aside:** the usual make-up. ✅ ₹4,000 in green. (Change ₹10 × 50 to 49: ✅ *Set aside exactly ₹4,000.00 as the float*, Close disabled. Put it back.)
+   * **Collected cash:** ₹500 × 61, ₹200 × 2, ₹20 × 2, ₹5 × 1, ₹2 × 1, ₹1 × 1. ✅ ₹30,948, **short ₹100**.
    * ✅ **Close counter** stays disabled until you add a note.
-   * ✅ Handed to MD defaults to ₹30,948.
 5. Close. Check:
-   * ✅ A warning toast.
-   * ✅ The card shows Variance −₹100.
+   * ✅ A warning toast: *₹30,948.00 to the MD … Shortage of ₹100.00*.
+   * ✅ The card shows Expected ₹31,048, Counted ₹30,948, Variance −₹100, Handed to MD ₹30,948, and the float set aside.
    * ✅ Today is top of *Recent closings*.
    * ✅ A second closing for today is refused.
 
@@ -166,10 +169,10 @@ Then:
 
 **Activity log** (Arun → Management → Activity log, **Today**):
 
-* ✅ **54 entries**:
+* ✅ **55 entries**:
   * Orders 9 · Credit 2 · Picking 4 · Damage 1 · Counter sales 1
   * **Security & loading 10** (3 *Assigned for loading*, 3 *Load checked*, 2 *Trip assigned for loading*, 2 *Load check signed off*)
-  * **Dispatch 11** (3 *Invoiced & released*, 3 *e-Invoice IRN generated*, 3 *e-Way Bill generated*, 2 *Trip released*) · Delivery 10 · Collections 1 · Cash 3 · Settings 2
+  * **Dispatch 11** (3 *Invoiced & released*, 3 *e-Invoice IRN generated*, 3 *e-Way Bill generated*, 2 *Trip released*) · Delivery 10 · Collections 1 · **Cash 4** · Staff & handovers 0 · Settings 2
 * ✅ Search `FW-05696`. The trail runs:
   1. Submitted (→ Credit Hold)
   2. Override approved
@@ -185,7 +188,8 @@ Then:
   12. Trip released
   13. Out for delivery
   14. Delivered
-* ✅ **Cash & counter**: driver cash received (the TRIP-2026-0046 chip opens the manifest), counter closed and cash variance.
+* ✅ **Cash & counter**: driver cash received (the TRIP-2026-0046 chip opens the manifest), counter opened (float counted), counter closed and cash variance.
+* ✅ Each entry's user shows the role acted as (e.g. *as Billing*).
 * ✅ The user filter set to **Rajesh** shows trip closed, delivered ×2, trip started at 62890 km, and out for delivery ×2.
 * ✅ **Rules & settings** shows *30 → 10* and *10 → 30*. **Download CSV** works.
 
@@ -258,8 +262,28 @@ Run this after **Reset demo** (it is a separate run; its numbers start again at 
     * ✅ Submit stays disabled until the cheque photo is taken (or *No camera? Sample cheque*).
     * POD photo, receiver *Head chef* → ✅ **RCT-00001/26-27**.
     * Close the trip at `31432`. ✅ Cash to hand over ₹0.00; *Cheques to hand over · 1 · ₹2,223.00*.
-12. **Anjali → Counter closing:** ✅ the handover card shows the cheque with its photo, number, bank and date. **Receive cash & cheques** with ₹0. ✅ Expected cash stays **₹2,000.00**.
+12. **Anjali → Counter closing:** ✅ the handover card shows the cheque with its photo, number, bank and date. **Receive cash & cheques** with ₹0. ✅ Expected collected cash stays **₹0.00** (cheques are not cash; the float is not in it).
 13. **Arun:** ✅ the collections register (Today) shows RCT-00001 under **Cheque** with `004517 · Federal Bank · <date>`; the activity log's **Security & loading** area shows the flag, the revoke and the sign-off.
+
+## Part 12a: C2 — several roles, a collector, handovers, crew board, product codes (§15a)
+
+Run this after **Reset demo** (a separate run: ORD-2026-0001, TRIP-2026-0045, FR-03009, RCT-00001 again).
+
+1. **Persona bar:** Godown → person **Biju Thomas**. ✅ *Acting as Godown | Security*. Click **Security** ✅ *Security · Biju Thomas*; back to **Godown**.
+2. **Anjali → New order:** THE CHINESE BOX, Cash (COD); in the product cell type `ffs`. ✅ FORTUNE FRYOLA SUN (chip `FFS`) is first. Qty 10 → ✅ **₹1,890** → `F4` → ORD-2026-0001.
+   * **Product codes** page: ✅ every product has a code; `MFF` on another product → ✅ *Already used*; **Suggest** fills a free code.
+3. **Manoj:** open ORD-2026-0001 → **Claim pick** → **Hand over** → ✅ only Biju is offered → reason → send. ✅ *Handover to Biju Thomas pending*.
+4. **Biju (Godown):** ✅ *Handed over to you · 1* → **Accept** → ✅ queue shows **You** → confirm the pick.
+5. **Anjali → Dispatch:** KL-01-BW-8821, Rajesh, **Driver's cash goes to: Vinod S** → assign. ✅ TRIP-2026-0045.
+6. **Vinod:** tick → sign off. **Anjali:** release ✅ **FR-03009**.
+7. **Rajesh:** start `62890`, Cash 1,000 + UPI 890 → ✅ **RCT-00001**, close at `62912`. ✅ *Hand over cash to Vinod S (collector) · ₹1,000.00*.
+8. **Vinod:** ✅ *Cash to receive from drivers* → `950` needs a note → `1000` → **Receive cash**. ✅ *Cash you hold for billing · ₹1,000.00*.
+   * ✅ **MD dashboard:** cash with drivers ₹0, *+ ₹1,000.00 with collectors*; Fleet lists *Vinod S · collector*.
+9. **Anjali:** save a draft for ABC Food Services (FRUIT-88 ×12) → ORD-2026-0002 → **Hand over** to Divya R.
+   * **Arun → Staff & roles:** ✅ Biju has Godown + Security; MD role is locked; unticking someone's only role is impossible. **Force handover** → ✅ *Forced by supervisor*; ORD-2026-0002 reads *responsible now Divya R*.
+10. **Anjali → Counter closing:** open the counter (usual make-up) → **Receive from Vinod** ₹1,000 → ✅ Expected collected **₹1,000** → float set aside ₹4,000, collected ₹500 × 2 → ✅ **Balanced**, handed to MD **₹1,000**.
+11. **Rajesh → Crew (375 px):** ✅ Delivered: TRIP-2026-0045 (1/1) and FR-03009 THE CHINESE BOX with phone 9744556677. ✅ **Items · 1** opens `FFS` FORTUNE FRYOLA SUN 1 LTR · Godown 1 (Chackai) · 10 Nos; the trip's **Load list** shows the same 10 Nos. No ₹ amounts; no sideways scroll. ✅ Godown and Security have a **Crew** tab too; billing has **Crew board** in the sidebar.
+12. **Arun → Activity log → Staff & handovers:** ✅ 4 entries (requested / accepted / requested / forced), each with *as Godown*, *as Billing* or *as Supervisor*.
 
 ## Part 13: Access control and optional checks
 
@@ -293,5 +317,10 @@ Run this after **Reset demo** (it is a separate run; its numbers start again at 
 | Godown alerts → quarantine in two taps | [ ] |
 | G2G transfer: DC challan + e-Way Bill, stock in transit → received | [ ] |
 | Role restrictions (billing cannot open the activity log; sees 3 reports) | [ ] |
+| C2: several roles per person, acting role in the activity log, Staff & roles | [ ] |
+| C2: trip collector holds cash until billing confirms; cash held per person on the dashboard | [ ] |
+| C2: ₹4,000 change float counted at opening and closing, kept out of expected cash | [ ] |
+| C2: handover request → accept / decline; supervisor force; MD excluded; role required | [ ] |
+| C2: crew board at 375 px with item lists and trip load lists, no money; 3-letter product codes in billing search | [ ] |
 
-Automated: `cd client && npm test`, 104 tests (§16 of the demo script).
+Automated: `cd client && npm test`, 131 tests (§16 of the demo script).

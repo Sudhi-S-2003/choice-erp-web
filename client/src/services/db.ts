@@ -3,6 +3,7 @@
 // Prisma `$transaction` will give once the Express backend replaces this module.
 import { buildDemoSeed } from '../data/demoHistory';
 import type { Database } from '../types';
+import { resetGateRole } from './roles';
 
 // v3: Phase A tables (collections, handovers, closings, discrepancies) + 30-day demo history.
 // v4: Phase B audit refs (customer / trip / receipt / batch / closing) and trip-level audit events.
@@ -11,7 +12,10 @@ import type { Database } from '../types';
 //     FR numbering from 03009 (Tally already used FR-03008).
 // v7: C1 — loading / load-checked / recheck statuses, security load ticks, trips released by billing,
 //     driver cheques, the security user, and Cash & Carry as every customer's default price level.
-const STORAGE_KEY = 'choice-erp-mvp-db-v7';
+// v8: C2 — several roles per person (`User.roles`), acting role on audit entries, trip collectors and
+//     cash custody, the ₹4,000 change float kept out of the books (counter openings, float counts),
+//     responsibility handovers with claimed picks / load checks, and 3-letter product shorthands.
+const STORAGE_KEY = 'choice-erp-mvp-db-v8';
 
 const storage = (): Storage | null => {
   try {
@@ -47,6 +51,7 @@ export const getDb = (): Readonly<Database> => db;
 
 export function transact<T>(fn: (draft: Database) => T): T {
   const draft = structuredClone(db);
+  resetGateRole();
   const result = fn(draft);
   db = draft;
   persist(db);

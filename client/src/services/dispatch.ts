@@ -8,6 +8,7 @@ import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, notFound } from './errors';
 import { dispatchGodownFor, issueEwayBill, needsEwayBill } from './compliance';
 import { applyTotals, assertStatus, audit, auditEInvoice, chargeToAccount, finalizeBilling, findCustomer, findOrder, findTrip, issueReceipt } from './orders';
+import { holds } from './roles';
 import { completeTripSchema, deliverSchema, manifestSchema, parse, startTripSchema } from './schemas';
 import { toOrderView, toTripView } from './views';
 
@@ -38,8 +39,10 @@ export function fleet() {
   return {
     vehicles: db.vehicles.map((v) => ({ ...v, activeTrip: active.find((t) => t.vehicleId === v.id) ?? null })),
     drivers: db.users
-      .filter((u) => u.role === 'DRIVER')
+      .filter((u) => holds(u, 'DRIVER'))
       .map((u) => ({ ...u, activeTrip: active.find((t) => t.driverId === u.id) ?? null })),
+    /** C2: who can collect a trip's cash besides the billing counter (any staff but billing, who is the counter, and the MD). */
+    collectors: db.users.filter((u) => !holds(u, 'BILLING') && !holds(u, 'MANAGEMENT')),
   };
 }
 
@@ -52,8 +55,17 @@ export function assignTrip(input: unknown, actorId: string) {
   return transact((db) => {
     const vehicle = db.vehicles.find((v) => v.id === body.vehicleId);
     if (!vehicle) throw notFound('Vehicle');
-    const driver = db.users.find((u) => u.id === body.driverId && u.role === 'DRIVER');
+    const driver = db.users.find((u) => u.id === body.driverId && holds(u, 'DRIVER'));
     if (!driver) throw notFound('Driver');
+    // C2: the collector receives the driver's cash and must hand it to billing; billing itself is the counter (null).
+    const collectorId = body.collectorId || null;
+    if (collectorId) {
+      const collector = db.users.find((u) => u.id === collectorId);
+      if (!collector) throw notFound('Collector');
+      if (collector.id === driver.id) throw badRequest('COLLECTOR_IS_DRIVER', 'The driver cannot collect their own cash; choose someone else or the billing counter.');
+      if (holds(collector, 'MANAGEMENT')) throw badRequest('COLLECTOR_MD', 'The MD does not collect driver cash; choose a staff member or the billing counter.');
+      if (holds(collector, 'BILLING')) throw badRequest('COLLECTOR_IS_BILLING', `${collector.fullName.split(' (')[0]} is billing: choose "Billing counter" for cash that comes straight to the counter.`);
+    }
     if (db.trips.some((t) => t.vehicleId === vehicle.id && ACTIVE_TRIP.includes(t.status))) {
       throw conflict('VEHICLE_BUSY', `${vehicle.regNumber} is already on an open trip.`);
     }
@@ -78,6 +90,8 @@ export function assignTrip(input: unknown, actorId: string) {
       loadCheckedAt: null,
       releasedBy: null,
       releasedAt: null,
+      securityId: null,
+      collectorId,
       startedAt: null,
       closedAt: null,
       createdAt: now,
@@ -107,7 +121,9 @@ export function assignTrip(input: unknown, actorId: string) {
       actorId,
       null,
       'TRIP_ASSIGNED',
-      `${trip.tripNumber} (${trip.routeName}) on ${vehicle.regNumber} with ${driver.fullName.split(' (')[0]}; ${stops.length} stop(s) loading: ${stops.map((s) => s.orderNo).join(', ')}`,
+      `${trip.tripNumber} (${trip.routeName}) on ${vehicle.regNumber} with ${driver.fullName.split(' (')[0]}; ${stops.length} stop(s) loading: ${stops.map((s) => s.orderNo).join(', ')}; cash to ${
+        collectorId ? `${db.users.find((u) => u.id === collectorId)!.fullName.split(' (')[0]} (collector)` : 'the billing counter'
+      }`,
       { tripId: trip.id },
     );
     return { tripId: trip.id, tripNumber: trip.tripNumber, vehicleReg: vehicle.regNumber, stops, status: trip.status };

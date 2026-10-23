@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, Flame, Info, ShieldAlert, ShieldCheck, X, XCircle } from 'lucide-react';
 import { useEffect, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { useToasts } from '../store/toast';
-import type { CreditStatus, OrderPriority, OrderStatus, TripStatus } from '../types';
+import type { CreditStatus, HandoverStatus, OrderPriority, OrderStatus, TripStatus } from '../types';
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
 export { cx };
@@ -62,7 +62,7 @@ const TONES: Record<Tone, { pill: string; dot: string }> = {
 
 export function Badge({ tone = 'slate', children, className, dot }: { tone?: Tone; children: ReactNode; className?: string; dot?: boolean }) {
   return (
-    <span className={cx('inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset', TONES[tone].pill, className)}>
+    <span className={cx('inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-label-sm font-semibold ring-1 ring-inset', TONES[tone].pill, className)}>
       {dot && <span className={cx('h-1.5 w-1.5 rounded-full', TONES[tone].dot)} />}
       {children}
     </span>
@@ -105,6 +105,20 @@ export const TripBadge = ({ status }: { status: TripStatus }) => (
     {TRIP_STATUS[status].label}
   </Badge>
 );
+
+/** C2 responsibility handovers. */
+export const HANDOVER_STATUS: Record<HandoverStatus, { label: string; tone: Tone }> = {
+  PENDING: { label: 'Waiting for answer', tone: 'amber' },
+  ACCEPTED: { label: 'Accepted', tone: 'emerald' },
+  DECLINED: { label: 'Declined', tone: 'slate' },
+  FORCED: { label: 'Forced by supervisor', tone: 'violet' },
+};
+
+export const HandoverBadge = ({ status }: { status: HandoverStatus }) => <Badge tone={HANDOVER_STATUS[status].tone}>{HANDOVER_STATUS[status].label}</Badge>;
+
+/** C2: a product's 3-letter billing shorthand, shown next to its name in billing. */
+export const CodeChip = ({ code }: { code: string | null | undefined }) =>
+  code ? <span className="rounded bg-slate-900 px-1 py-px font-mono text-[11px] font-bold leading-4 tracking-wider text-white">{code}</span> : null;
 
 export const PriorityBadge = ({ priority }: { priority: OrderPriority }) =>
   priority === 'URGENT' ? (
@@ -188,7 +202,7 @@ export function Modal({
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4 no-print">
           <div className="min-w-0">
-            <h2 className="text-base font-semibold tracking-tight text-slate-900">{title}</h2>
+            <h2 className="text-title-md font-semibold text-slate-900">{title}</h2>
             {subtitle && <p className="mt-0.5 text-sm text-slate-500">{subtitle}</p>}
           </div>
           <button type="button" onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600" aria-label="Close">
@@ -206,7 +220,7 @@ export function EmptyState({ icon, title, hint, action }: { icon: ReactNode; tit
   return (
     <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/60 px-6 py-14 text-center">
       <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-50 text-brand-400">{icon}</div>
-      <p className="font-semibold text-slate-800">{title}</p>
+      <p className="font-display text-title-md font-semibold text-slate-800">{title}</p>
       {hint && <p className="mt-1 max-w-sm text-sm text-slate-500">{hint}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
@@ -217,9 +231,9 @@ export function Stat({ label, value, tone, sub }: { label: string; value: ReactN
   const color = tone === 'rose' ? 'text-rose-600' : tone === 'emerald' ? 'text-emerald-600' : tone === 'amber' ? 'text-amber-600' : 'text-slate-900';
   return (
     <div className="min-w-0">
-      <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500">{label}</div>
-      <div className={cx('mt-0.5 truncate text-[15px] font-semibold tabular-nums', color)}>{value}</div>
-      {sub && <div className="text-[11px] text-slate-500">{sub}</div>}
+      <div className="text-label-sm font-medium uppercase tracking-wider text-slate-500">{label}</div>
+      <div className={cx('mt-0.5 truncate text-title-md font-semibold tabular-nums', color)}>{value}</div>
+      {sub && <div className="text-label-sm text-slate-500">{sub}</div>}
     </div>
   );
 }
@@ -256,8 +270,8 @@ export function KpiTile({
     >
       <span className={cx('flex h-10 w-10 shrink-0 items-center justify-center rounded-xl', chip)}>{icon}</span>
       <span className="min-w-0">
-        <span className="block text-xs font-medium text-slate-500">{label}</span>
-        <span className="mt-0.5 block truncate text-xl font-semibold tracking-tight text-slate-900 tabular-nums">{value}</span>
+        <span className="block text-label-md font-medium text-slate-500">{label}</span>
+        <span className="mt-0.5 block truncate font-display text-title-lg font-bold text-slate-900 tabular-nums">{value}</span>
         {sub && <span className="mt-0.5 block text-xs text-slate-500">{sub}</span>}
       </span>
     </Tag>
@@ -299,8 +313,8 @@ export function PageHeader({ title, subtitle, actions, eyebrow }: { title: strin
   return (
     <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
       <div>
-        {eyebrow && <div className="mb-1 text-xs font-semibold uppercase tracking-wider text-brand-600">{eyebrow}</div>}
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">{title}</h1>
+        {eyebrow && <div className="mb-1 text-label-md font-semibold uppercase tracking-wider text-brand-600">{eyebrow}</div>}
+        <h1 className="text-headline-sm font-bold text-slate-900">{title}</h1>
         {subtitle && <p className="mt-1 text-sm text-slate-500">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
@@ -311,7 +325,7 @@ export function PageHeader({ title, subtitle, actions, eyebrow }: { title: strin
 export function SectionTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
     <div className="mb-3 flex items-center justify-between gap-2">
-      <h2 className="text-sm font-semibold text-slate-900">{children}</h2>
+      <h2 className="text-title-sm font-semibold text-slate-900">{children}</h2>
       {action}
     </div>
   );

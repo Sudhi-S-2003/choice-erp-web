@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Badge, Button, PriorityBadge, StatusBadge, cx } from '../../components/ui';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
+import { ClaimBar } from '../staff/Handover';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useOrder } from '../../hooks/useApi';
 import { daysUntil, formatExpiry, formatQty } from '../../lib/format';
@@ -57,6 +58,7 @@ export default function PickVerify() {
 
   if (isLoading) return null;
   if (!order) return <p className="text-slate-500">Order not found.</p>;
+  const claimedByOther = !!order.pickerId && order.pickerId !== actor.id;
 
   if (order.status !== 'PENDING_INVENTORY' && order.status !== 'RECHECK') {
     const canRecheck = order.status === 'VERIFIED' || order.status === 'LOADING' || order.status === 'LOAD_CHECKED';
@@ -122,10 +124,10 @@ export default function PickVerify() {
         title={order.customer.name}
         right={
           <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="text-2xl font-semibold leading-none">
+            <div className="font-display text-2xl font-semibold leading-none">
               {doneCount}/{lines.length}
             </div>
-            <div className="text-[10px] uppercase tracking-wider text-white/70">checked</div>
+            <div className="text-[11px] uppercase tracking-wider text-white/70">checked</div>
           </div>
         }
       />
@@ -139,6 +141,7 @@ export default function PickVerify() {
         <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100">
           <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${(doneCount / lines.length) * 100}%` }} />
         </div>
+        {(order.status === 'PENDING_INVENTORY' || order.status === 'RECHECK') && <ClaimBar className="mt-3" kind="PICK" id={order.id} doc={order.orderNo} holderId={order.pickerId} />}
       </div>
 
       {order.status === 'RECHECK' && (
@@ -303,15 +306,16 @@ export default function PickVerify() {
       <div className="fixed inset-x-0 bottom-[60px] z-20 border-t border-slate-200/80 bg-white/90 p-3 backdrop-blur">
         <div className="mx-auto max-w-3xl">
           {anyFlag ? (
-            <Button size="xl" variant="danger" className="w-full" disabled={!allDone || verify.isPending} onClick={submit}>
+            <Button size="xl" variant="danger" className="w-full" disabled={!allDone || claimedByOther || verify.isPending} onClick={submit}>
               <Send className="h-5 w-5" /> Report Discrepancy to Billing
             </Button>
           ) : (
-            <Button size="xl" variant="success" className="w-full" disabled={!allDone || verify.isPending} onClick={submit}>
+            <Button size="xl" variant="success" className="w-full" disabled={!allDone || claimedByOther || verify.isPending} onClick={submit}>
               <PackageCheck className="h-5 w-5" /> {order.onLoadingTruck ? `Complete Pick & Return to ${order.trip?.tripNumber}` : 'Complete Pick & Stage for Dispatch'}
             </Button>
           )}
           {!allDone && <p className="mt-1 text-center text-xs text-slate-500">Confirm or flag every line to continue.</p>}
+          {claimedByOther && <p className="mt-1 text-center text-xs text-rose-600">{order.picker?.fullName.split(' (')[0]} has this pick; ask them to hand it over.</p>}
         </div>
       </div>
     </div>

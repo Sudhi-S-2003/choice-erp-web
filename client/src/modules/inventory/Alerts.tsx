@@ -42,8 +42,8 @@ export default function Alerts() {
         title="Stock alerts"
         right={
           <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="text-2xl font-semibold leading-none">{data.count}</div>
-            <div className="text-[10px] uppercase tracking-wider text-white/70">open</div>
+            <div className="font-display text-2xl font-semibold leading-none">{data.count}</div>
+            <div className="text-[11px] uppercase tracking-wider text-white/70">open</div>
           </div>
         }
       />
@@ -76,7 +76,7 @@ export default function Alerts() {
                       <button
                         type="button"
                         onClick={() => quarantine(a)}
-                        className={cx('card relative flex min-h-[96px] w-full items-center gap-3 overflow-hidden p-4 text-left transition active:scale-[0.99]', a.expired && 'ring-1 ring-rose-200')}
+                        className={cx('card tint-alert relative flex min-h-[96px] w-full items-center gap-3 overflow-hidden p-4 text-left transition active:scale-[0.99]', a.expired && 'ring-1 ring-rose-200')}
                       >
                         <span className={cx('absolute inset-y-0 left-0 w-1', a.expired ? 'bg-rose-500' : 'bg-amber-400')} />
                         <div className="min-w-0 flex-1">
@@ -116,7 +116,7 @@ export default function Alerts() {
                   {lowStock.map((l) => {
                     const pct = Math.min(100, (l.available / (l.reorderLevel || 1)) * 100);
                     return (
-                      <li key={l.itemId} className="card p-4">
+                      <li key={l.itemId} className="card tint-alert p-4">
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <div className="text-base font-semibold leading-snug text-slate-900">{l.name}</div>

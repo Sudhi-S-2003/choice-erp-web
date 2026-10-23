@@ -4,8 +4,9 @@
 // in this browser's storage, and the audit trail records which fields changed — never values.
 import type { Company, Database } from '../types';
 import { getDb, transact } from './db';
-import { forbidden, notFound } from './errors';
+import { notFound } from './errors';
 import { audit } from './orders';
+import { requireRole } from './roles';
 import { companyInputSchema, parse } from './schemas';
 
 /** Editable company fields, in screen order. `id` and `code` are keys other records point at. */
@@ -26,9 +27,9 @@ function findCompany(db: Database, id: string) {
   return c;
 }
 
-/** Only the supervisor (ADMIN) edits masters; the MD may view them. */
+/** Only the supervisor (ADMIN) edits masters; the MD may view them. C2: anyone holding ADMIN. */
 export function requireAdmin(db: Database, actorId: string, what: string) {
-  if (db.users.find((u) => u.id === actorId)?.role !== 'ADMIN') throw forbidden(`Only the supervisor can change ${what}`);
+  requireRole(db, actorId, ['ADMIN'], `Only the supervisor can change ${what}`);
 }
 
 /** Field-level messages for the edit form (same rules the service enforces). */

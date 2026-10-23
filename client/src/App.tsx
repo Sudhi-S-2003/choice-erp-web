@@ -6,6 +6,7 @@ import { useLiveData } from './hooks/useApi';
 import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout, SecurityLayout } from './layouts/Layouts';
 import CreditOverrides from './modules/admin/CreditOverrides';
 import CompanyMaster from './modules/admin/CompanyMaster';
+import StaffRoles from './modules/admin/StaffRoles';
 import DocumentNumbering from './modules/admin/DocumentNumbering';
 import SettingsPage from './modules/admin/SettingsPage';
 import CounterClosing from './modules/billing/CounterClosing';
@@ -17,6 +18,8 @@ import DiscrepancyQueue from './modules/billing/DiscrepancyQueue';
 import DispatchBoard from './modules/billing/DispatchBoard';
 import OrderEntry from './modules/billing/OrderEntry';
 import OrderList from './modules/billing/OrderList';
+import ProductCodes from './modules/billing/ProductCodes';
+import CrewBoard from './modules/staff/CrewBoard';
 import RunSheet from './modules/driver/RunSheet';
 import StopDelivery from './modules/driver/StopDelivery';
 import TripEnd from './modules/driver/TripEnd';
@@ -66,6 +69,8 @@ export default function App() {
           <Route path="/billing/customers" element={<Customers />} />
           <Route path="/billing/customers/:id" element={<CustomerLedger />} />
           <Route path="/billing/counter" element={<CounterClosing />} />
+          <Route path="/billing/codes" element={<ProductCodes />} />
+          <Route path="/billing/crew" element={<CrewBoard desktop />} />
           {/* Billing, the supervisor and the MD; the page offers each role its own reports. */}
           <Route path="/reports" element={<Reports />} />
         </Route>
@@ -81,21 +86,25 @@ export default function App() {
           <Route path="/inventory/damaged" element={<DamageLogger />} />
           <Route path="/inventory/transfers" element={<Transfers />} />
           <Route path="/inventory/stock" element={<StockView />} />
+          <Route path="/inventory/crew" element={<CrewBoard />} />
         </Route>
         <Route element={<SecurityLayout />}>
           <Route path="/security" element={<Navigate to="/security/trips" replace />} />
           <Route path="/security/trips" element={<LoadingTrips />} />
           <Route path="/security/trips/:id" element={<LoadCheck />} />
+          <Route path="/security/crew" element={<CrewBoard />} />
         </Route>
         <Route element={<DriverLayout />}>
           <Route path="/driver" element={<Navigate to="/driver/run-sheet" replace />} />
           <Route path="/driver/run-sheet" element={<RunSheet />} />
           <Route path="/driver/stops/:id" element={<StopDelivery />} />
           <Route path="/driver/trip-end" element={<TripEnd />} />
+          <Route path="/driver/crew" element={<CrewBoard />} />
         </Route>
         <Route element={<AdminLayout />}>
           <Route path="/admin" element={<Navigate to="/admin/overrides" replace />} />
           <Route path="/admin/overrides" element={<CreditOverrides />} />
+          <Route path="/admin/staff" element={<StaffRoles />} />
           <Route path="/admin/stock" element={<StockView desktop />} />
           <Route path="/admin/settings" element={<SettingsPage />} />
           <Route path="/admin/settings/company" element={<CompanyMaster />} />

@@ -68,7 +68,7 @@ function DrillLink({ onClick, children }: { onClick: () => void; children: React
 
 function Estimate() {
   return (
-    <span className="ml-1 rounded bg-amber-50 px-1 py-px align-middle text-[10px] font-semibold uppercase tracking-wide text-amber-700 ring-1 ring-inset ring-amber-600/20" title="Cost uses each item's demo last-purchase rate until Tally purchase rates sync">
+    <span className="ml-1 rounded bg-amber-50 px-1 py-px align-middle text-[11px] font-semibold uppercase tracking-wide text-amber-700 ring-1 ring-inset ring-amber-600/20" title="Cost uses each item's demo last-purchase rate until Tally purchase rates sync">
       estimate
     </span>
   );
@@ -93,7 +93,7 @@ export default function Dashboard() {
     <div className="space-y-5">
       <PageHeader
         eyebrow={new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
-        title={`Good ${hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}${user?.role === 'MANAGEMENT' ? `, ${shortName(user.fullName).split(' ')[0]}` : ''}`}
+        title={`Good ${hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}${user?.roles.includes('MANAGEMENT') ? `, ${shortName(user.fullName).split(' ')[0]}` : ''}`}
         subtitle="Choice Trade Links & Food Solutions — live from every desk. Includes 30 days of demo history."
         actions={
           <>
@@ -137,7 +137,14 @@ export default function Dashboard() {
         <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="emerald" label="Collected month to date" value={formatINR(k.collectionsMtd)} sub="Counter, delivery & old-bill receipts" onClick={() => navigate(`/billing/receipts?from=${monthStart}`)} />
         <KpiTile icon={<Banknote className="h-5 w-5" />} accent="violet" label="Receivables" value={formatINR(k.receivables)} sub="Bill-wise outstanding, all customers" onClick={() => navigate('/billing/customers')} />
         <KpiTile icon={<ShieldAlert className="h-5 w-5" />} accent="rose" label="Overdue" value={formatINR(k.overdue)} sub={`${k.overdueCustomers} customer(s) past due date`} onClick={() => navigate('/billing/customers?overdue=1')} />
-        <KpiTile icon={<Truck className="h-5 w-5" />} accent="teal" label="Cash with drivers" value={formatINR(d.fleet.cashWithDrivers)} sub="Collected on delivery, not yet handed over" onClick={() => navigate('/billing/counter#handover')} />
+        <KpiTile
+          icon={<Truck className="h-5 w-5" />}
+          accent="teal"
+          label="Cash with drivers"
+          value={formatINR(d.fleet.cashWithDrivers)}
+          sub={d.fleet.cashWithCollectors > 0 ? `+ ${formatINR(d.fleet.cashWithCollectors)} with collectors, not yet at billing` : 'Collected on delivery, not yet handed over'}
+          onClick={() => navigate('/billing/counter#handover')}
+        />
       </div>
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
@@ -276,7 +283,7 @@ export default function Dashboard() {
           </div>
           <button type="button" onClick={() => orders({ status: 'DELIVERED', from: d.from, late: '1' })} className="rounded-xl bg-emerald-50 px-4 py-3 text-left ring-1 ring-inset ring-emerald-100 transition hover:ring-emerald-300">
             <div className="text-xs font-medium text-emerald-800">On-time delivery (vs wanted-by)</div>
-            <div className="text-3xl font-semibold tracking-tight text-emerald-900">{pct(d.flow.onTime.pct)}</div>
+            <div className="font-display text-3xl font-semibold tracking-tight text-emerald-900">{pct(d.flow.onTime.pct)}</div>
             <div className="text-xs text-emerald-800">
               {d.flow.onTime.onTime} of {d.flow.onTime.delivered} delivered on time · <b>{d.flow.onTime.late} late</b> — see late orders
             </div>
@@ -360,16 +367,17 @@ export default function Dashboard() {
           <button type="button" onClick={() => navigate('/billing/counter#handover')} className="mt-3 w-full rounded-xl bg-yellow-50 px-3 py-2.5 text-left ring-1 ring-inset ring-yellow-200 hover:ring-yellow-400">
             <div className="flex items-center justify-between text-sm">
               <span className="flex items-center gap-1.5 text-yellow-900">
-                <Banknote className="h-4 w-4" /> Cash with drivers
+                <Banknote className="h-4 w-4" /> Cash held, not yet with billing
               </span>
-              <b className="tabular-nums text-yellow-950">{formatINR(d.fleet.cashWithDrivers)}</b>
+              <b className="tabular-nums text-yellow-950">{formatINR(d.fleet.cashWithDrivers + d.fleet.cashWithCollectors)}</b>
             </div>
-            {d.fleet.holding.map((h) => (
-              <div key={h.tripId} className="mt-1 flex justify-between text-xs text-yellow-900">
+            {d.fleet.custody.map((c) => (
+              <div key={`${c.kind}-${c.userId}`} className="mt-1 flex justify-between gap-2 text-xs text-yellow-900">
                 <span>
-                  {shortName(h.driver)} · {h.tripNumber} {h.status === 'OUT_FOR_DELIVERY' ? '(on road)' : '(back, not handed over)'}
+                  {shortName(c.name)} <span className="font-semibold">{c.kind === 'DRIVER' ? '· driver' : '· collector'}</span> ·{' '}
+                  {c.trips.map((t) => `${t.tripNumber}${c.kind === 'DRIVER' ? (t.status === 'OUT_FOR_DELIVERY' ? ' (on road)' : ' (back, not handed over)') : ' (to hand to billing)'}`).join(', ')}
                 </span>
-                <span className="tabular-nums">{formatINR(h.amount)}</span>
+                <span className="tabular-nums">{formatINR(c.amount)}</span>
               </div>
             ))}
           </button>
@@ -399,7 +407,7 @@ export default function Dashboard() {
       <Card title={`Exceptions · ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={() => navigate(`/admin/activity?from=${d.from}`)}>Activity log</DrillLink>}>
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <ExceptionBlock title="Credit overrides granted" icon={<ShieldAlert className="h-4 w-4" />} onClick={() => orders({ credit: 'OVERRIDDEN', from: d.from })}>
-            <div className="text-2xl font-semibold tabular-nums">{d.exceptions.creditOverrides.count}</div>
+            <div className="font-display text-2xl font-semibold tabular-nums">{d.exceptions.creditOverrides.count}</div>
             <div className="text-xs text-slate-500">worth {formatINR(d.exceptions.creditOverrides.value)}</div>
             {d.exceptions.creditHolds > 0 && (
               <Badge tone="rose" className="mt-2">
@@ -434,7 +442,7 @@ export default function Dashboard() {
             </ul>
           </ExceptionBlock>
           <ExceptionBlock title="Counter cash variance" icon={<Gauge className="h-4 w-4" />} onClick={() => navigate('/billing/counter')}>
-            <div className="text-2xl font-semibold tabular-nums">
+            <div className="font-display text-2xl font-semibold tabular-nums">
               {d.exceptions.cashVariance.withVariance}
               <span className="text-sm font-normal text-slate-500"> of {d.exceptions.cashVariance.closings} closings</span>
             </div>

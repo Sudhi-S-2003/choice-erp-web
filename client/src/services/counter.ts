@@ -1,24 +1,28 @@
 // Counter closing & driver cash handover (blueprint Module H).
-//   Expected cash = opening float + counter cash receipts + driver cash handed over − cash expenses
-//   Physical cash = Σ(count × denomination);  Variance = Physical − Expected (logged to the audit trail)
-// Driver cheques (C1) are never cash: they show on the handover card for the receiver to check.
+//   C2: the change float (settings.changeFloat, ₹4,000) is kept out of the books. It is counted by
+//   denomination when the counter opens and set aside by denomination when it closes; it never
+//   enters expected cash, variance, reports or the dashboard.
+//   Expected cash = counter cash sales + old-bill collection cash + driver cash billing received − cash expenses
+//   Counted cash  = Σ(count × denomination) of everything except the float;  Variance = Counted − Expected
+//   Handed to MD  = counted cash (the float stays in the drawer for tomorrow)
+// Driver cash (C2 point 10): each trip has a collector, billing (the counter) by default. A collector
+// who is not billing receives the cash from the driver, holds it (custody), and hands it to billing,
+// who confirms receipt. Only then does it count in the counter closing. Cheques (C1) travel with the
+// cash for checking but are never cash.
 import { round2 } from '../lib/calc';
-import type { CounterClosing, Database, Receipt } from '../types';
+import { DENOMINATIONS, countCash, denominationText } from '../lib/denominations';
+import type { CashHandover, CounterClosing, CounterOpening, Database, Receipt } from '../types';
 import { getDb, nowIso, transact, uid } from './db';
-import { badRequest, conflict, notFound } from './errors';
+import { badRequest, conflict, forbidden, notFound } from './errors';
 import { audit, inr, localDate } from './orders';
-import { counterClosingSchema, handoverSchema, parse } from './schemas';
+import { requireRole } from './roles';
+import { counterClosingSchema, counterOpeningSchema, handoverSchema, parse } from './schemas';
 import { toTripView, tripCash, tripCheques } from './views';
 
-/** Notes and coins counted at closing, ₹500 down to ₹1. */
-export const DENOMINATIONS = [500, 200, 100, 50, 20, 10, 5, 2, 1] as const;
+export { DENOMINATIONS, countCash, denominationText, floatBreakdown } from '../lib/denominations';
 
 /** The single billing counter in the MVP (blueprint counter_closings.counter_id). */
 export const COUNTER_ID = 'COUNTER-01';
-
-export function countCash(denominations: Record<string, number>) {
-  return round2(Object.entries(denominations).reduce((s, [face, n]) => s + Number(face) * n, 0));
-}
 
 /** Physical cash and its variance against what the books expect (+ excess, − shortage). */
 export function cashVariance(denominations: Record<string, number>, expected: number) {
@@ -26,63 +30,115 @@ export function cashVariance(denominations: Record<string, number>, expected: nu
   return { counted, variance: round2(counted - expected) };
 }
 
+const nonZero = (d: Record<string, number>) => Object.fromEntries(Object.entries(d).filter(([, n]) => n > 0));
+
+function assertKnownDenominations(d: Record<string, number>) {
+  const unknown = Object.keys(d).filter((k) => !DENOMINATIONS.includes(Number(k) as (typeof DENOMINATIONS)[number]));
+  if (unknown.length) throw badRequest('DENOMINATION', `Unknown denomination ₹${unknown[0]}.`);
+}
+
 export const cashIn = (r: Receipt) => round2(r.components.filter((c) => c.mode === 'CASH').reduce((s, c) => s + c.amount, 0));
 const onDay = (iso: string, date: string) => localDate(new Date(iso)) === date;
+const firstName = (db: Database, id: string | null) => db.users.find((u) => u.id === id)?.fullName.split(' (')[0] ?? id ?? '';
 
-/** Cash movements the drawer should reflect for one business day. */
+/** Cash movements the drawer should reflect for one business day (the float is never one of them). */
 function dayFigures(db: Database, date: string) {
-  const previous = db.counterClosings.filter((c) => c.date < date).sort((a, b) => b.date.localeCompare(a.date))[0];
+  const opening = db.counterOpenings.find((o) => o.date === date) ?? null;
   const receipts = db.receipts.filter((r) => r.context !== 'DELIVERY' && onDay(r.createdAt, date) && cashIn(r) > 0);
-  const handovers = db.cashHandovers.filter((h) => onDay(h.at, date));
+  const handovers = db.cashHandovers.filter((h) => h.billingAt && onDay(h.billingAt, date));
   const sum = (rs: Receipt[]) => round2(rs.reduce((s, r) => s + cashIn(r), 0));
   return {
-    openingFloat: previous ? previous.carryForward : db.settings.counterOpeningFloat,
-    floatFrom: previous ? previous.date : null,
+    opening,
+    changeFloat: opening?.changeFloat ?? db.settings.changeFloat,
     cashSales: sum(receipts.filter((r) => r.context === 'COUNTER')),
     cashCollections: sum(receipts.filter((r) => r.context === 'COLLECTION')),
-    driverCash: round2(handovers.reduce((s, h) => s + h.amount, 0)),
+    driverCash: round2(handovers.reduce((s, h) => s + (h.billingAmount ?? 0), 0)),
     receipts,
     handovers,
   };
 }
 
-export function expectedCash(f: { openingFloat: number; cashSales: number; cashCollections: number; driverCash: number }, expenses: number) {
-  return round2(f.openingFloat + f.cashSales + f.cashCollections + f.driverCash - expenses);
+/** Collected cash the books expect. The change float is excluded by design (C2). */
+export function expectedCash(f: { cashSales: number; cashCollections: number; driverCash: number }, expenses: number) {
+  return round2(f.cashSales + f.cashCollections + f.driverCash - expenses);
 }
+
+/** Closed or on-the-road trips whose driver still has cash or cheques no one has received yet. */
+function tripsWithDriverCash(db: Database) {
+  return db.trips.filter(
+    (t) => (t.status === 'OUT_FOR_DELIVERY' || t.status === 'TRIP_CLOSED') && !db.cashHandovers.some((h) => h.tripId === t.id) && (tripCash(db, t.id) > 0 || tripCheques(db, t.id).length > 0),
+  );
+}
+
+const handoverView = (db: Database, h: CashHandover) => ({
+  ...h,
+  trip: toTripView(db, db.trips.find((t) => t.id === h.tripId)!),
+  driver: db.users.find((u) => u.id === h.driverId)!,
+  collector: h.collectorId ? db.users.find((u) => u.id === h.collectorId) ?? null : null,
+});
 
 /** GET /api/counter/day — figures for the closing screen, handovers pending and past closings. */
 export function counterDay(date = localDate()) {
   const db = getDb();
   const f = dayFigures(db, date);
-  const holding = db.trips.filter(
-    (t) => (t.status === 'OUT_FOR_DELIVERY' || t.status === 'TRIP_CLOSED') && !db.cashHandovers.some((h) => h.tripId === t.id) && (tripCash(db, t.id) > 0 || tripCheques(db, t.id).length > 0),
-  );
+  const withDrivers = tripsWithDriverCash(db);
   return {
     date,
     counterId: COUNTER_ID,
     ...f,
     receipts: f.receipts.map((r) => ({ ...r, cash: cashIn(r), customer: db.customers.find((c) => c.id === r.customerId)!, invoiceNo: db.orders.find((o) => o.id === r.orderId)?.invoiceNo ?? null })),
-    handovers: f.handovers.map((h) => ({ ...h, trip: db.trips.find((t) => t.id === h.tripId)!, driver: db.users.find((u) => u.id === h.driverId)! })),
-    /** Closed trips whose cash (and cheques) can be received now. */
-    pendingHandovers: holding.filter((t) => t.status === 'TRIP_CLOSED').map((t) => toTripView(db, t)),
+    handovers: f.handovers.map((h) => handoverView(db, h)),
+    /** Closed trips collected by the counter itself: billing receives the driver's cash (and cheques) now. */
+    pendingHandovers: withDrivers.filter((t) => t.status === 'TRIP_CLOSED' && !t.collectorId).map((t) => toTripView(db, t)),
+    /** Closed trips whose named collector has not received the driver's cash yet (for information). */
+    awaitingCollector: withDrivers.filter((t) => t.status === 'TRIP_CLOSED' && t.collectorId).map((t) => toTripView(db, t)),
     /** Trips still on the road with cash already collected. */
-    onRoad: holding.filter((t) => t.status === 'OUT_FOR_DELIVERY').map((t) => toTripView(db, t)),
-    /** Standard float the drawer keeps back; the rest of the count goes to the MD. */
-    standardFloat: db.settings.counterOpeningFloat,
+    onRoad: withDrivers.filter((t) => t.status === 'OUT_FOR_DELIVERY').map((t) => toTripView(db, t)),
+    /** Cash a collector received from a driver and still holds: billing confirms receipt from them. */
+    fromCollectors: db.cashHandovers.filter((h) => h.collectorId && !h.billingAt).map((h) => handoverView(db, h)),
     closing: db.counterClosings.find((c) => c.date === date) ?? null,
     history: [...db.counterClosings].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 14),
   };
 }
 
-/** POST /api/counter/handovers — the counter receives a driver's cash after the trip closes. */
+/** POST /api/counter/open — the clerk counts the change float by denomination; it must total the float exactly. */
+export function openCounter(input: unknown, actorId: string) {
+  const body = parse(counterOpeningSchema, input);
+  return transact((db) => {
+    requireRole(db, actorId, ['BILLING'], 'Only billing opens the counter.');
+    const date = body.date ?? localDate();
+    if (date > localDate()) throw badRequest('FUTURE_DATE', 'Cannot open a day that has not happened yet.');
+    if (db.counterOpenings.some((o) => o.date === date)) throw conflict('ALREADY_OPEN', `The counter for ${date} is already open.`);
+    if (db.counterClosings.some((c) => c.date === date)) throw conflict('ALREADY_CLOSED', `The counter for ${date} is already closed.`);
+    assertKnownDenominations(body.denominations);
+    const float = db.settings.changeFloat;
+    const counted = countCash(body.denominations);
+    if (counted !== float) throw badRequest('FLOAT_MISMATCH', `The float count is ${inr(counted)}; the change float is ${inr(float)}. Recount before opening.`);
+    const opening: CounterOpening = { id: uid('opn'), date, counterId: COUNTER_ID, changeFloat: float, denominations: nonZero(body.denominations), openedBy: actorId, openedAt: nowIso() };
+    db.counterOpenings.push(opening);
+    audit(db, actorId, null, 'COUNTER_OPENED', `${date}: change float ${inr(float)} counted (${denominationText(opening.denominations)}); kept out of the books`, { openingId: opening.id });
+    return opening;
+  });
+}
+
+/**
+ * POST /api/counter/handovers — step 1: the trip's collector receives the driver's cash (and checks the
+ * cheques) after the trip closes. For the billing counter this is also billing's receipt (one step); a
+ * named collector holds the cash until billing receives it from them (`receiveFromCollector`).
+ */
 export function receiveHandover(input: unknown, actorId: string) {
   const body = parse(handoverSchema, input);
   return transact((db) => {
     const trip = db.trips.find((t) => t.id === body.tripId);
     if (!trip) throw notFound(`Trip ${body.tripId}`);
+    if (trip.collectorId) {
+      if (trip.collectorId !== actorId) throw forbidden(`${trip.tripNumber}'s cash goes to ${firstName(db, trip.collectorId)}, the collector billing chose for this trip.`);
+    } else {
+      requireRole(db, actorId, ['BILLING'], `${trip.tripNumber}'s cash comes to the billing counter.`);
+    }
     if (trip.status !== 'TRIP_CLOSED') throw conflict('TRIP_OPEN', `${trip.tripNumber} is still on the road; close the trip first.`);
     if (db.cashHandovers.some((h) => h.tripId === trip.id)) throw conflict('ALREADY_HANDED_OVER', `Cash for ${trip.tripNumber} was already received.`);
-    if (db.counterClosings.some((c) => c.date === localDate())) throw conflict('COUNTER_CLOSED', "Today's counter is already closed; receive this cash in tomorrow's drawer.");
+    if (!trip.collectorId && db.counterClosings.some((c) => c.date === localDate())) throw conflict('COUNTER_CLOSED', "Today's counter is already closed; receive this cash in tomorrow's drawer.");
     const expected = tripCash(db, trip.id);
     const cheques = tripCheques(db, trip.id);
     if (expected <= 0 && cheques.length === 0) throw badRequest('NO_CASH', `No cash or cheques were collected on ${trip.tripNumber}.`);
@@ -90,42 +146,130 @@ export function receiveHandover(input: unknown, actorId: string) {
     const diff = round2(amount - expected);
     const note = body.note?.trim() || null;
     if (diff !== 0 && !note) throw badRequest('NOTE_REQUIRED', `${inr(amount)} differs from the ${inr(expected)} collected; add a note explaining the difference.`);
-    const driver = db.users.find((u) => u.id === trip.driverId)!;
-    const handover = { id: uid('hnd'), tripId: trip.id, driverId: driver.id, expected, amount, note, receivedBy: actorId, at: nowIso() };
+    const now = nowIso();
+    const counter = !trip.collectorId;
+    const handover: CashHandover = {
+      id: uid('hnd'),
+      tripId: trip.id,
+      driverId: trip.driverId,
+      collectorId: trip.collectorId,
+      expected,
+      amount,
+      note,
+      receivedBy: actorId,
+      at: now,
+      billingAmount: counter ? amount : null,
+      billingNote: counter ? note : null,
+      billingReceivedBy: counter ? actorId : null,
+      billingAt: counter ? now : null,
+    };
     db.cashHandovers.push(handover);
+    const chequeText = cheques.length ? `; ${cheques.length} cheque(s) ${cheques.map((c) => `${c.number} ${inr(c.amount)}`).join(', ')} checked (not cash)` : '';
     audit(
       db,
       actorId,
       null,
       'CASH_HANDOVER',
-      `${driver.fullName.split(' (')[0]} handed over ${inr(amount)} for ${trip.tripNumber}${diff !== 0 ? ` — ${diff < 0 ? 'short' : 'excess'} ${inr(Math.abs(diff))}: ${note}` : ''}${
-        cheques.length ? `; ${cheques.length} cheque(s) ${cheques.map((c) => `${c.number} ${inr(c.amount)}`).join(', ')} checked (not cash)` : ''
-      }`,
+      `${firstName(db, trip.driverId)} handed over ${inr(amount)} for ${trip.tripNumber}${counter ? '' : ` to ${firstName(db, actorId)} (collector), who holds it until billing receives it`}${
+        diff !== 0 ? ` — ${diff < 0 ? 'short' : 'excess'} ${inr(Math.abs(diff))}: ${note}` : ''
+      }${chequeText}`,
       { tripId: trip.id },
     );
     return handover;
   });
 }
 
-/** POST /api/counter/close — one closing per business day; a variance needs an explanation. */
+/** POST /api/counter/collector-handovers — step 2 (C2): billing confirms the cash a collector hands over. */
+export function receiveFromCollector(input: unknown, actorId: string) {
+  const body = parse(handoverSchema, input);
+  return transact((db) => {
+    requireRole(db, actorId, ['BILLING'], 'Only billing receives cash from a collector.');
+    const h = db.cashHandovers.find((x) => x.tripId === body.tripId);
+    const trip = db.trips.find((t) => t.id === body.tripId);
+    if (!h || !trip) throw notFound(`Collector cash for trip ${body.tripId}`);
+    if (!h.collectorId) throw conflict('NO_COLLECTOR', `${trip.tripNumber}'s cash was received at the counter directly.`);
+    if (h.billingAt) throw conflict('ALREADY_HANDED_OVER', `Billing already received ${trip.tripNumber}'s cash from ${firstName(db, h.collectorId)}.`);
+    if (db.counterClosings.some((c) => c.date === localDate())) throw conflict('COUNTER_CLOSED', "Today's counter is already closed; receive this cash in tomorrow's drawer.");
+    const amount = round2(body.amount);
+    const diff = round2(amount - h.amount);
+    const note = body.note?.trim() || null;
+    if (diff !== 0 && !note) throw badRequest('NOTE_REQUIRED', `${inr(amount)} differs from the ${inr(h.amount)} ${firstName(db, h.collectorId)} received from the driver; add a note explaining the difference.`);
+    h.billingAmount = amount;
+    h.billingNote = note;
+    h.billingReceivedBy = actorId;
+    h.billingAt = nowIso();
+    const cheques = tripCheques(db, trip.id);
+    audit(
+      db,
+      actorId,
+      null,
+      'COLLECTOR_CASH_RECEIVED',
+      `${firstName(db, h.collectorId)} handed ${inr(amount)} to billing for ${trip.tripNumber} (collected from ${firstName(db, h.driverId)})${
+        diff !== 0 ? ` — ${diff < 0 ? 'short' : 'excess'} ${inr(Math.abs(diff))}: ${note}` : ''
+      }${cheques.length ? `; ${cheques.length} cheque(s) passed on` : ''}`,
+      { tripId: trip.id },
+    );
+    return h;
+  });
+}
+
+/** Cash not yet with billing, per person: drivers still holding trip cash, collectors who have not handed it over. */
+export function cashCustody(db: Readonly<Database>) {
+  const rows = new Map<string, { userId: string; name: string; kind: 'DRIVER' | 'COLLECTOR'; amount: number; trips: { tripId: string; tripNumber: string; status: string; amount: number }[] }>();
+  const add = (userId: string, kind: 'DRIVER' | 'COLLECTOR', tripId: string, amount: number) => {
+    if (amount <= 0) return;
+    const trip = db.trips.find((t) => t.id === tripId)!;
+    const key = `${kind}:${userId}`;
+    const row = rows.get(key) ?? { userId, name: firstName(db as Database, userId), kind, amount: 0, trips: [] };
+    row.amount = round2(row.amount + amount);
+    row.trips.push({ tripId, tripNumber: trip.tripNumber, status: trip.status, amount });
+    rows.set(key, row);
+  };
+  for (const t of db.trips) {
+    if ((t.status === 'OUT_FOR_DELIVERY' || t.status === 'TRIP_CLOSED') && !db.cashHandovers.some((h) => h.tripId === t.id)) add(t.driverId, 'DRIVER', t.id, tripCash(db as Database, t.id));
+  }
+  for (const h of db.cashHandovers) if (h.collectorId && !h.billingAt) add(h.collectorId, 'COLLECTOR', h.tripId, h.amount);
+  return [...rows.values()].sort((a, b) => Number(a.kind === 'COLLECTOR') - Number(b.kind === 'COLLECTOR') || b.amount - a.amount);
+}
+
+/** GET /api/counter/my-cash — a collector's own screen: drivers' cash to receive, and cash they hold for billing. */
+export function myCash(userId: string) {
+  const db = getDb();
+  const mine = db.trips.filter((t) => t.collectorId === userId);
+  const withDrivers = tripsWithDriverCash(db).filter((t) => t.collectorId === userId);
+  return {
+    toReceive: withDrivers.filter((t) => t.status === 'TRIP_CLOSED').map((t) => toTripView(db, t)),
+    onRoad: withDrivers.filter((t) => t.status === 'OUT_FOR_DELIVERY').map((t) => toTripView(db, t)),
+    holding: db.cashHandovers.filter((h) => h.collectorId === userId && !h.billingAt).map((h) => handoverView(db, h)),
+    trips: mine.length,
+  };
+}
+
+/**
+ * POST /api/counter/close — one closing per business day, after the opening float count. The clerk
+ * sets the float aside by denomination (it must total the day's float) and counts the rest as
+ * collected cash; a variance needs an explanation. All the collected cash goes to the MD.
+ */
 export function closeCounter(input: unknown, actorId: string) {
   const body = parse(counterClosingSchema, input);
   return transact((db) => {
+    requireRole(db, actorId, ['BILLING'], 'Only billing closes the counter.');
     const today = localDate();
     const date = body.date ?? today;
     if (date > today) throw badRequest('FUTURE_DATE', 'Cannot close a day that has not happened yet.');
     if (db.counterClosings.some((c) => c.date === date)) throw conflict('ALREADY_CLOSED', `The counter for ${date} is already closed.`);
-    const unknown = Object.keys(body.denominations).filter((k) => !DENOMINATIONS.includes(Number(k) as (typeof DENOMINATIONS)[number]));
-    if (unknown.length) throw badRequest('DENOMINATION', `Unknown denomination ₹${unknown[0]}.`);
+    assertKnownDenominations(body.denominations);
+    assertKnownDenominations(body.floatDenominations);
 
     const f = dayFigures(db, date);
+    if (!f.opening) throw conflict('NOT_OPENED', `Count the ${inr(db.settings.changeFloat)} change float to open the counter for ${date} first.`);
+    const floatCounted = countCash(body.floatDenominations);
+    if (floatCounted !== f.changeFloat) throw badRequest('FLOAT_MISMATCH', `Set aside exactly the ${inr(f.changeFloat)} change float; ${inr(floatCounted)} is counted as float.`);
     const expenses = body.expenses.map((e) => ({ note: e.note.trim(), amount: round2(e.amount) }));
     const expected = expectedCash(f, expenses.reduce((s, e) => s + e.amount, 0));
     const { counted, variance } = cashVariance(body.denominations, expected);
     const notes = body.notes?.trim() || null;
-    if (variance !== 0 && !notes) throw badRequest('NOTE_REQUIRED', `Cash is ${variance < 0 ? 'short' : 'in excess'} by ${inr(Math.abs(variance))}; add a closing note before submitting.`);
-    const handed = round2(body.cashHandedToMd);
-    if (handed > counted) throw badRequest('HANDOVER_TOO_HIGH', `Cannot hand over ${inr(handed)}; only ${inr(counted)} was counted.`);
+    if (variance !== 0 && !notes) throw badRequest('NOTE_REQUIRED', `Collected cash is ${variance < 0 ? 'short' : 'in excess'} by ${inr(Math.abs(variance))}; add a closing note before submitting.`);
 
     const closing: CounterClosing = {
       id: uid('cls'),
@@ -133,22 +277,29 @@ export function closeCounter(input: unknown, actorId: string) {
       counterId: COUNTER_ID,
       closedBy: actorId,
       closedAt: nowIso(),
-      openingFloat: f.openingFloat,
+      changeFloat: f.changeFloat,
+      floatDenominations: nonZero(body.floatDenominations),
       cashSales: f.cashSales,
       cashCollections: f.cashCollections,
       driverCash: f.driverCash,
       expenses,
       expectedCash: expected,
-      denominations: Object.fromEntries(Object.entries(body.denominations).filter(([, n]) => n > 0)),
+      denominations: nonZero(body.denominations),
       countedCash: counted,
       variance,
-      cashHandedToMd: handed,
-      carryForward: round2(counted - handed),
+      cashHandedToMd: counted,
       notes,
     };
     db.counterClosings.push(closing);
-    audit(db, actorId, null, 'COUNTER_CLOSED', `${date}: expected ${inr(expected)}, counted ${inr(counted)}; ${inr(handed)} handed to MD, ${inr(closing.carryForward)} float carried forward`, { closingId: closing.id });
-    if (variance !== 0) audit(db, actorId, null, 'CASH_VARIANCE', `${variance < 0 ? 'Shortage' : 'Excess'} of ${inr(Math.abs(variance))} at ${COUNTER_ID} on ${date} — ${notes}`, { closingId: closing.id });
+    audit(
+      db,
+      actorId,
+      null,
+      'COUNTER_CLOSED',
+      `${date}: expected ${inr(expected)}, counted ${inr(counted)}; ${inr(counted)} handed to MD; change float ${inr(f.changeFloat)} set aside (not in the books)`,
+      { closingId: closing.id },
+    );
+    if (variance !== 0) audit(db, actorId, null, 'CASH_VARIANCE', `${variance < 0 ? 'Shortage' : 'Excess'} of ${inr(Math.abs(variance))} in collected cash at ${COUNTER_ID} on ${date} — ${notes}`, { closingId: closing.id });
     return closing;
   });
 }

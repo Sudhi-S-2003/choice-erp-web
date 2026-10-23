@@ -10,6 +10,7 @@ import {
   FilePlus2,
   FileSpreadsheet,
   History,
+  Keyboard,
   LayoutDashboard,
   Package,
   PackageX,
@@ -17,16 +18,20 @@ import {
   Settings2,
   ShieldCheck,
   Truck,
+  Users,
+  UsersRound,
   Vault,
   Warehouse,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { shortName } from '../components/RoleSwitcherBar';
 import { Avatar, Button, cx } from '../components/ui';
 import { useActor } from '../hooks/useActor';
-import { useInventoryAlerts, useOrders, usePickingQueue, useTransfers } from '../hooks/useApi';
-import { ROLE_HOME, useSession } from '../store/session';
+import { useInventoryAlerts, useLoadingTrips, useOrders, usePickingQueue, useTransfers, useUsers } from '../hooks/useApi';
+import { MyDesk } from '../modules/staff/MyDesk';
+import { holds } from '../services/roles';
+import { DESK_DEFAULT, ROLE_HOME, useSession } from '../store/session';
 import type { UserRole } from '../types';
 
 interface NavItem {
@@ -39,12 +44,25 @@ interface NavItem {
 
 const ROLE_LABEL: Record<UserRole, string> = { BILLING: 'Billing desk', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'Management', SECURITY: 'Security' };
 
-/** PRD §1: each role sees its own module; the Supervisor and the MD can view every screen. */
+/**
+ * PRD §1: each role sees its own module; the Supervisor and the MD can view every screen. C2: the gate
+ * checks the roles the person HOLDS; opening a screen of another role they hold makes them act as it,
+ * so the menus and the audit trail follow (Biju opening a load check acts as Security).
+ */
 export function RoleGate({ role, children }: { role: UserRole; children: ReactNode }) {
-  const active = useSession((s) => s.role);
+  const { role: active, user } = useActor();
   const setRole = useSession((s) => s.setRole);
+  const actAs = useSession((s) => s.actAs);
+  const { data: users = [] } = useUsers();
   const navigate = useNavigate();
-  if (active === role || active === 'ADMIN' || active === 'MANAGEMENT') return <>{children}</>;
+  const overseer = active === 'ADMIN' || active === 'MANAGEMENT';
+  const switchToHeld = !!user && active !== role && !overseer && holds(user, role);
+  useEffect(() => {
+    if (switchToHeld) setRole(role);
+  }, [switchToHeld, role, setRole]);
+  if (!user) return null;
+  if (active === role || overseer || holds(user, role)) return <>{children}</>;
+  const someone = users.find((u) => u.id === DESK_DEFAULT[role] && holds(u, role)) ?? users.find((u) => holds(u, role));
   return (
     <div className="mx-auto mt-20 max-w-md px-4 text-center">
       <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-50 text-brand-500">
@@ -53,7 +71,9 @@ export function RoleGate({ role, children }: { role: UserRole; children: ReactNo
       <p className="text-lg font-semibold text-slate-900">This screen belongs to the {ROLE_LABEL[role].toLowerCase()}.</p>
       <p className="mt-1 text-sm text-slate-500">Switch persona in the bar above to continue.</p>
       <div className="mt-5 flex justify-center gap-2">
-        <Button onClick={() => setRole(role)}>Switch to {ROLE_LABEL[role].toLowerCase()}</Button>
+        <Button disabled={!someone} onClick={() => someone && actAs(someone.id, role)}>
+          Switch to {ROLE_LABEL[role].toLowerCase()}
+        </Button>
         <Button variant="secondary" onClick={() => navigate(ROLE_HOME[active])}>
           Back to my screens
         </Button>
@@ -115,6 +135,8 @@ function DesktopShell() {
         { to: '/billing/receipts', label: 'Receipts', icon: <ReceiptText className={icon} /> },
         { to: '/billing/customers', label: 'Customers & dues', icon: <BookUser className={icon} /> },
         { to: '/billing/counter', label: 'Counter closing', icon: <Vault className={icon} /> },
+        { to: '/billing/codes', label: 'Product codes', icon: <Keyboard className={icon} /> },
+        { to: '/billing/crew', label: 'Crew board', icon: <UsersRound className={icon} /> },
         ...(role === 'BILLING' ? [{ to: '/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} /> }] : []),
       ],
     },
@@ -124,6 +146,7 @@ function DesktopShell() {
         { to: '/admin/overrides', label: 'Credit approvals', icon: <ShieldCheck className={icon} />, count: holds.length },
         ...(role === 'ADMIN'
           ? [
+              { to: '/admin/staff', label: 'Staff & roles', icon: <Users className={icon} /> },
               { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} /> },
               { to: '/admin/settings', label: 'Rules & settings', icon: <Settings2 className={icon} /> },
             ]
@@ -146,7 +169,7 @@ function DesktopShell() {
         <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
           {groups.map((g) => (
             <div key={g.title}>
-              <div className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">{g.title}</div>
+              <div className="mb-1.5 px-3 text-label-sm font-semibold uppercase tracking-wider text-slate-400">{g.title}</div>
               <div className="space-y-0.5">
                 {g.items.map((i) => (
                   <SideNavLink key={i.to} item={i} />
@@ -176,12 +199,13 @@ function DesktopShell() {
           >
             {i.icon}
             {i.label}
-            {!!i.count && <span className="rounded-full bg-rose-500 px-1.5 text-[10px] font-bold text-white">{i.count}</span>}
+            {!!i.count && <span className="rounded-full bg-rose-500 px-1.5 text-[11px] font-bold text-white">{i.count}</span>}
           </NavLink>
         ))}
       </nav>
       <main className="min-w-0 px-4 py-6 sm:px-6 lg:px-8">
         <div className="mx-auto max-w-[1360px]">
+          <MyDesk className="mb-5" />
           <Outlet />
         </div>
       </main>
@@ -230,7 +254,7 @@ function MobileNav({ items }: { items: NavItem[] }) {
               <>
                 <span className={cx('flex h-8 w-14 items-center justify-center rounded-full transition-colors', isActive && 'bg-brand-100')}>{i.icon}</span>
                 {i.label}
-                {!!i.count && <span className="absolute right-[calc(50%-26px)] top-1.5 rounded-full bg-rose-500 px-1.5 text-[10px] font-bold text-white">{i.count}</span>}
+                {!!i.count && <span className="absolute right-[calc(50%-26px)] top-1.5 rounded-full bg-rose-500 px-1.5 text-[11px] font-bold text-white">{i.count}</span>}
               </>
             )}
           </NavLink>
@@ -248,8 +272,8 @@ export function MobileHeader({ title, subtitle, variant = 'brand', right }: { ti
       <div className="pointer-events-none absolute -bottom-20 left-10 h-40 w-40 rounded-full bg-white/5" />
       <div className="relative mx-auto flex max-w-3xl items-start justify-between gap-3">
         <div>
-          <div className="text-xs font-medium uppercase tracking-wider text-white/70">{subtitle}</div>
-          <h1 className="mt-0.5 text-2xl font-semibold tracking-tight">{title}</h1>
+          <div className="text-label-md font-medium uppercase tracking-wider text-white/70">{subtitle}</div>
+          <h1 className="mt-0.5 text-headline-sm font-bold">{title}</h1>
         </div>
         {right}
       </div>
@@ -276,6 +300,7 @@ export function InventoryLayout() {
           { to: '/inventory/transfers', label: 'Transfers', icon: <ArrowRightLeft className={mIcon} />, count: transfersInTransit },
           { to: '/inventory/damaged', label: 'Damage', icon: <PackageX className={mIcon} /> },
           { to: '/inventory/stock', label: 'Stock', icon: <Package className={mIcon} /> },
+          { to: '/inventory/crew', label: 'Crew', icon: <UsersRound className={mIcon} /> },
         ]}
       />
     </RoleGate>
@@ -289,11 +314,18 @@ export function MobileSheet({ children, wide }: { children: ReactNode; wide?: bo
 
 /** C1 security load check: a phone app like the godown's, one screen per loading trip. */
 export function SecurityLayout() {
+  const { data: loading = [] } = useLoadingTrips();
   return (
     <RoleGate role="SECURITY">
-      <div className="pb-28">
+      <div className="pb-40">
         <Outlet />
       </div>
+      <MobileNav
+        items={[
+          { to: '/security/trips', label: 'Load check', icon: <ShieldCheck className={mIcon} />, count: loading.filter((t) => t.status === 'LOADING').length },
+          { to: '/security/crew', label: 'Crew', icon: <UsersRound className={mIcon} /> },
+        ]}
+      />
     </RoleGate>
   );
 }
@@ -301,9 +333,15 @@ export function SecurityLayout() {
 export function DriverLayout() {
   return (
     <RoleGate role="DRIVER">
-      <div className="pb-10">
+      <div className="pb-24">
         <Outlet />
       </div>
+      <MobileNav
+        items={[
+          { to: '/driver/run-sheet', label: 'Run sheet', icon: <Truck className={mIcon} /> },
+          { to: '/driver/crew', label: 'Crew', icon: <UsersRound className={mIcon} /> },
+        ]}
+      />
     </RoleGate>
   );
 }

@@ -9,7 +9,7 @@ import { cashVariance, closeCounter, counterDay, countCash, receiveHandover } fr
 import { buildDashboard, marginOf, onTimeStats, stageTimes } from './dashboard';
 import { getDb, resetDb } from './db';
 import * as dispatch from './dispatch';
-import { loadAndRelease } from './testkit';
+import { FLOAT, loadAndRelease, openToday } from './testkit';
 import * as inventory from './inventory';
 import * as orders from './orders';
 import { localDate } from './orders';
@@ -165,7 +165,7 @@ describe('counter closing & driver cash handover', () => {
     expect(cashVariance({ 500: 59, 200: 14, 100: 16, 50: 6, 20: 0, 10: 0, 5: 0, 2: 0, 1: 0 }, 34500)).toEqual({ counted: 34200, variance: -300 });
   });
 
-  it('expects float + counter cash + driver cash − expenses, and logs the variance', () => {
+  it('expects counter cash + driver cash − expenses with the float kept out, and logs the variance', () => {
     // Counter sale: ₹168 cash of a ₹368 bill.
     orders.createCounterSale(
       {
@@ -196,11 +196,14 @@ describe('counter closing & driver cash handover', () => {
     expect(buildDashboard(getDb(), 'TODAY').fleet).toMatchObject({ cashWithDrivers: 0, kmToday: 22 });
 
     const day = counterDay();
-    expect(day).toMatchObject({ openingFloat: 2000, cashSales: 168, cashCollections: 5835, driverCash: 1000 });
-    const input = { denominations: { 500: 17, 200: 1, 100: 1, 50: 1 }, expenses: [{ note: 'Tea', amount: 150 }], cashHandedToMd: 6500 };
+    expect(day).toMatchObject({ changeFloat: 4000, opening: null, cashSales: 168, cashCollections: 5835, driverCash: 1000 });
+    // C2: ₹168 + ₹5,835 + ₹1,000 − ₹150 = ₹6,853 collected cash; the ₹4,000 float is counted separately.
+    const input = { floatDenominations: FLOAT, denominations: { 500: 13, 200: 1, 100: 1, 50: 1 }, expenses: [{ note: 'Tea', amount: 150 }] };
+    expect(() => closeCounter(input, BILLING)).toThrow(/Count the ₹4,000.00 change float/);
+    openToday();
     expect(() => closeCounter(input, BILLING)).toThrow(/short by ₹3.00/);
     const closing = closeCounter({ ...input, notes: 'Coins short; checked' }, BILLING);
-    expect(closing).toMatchObject({ expectedCash: 8853, countedCash: 8850, variance: -3, carryForward: 2350 });
+    expect(closing).toMatchObject({ changeFloat: 4000, expectedCash: 6853, countedCash: 6850, variance: -3, cashHandedToMd: 6850 });
     expect(lastEvent()).toMatchObject({ action: 'CASH_VARIANCE' });
     expect(() => closeCounter({ ...input, notes: 'again' }, BILLING)).toThrow(/already closed/);
     expect(buildDashboard(getDb(), 'TODAY').exceptions.cashVariance).toMatchObject({ withVariance: 1, shortage: -3 });
@@ -334,12 +337,14 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
     expect(buildDashboard(getDb(), 'TODAY').fleet).toMatchObject({ cashWithDrivers: 1000, kmToday: 50 });
     receiveHandover({ tripId: t2.tripId, amount: 1000 }, BILLING);
     expect(buildDashboard(getDb(), 'TODAY').fleet.cashWithDrivers).toBe(0);
-    expect(counterDay()).toMatchObject({ openingFloat: 2000, cashSales: 168, cashCollections: 30000, driverCash: 1000, standardFloat: 2000 });
-    const counted = { 500: 65, 200: 2, 20: 2, 5: 1, 2: 1, 1: 1 };
+    openToday();
+    expect(counterDay()).toMatchObject({ changeFloat: 4000, cashSales: 168, cashCollections: 30000, driverCash: 1000 });
+    // C2: expected ₹168 + ₹30,000 + ₹1,000 − ₹120 = ₹31,048 collected cash; the float is set aside first.
+    const counted = { 500: 61, 200: 2, 20: 2, 5: 1, 2: 1, 1: 1 };
     const expenses = [{ note: 'Tea & snacks', amount: 120 }];
-    expect(() => closeCounter({ denominations: counted, expenses, cashHandedToMd: 30948 }, BILLING)).toThrow(/short by ₹100/);
-    const closing = closeCounter({ denominations: counted, expenses, cashHandedToMd: 30948, notes: '₹100 short — checked against the day book' }, BILLING);
-    expect(closing).toMatchObject({ expectedCash: 33048, countedCash: 32948, variance: -100, carryForward: 2000 });
+    expect(() => closeCounter({ floatDenominations: FLOAT, denominations: counted, expenses }, BILLING)).toThrow(/short by ₹100/);
+    const closing = closeCounter({ floatDenominations: FLOAT, denominations: counted, expenses, notes: '₹100 short — checked against the day book' }, BILLING);
+    expect(closing).toMatchObject({ expectedCash: 31048, countedCash: 30948, variance: -100, cashHandedToMd: 30948, changeFloat: 4000 });
     expect(buildDashboard(getDb(), 'TODAY').exceptions.cashVariance).toMatchObject({ closings: 1, withVariance: 1, shortage: -100 });
   });
 });

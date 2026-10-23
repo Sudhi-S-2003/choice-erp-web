@@ -50,6 +50,11 @@ export const useCustomerLedger = (id: string | undefined) =>
 export const useCounterDay = (date?: string) => useQuery({ queryKey: ['counter-day', date ?? 'today'], queryFn: () => api.counterDay(date) });
 export const useDashboard = (period: DashboardPeriod) => useQuery({ queryKey: ['dashboard', period], queryFn: () => api.dashboard(period) });
 export const useInventoryAlerts = () => useQuery({ queryKey: ['inventory-alerts'], queryFn: api.inventoryAlerts });
+// C2: crew board, a collector's cash, responsibility handovers.
+export const useCrewBoard = () => useQuery({ queryKey: ['crew-board'], queryFn: api.crewBoard });
+export const useMyCash = (userId: string) => useQuery({ queryKey: ['my-cash', userId], queryFn: () => api.myCash(userId), enabled: !!userId });
+export const useHandovers = () => useQuery({ queryKey: ['handovers'], queryFn: api.handovers });
+export const useMyHandovers = (userId: string) => useQuery({ queryKey: ['my-handovers', userId], queryFn: () => api.myHandovers(userId), enabled: !!userId });
 export const useTransfers = () => useQuery({ queryKey: ['transfers'], queryFn: api.transfers });
 /** Keeps the last table on screen while a new range loads; an invalid range surfaces as `error`. */
 export const useReport = (query: ReportQuery) =>

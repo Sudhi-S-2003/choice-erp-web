@@ -82,11 +82,15 @@ export interface Godown {
   pincode: string;
 }
 
+/**
+ * C2: a person can hold several roles (Biju Thomas: godown and security). `roles[0]` is the primary
+ * role, shown where one label is needed. The persona bar picks the person and the role they act as.
+ */
 export interface User {
   id: string;
   username: string;
   fullName: string;
-  role: UserRole;
+  roles: UserRole[];
   phone: string;
 }
 
@@ -135,6 +139,8 @@ export interface StockItem {
   lastPurchaseRate: number;
   /** Low-stock alert when available stock across all godowns falls to or below this. */
   reorderLevel: number;
+  /** C2: 3-letter billing shorthand (A–Z, uppercase, unique), typed in the product search. */
+  shortCode: string | null;
 }
 
 export interface ItemPrice {
@@ -234,6 +240,10 @@ export interface SalesOrder {
   recheckReason: string | null;
   recheckRequestedBy: string | null;
   recheckRequestedAt: string | null;
+  /** C2: billing clerk responsible at billing stages after a handover (null = the clerk who raised it). */
+  billingOwnerId: string | null;
+  /** C2: godown person who claimed the pick or recheck (null = unclaimed; cleared once verified). */
+  pickerId: string | null;
   /** IRN + signed QR for B2B invoices (blueprint Module E). */
   einvoice: EInvoiceInfo | null;
   /** e-Way Bill for dispatched invoices; Part B carries the trip's vehicle. */
@@ -308,6 +318,10 @@ export interface DeliveryTrip {
   /** Billing's release: invoices, IRN and e-Way Bills are minted here. */
   releasedBy: string | null;
   releasedAt: string | null;
+  /** C2: security person who claimed the load check (null = unclaimed). */
+  securityId: string | null;
+  /** C2: who receives the driver's cash when the trip closes; null = the billing counter (one step). */
+  collectorId: string | null;
   startedAt: string | null;
   closedAt: string | null;
   createdAt: string;
@@ -397,18 +411,30 @@ export interface PickDiscrepancy {
   at: string;
 }
 
-/** Cash a driver collected on a closed trip, received at the billing counter (Module H). */
+/**
+ * Cash a driver collected on a closed trip (Module H). Step 1: the trip's collector receives it from
+ * the driver (`amount`, `receivedBy`, `at`). C2: when the collector is not billing, the cash is then
+ * in the collector's custody until billing confirms receipt from them (step 2, `billing*`). For the
+ * billing counter both steps are the same moment. Only cash billing has received counts in the drawer.
+ */
 export interface CashHandover {
   id: string;
   tripId: string;
   driverId: string;
+  /** C2: the trip's collector; null = the billing counter. */
+  collectorId: string | null;
   /** Cash recorded on the trip's delivery receipts. */
   expected: number;
-  /** Cash actually received; any difference is logged to the audit trail. */
+  /** Cash actually received from the driver; any difference is logged to the audit trail. */
   amount: number;
   note: string | null;
   receivedBy: string;
   at: string;
+  /** Cash billing received (from the collector, or straight from the driver); null while a collector holds it. */
+  billingAmount: number | null;
+  billingNote: string | null;
+  billingReceivedBy: string | null;
+  billingAt: string | null;
 }
 
 export interface CashExpense {
@@ -416,7 +442,28 @@ export interface CashExpense {
   amount: number;
 }
 
-/** Daily counter closing (blueprint counter_closings, Module H). */
+/**
+ * C2: the change float counted at the start of a business day. The float is kept out of the books:
+ * it is restored to the same amount every day and never counts as collected cash.
+ */
+export interface CounterOpening {
+  id: string;
+  /** Business day (YYYY-MM-DD). */
+  date: string;
+  counterId: string;
+  /** settings.changeFloat when the day opened; the closing must set aside exactly this. */
+  changeFloat: number;
+  /** Float count by denomination; always totals `changeFloat`. */
+  denominations: Record<string, number>;
+  openedBy: string;
+  openedAt: string;
+}
+
+/**
+ * Daily counter closing (blueprint counter_closings, Module H). C2: the clerk first sets aside the
+ * change float by denomination; everything else is collected cash, counted separately and handed to
+ * the MD. Expected and variance cover collected cash only.
+ */
 export interface CounterClosing {
   id: string;
   /** Business day closed (YYYY-MM-DD). */
@@ -424,23 +471,26 @@ export interface CounterClosing {
   counterId: string;
   closedBy: string;
   closedAt: string;
-  openingFloat: number;
+  /** The float set aside (same amount as the day's opening count). Not in the books. */
+  changeFloat: number;
+  /** Float set aside at closing, by denomination; totals `changeFloat`. */
+  floatDenominations: Record<string, number>;
   /** Cash parts of counter-sale receipts. */
   cashSales: number;
   /** Cash parts of collections against old bills. */
   cashCollections: number;
-  /** Driver cash handed over at the counter. */
+  /** Driver cash billing received that day (from drivers or collectors). */
   driverCash: number;
   expenses: CashExpense[];
+  /** Collected cash the books expect: sales + collections + driver cash − expenses (float excluded). */
   expectedCash: number;
-  /** Note / coin count per denomination, keyed by face value. */
+  /** Collected-cash count per denomination, keyed by face value (the float is counted separately). */
   denominations: Record<string, number>;
   countedCash: number;
   /** countedCash − expectedCash: positive = excess, negative = shortage. */
   variance: number;
+  /** Always the counted collected cash: the float stays in the drawer. */
   cashHandedToMd: number;
-  /** Left in the drawer as tomorrow's opening float. */
-  carryForward: number;
   notes: string | null;
 }
 
@@ -448,6 +498,8 @@ export interface AuditEvent {
   id: string;
   at: string;
   userId: string;
+  /** C2: the role the person acted as (people can hold several). Older entries fall back to the primary role. */
+  role?: UserRole;
   orderId: string | null;
   action: string;
   detail: string;
@@ -464,6 +516,8 @@ export interface AuditRefs {
   receiptId?: string;
   batchId?: string;
   closingId?: string;
+  /** C2: the counter opening (float count) an entry belongs to. */
+  openingId?: string;
   transferId?: string;
 }
 
@@ -481,8 +535,8 @@ export interface Settings {
   invoicingCompanyCode: string;
   /** Batches expiring within this many days are flagged near-expiry. */
   nearExpiryDays: number;
-  /** Opening cash float when there is no earlier counter closing to carry forward from. */
-  counterOpeningFloat: number;
+  /** C2: change float kept in the counter drawer, outside the books (₹4,000; rarely changes). */
+  changeFloat: number;
 }
 
 export interface NumberSeries {
@@ -495,6 +549,30 @@ export interface NumberSeries {
   ACK: number;
   EWB: number;
   DC: number;
+}
+
+/** C2: the responsibility a handover moves — one per stage, each needing its own role. */
+export type DutyKind = 'ORDER_BILLING' | 'PICK' | 'LOAD_CHECK' | 'TRIP';
+
+export type HandoverStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'FORCED';
+
+/** C2: a request to pass a stage's responsibility to a named colleague (who must hold the stage's role). */
+export interface HandoverRequest {
+  id: string;
+  kind: DutyKind;
+  /** The order (ORDER_BILLING, PICK) or null. */
+  orderId: string | null;
+  /** The trip (LOAD_CHECK, TRIP) or null. */
+  tripId: string | null;
+  fromUserId: string;
+  toUserId: string;
+  reason: string;
+  status: HandoverStatus;
+  requestedAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  /** The receiver's reason for declining, or the supervisor's note when forcing. */
+  decisionNote: string | null;
 }
 
 export interface Database {
@@ -513,7 +591,9 @@ export interface Database {
   damageLogs: DamageAuditLog[];
   discrepancies: PickDiscrepancy[];
   cashHandovers: CashHandover[];
+  counterOpenings: CounterOpening[];
   counterClosings: CounterClosing[];
+  handoverRequests: HandoverRequest[];
   transfers: StockTransfer[];
   audit: AuditEvent[];
   settings: Settings;

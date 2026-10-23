@@ -1,6 +1,6 @@
 // Screen I.1: Live Warehouse Picking Queue (prd-requirements.md §3). C1: rechecks and re-picks of
 // edited lines join the queue; picked orders can be sent back for a recheck from here.
-import { CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Clock, MapPin, RotateCcw, Store, Truck } from 'lucide-react';
+import { CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Clock, Hand, MapPin, RotateCcw, Store, Truck } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
@@ -13,6 +13,7 @@ import { toast } from '../../store/toast';
 import { formatDate } from '../../lib/format';
 import { unitsSummary } from '../../lib/units';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
+import { MyDesk } from '../staff/MyDesk';
 
 const waited = (iso: string) => {
   const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
@@ -40,7 +41,7 @@ function PickedOrders() {
       {open && (
         <ul className="mt-2 space-y-2">
           {picked.map((o) => (
-            <li key={o.id} className="card flex flex-wrap items-center gap-2 p-3">
+            <li key={o.id} className="card tint-order flex flex-wrap items-center gap-2 p-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-mono text-xs font-semibold text-slate-500">{o.orderNo}</span>
@@ -73,12 +74,13 @@ export default function PickingQueue() {
         title="Picking queue"
         right={
           <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="text-2xl font-semibold leading-none">{queue.length}</div>
-            <div className="text-[10px] uppercase tracking-wider text-white/70">to pick</div>
+            <div className="font-display text-2xl font-semibold leading-none">{queue.length}</div>
+            <div className="text-[11px] uppercase tracking-wider text-white/70">to pick</div>
           </div>
         }
       />
       <MobileSheet wide>
+        <MyDesk className="mb-3" />
         {queue.length > 0 && (
           <div className="mb-3 rounded-2xl bg-white px-4 py-2.5 text-xs text-slate-600 shadow-card">
             Sorted by priority: customers waiting at the counter, then urgent, then wanted-by date. {urgent > 0 && <b className="text-rose-600">{urgent} need attention first.</b>}
@@ -95,10 +97,10 @@ export default function PickingQueue() {
                 <li key={o.id}>
                   <Link
                     to={`/inventory/verify/${o.id}`}
-                    className={cx('card relative flex min-h-[96px] items-center gap-3 overflow-hidden p-4 transition active:scale-[0.99]', first && 'ring-1 ring-rose-200')}
+                    className={cx('card relative flex min-h-[96px] items-center gap-3 overflow-hidden p-4 transition active:scale-[0.99]', o.status === 'RECHECK' ? 'tint-alert' : 'tint-order', first && 'ring-1 ring-rose-200')}
                   >
                     {first && <span className="absolute inset-y-0 left-0 w-1 bg-rose-500" />}
-                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-sm font-semibold text-slate-500">{i + 1}</span>
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/80 text-sm font-semibold text-slate-500 ring-1 ring-inset ring-black/5">{i + 1}</span>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono text-sm font-semibold text-slate-500">{o.orderNo}</span>
@@ -109,6 +111,11 @@ export default function PickingQueue() {
                           </Badge>
                         )}
                         {o.status === 'PENDING_INVENTORY' && toPick < o.items.length && <Badge tone="violet">Re-pick {toPick} of {o.items.length}</Badge>}
+                        {o.picker && (
+                          <Badge tone={o.picker.id === user?.id ? 'emerald' : 'slate'}>
+                            <Hand className="h-3 w-3" /> {o.picker.id === user?.id ? 'You' : shortName(o.picker.fullName)}
+                          </Badge>
+                        )}
                         {o.onLoadingTruck && (
                           <Badge tone="indigo">
                             <Truck className="h-3 w-3" /> {o.trip?.tripNumber}

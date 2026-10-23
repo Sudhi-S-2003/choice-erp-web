@@ -10,13 +10,15 @@ for real `fetch` calls without touching screens or hooks.
 ```bash
 npm install
 npm run dev      # http://localhost:3000
-npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, demo scenarios)
+npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, C2 roles / collectors / float / handovers / crew board / codes, demo scenarios)
 npm run build
 ```
 
 Use the persona bar at the top to switch between Anjali (Billing), Manoj (Godown), Vinod (Security),
-Suresh/Rajesh (Driver), Arun (Supervisor) and Mohan (MD). Data persists in `localStorage` (key
-`choice-erp-mvp-db-v7`) and syncs across tabs, so you can keep billing on a desktop tab and the
+Suresh/Rajesh (Driver), Arun (Supervisor) and Mohan (MD). A desk with several people gets a person
+dropdown, and someone with several roles (Biju Thomas: Godown + Security) an **Acting as** switch.
+Data persists in `localStorage` (key
+`choice-erp-mvp-db-v8`) and syncs across tabs, so you can keep billing on a desktop tab and the
 godown/security/driver views on a phone-sized tab. **Reset demo** restores the seed and rebuilds the demo history.
 
 ### Demo history (not real data)
@@ -44,7 +46,9 @@ otherwise.
 | `src/modules/inventory` | I.1 picking queue, I.2 pick verification, I.3 damage logger, stock ledger, stock alerts |
 | `src/modules/security` | C1 load check: trucks loading, per-line ticks and flags, sign-off |
 | `src/modules/driver` | D.1/D.2 run sheet, D.3 POD capture + collection, D.4 trip close |
-| `src/modules/admin` | Credit approvals, rules & settings, stock ledger |
+| `src/modules/admin` | Credit approvals, rules & settings, stock ledger, staff & roles (C2) |
+| `src/modules/staff` | C2: crew board, the "my desk" panel (handovers to answer, a collector's cash), hand-over and claim controls |
+| `src/services/roles.ts`, `staff.ts`, `duties.ts`, `crew.ts`, `shortcodes.ts` | C2: held vs acting roles and `requireRole`, Staff & roles, claims and handovers, the crew board read model, product shorthands |
 
 ## Features beyond the base specs (from the blueprint)
 
@@ -190,6 +194,23 @@ Batch C1 of the 18-point post-MVP change list.
 - **Activity log.** New area **Security & loading**: assigned for loading, trip assigned, recheck requested, load line flagged, security re-check needed, load checked, load check signed off, revoked from truck, trip cancelled. Dispatch has *Invoiced & released* and *Trip released* (which replaces *Manifest created*). Order entries now carry the status they leave (`AuditEvent.status`), so before → after replays exactly however an edit or recheck routes the order; older entries and the demo history fall back to the action.
 - **Dashboard and history.** Order-flow tiles add Recheck, Loading and Load Checked; Fleet adds *Loading*. *Verified → dispatched* now ends at billing's release (the invoice). The 30-day demo history records each trip's assignment, load check (Vinod S) and release, prices each order at its customer's default (Cash & Carry), and still leaves every opener figure unchanged.
 - **Storage key** moves to `choice-erp-mvp-db-v7`; the draft-order store to `choice-erp-draft-order-v3` (its default price level is Cash & Carry).
+
+## C2: several roles, collectors, the change float, handovers, crew board, product codes (22 Oct)
+
+Batch C2 of the 18-point post-MVP change list.
+
+- **Several roles per person** (`services/roles.ts`, `store/session.ts`). `User.roles` replaces `User.role` (`roles[0]` is the primary role). The persona bar picks the **person** and, for someone with several roles, the role they **act as**; menus and the home screen follow the acting role. `RoleGate` and the service gates (`requireRole`: supervisor masters, the security load check, counter actions, codes, handovers; `fleet()` drivers; dashboard staff tables) check the roles the person **holds**; opening a screen of another held role switches the acting role to it. Supervisor and MD keep access to every screen.
+  - The app sends the acting role with every call (`setActingRole`, like a request header). **Audit entries record it** (`AuditEvent.role`): the role a gate accepted, else the acting role if held, else the primary role. The activity log shows *as Godown*, *as Security*, …
+  - **Staff & roles** (`/admin/staff`, supervisor): tick roles per person. At least one role; the MD's Management role can be neither granted nor removed; a supervisor cannot drop their own supervisor role. Logged as `ROLES_CHANGED`. Seed: Biju Thomas holds Godown + Security.
+- **Trip collector and cash custody (point 10)** (`services/counter.ts`). Billing picks who collects each trip's driver cash on the Dispatch board: the **billing counter** (default, one step as before) or a staff member (not billing, who is the counter; not the trip's driver; not the MD). After the trip closes the collector sees *Cash to receive from drivers* on their own screen and confirms the amount (note if different). The cash is then in their custody (*Cash you hold for billing*) until billing confirms receipt on the counter closing screen (same note rule); only then is it driver cash in the closing. `CashHandover` keeps both steps (`amount`/`receivedBy`/`at`, then `billingAmount`/`billingReceivedBy`/`billingAt`). The MD dashboard shows cash held per person (drivers and collectors). Audited as `CASH_HANDOVER` and `COLLECTOR_CASH_RECEIVED`.
+- **Change float kept out of the books (point 14).** `settings.changeFloat` (₹4,000, on *Rules & settings*; a change applies from the next opening) replaces the carried-forward float. The counter **opens** with a float count by denomination that must total the float (`COUNTER_OPENED`); at **closing** the clerk sets the float aside by denomination (must total the day's float) and counts the rest as collected cash. Expected = counter cash sales + old-bill collection cash + driver cash received by billing − expenses; the variance is on collected cash only, so a missing note is a collected-cash shortage; everything counted goes to the MD. The demo history follows the same model. Scenario 9's expected cash is now **₹31,048** (was ₹33,048); the handed-to-MD figure is unchanged at ₹30,948.
+- **Crew board (point 15)** (`services/crew.ts`, `modules/staff/CrewBoard.tsx`): a read-only **Crew** tab in the godown, security and driver apps (which gain a bottom nav) and *Crew board* in billing's sidebar. Today's orders and trips by stage, with customer, area, phone, vehicle, driver and trip number. Each order card opens its **items** (code, name, quantity and godown; the ordered quantity beside a short pick) and each trip card a **load list** summed per product, so anyone free can help pick or load. It is built field by field and carries no prices, totals, credit or balances; a test scans it for money fields. It fits 375 px.
+- **Responsibility handover (point 16)** (`services/duties.ts`). One light responsible-person field per stage: `billingOwnerId` (billing stages; defaults to the clerk who raised the order), `pickerId` (a pick or recheck, **claimed** by a godown person), `securityId` (a load check, claimed or taken by the first tick) and the trip's `driverId` (before the start only, to a driver with no other open trip). The responsible person sends a request to a named colleague with a reason; the receiver accepts or declines on their screen (the *my desk* panel); until then the sender stays responsible. The supervisor can **force** a pending request on Staff & roles. The MD can neither send nor receive, and the receiver must hold the stage's role. A claimed pick or load check can only be worked by its holder. Everything is audited in the new *Staff & handovers* area.
+- **3-letter product codes (point 17)** (`services/shortcodes.ts`, *Sales desk → Product codes*). `StockItem.shortCode`: exactly 3 letters A–Z, upper case, unique; billing or the supervisor sets or clears it, and **Suggest** derives an unused code from the name. Every demo product has one (`MFF`, `FFS`, …). The order-entry search and `lookups.searchItems` match the code, name or SKU with an **exact code match first**; the code chip shows beside product names in billing.
+- **Storage key** moves to `choice-erp-mvp-db-v8`; the session store to `choice-erp-session-v2`.
+- **Theme from the client's seed colour #B5E0EF** (`tailwind.config.js`): Material 3 tonal palettes generated with `@material/material-color-utilities` (not an app dependency). `brand` and `sky`/`blue` = primary P (teal-blue), `slate` = neutral variant NV, `violet` = tertiary T (lavender), `teal` = T for the driver app (lavender header); each shade keeps the tone of the Tailwind shade it replaces, so contrast is unchanged. Status colours (emerald, amber, rose) stay standard; page background is neutral N tone 96.
+- **Typefaces and type scale** (Material 3 roles, bundled via `@fontsource-variable/*` so they work offline): **Inter** for body text, tables and amounts (`font-sans`); **Plus Jakarta Sans** for headings (`h1`–`h3` automatically), page and phone-header titles, KPI values and big ₹ figures (`font-display`); **JetBrains Mono** for document, trip and vehicle numbers and product codes (`font-mono`). M3 type-scale tokens in `tailwind.config.js` (`text-headline-sm`, `text-title-md`, `text-label-sm`, …) are used by the shared pieces (page header, section titles, modal titles, KPI tiles, stats, badges, form labels, table headers, nav); 11 px (`label-sm`) is the smallest text anywhere.
+- **Type tints** (`order` / `trip` / `alert` / `cash`, classes `tint-*` in `index.css`): orders = primary, trips & deliveries = tertiary, problems (recheck, short pick, discrepancy, alerts, damage) = error red, cash & collections = secondary at tone 90; table headers and activity-log rows follow the same mapping.
 
 ## Where the specs disagreed, and what the MVP does
 

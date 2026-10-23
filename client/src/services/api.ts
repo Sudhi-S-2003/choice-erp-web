@@ -6,8 +6,10 @@ import * as alerts from './alerts';
 import * as collections from './collections';
 import * as company from './company';
 import * as counter from './counter';
+import * as crew from './crew';
 import * as dashboard from './dashboard';
 import * as dispatch from './dispatch';
+import * as duties from './duties';
 import * as inventory from './inventory';
 import * as lookups from './lookups';
 import * as orders from './orders';
@@ -16,6 +18,8 @@ import * as reports from './reports';
 import * as security from './security';
 import type { ActivityQuery, CounterPaymentInput, DeliverInput, ReportQuery } from './schemas';
 import * as settings from './settings';
+import * as shortcodes from './shortcodes';
+import * as staff from './staff';
 import * as transfers from './transfers';
 
 const call = <T>(fn: () => T): Promise<T> => Promise.resolve().then(fn);
@@ -27,6 +31,9 @@ export const api = {
   companies: () => call(company.listCompanies),
   updateCompany: (id: string, body: unknown, actorId: string) => call(() => company.updateCompany(id, body, actorId)),
   users: () => call(lookups.listUsers),
+  setUserRoles: (userId: string, roles: string[], actorId: string) => call(() => staff.setUserRoles(userId, { roles }, actorId)),
+  setShortCode: (itemId: string, shortCode: string | null, actorId: string) => call(() => shortcodes.setShortCode(itemId, { shortCode }, actorId)),
+  suggestShortCode: (itemId: string) => call(() => shortcodes.suggestFor(itemId)),
 
   orders: (statuses?: OrderStatus[]) => call(() => orders.listOrders(statuses)),
   order: (id: string) => call(() => orders.getOrder(id)),
@@ -79,8 +86,19 @@ export const api = {
   customerLedger: (customerId: string) => call(() => collections.customerLedger(customerId)),
   recordCollection: (body: unknown, actorId: string) => call(() => collections.recordCollection(body, actorId)),
   counterDay: (date?: string) => call(() => counter.counterDay(date)),
+  openCounter: (body: unknown, actorId: string) => call(() => counter.openCounter(body, actorId)),
   receiveHandover: (body: unknown, actorId: string) => call(() => counter.receiveHandover(body, actorId)),
+  receiveFromCollector: (body: unknown, actorId: string) => call(() => counter.receiveFromCollector(body, actorId)),
+  myCash: (userId: string) => call(() => counter.myCash(userId)),
   closeCounter: (body: unknown, actorId: string) => call(() => counter.closeCounter(body, actorId)),
+  crewBoard: () => call(() => crew.crewBoard()),
+  claimDuty: (kind: 'PICK' | 'LOAD_CHECK', id: string, actorId: string) => call(() => duties.claimDuty(kind, id, actorId)),
+  handovers: () => call(duties.listHandovers),
+  myHandovers: (userId: string) => call(() => duties.myHandovers(userId)),
+  requestHandover: (body: unknown, actorId: string) => call(() => duties.requestHandover(body, actorId)),
+  acceptHandover: (id: string, actorId: string) => call(() => duties.acceptHandover(id, actorId)),
+  declineHandover: (id: string, note: string, actorId: string) => call(() => duties.declineHandover(id, { note }, actorId)),
+  forceHandover: (id: string, note: string, actorId: string) => call(() => duties.forceHandover(id, { note }, actorId)),
   dashboard: (period: dashboard.DashboardPeriod) => call(() => dashboard.managementDashboard(period)),
   report: (query: ReportQuery) => call(() => reports.runReport(query)),
   activity: (query: ActivityQuery) => call(() => activity.activityLog(query)),

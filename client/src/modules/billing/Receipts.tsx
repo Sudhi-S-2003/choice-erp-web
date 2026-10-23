@@ -56,7 +56,7 @@ export default function Receipts() {
       ) : (
         <div className="card overflow-x-auto">
           <table className="w-full min-w-[860px] text-sm">
-            <thead className="table-head">
+            <thead className="table-head tint-cash">
               <tr>
                 <th className="px-4 py-3">Receipt</th>
                 <th className="px-3 py-3">Invoice</th>

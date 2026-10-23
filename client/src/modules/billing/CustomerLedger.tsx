@@ -225,7 +225,7 @@ export default function CustomerLedger() {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[760px] text-sm tabular-nums">
-              <thead className="table-head">
+              <thead className="table-head tint-cash">
                 <tr>
                   <th className="px-3 py-2">Date</th>
                   <th className="px-3 py-2">Particulars</th>

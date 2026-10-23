@@ -60,7 +60,7 @@ function HoldCard({ order, customer }: { order: OrderView; customer: CustomerVie
         </div>
         <div className="text-right">
           <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500">Order value</div>
-          <div className="text-2xl font-semibold tracking-tight tabular-nums">{formatINR(order.grandTotal)}</div>
+          <div className="font-display text-2xl font-semibold tracking-tight tabular-nums">{formatINR(order.grandTotal)}</div>
         </div>
       </header>
 
@@ -69,7 +69,7 @@ function HoldCard({ order, customer }: { order: OrderView; customer: CustomerVie
 
         {order.creditRequestNote && (
           <div className="flex items-start gap-3 rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200/70">
-            {order.billingAgent && <Avatar name={shortName(order.billingAgent.fullName)} className="h-7 w-7 text-[10px]" />}
+            {order.billingAgent && <Avatar name={shortName(order.billingAgent.fullName)} className="h-7 w-7 text-[11px]" />}
             <div className="text-sm">
               <div className="flex items-center gap-1 text-xs font-semibold text-slate-500">
                 <MessageSquareQuote className="h-3.5 w-3.5" /> {order.billingAgent ? shortName(order.billingAgent.fullName) : 'Billing'} asks

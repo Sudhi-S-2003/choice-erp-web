@@ -14,6 +14,6 @@ export function QrCode({ value, size = 112, className }: { value: string; size?:
     };
   }, [value, size]);
   if (src === null) return <div data-pending style={{ width: size, height: size }} className={`bg-slate-100 ${className ?? ''}`} />;
-  if (!src) return <div style={{ width: size, height: size }} className={`grid place-items-center border border-slate-300 text-[9px] text-slate-400 ${className ?? ''}`}>QR unavailable</div>;
+  if (!src) return <div style={{ width: size, height: size }} className={`grid place-items-center border border-slate-300 text-[11px] text-slate-400 ${className ?? ''}`}>QR unavailable</div>;
   return <img src={src} width={size} height={size} alt="QR code" className={className} />;
 }

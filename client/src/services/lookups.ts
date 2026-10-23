@@ -17,10 +17,16 @@ export function searchCustomers(search = '') {
   return db.customers.filter((c) => matches(search, [c.name, c.phone, c.gstin, c.area, c.code])).map((c) => toCustomerView(db, c));
 }
 
-/** GET /api/items?search= — SKU or description. */
+/** C2: an exact 3-letter shorthand match ("mff" → MFF), case-insensitive. */
+export const isExactCode = (search: string, code: string | null) => !!code && search.trim().toUpperCase() === code;
+
+/**
+ * GET /api/items?search= — shorthand code, SKU or description (C2: the code too). An exact code
+ * match comes first; the rest keep the item master's order.
+ */
 export function searchItems(search = '') {
   const db = getDb();
-  return db.items.filter((i) => matches(search, [i.name, i.sku, i.hsnCode])).map((i) => toItemView(db, i));
+  return rankItems(db.items, search).map((i) => toItemView(db, i));
 }
 
 export function getItem(id: string) {
@@ -31,3 +37,11 @@ export function getItem(id: string) {
 
 export const listGodowns = () => getDb().godowns;
 export const listUsers = () => getDb().users;
+
+/** Billing's product search rule, shared with the order-entry combobox: exact code first, then code / name / SKU matches. */
+export function rankItems<T extends { name: string; sku: string; shortCode: string | null; hsnCode?: string }>(items: T[], search: string) {
+  if (!search.trim()) return items;
+  return items
+    .filter((i) => isExactCode(search, i.shortCode) || matches(search, [i.name, i.sku, i.hsnCode, i.shortCode]))
+    .sort((a, b) => Number(isExactCode(search, b.shortCode)) - Number(isExactCode(search, a.shortCode)));
+}

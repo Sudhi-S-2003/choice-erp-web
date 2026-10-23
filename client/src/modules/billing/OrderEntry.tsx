@@ -3,7 +3,7 @@ import { AlertTriangle, Banknote, Copy, Flame, Globe2, Save, Send, Split, Trash2
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Combobox, tokenMatch } from '../../components/Combobox';
-import { Badge, Button, CreditStageBadge, Modal, Segmented, StatusBadge, cx } from '../../components/ui';
+import { Badge, Button, CodeChip, CreditStageBadge, Modal, Segmented, StatusBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useCustomers, useGodowns, useItems, useOrder, useOrders, useSettings } from '../../hooks/useApi';
 import { lineAmounts, orderTotals, round3 } from '../../lib/calc';
@@ -12,6 +12,7 @@ import { shortGodown } from '../../lib/godown';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
 import { api } from '../../services/api';
 import { assessCredit } from '../../services/credit';
+import { rankItems } from '../../services/lookups';
 import type { CreditCheck } from '../../services/orders';
 import type { CustomerView, ItemView, OrderView } from '../../services/views';
 import { useDraftOrder, type DraftLine } from '../../store/draftOrder';
@@ -455,18 +456,21 @@ export default function OrderEntry() {
                       options={items}
                       value={l.item}
                       getKey={(i) => i.id}
-                      getLabel={(i) => `${i.sku} — ${i.name}`}
-                      filter={(i, q) => tokenMatch(q, i.sku, i.name)}
+                      getLabel={(i) => `${i.shortCode ? `${i.shortCode} · ` : ''}${i.sku} — ${i.name}`}
+                      filter={(i, q) => tokenMatch(q, i.sku, i.name, i.shortCode)}
+                      search={rankItems}
                       onSelect={(i) => {
                         draft.updateLine(l.key, { itemId: i.id, unitPrice: String(priceFor(i, draft.priceLevel)) });
                         setFocusNext(`${l.key}:qty`);
                       }}
                       onEnterClosed={() => l.item && setFocusNext(`${l.key}:qty`)}
-                      placeholder="Search SKU or description…"
+                      placeholder="3-letter code, SKU or description…"
                       renderOption={(i) => (
                         <div className="space-y-1">
                           <div className="flex justify-between gap-2">
-                            <span className="font-semibold text-slate-900">{i.name}</span>
+                            <span className="flex items-center gap-1.5 font-semibold text-slate-900">
+                              <CodeChip code={i.shortCode} /> {i.name}
+                            </span>
                             <span className="font-mono text-xs text-slate-400">{i.sku}</span>
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5">

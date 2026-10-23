@@ -30,8 +30,23 @@ export const AREA_TONE: Record<ActivityArea, Tone> = {
   DELIVERY: 'teal',
   COLLECTIONS: 'emerald',
   CASH: 'amber',
+  STAFF: 'violet',
   SETTINGS: 'slate',
   OTHER: 'slate',
+};
+
+/** Subtle row tint by type (tonal palette): orders, trips & deliveries, problems, cash. */
+const AREA_TINT: Partial<Record<ActivityArea, string>> = {
+  ORDERS: 'bg-order-50',
+  CREDIT: 'bg-order-50',
+  PICKING: 'bg-order-50',
+  SALES: 'bg-order-50',
+  LOADING: 'bg-trip-50',
+  DISPATCH: 'bg-trip-50',
+  DELIVERY: 'bg-trip-50',
+  DAMAGE: 'bg-alert-50',
+  COLLECTIONS: 'bg-cash-100',
+  CASH: 'bg-cash-100',
 };
 
 const ROLE_SHORT: Record<UserRole, string> = { BILLING: 'Billing', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'MD', SECURITY: 'Security' };
@@ -153,7 +168,7 @@ export default function ActivityLog() {
             <option value="">Everyone</option>
             {users.map((u) => (
               <option key={u.id} value={u.id}>
-                {shortName(u.fullName)} · {ROLE_SHORT[u.role]}
+                {shortName(u.fullName)} · {u.roles.map((r) => ROLE_SHORT[r]).join(' + ')}
               </option>
             ))}
           </select>
@@ -281,14 +296,14 @@ function ActivityTableRow({
   const at = new Date(r.at);
   const moved = r.statusTo && r.statusFrom !== r.statusTo;
   return (
-    <tr className="border-t border-slate-100 align-top hover:bg-slate-50/70">
+    <tr className={cx('border-t border-black/5 align-top', AREA_TINT[r.area] ?? 'hover:bg-slate-50/70')}>
       <td className="px-4 py-2.5 text-xs tabular-nums text-slate-500">
         <div className="font-medium text-slate-700">{formatDate(r.at)}</div>
         {at.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
       </td>
       <td className="px-3 py-2.5">
         <div className="font-medium text-slate-800">{r.user?.name ?? '—'}</div>
-        {r.user && <div className="text-xs text-slate-500">{ROLE_SHORT[r.user.role]}</div>}
+        {r.user && <div className="text-xs text-slate-500">as {ROLE_SHORT[r.user.role]}</div>}
       </td>
       <td className="px-3 py-2.5">
         <Badge tone={AREA_TONE[r.area]}>{AREAS.find((a) => a.key === r.area)!.label}</Badge>
@@ -337,12 +352,22 @@ function ActivityTableRow({
           )}
           {r.closing && (
             <Chip onClick={() => onNavigate('/billing/counter')} title="Open counter closing">
-              Closing {r.closing.date}
+              {r.closing.opening ? 'Opening' : 'Closing'} {r.closing.date}
             </Chip>
           )}
           {r.action === 'SETTINGS_CHANGED' && (
             <Chip onClick={() => onNavigate('/admin/settings')} title="Open rules & settings">
               <span className="font-sans">Rules & settings</span>
+            </Chip>
+          )}
+          {(r.action === 'ROLES_CHANGED' || r.action.startsWith('HANDOVER_')) && (
+            <Chip onClick={() => onNavigate(r.action === 'ROLES_CHANGED' ? '/admin/staff' : '/admin/staff#handovers')} title="Open staff & roles">
+              <span className="font-sans">Staff & roles</span>
+            </Chip>
+          )}
+          {r.action === 'SHORTCODE_SET' && (
+            <Chip onClick={() => onNavigate('/billing/codes')} title="Open product codes">
+              <span className="font-sans">Product codes</span>
             </Chip>
           )}
           {r.batch && <span className="w-full text-[11px] text-slate-500">{r.batch.itemName} · {shortGodown(r.batch.godown)}</span>}

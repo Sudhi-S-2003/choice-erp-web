@@ -5,10 +5,11 @@
 import { toCsv } from '../lib/csv';
 import type { AuditEvent, Database, OrderStatus, Receipt, UserRole } from '../types';
 import { getDb } from './db';
+import { primaryRole } from './roles';
 import { localDate } from './orders';
 import { activityQuerySchema, parse, type ActivityQuery } from './schemas';
 
-export type ActivityArea = 'ORDERS' | 'CREDIT' | 'PICKING' | 'DAMAGE' | 'SALES' | 'LOADING' | 'DISPATCH' | 'DELIVERY' | 'COLLECTIONS' | 'CASH' | 'SETTINGS' | 'OTHER';
+export type ActivityArea = 'ORDERS' | 'CREDIT' | 'PICKING' | 'DAMAGE' | 'SALES' | 'LOADING' | 'DISPATCH' | 'DELIVERY' | 'COLLECTIONS' | 'CASH' | 'STAFF' | 'SETTINGS' | 'OTHER';
 
 export const AREAS: { key: ActivityArea; label: string }[] = [
   { key: 'ORDERS', label: 'Orders' },
@@ -21,6 +22,7 @@ export const AREAS: { key: ActivityArea; label: string }[] = [
   { key: 'DELIVERY', label: 'Driver & delivery' },
   { key: 'COLLECTIONS', label: 'Collections' },
   { key: 'CASH', label: 'Cash & counter' },
+  { key: 'STAFF', label: 'Staff & handovers' },
   { key: 'SETTINGS', label: 'Rules & settings' },
   { key: 'OTHER', label: 'Other' },
 ];
@@ -37,6 +39,7 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   CREDIT_OVERRIDE_APPROVED: { label: 'Credit override approved', area: 'CREDIT' },
   CREDIT_OVERRIDE_REJECTED: { label: 'Credit override rejected', area: 'CREDIT' },
   VERIFIED: { label: 'Pick verified', area: 'PICKING' },
+  PICK_CLAIMED: { label: 'Pick claimed', area: 'PICKING' },
   DISCREPANCY_FLAGGED: { label: 'Discrepancy flagged', area: 'PICKING' },
   DAMAGE_LOGGED: { label: 'Stock quarantined', area: 'DAMAGE' },
   COUNTER_SALE: { label: 'Counter sale', area: 'SALES' },
@@ -48,6 +51,7 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   LOAD_LINE_FLAGGED: { label: 'Load line flagged', area: 'LOADING' },
   LOAD_RECHECK: { label: 'Security re-check needed', area: 'LOADING' },
   LOAD_CHECKED: { label: 'Load checked', area: 'LOADING' },
+  LOAD_CHECK_CLAIMED: { label: 'Load check claimed', area: 'LOADING' },
   TRIP_LOAD_CHECKED: { label: 'Load check signed off', area: 'LOADING' },
   REVOKED_FROM_TRIP: { label: 'Revoked from truck', area: 'LOADING' },
   TRIP_CANCELLED: { label: 'Trip cancelled', area: 'LOADING' },
@@ -63,9 +67,18 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   TRIP_CLOSED: { label: 'Trip closed', area: 'DELIVERY' },
   COLLECTION: { label: 'Payment against bills', area: 'COLLECTIONS' },
   CASH_HANDOVER: { label: 'Driver cash received', area: 'CASH' },
+  COLLECTOR_CASH_RECEIVED: { label: 'Collector cash received by billing', area: 'CASH' },
+  COUNTER_OPENED: { label: 'Counter opened (float counted)', area: 'CASH' },
   COUNTER_CLOSED: { label: 'Counter closed', area: 'CASH' },
   CASH_VARIANCE: { label: 'Cash variance', area: 'CASH' },
+  // C2: roles per person and responsibility handovers.
+  ROLES_CHANGED: { label: 'Roles changed', area: 'STAFF' },
+  HANDOVER_REQUESTED: { label: 'Handover requested', area: 'STAFF' },
+  HANDOVER_ACCEPTED: { label: 'Handover accepted', area: 'STAFF' },
+  HANDOVER_DECLINED: { label: 'Handover declined', area: 'STAFF' },
+  HANDOVER_FORCED: { label: 'Handover forced by supervisor', area: 'STAFF' },
   SETTINGS_CHANGED: { label: 'Rules changed', area: 'SETTINGS' },
+  SHORTCODE_SET: { label: 'Product shorthand set', area: 'SETTINGS' },
   COMPANY_UPDATED: { label: 'Company master updated', area: 'SETTINGS' },
   NUMBERING_CHANGED: { label: 'Document numbering changed', area: 'SETTINGS' },
 };
@@ -140,7 +153,8 @@ export interface ActivityRow {
   trip: { id: string; tripNumber: string } | null;
   receipt: { id: string; receiptNo: string; context: Receipt['context'] } | null;
   batch: { id: string; batchNumber: string; itemName: string; godownId: string; godown: string } | null;
-  closing: { id: string; date: string } | null;
+  /** The counter day the entry belongs to: its closing, or (C2) its opening float count. */
+  closing: { id: string; date: string; opening?: true } | null;
   statusFrom: OrderStatus | null;
   statusTo: OrderStatus | null;
 }
@@ -155,6 +169,7 @@ export function activityRows(db: Database): ActivityRow[] {
   const batches = new Map(db.batches.map((b) => [b.id, b]));
   const items = new Map(db.items.map((i) => [i.id, i]));
   const closings = new Map(db.counterClosings.map((c) => [c.id, c]));
+  const openings = new Map(db.counterOpenings.map((o) => [o.id, o]));
   const godowns = new Map(db.godowns.map((g) => [g.id, g.name]));
   const transitions = orderTransitions(db.audit);
 
@@ -167,6 +182,7 @@ export function activityRows(db: Database): ActivityRow[] {
       const trip = trips.get(e.refs?.tripId ?? '');
       const batch = batches.get(e.refs?.batchId ?? '');
       const closing = closings.get(e.refs?.closingId ?? '');
+      const opening = openings.get(e.refs?.openingId ?? '');
       const user = users.get(e.userId);
       const t = transitions.get(e.id);
       const row: ActivityRow = {
@@ -176,13 +192,13 @@ export function activityRows(db: Database): ActivityRow[] {
         label: meta.label,
         area: meta.area,
         detail: e.detail,
-        user: user ? { id: user.id, name: user.fullName.split(' (')[0], role: user.role } : null,
+        user: user ? { id: user.id, name: user.fullName.split(' (')[0], role: e.role ?? primaryRole(user) } : null,
         order: order ? { id: order.id, orderNo: order.orderNo, invoiceNo: order.invoiceNo } : null,
         customer: customer ? { id: customer.id, name: customer.name } : null,
         trip: trip ? { id: trip.id, tripNumber: trip.tripNumber } : null,
         receipt: receipt ? { id: receipt.id, receiptNo: receipt.receiptNo, context: receipt.context } : null,
         batch: batch ? { id: batch.id, batchNumber: batch.batchNumber, itemName: items.get(batch.itemId)?.name ?? '', godownId: batch.godownId, godown: godowns.get(batch.godownId) ?? '' } : null,
-        closing: closing ? { id: closing.id, date: closing.date } : null,
+        closing: closing ? { id: closing.id, date: closing.date } : opening ? { id: opening.id, date: opening.date, opening: true } : null,
         statusFrom: t?.from ?? null,
         statusTo: t?.to ?? null,
       };

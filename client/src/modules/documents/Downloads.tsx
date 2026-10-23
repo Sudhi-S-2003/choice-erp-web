@@ -64,7 +64,7 @@ export function DownloadButton({
     <Button variant={variant} size={size} onClick={run} disabled={busy || count === 0} title={count === 0 ? 'Nothing of this kind on this record' : `Download ${fileName}`}>
       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : (icon ?? <Download className="h-3.5 w-3.5" />)}
       {label}
-      {count != null && <span className="rounded-full bg-black/5 px-1.5 text-[10px] tabular-nums">{count}</span>}
+      {count != null && <span className="rounded-full bg-black/5 px-1.5 text-[11px] tabular-nums">{count}</span>}
     </Button>
   );
 }

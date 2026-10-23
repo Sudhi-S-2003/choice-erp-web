@@ -48,8 +48,8 @@ export function StackedColumns({
       <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Daily sales by customer type">
         {ticks.map((t) => (
           <g key={t}>
-            <line x1={PAD.l} x2={W - PAD.r} y1={y(t)} y2={y(t)} stroke={t === 0 ? '#cbd5e1' : '#eef0f3'} strokeWidth={1} />
-            <text x={PAD.l - 8} y={y(t) + 3.5} textAnchor="end" className="fill-slate-400 text-[10px] tabular-nums">
+            <line x1={PAD.l} x2={W - PAD.r} y1={y(t)} y2={y(t)} stroke={t === 0 ? '#cdd6d9' : '#ecf5f9'} strokeWidth={1} />
+            <text x={PAD.l - 8} y={y(t) + 3.5} textAnchor="end" className="fill-slate-400 text-[11px] tabular-nums">
               {formatINRCompact(t)}
             </text>
           </g>
@@ -73,7 +73,7 @@ export function StackedColumns({
                 const path = `M${x},${yTop + h} L${x},${yTop + r} Q${x},${yTop} ${x + r},${yTop} L${x + bar - r},${yTop} Q${x + bar},${yTop} ${x + bar},${yTop + r} L${x + bar},${yTop + h} Z`;
                 return <path key={s.key} d={path} fill={s.color} opacity={hover == null || hover === i ? 1 : 0.45} />;
               })}
-              <text x={x + bar / 2} y={H - 8} textAnchor="middle" className={cx('text-[10px]', hover === i ? 'fill-slate-900 font-semibold' : 'fill-slate-400')}>
+              <text x={x + bar / 2} y={H - 8} textAnchor="middle" className={cx('text-[11px]', hover === i ? 'fill-slate-900 font-semibold' : 'fill-slate-400')}>
                 {xLabel(d.key, i)}
               </text>
               {/* Hit target: the whole day slot, taller than the mark. */}

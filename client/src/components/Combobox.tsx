@@ -12,6 +12,8 @@ interface ComboboxProps<T> {
   getLabel: (o: T) => string;
   renderOption: (o: T, active: boolean) => ReactNode;
   filter: (o: T, query: string) => boolean;
+  /** Filters and orders the options in one go (e.g. an exact product code first); overrides `filter`. */
+  search?: (options: T[], query: string) => T[];
   onSelect: (o: T) => void;
   placeholder?: string;
   className?: string;
@@ -22,7 +24,7 @@ interface ComboboxProps<T> {
 }
 
 function ComboboxInner<T>(
-  { options, value, getKey, getLabel, renderOption, filter, onSelect, placeholder, className, inputClassName, onEnterClosed, autoFocus }: ComboboxProps<T>,
+  { options, value, getKey, getLabel, renderOption, filter, search, onSelect, placeholder, className, inputClassName, onEnterClosed, autoFocus }: ComboboxProps<T>,
   ref: React.ForwardedRef<HTMLInputElement>,
 ) {
   const [query, setQuery] = useState('');
@@ -31,7 +33,7 @@ function ComboboxInner<T>(
   const listRef = useRef<HTMLUListElement>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [pos, setPos] = useState<CSSProperties | null>(null);
-  const results = open ? options.filter((o) => filter(o, query)).slice(0, 12) : [];
+  const results = open ? (search ? search(options, query) : options.filter((o) => filter(o, query))).slice(0, 12) : [];
 
   const setRefs = useCallback(
     (el: HTMLInputElement | null) => {

@@ -16,6 +16,7 @@ import {
   type CounterPaymentInput,
   type CreateOrderInput,
 } from './schemas';
+import { auditRole } from './roles';
 import { allocateFefo, billLine, releaseLine, reserve, sellDirect } from './stock';
 import { toOrderView, toReceiptView } from './views';
 
@@ -41,7 +42,8 @@ export const addDays = (iso: string, days: number) => new Date(new Date(iso).get
  */
 export function audit(db: Database, userId: string, orderId: string | null, action: string, detail: string, refs?: AuditRefs) {
   const status = orderId ? db.orders.find((o) => o.id === orderId)?.status : undefined;
-  db.audit.push({ id: uid('evt'), at: nowIso(), userId, orderId, action, detail, ...(refs && { refs }), ...(status && { status }) });
+  const role = auditRole(db, userId); // C2: the role the person acted as
+  db.audit.push({ id: uid('evt'), at: nowIso(), userId, ...(role && { role }), orderId, action, detail, ...(refs && { refs }), ...(status && { status }) });
 }
 
 export function findOrder(db: Database, id: string) {
@@ -369,6 +371,8 @@ function newOrder(db: Database, body: CreateOrderInput, actorId: string): SalesO
     recheckReason: null,
     recheckRequestedBy: null,
     recheckRequestedAt: null,
+    billingOwnerId: null,
+    pickerId: null,
     einvoice: null,
     ewayBill: null,
     items: [],

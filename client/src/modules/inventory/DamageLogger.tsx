@@ -226,7 +226,7 @@ export default function DamageLogger() {
         ) : (
           <ul className="space-y-2">
             {logs.slice(0, 15).map((l) => (
-              <li key={l.id} className="card px-4 py-3 text-sm">
+              <li key={l.id} className="card tint-alert px-4 py-3 text-sm">
                 <div className="flex justify-between gap-2">
                   <span className="font-semibold">{l.item.name}</span>
                   <span className="font-bold tabular-nums text-rose-700">

@@ -29,6 +29,7 @@ export default function DispatchBoard() {
   const [selected, setSelected] = useState<Record<string, Selection>>({});
   const [vehicleId, setVehicleId] = useState('');
   const [driverId, setDriverId] = useState('');
+  const [collectorId, setCollectorId] = useState('');
   const [routeName, setRouteName] = useState('');
   const [routeTouched, setRouteTouched] = useState(false);
   const [manifestTrip, setManifestTrip] = useState<string | null>(null);
@@ -59,6 +60,7 @@ export default function DispatchBoard() {
       {
         vehicleId,
         driverId,
+        collectorId: collectorId || null,
         routeName,
         stops: chosen.map((o) => ({ orderId: o.id, priority: Number(selected[o.id].priority), extraCharges: Number(selected[o.id].extraCharges) || 0 })),
       },
@@ -73,6 +75,7 @@ export default function DispatchBoard() {
         setSelected({});
         setVehicleId('');
         setDriverId('');
+        setCollectorId('');
         setRouteTouched(false);
       },
     });
@@ -87,7 +90,7 @@ export default function DispatchBoard() {
       <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         {/* Left: staging */}
         <section className="card">
-          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3">
+          <div className="flex items-center justify-between rounded-t-2xl border-b border-order-200 bg-order-50 px-5 py-3">
             <span className="text-sm font-semibold text-slate-900">Verified at the dispatch bay</span>
             <span className="text-xs text-slate-500">{staging.length} order(s) · urgent first, then wanted-by</span>
           </div>
@@ -171,6 +174,19 @@ export default function DispatchBoard() {
                   {d.activeTrip ? ` (on ${d.activeTrip.tripNumber})` : ''}
                 </option>
               ))}
+            </select>
+          </label>
+          <label className="block">
+            <span className="label">Driver's cash goes to</span>
+            <select className="input" value={collectorId} onChange={(e) => setCollectorId(e.target.value)}>
+              <option value="">Billing counter (default)</option>
+              {fleet?.collectors
+                .filter((u) => u.id !== driverId)
+                .map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {shortName(u.fullName)} · collector, hands it to billing
+                  </option>
+                ))}
             </select>
           </label>
           <label className="block">
@@ -263,7 +279,7 @@ export default function DispatchBoard() {
         ) : (
           <div className="card overflow-x-auto">
             <table className="w-full min-w-[720px] text-sm">
-              <thead className="table-head">
+              <thead className="table-head tint-trip">
                 <tr>
                   <th className="px-3 py-2">Trip</th>
                   <th className="px-3 py-2">Vehicle / Driver</th>
@@ -332,8 +348,8 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
           const ticked = lines.filter((l) => l.loaded).length;
           const ewbs = t.orders.filter((o) => o.ewayBillRequired).length;
           return (
-            <div key={t.id} className={cx('card overflow-hidden', t.status === 'LOAD_CHECKED' && 'ring-1 ring-violet-200')}>
-              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 px-4 py-3">
+            <div key={t.id} className={cx('card overflow-hidden border-trip-200', t.status === 'LOAD_CHECKED' && 'ring-1 ring-violet-200')}>
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-trip-200 bg-trip-50 px-4 py-3">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-sm font-semibold">{t.tripNumber}</span>

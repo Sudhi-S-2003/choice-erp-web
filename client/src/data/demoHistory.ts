@@ -21,6 +21,7 @@ import type {
   AuditEvent,
   CashHandover,
   CounterClosing,
+  CounterOpening,
   Customer,
   CustomerBill,
   Database,
@@ -35,6 +36,7 @@ import type {
   TenderMode,
 } from '../types';
 import { dispatchGodownFor, issueEInvoice, issueEwayBill, needsEInvoice, needsEwayBill, shortIrn } from '../services/compliance';
+import { floatBreakdown } from '../lib/denominations';
 import { buildSeed } from './seed';
 
 const DAYS = 30;
@@ -141,7 +143,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
       paymentMode: opts.paymentMode, paymentReference: null, amountReceived: 0, creditAmount: 0, receiptIds: [],
       creditStatus: null, creditReasons: [], creditRequestNote: null, creditOverrideApproved: false, creditOverrideBy: null, creditOverrideNote: null,
       creditApprovedAmount: null, invoicedAt: null, dueDate: null, podPhotoUrl: null, podReceiverName: null, podNotes: null, podGeo: null,
-      deliveredByDriverId: null, deliveredAt: null, discrepancyNote: null, discrepancyFlaggedAt: null, recheckReason: null, recheckRequestedBy: null, recheckRequestedAt: null, einvoice: null, ewayBill: null, items: [], createdAt: iso, updatedAt: iso,
+      deliveredByDriverId: null, deliveredAt: null, discrepancyNote: null, discrepancyFlaggedAt: null, recheckReason: null, recheckRequestedBy: null, recheckRequestedAt: null, billingOwnerId: null, pickerId: null, einvoice: null, ewayBill: null, items: [], createdAt: iso, updatedAt: iso,
     };
   }
 
@@ -284,6 +286,8 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
         loadCheckedAt: loadCheckedAt.toISOString(),
         releasedBy: 'usr-anjali',
         releasedAt: manifestAt.toISOString(),
+        securityId: SECURITY,
+        collectorId: null, // history: every trip's cash came straight to the billing counter
         startedAt: startedAt.toISOString(),
         closedAt: closedAt.toISOString(),
         createdAt: assignedAt.toISOString(),
@@ -423,7 +427,10 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
     if (cash <= 0) return;
     const at = addMin(new Date(t.closedAt!), int(10, 25));
     const receivedBy = chance(0.6) ? 'usr-divya' : 'usr-anjali';
-    handovers.push({ id: `hnd-h${String(handovers.length + 1).padStart(2, '0')}`, tripId: t.id, driverId: t.driverId, expected: cash, amount: cash, note: null, receivedBy, at: at.toISOString() });
+    handovers.push({
+      id: `hnd-h${String(handovers.length + 1).padStart(2, '0')}`, tripId: t.id, driverId: t.driverId, collectorId: null, expected: cash, amount: cash, note: null, receivedBy, at: at.toISOString(),
+      billingAmount: cash, billingNote: null, billingReceivedBy: receivedBy, billingAt: at.toISOString(),
+    });
     log(at, receivedBy, null, 'CASH_HANDOVER', `${driverName} handed over ${inr(cash)} for ${t.tripNumber}`, { tripId: t.id });
   });
 
@@ -447,9 +454,12 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
     return { id: `dmg-h${i + 1}`, godownId: batch.godownId, batchId, quantity, category, remarks, loggedBy: by, loggedAt: at.toISOString() };
   });
 
-  // --- Counter closings: expected from the day's cash, a few small variances ------------------
+  // --- Counter openings and closings: the change float is counted at opening and set aside at closing,
+  //     outside the books (C2); expected and variance cover collected cash only. A few small variances.
+  const openings: CounterOpening[] = [];
   const closings: CounterClosing[] = [];
-  let float = db.settings.counterOpeningFloat;
+  const changeFloat = db.settings.changeFloat;
+  const floatCount = floatBreakdown(changeFloat);
   for (const d of operatingDays) {
     const date = localDate(dayAt(d, 12, 0));
     const cashOn = (ctx: Receipt['context']) =>
@@ -457,9 +467,12 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
     const cashSales = cashOn('COUNTER');
     const cashCollections = cashOn('COLLECTION');
     const driverCash = round2(handovers.filter((h) => localDate(new Date(h.at)) === date).reduce((s, h) => s + h.amount, 0));
-    const expenses = Array.from({ length: int(0, 2) }, () => ({ note: pick(EXPENSES), amount: int(3, 12) * 50 }));
-    const expectedCash = round2(float + cashSales + cashCollections + driverCash - expenses.reduce((s, e) => s + e.amount, 0));
-    const variance = chance(0.2) ? pick([-300, -120, -50, 20, 100]) : 0;
+    // Petty expenses come out of the day's takings, never out of the float.
+    let room = cashSales + cashCollections + driverCash;
+    const expenses = Array.from({ length: int(0, 2) }, () => ({ note: pick(EXPENSES), amount: int(3, 12) * 50 })).filter((e) => (room -= e.amount) >= 0);
+    const expectedCash = round2(cashSales + cashCollections + driverCash - expenses.reduce((s, e) => s + e.amount, 0));
+    const drawn = chance(0.2) ? pick([-300, -120, -50, 20, 100]) : 0;
+    const variance = Math.max(drawn, -Math.floor(expectedCash)); // a shortage can't exceed what was collected
     const countedCash = round2(expectedCash + variance);
     // Break the count into notes the way a drawer fills up: bundles of ₹500, a spread of smaller notes, coins for the rest.
     const denominations: Record<string, number> = {};
@@ -470,20 +483,21 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
       if (n > 0) denominations[String(face)] = n;
       left -= n * face;
     }
-    // Everything above the standard float goes to the MD, so every day opens on the same float.
-    const cashHandedToMd = Math.max(0, round2(countedCash - db.settings.counterOpeningFloat));
+    // All the collected cash goes to the MD; the float stays in the drawer at the same amount every day.
+    const cashHandedToMd = countedCash;
     const closedBy = chance(0.6) ? 'usr-divya' : 'usr-anjali';
     const closedAt = dayAt(d, 20, int(0, 30));
     const notes = variance < 0 ? 'Shortage checked against the day book; logged to staff account' : variance > 0 ? 'Excess kept aside pending customer claim' : null;
+    const openedAt = dayAt(d, 9, 0);
+    openings.push({ id: `opn-h${String(openings.length + 1).padStart(2, '0')}`, date, counterId: 'COUNTER-01', changeFloat, denominations: floatCount, openedBy: closedBy, openedAt: openedAt.toISOString() });
+    log(openedAt, closedBy, null, 'COUNTER_OPENED', `${date}: change float ${inr(changeFloat)} counted; kept out of the books`, { openingId: openings[openings.length - 1].id });
     closings.push({
-      id: `cls-h${String(closings.length + 1).padStart(2, '0')}`, date, counterId: 'COUNTER-01', closedBy, closedAt: closedAt.toISOString(), openingFloat: float,
-      cashSales, cashCollections, driverCash, expenses, expectedCash, denominations, countedCash, variance, cashHandedToMd,
-      carryForward: round2(countedCash - cashHandedToMd), notes,
+      id: `cls-h${String(closings.length + 1).padStart(2, '0')}`, date, counterId: 'COUNTER-01', closedBy, closedAt: closedAt.toISOString(), changeFloat, floatDenominations: floatCount,
+      cashSales, cashCollections, driverCash, expenses, expectedCash, denominations, countedCash, variance, cashHandedToMd, notes,
     });
     const closingId = closings[closings.length - 1].id;
-    log(closedAt, closedBy, null, 'COUNTER_CLOSED', `${date}: expected ${inr(expectedCash)}, counted ${inr(countedCash)}; ${inr(cashHandedToMd)} handed to MD`, { closingId });
-    if (variance) log(closedAt, closedBy, null, 'CASH_VARIANCE', `${variance < 0 ? 'Shortage' : 'Excess'} of ${inr(Math.abs(variance))} at COUNTER-01 on ${date} — ${notes}`, { closingId });
-    float = round2(countedCash - cashHandedToMd);
+    log(closedAt, closedBy, null, 'COUNTER_CLOSED', `${date}: expected ${inr(expectedCash)}, counted ${inr(countedCash)}; ${inr(cashHandedToMd)} handed to MD; change float ${inr(changeFloat)} set aside (not in the books)`, { closingId });
+    if (variance) log(closedAt, closedBy, null, 'CASH_VARIANCE', `${variance < 0 ? 'Shortage' : 'Excess'} of ${inr(Math.abs(variance))} in collected cash at COUNTER-01 on ${date} — ${notes}`, { closingId });
   }
 
   // --- e-Invoice and e-Way Bill numbers (DEMO series), minted in invoice order -----------------
@@ -509,6 +523,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
   db.bills.push(...bills);
   db.trips.push(...trips);
   db.cashHandovers.push(...handovers);
+  db.counterOpenings.push(...openings);
   db.counterClosings.push(...closings);
   db.discrepancies.push(...discrepancies);
   db.damageLogs.push(...damageLogs);

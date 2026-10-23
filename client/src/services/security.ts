@@ -2,16 +2,21 @@
 // missing (the order goes back to the godown as a RECHECK), and signs the load off. Only then can
 // billing release the trip. Ticks are saved as they are made (two phones can share a truck) but are
 // not audited one by one; the flags and the sign-off are.
-import type { Database } from '../types';
+// C2: anyone holding the SECURITY role can check (Biju Thomas holds godown and security). The first
+// tick claims the trip's load check; after that only that person (or whoever it is handed over to) works it.
+import type { Database, DeliveryTrip } from '../types';
 import { getDb, nowIso, transact } from './db';
-import { badRequest, conflict, forbidden } from './errors';
+import { badRequest, conflict } from './errors';
+import { assertClaim } from './duties';
 import { LOADING_TRIP, assertBeforeRelease, audit, findOrder, findTrip, startRecheck } from './orders';
+import { requireRole } from './roles';
 import { loadFlagSchema, markLoadedSchema, parse } from './schemas';
 import { toTripView } from './views';
 
 /** Separation of duties: the load is checked by security, not by the desk that billed it. */
-function assertSecurity(db: Database, actorId: string) {
-  if (db.users.find((u) => u.id === actorId)?.role !== 'SECURITY') throw forbidden('Only security can check and sign off a load.');
+function assertSecurity(db: Database, actorId: string, trip?: DeliveryTrip | null) {
+  requireRole(db, actorId, ['SECURITY'], 'Only security can check and sign off a load.');
+  if (trip) assertClaim(db, trip.securityId, actorId, `the load check of ${trip.tripNumber}`);
 }
 
 /** GET /api/security/trips — trips on the bay: loading first, then load-checked, oldest first. */
@@ -27,11 +32,12 @@ export function loadingTrips() {
 export function markLoaded(orderId: string, input: unknown, actorId: string) {
   const { lineIds, loaded } = parse(markLoadedSchema, input);
   return transact((db) => {
-    assertSecurity(db, actorId);
     const order = findOrder(db, orderId);
-    assertBeforeRelease(db, order, 'load-checked');
     const trip = order.deliveryTripId ? findTrip(db, order.deliveryTripId) : null;
+    assertSecurity(db, actorId, trip);
+    assertBeforeRelease(db, order, 'load-checked');
     if (!trip || trip.status !== 'LOADING') throw conflict('NOT_LOADING', `${order.orderNo} is not on a truck that is loading.`);
+    trip.securityId ??= actorId; // the first tick claims the load check
     if (order.status !== 'LOADING') throw conflict('INVALID_STATE', `${order.orderNo} is ${order.status === 'RECHECK' ? 'with the godown for a recheck' : order.status}; it cannot be ticked now.`);
     for (const id of lineIds) {
       const line = order.items.find((l) => l.id === id);
@@ -47,10 +53,10 @@ export function markLoaded(orderId: string, input: unknown, actorId: string) {
 export function flagLoadLine(orderId: string, input: unknown, actorId: string) {
   const body = parse(loadFlagSchema, input);
   return transact((db) => {
-    assertSecurity(db, actorId);
     const order = findOrder(db, orderId);
-    assertBeforeRelease(db, order, 'flagged');
     const trip = order.deliveryTripId ? findTrip(db, order.deliveryTripId) : null;
+    assertSecurity(db, actorId, trip);
+    assertBeforeRelease(db, order, 'flagged');
     if (!trip || !LOADING_TRIP.includes(trip.status) || (order.status !== 'LOADING' && order.status !== 'LOAD_CHECKED')) {
       throw conflict('NOT_LOADING', `${order.orderNo} is not on a truck being checked.`);
     }
@@ -74,8 +80,8 @@ export function flagLoadLine(orderId: string, input: unknown, actorId: string) {
  */
 export function signOffLoad(tripId: string, actorId: string) {
   return transact((db) => {
-    assertSecurity(db, actorId);
     const trip = findTrip(db, tripId);
+    assertSecurity(db, actorId, trip);
     if (trip.status !== 'LOADING') throw conflict('INVALID_STATE', `${trip.tripNumber} is ${trip.status === 'LOAD_CHECKED' ? 'already load-checked' : 'not loading'}.`);
     const stops = db.orders.filter((o) => o.deliveryTripId === trip.id).sort((a, b) => (a.tripStopPriority ?? 0) - (b.tripStopPriority ?? 0));
     if (stops.length === 0) throw conflict('EMPTY_TRIP', `${trip.tripNumber} has no orders.`);

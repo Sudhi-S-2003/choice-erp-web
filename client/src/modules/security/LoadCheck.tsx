@@ -11,6 +11,7 @@ import { useAction, useTrip } from '../../hooks/useApi';
 import { formatDateTime, formatQty } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
+import { ClaimBar } from '../staff/Handover';
 import { api } from '../../services/api';
 import type { OrderLineView, OrderView } from '../../services/views';
 import { toast } from '../../store/toast';
@@ -80,16 +81,16 @@ export default function LoadCheck() {
         title={trip.vehicle.regNumber}
         right={
           <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="text-2xl font-semibold leading-none">
+            <div className="font-display text-2xl font-semibold leading-none">
               {p.ticked}/{p.lines}
             </div>
-            <div className="text-[10px] uppercase tracking-wider text-white/70">loaded</div>
+            <div className="text-[11px] uppercase tracking-wider text-white/70">loaded</div>
           </div>
         }
       />
       <MobileSheet>
         <div className="space-y-3">
-          <section className="card p-4">
+          <section className="card tint-trip p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0 text-sm">
                 <div className="font-semibold text-slate-900">{trip.vehicle.model}</div>
@@ -99,9 +100,13 @@ export default function LoadCheck() {
               </div>
               <TripBadge status={trip.status} />
             </div>
-            <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100">
+            <div className="mt-3 h-2 overflow-hidden rounded-full bg-white ring-1 ring-inset ring-black/5">
               <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${p.lines ? (p.ticked / p.lines) * 100 : 0}%` }} />
             </div>
+            {checkable && <ClaimBar className="mt-3" kind="LOAD_CHECK" id={trip.id} doc={trip.tripNumber} holderId={trip.securityId} />}
+            {checkable && trip.securityId && trip.securityId !== actor.id && (
+              <p className="mt-2 text-xs text-rose-600">{shortName(trip.securityUser?.fullName ?? '')} is checking this truck; ask them to hand it over before you tick or sign off.</p>
+            )}
             {trip.status === 'LOAD_CHECKED' && (
               <p className="mt-2 text-xs text-violet-700">
                 Signed off by {trip.loadCheckedByUser ? shortName(trip.loadCheckedByUser.fullName) : 'security'} {trip.loadCheckedAt && formatDateTime(trip.loadCheckedAt)}. Billing releases the trip with its invoices next.
@@ -114,8 +119,8 @@ export default function LoadCheck() {
             const onTruck = o.status === 'LOADING' || o.status === 'LOAD_CHECKED';
             const allTicked = o.items.every((l) => l.loaded);
             return (
-              <section key={o.id} className={cx('card overflow-hidden', note && 'ring-1 ring-rose-200')}>
-                <header className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 px-4 py-3">
+              <section key={o.id} className={cx('card overflow-hidden', note ? 'border-alert-200 ring-1 ring-rose-200' : 'border-order-200')}>
+                <header className={cx('flex flex-wrap items-start justify-between gap-2 border-b px-4 py-3', note ? 'border-alert-200 bg-alert-50' : 'border-order-200 bg-order-50')}>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">{o.tripStopPriority}</span>
@@ -243,7 +248,7 @@ export default function LoadCheck() {
         </div>
       </MobileSheet>
       {checkable && (
-        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200/80 bg-white/90 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
+        <div className="fixed inset-x-0 bottom-[60px] z-20 border-t border-slate-200/80 bg-white/90 p-3 backdrop-blur">
           <div className="mx-auto max-w-md">
             <Button
               size="xl"

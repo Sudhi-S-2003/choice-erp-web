@@ -4,9 +4,11 @@
 import { round2, round3 } from '../lib/calc';
 import type { AuditEvent, CustomerType, Database, DamageCategory, DiscrepancyReason, SalesOrder } from '../types';
 import { ageingBuckets, receivables } from './collections';
+import { cashCustody } from './counter';
 import { ageBills } from './credit';
 import { getDb } from './db';
 import { localDate } from './orders';
+import { holds } from './roles';
 import { availableQty } from './stock';
 import { tripCash } from './views';
 
@@ -187,6 +189,8 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
     .filter((t) => (t.status === 'OUT_FOR_DELIVERY' || t.status === 'TRIP_CLOSED') && !db.cashHandovers.some((h) => h.tripId === t.id))
     .map((t) => ({ tripId: t.id, tripNumber: t.tripNumber, status: t.status, driverId: t.driverId, driver: userName(t.driverId), amount: tripCash(db, t.id) }))
     .filter((h) => h.amount > 0);
+  // C2: cash not yet with billing, per person — drivers, and collectors who have not handed it over.
+  const custody = cashCustody(db);
   const closedToday = db.trips.filter((t) => since(t.closedAt, today));
   const fleet = {
     vehicles: db.vehicles.length,
@@ -197,21 +201,23 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
     tripsClosedToday: closedToday.length,
     kmToday: sumBy(closedToday, (t) => t.totalDistance ?? 0),
     cashWithDrivers: sumBy(holding, (h) => h.amount),
+    cashWithCollectors: sumBy(custody.filter((c) => c.kind === 'COLLECTOR'), (c) => c.amount),
     holding,
+    custody,
   };
 
   // --- Staff (period) -----------------------------------------------------------------------
   const events = db.audit.filter((e) => since(e.at, from));
   const staff = {
     billing: db.users
-      .filter((u) => u.role === 'BILLING')
+      .filter((u) => holds(u, 'BILLING'))
       .map((u) => {
         const raised = db.orders.filter((o) => o.billingAgentId === u.id && since(o.createdAt, from) && o.status !== 'DRAFT' && o.status !== 'CANCELLED');
         const billed = periodInvoices.filter((o) => o.billingAgentId === u.id);
         return { user: u, orders: raised.length, invoices: billed.length, value: sumBy(billed, (o) => o.grandTotal) };
       }),
     checkers: db.users
-      .filter((u) => u.role === 'INVENTORY')
+      .filter((u) => holds(u, 'INVENTORY'))
       .map((u) => {
         const mine = events.filter((e) => e.userId === u.id);
         const picks = mine.filter((e) => e.action === 'VERIFIED' || e.action === 'DISCREPANCY_FLAGGED').length;
@@ -219,7 +225,7 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
         return { user: u, picks, flagged, ratePct: picks ? round2((flagged / picks) * 100) : null };
       }),
     drivers: db.users
-      .filter((u) => u.role === 'DRIVER')
+      .filter((u) => holds(u, 'DRIVER'))
       .map((u) => {
         const drops = deliveredInPeriod.filter((o) => o.deliveredByDriverId === u.id);
         const trips = db.trips.filter((t) => t.driverId === u.id && since(t.closedAt, from));

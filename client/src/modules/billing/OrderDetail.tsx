@@ -2,7 +2,9 @@ import { AlertTriangle, Ban, Banknote, CalendarClock, FileText, Lock, MapPin, Pe
 import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
-import { Badge, Button, CreditStatusBadge, Modal, PriorityBadge, StatusBadge, TripBadge, cx } from '../../components/ui';
+import { Badge, Button, CodeChip, CreditStatusBadge, Modal, PriorityBadge, StatusBadge, TripBadge, cx } from '../../components/ui';
+import { BILLING_STAGES } from '../../services/duties';
+import { HandoverButton } from '../staff/Handover';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useCustomers, useOrder, useOrderAudit } from '../../hooks/useApi';
 import { formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
@@ -169,7 +171,18 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 <div className="space-y-0.5 text-xs">
                   <div>
                     Billing <b>{order.billingAgent ? shortName(order.billingAgent.fullName) : '—'}</b>
+                    {order.billingOwnerId && order.billingOwner && (
+                      <>
+                        {' '}
+                        → responsible now <b>{shortName(order.billingOwner.fullName)}</b>
+                      </>
+                    )}
                   </div>
+                  {order.picker && (
+                    <div>
+                      Pick claimed by <b>{shortName(order.picker.fullName)}</b>
+                    </div>
+                  )}
                   <div>
                     Verified by <b>{order.inventoryChecker ? shortName(order.inventoryChecker.fullName) : '—'}</b>
                   </div>
@@ -181,6 +194,11 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                   <div>
                     Delivered by <b>{order.deliveredBy ? shortName(order.deliveredBy.fullName) : '—'}</b>
                   </div>
+                  {BILLING_STAGES.includes(order.status) && (
+                    <div className="pt-1">
+                      <HandoverButton kind="ORDER_BILLING" orderId={order.id} doc={order.orderNo} holderId={order.billingOwner?.id ?? null} />
+                    </div>
+                  )}
                 </div>
               </Panel>
             </div>
@@ -228,7 +246,9 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                   {order.items.map((l) => (
                     <tr key={l.id} className={cx('border-t border-slate-100 align-top', l.isDiscrepancy && 'bg-amber-50/70')}>
                       <td className="px-3 py-2">
-                        <div className="font-medium text-slate-900">{l.item.name}</div>
+                        <div className="flex items-center gap-1.5 font-medium text-slate-900">
+                          <CodeChip code={l.item.shortCode} /> {l.item.name}
+                        </div>
                         {l.isDiscrepancy && l.discrepancyReason && (
                           <div className="text-xs text-amber-800">
                             ⚠ {DISCREPANCY_LABELS[l.discrepancyReason]}
@@ -246,7 +266,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                       <td className="px-2 py-2 text-right tabular-nums">{l.verifiedQty == null ? '—' : formatQty(l.verifiedQty, l.item.uomPrecision)}</td>
                       <td className="px-2 py-2 text-right tabular-nums">{l.unitPrice.toFixed(2)}</td>
                       <td className="px-2 py-2 text-right">
-                        {l.gstRate}%{order.isInterState && <div className="text-[10px] text-violet-600">IGST</div>}
+                        {l.gstRate}%{order.isInterState && <div className="text-[11px] text-violet-600">IGST</div>}
                       </td>
                       <td className="px-3 py-2 text-right font-semibold tabular-nums">{formatINR(l.lineTotal)}</td>
                     </tr>
@@ -336,7 +356,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                       <span className="absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full border-2 border-white bg-brand-500 ring-1 ring-brand-200" />
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-semibold text-slate-800">{e.user ? shortName(e.user.fullName) : 'System'}</span>
-                        <span className="rounded bg-slate-100 px-1.5 font-mono text-[10px] text-slate-500">{e.action}</span>
+                        <span className="rounded bg-slate-100 px-1.5 font-mono text-[11px] text-slate-500">{e.action}</span>
                         <span className="text-slate-400">{formatDateTime(e.at)}</span>
                       </div>
                       <div className="mt-0.5 text-slate-600">{e.detail}</div>

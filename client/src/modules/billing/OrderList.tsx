@@ -154,7 +154,7 @@ export default function OrderList() {
       ) : (
         <div className="card overflow-x-auto">
           <table className="w-full min-w-[980px] text-sm">
-            <thead className="table-head">
+            <thead className="table-head tint-order">
               <tr>
                 <th className="px-4 py-3">Order</th>
                 <th className="px-3 py-3">Customer</th>
@@ -194,7 +194,7 @@ export default function OrderList() {
                   </td>
                   <td className="px-3 py-3 text-right font-semibold tabular-nums">
                     {formatINR(o.grandTotal)}
-                    {o.isInterState && <div className="text-[10px] font-medium text-violet-600">IGST</div>}
+                    {o.isInterState && <div className="text-[11px] font-medium text-violet-600">IGST</div>}
                   </td>
                   <td className="px-3 py-3 text-xs">
                     {o.paymentMode}

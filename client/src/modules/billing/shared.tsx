@@ -162,7 +162,7 @@ function Figure({ label, value, tone, sub }: { label: string; value: string; ton
     <div className="min-w-0">
       <div className="text-[11px] text-slate-500">{label}</div>
       <div className={cx('truncate text-sm font-semibold tabular-nums', color)}>{value}</div>
-      {sub && <div className="text-[10px] text-slate-400">{sub}</div>}
+      {sub && <div className="text-[11px] text-slate-400">{sub}</div>}
     </div>
   );
 }
@@ -287,7 +287,7 @@ export function PaymentModal({
       <div className="mb-4 flex items-end justify-between rounded-2xl bg-slate-950 px-4 py-3 text-white">
         <div>
           <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Net payable</div>
-          <div className="text-3xl font-semibold tracking-tight tabular-nums">{formatINR(total)}</div>
+          <div className="font-display text-3xl font-semibold tracking-tight tabular-nums">{formatINR(total)}</div>
         </div>
         <div className="text-right text-xs">
           <div className={cx('font-semibold tabular-nums', Math.abs(remaining) < 0.005 ? 'text-emerald-400' : remaining > 0 ? 'text-amber-300' : 'text-rose-300')}>
@@ -409,7 +409,7 @@ export function TotalsBlock({
       <Row label="Rounded off" value={formatSigned(order.roundOff)} />
       <div className="mt-1 flex items-baseline justify-between border-t border-slate-200 pt-2">
         <span className="text-sm font-semibold text-slate-900">Grand total</span>
-        <span className="text-2xl font-semibold tracking-tight text-slate-900">{formatINR(order.grandTotal)}</span>
+        <span className="font-display text-2xl font-semibold tracking-tight text-slate-900">{formatINR(order.grandTotal)}</span>
       </div>
     </div>
   );
@@ -440,7 +440,7 @@ export function CompanyHeader({ company: c, title, number, date, copyLabel }: { 
         </div>
       </div>
       <div className="text-right">
-        {copyLabel && <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">{copyLabel}</div>}
+        {copyLabel && <div className="mb-1 text-[11px] font-bold uppercase tracking-wider text-slate-500">{copyLabel}</div>}
         <div className="inline-block rounded-md bg-slate-900 px-2.5 py-1 text-xs font-bold tracking-widest text-white">{title}</div>
         <div className="mt-2 font-mono text-base font-bold">{number}</div>
         <div className="text-[11px] text-slate-500">{date}</div>
@@ -465,7 +465,7 @@ function EInvoiceStrip({ order }: { order: OrderView }) {
           <span className="ml-3 font-bold uppercase tracking-wider text-slate-400">Ack Date </span>
           {formatDateTime(e.ackDate)}
         </div>
-        <div className="text-[10px] font-semibold text-amber-700">DEMO e-Invoice — generated locally, not registered with the IRP</div>
+        <div className="text-[11px] font-semibold text-amber-700">DEMO e-Invoice — generated locally, not registered with the IRP</div>
       </div>
       <QrImage value={e.signedQr} size={84} className="shrink-0" />
     </div>
@@ -486,7 +486,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
 
       <div className="grid grid-cols-3 gap-4 border-b border-slate-200 py-3">
         <div>
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Buyer (Bill to / Ship to)</div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Buyer (Bill to / Ship to)</div>
           <div className="font-semibold">{c.name}</div>
           <div className="text-slate-600">
             {c.address}, {c.pincode}
@@ -497,7 +497,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
           </div>
         </div>
         <div>
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Reference</div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Reference</div>
           <div>Order No: {order.orderNo}</div>
           <div>
             Place of supply: <b>{order.placeOfSupplyLabel}</b>
@@ -506,7 +506,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
           <div>Price level: {order.priceLevel}</div>
         </div>
         <div>
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Dispatch details</div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Dispatch details</div>
           {order.deliveryRequired ? (
             <>
               <div>Motor vehicle: {order.vehicle?.regNumber ?? '—'}</div>
@@ -515,7 +515,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
               {order.ewayBill ? (
                 <div>
                   e-Way Bill: <b className="font-mono">{order.ewayBill.ewbNo}</b>
-                  <div className="text-[10px] text-slate-500">Valid upto {formatDateTime(order.ewayBill.validUpto)}</div>
+                  <div className="text-[11px] text-slate-500">Valid upto {formatDateTime(order.ewayBill.validUpto)}</div>
                 </div>
               ) : (
                 order.ewayBillRequired && <div className="font-semibold text-amber-700">e-Way Bill generated at dispatch</div>
@@ -529,7 +529,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
 
       <table className="mt-3 w-full">
         <thead>
-          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[10px] uppercase tracking-wider text-slate-500">
+          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[11px] uppercase tracking-wider text-slate-500">
             <th className="py-1.5 pl-1">#</th>
             <th>Description · HSN</th>
             <th>Batch</th>
@@ -546,11 +546,11 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
               <td className="py-1.5 pl-1 text-slate-400">{i + 1}</td>
               <td>
                 <div className="font-medium">{l.item.name}</div>
-                <div className="text-[10px] text-slate-500">HSN {l.item.hsnCode}</div>
+                <div className="text-[11px] text-slate-500">HSN {l.item.hsnCode}</div>
               </td>
               <td className="text-[11px]">
                 {l.batch?.batchNumber}
-                {l.batch && <div className="text-[10px] text-slate-500">Exp {formatExpiry(l.batch.expiryDate)}</div>}
+                {l.batch && <div className="text-[11px] text-slate-500">Exp {formatExpiry(l.batch.expiryDate)}</div>}
               </td>
               <td className="text-right tabular-nums">
                 {formatQty(l.requestedQty, l.item.uomPrecision)} {l.item.primaryUom}
@@ -559,7 +559,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
               <td className="text-right tabular-nums">{l.taxableAmount.toFixed(2)}</td>
               <td className="text-right tabular-nums">
                 {l.gstRate}%
-                <div className="text-[10px] text-slate-500">{inter ? `IGST ${l.igstAmount.toFixed(2)}` : `${(l.cgstAmount + l.sgstAmount).toFixed(2)}`}</div>
+                <div className="text-[11px] text-slate-500">{inter ? `IGST ${l.igstAmount.toFixed(2)}` : `${(l.cgstAmount + l.sgstAmount).toFixed(2)}`}</div>
               </td>
               <td className="pr-1 text-right font-medium tabular-nums">{l.lineTotal.toFixed(2)}</td>
             </tr>
@@ -571,7 +571,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
         <div>
           <table className="w-full text-[11px] tabular-nums">
             <thead>
-              <tr className="border-b border-slate-300 text-left text-[10px] uppercase tracking-wider text-slate-500">
+              <tr className="border-b border-slate-300 text-left text-[11px] uppercase tracking-wider text-slate-500">
                 <th className="py-1">HSN</th>
                 <th className="text-right">Taxable</th>
                 <th className="text-right">Rate</th>
@@ -604,7 +604,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
             </tbody>
           </table>
           <div className="mt-3">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Amount in words</div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Amount in words</div>
             <div className="font-semibold">{amountInWords(order.grandTotal)}</div>
           </div>
         </div>
@@ -613,7 +613,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
 
       <div className="mt-4 grid grid-cols-2 gap-4 border-t border-slate-200 pt-3">
         <div>
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Payment</div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Payment</div>
           {order.receipts.flatMap((r) =>
             r.components.map((p, i) => (
               <div key={`${r.id}-${i}`} className="flex justify-between tabular-nums">
@@ -658,7 +658,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
           <div className="mt-10 border-t border-slate-400 pt-1 text-[11px]">Authorised signatory</div>
         </div>
       </div>
-      <div className="mt-3 flex justify-between border-t border-slate-100 pt-2 text-[10px] text-slate-500">
+      <div className="mt-3 flex justify-between border-t border-slate-100 pt-2 text-[11px] text-slate-500">
         <span>
           Certified that the particulars given above are true and correct. Goods once sold will not be taken back. Subject to {order.company.city} jurisdiction.
         </span>
@@ -674,12 +674,12 @@ export function ReceiptSheet({ receipt, order }: { receipt: Receipt | ReceiptVie
       <CompanyHeader company={order.company} title="RECEIPT" number={receipt.receiptNo} date={formatDateTime(receipt.createdAt)} />
       <div className="grid grid-cols-2 gap-4 py-3">
         <div>
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Received with thanks from</div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Received with thanks from</div>
           <div className="font-semibold">{order.customer.name}</div>
           <div className="text-slate-600">{order.customer.address}</div>
         </div>
         <div className="text-right">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Against invoice</div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Against invoice</div>
           <div className="font-mono font-semibold">{order.invoiceNo}</div>
           <div className="text-slate-600">Invoice value {formatINR(order.grandTotal)}</div>
           <div className="text-slate-600">{receipt.context === 'DELIVERY' ? 'Collected on delivery' : 'Collected at counter'}</div>
@@ -687,7 +687,7 @@ export function ReceiptSheet({ receipt, order }: { receipt: Receipt | ReceiptVie
       </div>
       <table className="w-full tabular-nums">
         <thead>
-          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[10px] uppercase tracking-wider text-slate-500">
+          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[11px] uppercase tracking-wider text-slate-500">
             <th className="py-1.5 pl-1">Mode</th>
             <th>Reference</th>
             <th className="pr-1 text-right">Amount</th>
@@ -724,20 +724,20 @@ export function CollectionReceiptSheet({ receipt }: { receipt: ReceiptView }) {
       <CompanyHeader company={receipt.company} title="RECEIPT" number={receipt.receiptNo} date={formatDateTime(receipt.createdAt)} />
       <div className="grid grid-cols-2 gap-4 py-3">
         <div>
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Received with thanks from</div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Received with thanks from</div>
           <div className="font-semibold">{c.name}</div>
           <div className="text-slate-600">{c.address}</div>
           {c.gstin && <div className="font-mono text-[11px]">GSTIN {c.gstin}</div>}
         </div>
         <div className="text-right">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Towards</div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Towards</div>
           <div className="font-semibold">Payment against bill-wise outstanding</div>
           <div className="text-slate-600">Collected at counter</div>
         </div>
       </div>
       <table className="w-full tabular-nums">
         <thead>
-          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[10px] uppercase tracking-wider text-slate-500">
+          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[11px] uppercase tracking-wider text-slate-500">
             <th className="py-1.5 pl-1">Bill settled</th>
             <th className="pr-1 text-right">Amount</th>
           </tr>
@@ -753,7 +753,7 @@ export function CollectionReceiptSheet({ receipt }: { receipt: ReceiptView }) {
       </table>
       <table className="mt-3 w-full tabular-nums">
         <thead>
-          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[10px] uppercase tracking-wider text-slate-500">
+          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[11px] uppercase tracking-wider text-slate-500">
             <th className="py-1.5 pl-1">Mode</th>
             <th>Reference</th>
             <th className="pr-1 text-right">Amount</th>

@@ -10,12 +10,14 @@ import { formatDateTime, formatINR, formatKm } from '../../lib/format';
 import { unitsSummary } from '../../lib/units';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { api } from '../../services/api';
+import { HandoverButton } from '../staff/Handover';
+import { MyDesk } from '../staff/MyDesk';
 import type { OrderView, TripView } from '../../services/views';
 import { useSession } from '../../store/session';
 import { toast } from '../../store/toast';
 
 export function useActiveTrip() {
-  const driverId = useSession((s) => s.driverId);
+  const driverId = useSession((s) => s.userId);
   const { data: trips = [], isLoading } = useDriverTrips(driverId);
   const active = trips.find((t) => t.status !== 'TRIP_CLOSED') ?? null;
   return { trip: active, lastClosed: trips.find((t) => t.status === 'TRIP_CLOSED') ?? null, isLoading };
@@ -47,7 +49,7 @@ export function DriverHeader({ trip, title, back }: { trip: TripView | null; tit
         trip && (
           <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
             <div className="font-mono text-sm font-semibold leading-tight">{trip.vehicle.regNumber}</div>
-            <div className="text-[10px] uppercase tracking-wider text-white/70">{trip.tripNumber}</div>
+            <div className="text-[11px] uppercase tracking-wider text-white/70">{trip.tripNumber}</div>
           </div>
         )
       }
@@ -58,7 +60,7 @@ export function DriverHeader({ trip, title, back }: { trip: TripView | null; tit
 export function TripCard({ trip }: { trip: TripView }) {
   const collectable = trip.orders.reduce((s, o) => s + o.collectable, 0);
   return (
-    <section className="card overflow-hidden">
+    <section className="card tint-trip overflow-hidden">
       <div className="flex items-start justify-between gap-3 px-4 pt-4">
         <div>
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -70,51 +72,54 @@ export function TripCard({ trip }: { trip: TripView }) {
         </div>
         <TripBadge status={trip.status} />
       </div>
-      <div className="mt-3 grid grid-cols-3 divide-x divide-slate-100 border-t border-slate-100 text-center">
+      <div className="mt-3 grid grid-cols-3 divide-x divide-trip-200 border-t border-trip-200 text-center">
         <div className="p-3">
-          <div className="text-2xl font-semibold tracking-tight">{trip.orders.length}</div>
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Stops</div>
+          <div className="font-display text-2xl font-semibold tracking-tight">{trip.orders.length}</div>
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Stops</div>
         </div>
         <div className="p-3">
           <div className="text-sm font-semibold leading-8">{unitsSummary(trip.orders)}</div>
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Load</div>
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Load</div>
         </div>
         <div className="p-3">
           <div className="text-lg font-semibold leading-8 tabular-nums">{formatINR(collectable)}</div>
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">To collect</div>
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">To collect</div>
         </div>
       </div>
     </section>
   );
 }
 
-/** After the trip closes, the cash goes to the billing counter (Module H handover). */
+/** After the trip closes, the cash goes to the trip's collector: the billing counter, or a colleague billing named (C2). */
 function CashHandoverCard({ trip }: { trip: TripView }) {
   const h = trip.handover;
+  const to = trip.collector ? shortName(trip.collector.fullName) : 'the billing counter';
   return h ? (
-    <section className="card flex items-center gap-3 p-4">
+    <section className="card tint-cash flex items-center gap-3 p-4">
       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
         <HandCoins className="h-5 w-5" />
       </span>
       <div className="text-sm">
         <div className="font-semibold text-slate-900">{formatINR(h.amount)} handed over</div>
         <div className="text-xs text-slate-500">
-          {trip.tripNumber} · received at the counter {formatDateTime(h.at)}
+          {trip.tripNumber} · received by {trip.collector ? to : 'the counter'} {formatDateTime(h.at)}
         </div>
       </div>
     </section>
   ) : (
     <section className="rounded-2xl bg-yellow-300 p-4 text-yellow-950 shadow-card">
       <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider">
-        <HandCoins className="h-4 w-4" /> Hand over {trip.cheques.length === 0 ? 'cash' : trip.cashCollected > 0 ? 'cash & cheques' : 'cheques'} at the billing counter
+        <HandCoins className="h-4 w-4" /> Hand over {trip.cheques.length === 0 ? 'cash' : trip.cashCollected > 0 ? 'cash & cheques' : 'cheques'} {trip.collector ? `to ${to} (collector)` : 'at the billing counter'}
       </div>
-      <div className="mt-1 text-3xl font-semibold tabular-nums">{formatINR(trip.cashCollected)}</div>
+      <div className="mt-1 font-display text-3xl font-semibold tabular-nums">{formatINR(trip.cashCollected)}</div>
       {trip.cheques.length > 0 && (
         <div className="mt-1 text-sm font-semibold">
           + {trip.cheques.length} cheque(s) {formatINR(trip.chequeTotal)}: {trip.cheques.map((c) => c.number).join(', ')}
         </div>
       )}
-      <div className="text-xs">Collected on {trip.tripNumber}. Billing records it before closing the counter; UPI is already in the bank.</div>
+      <div className="text-xs">
+        Collected on {trip.tripNumber}. {trip.collector ? `${to} confirms the amount and takes it to billing` : 'Billing records it before closing the counter'}; UPI is already in the bank.
+      </div>
     </section>
   );
 }
@@ -153,6 +158,7 @@ export default function RunSheet() {
         <DriverHeader trip={null} title="Run sheet" />
         <MobileSheet>
           <div className="space-y-3">
+            <MyDesk />
             {lastClosed && (lastClosed.cashCollected > 0 || lastClosed.cheques.length > 0) && <CashHandoverCard trip={lastClosed} />}
             <EmptyState
               icon={<Truck className="h-7 w-7" />}
@@ -180,7 +186,15 @@ export default function RunSheet() {
       <DriverHeader trip={trip} title="Run sheet" />
       <MobileSheet>
         <div className="space-y-4">
+          <MyDesk />
           <TripCard trip={trip} />
+
+          {(trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED' || trip.status === 'STAGED') && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-500">
+              <span>Cash goes to {trip.collector ? `${shortName(trip.collector.fullName)} (collector)` : 'the billing counter'}.</span>
+              <HandoverButton kind="TRIP" tripId={trip.id} doc={trip.tripNumber} holderId={trip.driverId} />
+            </div>
+          )}
 
           {(trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED') && <WaitingForRelease trip={trip} />}
 
@@ -263,15 +277,15 @@ export default function RunSheet() {
                 </div>
               );
               return (
-                <li key={o.id} className={cx('card overflow-hidden', done && 'opacity-75')}>
+                <li key={o.id} className={cx('card tint-order overflow-hidden', done && 'opacity-75')}>
                   {canOpen ? (
-                    <Link to={`/driver/stops/${o.id}`} className="block p-4 active:bg-slate-50">
+                    <Link to={`/driver/stops/${o.id}`} className="block p-4 active:bg-order-100">
                       {body}
                     </Link>
                   ) : (
                     <div className="p-4">{body}</div>
                   )}
-                  <div className="grid grid-cols-2 border-t border-slate-100">
+                  <div className="grid grid-cols-2 border-t border-order-200">
                     <a href={`tel:${o.customer.phone}`} className="flex min-h-[48px] items-center justify-center gap-2 text-sm font-semibold text-teal-700 active:bg-teal-50">
                       <Phone className="h-4 w-4" /> Call
                     </a>
@@ -279,7 +293,7 @@ export default function RunSheet() {
                       href={mapsUrl(o.customer.address)}
                       target="_blank"
                       rel="noreferrer"
-                      className="flex min-h-[48px] items-center justify-center gap-2 border-l border-slate-100 text-sm font-semibold text-teal-700 active:bg-teal-50"
+                      className="flex min-h-[48px] items-center justify-center gap-2 border-l border-order-200 text-sm font-semibold text-teal-700 active:bg-teal-50"
                     >
                       <Navigation className="h-4 w-4" /> Map
                     </a>

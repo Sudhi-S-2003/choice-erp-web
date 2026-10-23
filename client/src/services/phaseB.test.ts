@@ -12,7 +12,7 @@ import { closeCounter, receiveHandover } from './counter';
 import { buildDashboard, periodStart, type DashboardPeriod } from './dashboard';
 import { getDb, resetDb } from './db';
 import * as dispatch from './dispatch';
-import { loadAndRelease } from './testkit';
+import { FLOAT, loadAndRelease, openToday } from './testkit';
 import * as inventory from './inventory';
 import * as orders from './orders';
 import { localDate } from './orders';
@@ -80,7 +80,9 @@ function runDay() {
   receiveHandover({ tripId: trip.tripId, amount: 1000 }, BILLING);
   inventory.logDamage({ godownId: 'gdn-chk', batchId: 'batch-exp-batch-09', quantity: 2, category: 'CARTON_CRUSHED', remarks: 'Dropped, "two" packs, split' }, GODOWN);
   updateSettings({ creditWarnPct: 75, overdueGraceDays: 30, ewayThreshold: 0, nearExpiryDays: 30 }, 'usr-arun');
-  closeCounter({ denominations: { 500: 66 }, expenses: [], cashHandedToMd: 31000, notes: 'Short — checked against the day book' }, BILLING);
+  openToday();
+  // C2: expected = ₹168 + ₹30,000 + ₹1,000 = ₹31,168 collected cash (the float is set aside); 62 × ₹500 is ₹168 short.
+  closeCounter({ floatDenominations: FLOAT, denominations: { 500: 62 }, expenses: [], notes: 'Short — checked against the day book' }, BILLING);
   return { boxId: box.id, tripId: trip.tripId, tripNumber: trip.tripNumber };
 }
 
@@ -414,7 +416,7 @@ describe('activity log (Module L)', () => {
     const rows = activityRows(getDb() as Database);
     const today = localDate();
     expect(filterActivity(rows, { userId: 'usr-rajesh' }).every((r) => r.user?.id === 'usr-rajesh')).toBe(true);
-    expect(filterActivity(rows, { area: 'CASH' }).map((r) => r.action).sort()).toEqual(['CASH_HANDOVER', 'CASH_VARIANCE', 'COUNTER_CLOSED']);
+    expect(filterActivity(rows, { area: 'CASH' }).map((r) => r.action).sort()).toEqual(['CASH_HANDOVER', 'CASH_VARIANCE', 'COUNTER_CLOSED', 'COUNTER_OPENED']);
     expect(filterActivity(rows, { action: 'COLLECTION' })).toHaveLength(1);
     expect(filterActivity(rows, { from: today, to: today })).toHaveLength(rows.length);
     expect(filterActivity(rows, { to: '2000-01-01' })).toHaveLength(0);
@@ -427,8 +429,8 @@ describe('activity log (Module L)', () => {
     expect(filterActivity(rows, { q: 'EXP-BATCH-09' }).map((r) => r.action)).toEqual(['DAMAGE_LOGGED']);
     expect(() => filterActivity(rows, { from: today, to: '2000-01-01' })).toThrow(/start date/);
     const log = activityLog({ area: 'CASH' });
-    expect(log.rows).toHaveLength(3);
-    expect(log.byArea.CASH).toBe(3);
+    expect(log.rows).toHaveLength(4); // C2 adds the counter opening (float count)
+    expect(log.byArea.CASH).toBe(4);
     expect(log.byArea.DELIVERY).toBeGreaterThan(0); // other areas keep their counts for the filter chips
   });
 
@@ -494,7 +496,11 @@ function replayDemoScript() {
   orders.createOrder({ ...base, customerId: 'cust-007', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', items: [line('item-mcc-9mm', 'gdn-chk', 10, 141)] }, BILLING);
   dispatch.completeTrip(t2.tripId, { endOdometer: 62912 }, 'usr-rajesh');
   receiveHandover({ tripId: t2.tripId, amount: 1000 }, BILLING);
-  closeCounter({ denominations: { 500: 65, 200: 2, 20: 2, 5: 1, 2: 1, 1: 1 }, expenses: [{ note: 'Tea & snacks', amount: 120 }], cashHandedToMd: 30948, notes: '₹100 short — checked against the day book' }, BILLING);
+  openToday();
+  closeCounter(
+    { floatDenominations: FLOAT, denominations: { 500: 61, 200: 2, 20: 2, 5: 1, 2: 1, 1: 1 }, expenses: [{ note: 'Tea & snacks', amount: 120 }], notes: '₹100 short — checked against the day book' },
+    BILLING,
+  );
   return { s1: s1.id, t1: t1.tripId, t2: t2.tripId };
 }
 
@@ -510,8 +516,9 @@ describe('Phase B demo script (testing-and-demo-script.md §11–§13) on the de
     // §11 Scenario 10: activity log
     const log = activityLog({ from: today, to: today });
     // C1 adds 10 Security & loading entries: per order assigned + load checked (3 orders), per trip assigned + signed off (2 trips).
-    expect(log.rows).toHaveLength(54);
-    expect(log.byArea).toEqual({ ORDERS: 9, CREDIT: 2, PICKING: 4, DAMAGE: 1, SALES: 1, LOADING: 10, DISPATCH: 11, DELIVERY: 10, COLLECTIONS: 1, CASH: 3, SETTINGS: 2, OTHER: 0 });
+    // C2 adds the counter opening (the float count) under Cash & counter.
+    expect(log.rows).toHaveLength(55);
+    expect(log.byArea).toEqual({ ORDERS: 9, CREDIT: 2, PICKING: 4, DAMAGE: 1, SALES: 1, LOADING: 10, DISPATCH: 11, DELIVERY: 10, COLLECTIONS: 1, CASH: 4, STAFF: 0, SETTINGS: 2, OTHER: 0 });
     const trail = filterActivity(activityRows(db()), { q: 'FW-05696' }).reverse();
     expect(trail.map((r) => [r.action, r.statusFrom, r.statusTo, r.user?.name])).toEqual([
       ['SUBMITTED', null, 'CREDIT_HOLD', 'Anjali M'],
@@ -530,7 +537,7 @@ describe('Phase B demo script (testing-and-demo-script.md §11–§13) on the de
       ['DELIVERED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'Suresh Kumar'],
     ]);
     const cash = filterActivity(log.rows, { area: 'CASH' }).reverse();
-    expect(cash.map((r) => r.action)).toEqual(['CASH_HANDOVER', 'COUNTER_CLOSED', 'CASH_VARIANCE']);
+    expect(cash.map((r) => r.action)).toEqual(['CASH_HANDOVER', 'COUNTER_OPENED', 'COUNTER_CLOSED', 'CASH_VARIANCE']);
     expect(cash[0].trip?.id).toBe(t2);
     expect(filterActivity(log.rows, { area: 'COLLECTIONS' })[0]).toMatchObject({ receipt: { receiptNo: 'RCT-00003/26-27' }, customer: { id: 'cust-007' } });
     expect(filterActivity(log.rows, { userId: 'usr-rajesh' }).map((r) => r.action).reverse()).toEqual(['OUT_FOR_DELIVERY', 'OUT_FOR_DELIVERY', 'TRIP_STARTED', 'DELIVERED', 'DELIVERED', 'TRIP_CLOSED']);

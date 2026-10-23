@@ -92,6 +92,8 @@ export const manifestSchema = z.object({
   vehicleId: z.string().min(1, 'Select a vehicle'),
   driverId: z.string().min(1, 'Select a driver'),
   routeName: z.string().trim().min(1, 'Enter a route name'),
+  /** C2: who receives the driver's cash at trip close; omitted or null = the billing counter. */
+  collectorId: z.string().nullable().optional(),
   stops: z
     .array(z.object({ orderId: z.string(), priority: z.number().int().positive(), extraCharges: z.number().nonnegative().optional() }))
     .min(1, 'Select at least one order'),
@@ -157,6 +159,8 @@ export const settingsSchema = z.object({
   overdueGraceDays: z.number().int().min(0).max(365),
   ewayThreshold: z.number().min(0),
   nearExpiryDays: z.number().int().min(1).max(365),
+  /** C2: the counter's change float, kept out of the books. Optional so older callers keep working. */
+  changeFloat: z.number().int('The float is a whole number of rupees').min(0).max(100000).optional(),
 });
 
 /** Payment against bill-wise outstanding (blueprint Module H collections). Amount = Σ components. */
@@ -178,17 +182,59 @@ export const handoverSchema = z.object({
 });
 export type HandoverInput = z.input<typeof handoverSchema>;
 
-/** Daily counter closing: Physical Cash = Σ(count × denomination); Variance = Physical − Expected. */
+const denominationCounts = z.record(z.string(), z.number().int('Counts are whole notes / coins').nonnegative());
+
+/** C2: the change float counted at opening; it must total settings.changeFloat. */
+export const counterOpeningSchema = z.object({
+  date: isoDate.optional(),
+  denominations: denominationCounts,
+});
+
+/**
+ * Daily counter closing (C2): the float set aside by denomination (must total the day's float), the
+ * rest counted as collected cash. Counted = Σ(count × denomination); Variance = Counted − Expected.
+ * Everything counted goes to the MD.
+ */
 export const counterClosingSchema = z.object({
   date: isoDate.optional(),
-  denominations: z.record(z.string(), z.number().int('Counts are whole notes / coins').nonnegative()),
+  floatDenominations: denominationCounts,
+  denominations: denominationCounts,
   expenses: z.array(z.object({ note: z.string().trim().min(1, 'Describe each cash expense'), amount: z.number().finite().positive('Expense amount must be above zero') })).default([]),
-  cashHandedToMd: z.number().finite().nonnegative(),
   notes: z.string().optional(),
 });
 export type CounterClosingInput = z.input<typeof counterClosingSchema>;
 
 export const creditDecisionSchema = z.object({ note: z.string().trim().min(1, 'An override reason is required') });
+
+/** C2: Staff & roles — the roles one person holds (at least one). */
+export const userRolesSchema = z.object({
+  roles: z.array(z.enum(['BILLING', 'INVENTORY', 'DRIVER', 'ADMIN', 'MANAGEMENT', 'SECURITY'])).min(1, 'Give every person at least one role'),
+});
+
+/** C2: a responsibility handover request to a named colleague. */
+export const handoverRequestSchema = z
+  .object({
+    kind: z.enum(['ORDER_BILLING', 'PICK', 'LOAD_CHECK', 'TRIP']),
+    orderId: z.string().optional(),
+    tripId: z.string().optional(),
+    toUserId: z.string().min(1, 'Choose who takes over'),
+    reason: z.string().trim().min(1, 'Say why you are handing over'),
+  })
+  .refine((b) => ((b.kind === 'ORDER_BILLING' || b.kind === 'PICK') ? !!b.orderId : !!b.tripId), { message: 'Choose the order or trip to hand over' });
+export type HandoverRequestInput = z.input<typeof handoverRequestSchema>;
+
+/** C2: the receiver declines (optional reason) or the supervisor forces (optional note). */
+export const handoverDecisionSchema = z.object({ note: z.string().optional() });
+
+/** C2: 3-letter product shorthand, A–Z only (typed in any case, stored uppercase); null clears it. */
+export const shortCodeSchema = z.object({
+  shortCode: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{3}$/, 'A shorthand is exactly 3 letters A–Z')
+    .nullable(),
+});
 
 /** Business-day range shared by the reports and the activity log (both ends inclusive). */
 const dayRange = { from: isoDate.optional(), to: isoDate.optional() };

@@ -11,7 +11,7 @@ import * as orders from './orders';
 import { collectionsRegister } from './reports';
 import * as security from './security';
 import { availableQty } from './stock';
-import { SECURITY, loadAndRelease, tickAll } from './testkit';
+import { FLOAT, SECURITY, loadAndRelease, openToday, tickAll } from './testkit';
 import { tripCash } from './views';
 import { localDate } from './orders';
 import type { Database } from '../types';
@@ -316,9 +316,11 @@ describe('driver cheques', () => {
     expect(counterDay().pendingHandovers.map((p) => [p.id, p.cashCollected, p.cheques.length])).toEqual([[tripId, 223, 1]]);
     expect(() => receiveHandover({ tripId, amount: 2223 }, BILLING)).toThrow(/note/); // the cheque is not cash
     receiveHandover({ tripId, amount: 223 }, BILLING);
-    expect(counterDay()).toMatchObject({ openingFloat: 2000, driverCash: 223 });
-    const closing = closeCounter({ denominations: { 500: 4, 200: 1, 20: 1, 2: 1, 1: 1 }, expenses: [], cashHandedToMd: 0 }, BILLING);
-    expect(closing).toMatchObject({ expectedCash: 2223, countedCash: 2223, variance: 0 });
+    expect(counterDay()).toMatchObject({ changeFloat: 4000, driverCash: 223 });
+    openToday();
+    // C2: the float is set aside; only the ₹223 cash is collected cash — the ₹2,000 cheque never is.
+    const closing = closeCounter({ floatDenominations: FLOAT, denominations: { 200: 1, 20: 1, 2: 1, 1: 1 }, expenses: [] }, BILLING);
+    expect(closing).toMatchObject({ expectedCash: 223, countedCash: 223, variance: 0, cashHandedToMd: 223 });
   });
 
   it('lets a cheque-only trip hand over with no cash', () => {
@@ -362,7 +364,7 @@ describe('Scenario 14 (testing-and-demo-script.md): recheck, an added item, revo
     dispatch.completeTrip(t.tripId, { endOdometer: 31432 }, DRIVER);
     expect(trip(t.tripId)).toMatchObject({ cashCollected: 0, chequeTotal: 2223, totalDistance: 22 });
     receiveHandover({ tripId: t.tripId, amount: 0 }, BILLING);
-    expect(counterDay()).toMatchObject({ openingFloat: 2000, cashSales: 0, driverCash: 0 });
+    expect(counterDay()).toMatchObject({ changeFloat: 4000, cashSales: 0, driverCash: 0 });
     const loading = activityRows(db()).filter((r) => r.area === 'LOADING').map((r) => r.action).reverse();
     expect(loading).toEqual([
       'ASSIGNED_FOR_LOADING', 'ASSIGNED_FOR_LOADING', 'TRIP_ASSIGNED', 'LOAD_LINE_FLAGGED', 'REVOKED_FROM_TRIP', 'LOAD_CHECKED', 'TRIP_LOAD_CHECKED',

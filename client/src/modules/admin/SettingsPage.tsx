@@ -14,6 +14,7 @@ const FIELDS = [
   { key: 'overdueGraceDays', label: 'Overdue grace', unit: 'days past due', hint: 'Stage 2 (Block): any bill overdue longer than this holds new credit orders for approval.' },
   { key: 'ewayThreshold', label: 'e-Way Bill threshold', unit: '₹ invoice value', hint: 'Dispatched invoices above this value get an e-Way Bill at dispatch. 0 = every dispatched bill (current policy).' },
   { key: 'nearExpiryDays', label: 'Near-expiry alert', unit: 'days', hint: 'Batches expiring within this window are flagged at billing and in the godown.' },
+  { key: 'changeFloat', label: 'Counter change float', unit: '₹ in the drawer', hint: 'Counted at opening and set aside at closing; kept out of the books. Takes effect from the next opening.' },
 ] as const;
 
 type Key = (typeof FIELDS)[number]['key'];
@@ -72,7 +73,7 @@ export default function SettingsPage() {
 function RulesForm() {
   const { data: settings } = useSettings();
   const actor = useActor();
-  const [form, setForm] = useState<Record<Key, string>>({ creditWarnPct: '', overdueGraceDays: '', ewayThreshold: '', nearExpiryDays: '' });
+  const [form, setForm] = useState<Record<Key, string>>({ creditWarnPct: '', overdueGraceDays: '', ewayThreshold: '', nearExpiryDays: '', changeFloat: '' });
   useEffect(() => {
     if (settings)
       setForm({
@@ -80,6 +81,7 @@ function RulesForm() {
         overdueGraceDays: String(settings.overdueGraceDays),
         ewayThreshold: String(settings.ewayThreshold),
         nearExpiryDays: String(settings.nearExpiryDays),
+        changeFloat: String(settings.changeFloat),
       });
   }, [settings]);
   const save = useAction(() =>
@@ -89,6 +91,7 @@ function RulesForm() {
         overdueGraceDays: Number(form.overdueGraceDays),
         ewayThreshold: Number(form.ewayThreshold),
         nearExpiryDays: Number(form.nearExpiryDays),
+        changeFloat: Number(form.changeFloat),
       },
       actor.id,
     ),

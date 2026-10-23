@@ -3,7 +3,7 @@ import { AlertTriangle, Ban, CheckCircle2, Plus, Replace, Send, Trash2 } from 'l
 import { useMemo, useState } from 'react';
 import { Combobox, tokenMatch } from '../../components/Combobox';
 import { shortName } from '../../components/RoleSwitcherBar';
-import { Badge, Button, EmptyState, PageHeader, PriorityBadge, cx } from '../../components/ui';
+import { Badge, Button, CodeChip, EmptyState, PageHeader, PriorityBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useCustomers, useGodowns, useItems, useOrders, useSettings } from '../../hooks/useApi';
 import { lineAmounts, orderTotals, round3 } from '../../lib/calc';
@@ -112,8 +112,8 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
   const priceAtLevel = (item: ItemView) => item.prices[order.priceLevel] ?? item.mrp;
 
   return (
-    <section className="card overflow-hidden">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-gradient-to-r from-amber-50/80 to-white px-5 py-3.5">
+    <section className="card overflow-hidden border-alert-200">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-alert-200 bg-alert-50 px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono text-base font-semibold">{order.orderNo}</span>
           <PriorityBadge priority={order.priority} />
@@ -141,7 +141,7 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="font-semibold text-slate-900">
-                    {item.name} <span className="font-mono text-xs font-normal text-slate-400">{item.sku}</span>
+                    <CodeChip code={item.shortCode} /> {item.name} <span className="font-mono text-xs font-normal text-slate-400">{item.sku}</span>
                     {!o && <Badge tone="blue" className="ml-2">Added</Badge>}
                   </div>
                   <div className="text-xs text-slate-500">
