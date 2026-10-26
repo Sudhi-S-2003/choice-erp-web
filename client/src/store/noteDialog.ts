@@ -7,6 +7,8 @@ export interface NoteRequest {
   message?: string;
   label?: string;
   placeholder?: string;
+  /** D: text the field starts with (renaming a yard). */
+  initial?: string;
   /** A required note can't be confirmed blank (default). An optional one resolves to '' when left empty. */
   required?: boolean;
   confirmLabel?: string;

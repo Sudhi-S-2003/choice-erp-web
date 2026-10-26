@@ -8,7 +8,7 @@ import type { Database, DeliveryTrip } from '../types';
 import { getDb, nowIso, transact } from './db';
 import { badRequest, conflict } from './errors';
 import { assertClaim } from './duties';
-import { LOADING_TRIP, assertBeforeRelease, audit, findOrder, findTrip, startRecheck } from './orders';
+import { LOADING_TRIP, assertBeforeRelease, audit, findOrder, findTrip, isReloading, startRecheck } from './orders';
 import { requireRole } from './roles';
 import { loadFlagSchema, markLoadedSchema, parse } from './schemas';
 import { toTripView } from './views';
@@ -35,7 +35,8 @@ export function markLoaded(orderId: string, input: unknown, actorId: string) {
     const order = findOrder(db, orderId);
     const trip = order.deliveryTripId ? findTrip(db, order.deliveryTripId) : null;
     assertSecurity(db, actorId, trip);
-    assertBeforeRelease(db, order, 'load-checked');
+    // D: an invoiced order returned to the depot goes through the new trip's normal load check too.
+    if (!isReloading(order)) assertBeforeRelease(db, order, 'load-checked');
     if (!trip || trip.status !== 'LOADING') throw conflict('NOT_LOADING', `${order.orderNo} is not on a truck that is loading.`);
     trip.securityId ??= actorId; // the first tick claims the load check
     if (order.status !== 'LOADING') throw conflict('INVALID_STATE', `${order.orderNo} is ${order.status === 'RECHECK' ? 'with the godown for a recheck' : order.status}; it cannot be ticked now.`);

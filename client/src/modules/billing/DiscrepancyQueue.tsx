@@ -178,7 +178,7 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
                   </div>
                   {o.discrepancyNotes && <div className="mt-0.5 italic">“{o.discrepancyNotes}”</div>}
                   <div className="mt-2 flex flex-wrap gap-2">
-                    <Button size="sm" variant="success" onClick={() => patch(l.key, { quantity: String(o.verifiedQty ?? 0), resolved: true })}>
+                    <Button size="sm" variant="success" offline="ok" onClick={() => patch(l.key, { quantity: String(o.verifiedQty ?? 0), resolved: true })}>
                       <CheckCircle2 className="h-3.5 w-3.5" /> Accept inventory qty (change to {formatQty(o.verifiedQty ?? 0, item.uomPrecision)})
                     </Button>
                     {shortfall > 0 &&
@@ -190,6 +190,7 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
                           if (take <= 0) return null;
                           return (
                             <Button
+                              offline="ok"
                               key={s.godownId}
                               size="sm"
                               variant="secondary"

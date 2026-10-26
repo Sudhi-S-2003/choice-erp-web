@@ -3,7 +3,7 @@
 import { FileText, PackageCheck, Printer, QrCode, ShieldCheck, Truck, Undo2, Zap } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { shortName } from '../../components/RoleSwitcherBar';
-import { Badge, Button, EmptyState, Modal, PageHeader, PriorityBadge, StatusBadge, TripBadge, cx } from '../../components/ui';
+import { Badge, Button, EmptyState, Modal, OFFLINE_PAUSED_TITLE, PageHeader, PriorityBadge, StatusBadge, TripBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useDispatchStaging, useFleet, useLoadingTrips, useTrips } from '../../hooks/useApi';
 import { formatDate, formatINR, formatQty } from '../../lib/format';
@@ -14,6 +14,8 @@ import { toast } from '../../store/toast';
 import { TripDocuments } from '../documents/Downloads';
 import { ManifestSheet } from '../documents/Sheets';
 import { askNote } from '../../store/noteDialog';
+import { useWritesPaused } from '../../store/network';
+import { TripsOnRoad } from './TripOverrides';
 
 interface Selection {
   priority: string;
@@ -34,6 +36,7 @@ export default function DispatchBoard() {
   const [routeName, setRouteName] = useState('');
   const [routeTouched, setRouteTouched] = useState(false);
   const [manifestTrip, setManifestTrip] = useState<string | null>(null);
+  const paused = useWritesPaused();
 
   const chosen = staging.filter((o) => selected[o.id]).sort((a, b) => Number(selected[a.id].priority) - Number(selected[b.id].priority));
 
@@ -54,7 +57,9 @@ export default function DispatchBoard() {
   const priorities = chosen.map((o) => Number(selected[o.id].priority));
   const priorityError = priorities.some((p) => !Number.isInteger(p) || p < 1) ? 'Priorities must be whole numbers from 1.' : new Set(priorities).size !== priorities.length ? 'Each stop needs a unique priority.' : null;
   const vehicle = fleet?.vehicles.find((v) => v.id === vehicleId);
-  const collectable = chosen.reduce((s, o) => s + (o.paymentMode === 'CREDIT' ? 0 : o.grandTotal + (Number(selected[o.id].extraCharges) || 0)), 0);
+  const collectable = chosen.reduce((s, o) => s + (o.paymentMode === 'CREDIT' ? 0 : o.status === 'RETURNED_TO_DEPOT' ? o.collectable : o.grandTotal + (Number(selected[o.id].extraCharges) || 0)), 0);
+  // D: orders returned to the depot are already invoiced; they keep their documents (only Part B changes).
+  const fresh = chosen.filter((o) => o.status !== 'RETURNED_TO_DEPOT');
 
   const create = useAction(() =>
     api.assignTrip(
@@ -111,6 +116,11 @@ export default function DispatchBoard() {
                         <span className="font-mono text-sm font-semibold">{o.orderNo}</span>
                         <span className="font-semibold">{o.customer.name}</span>
                         <PriorityBadge priority={o.priority} />
+                        {o.status === 'RETURNED_TO_DEPOT' && (
+                          <Badge tone="amber">
+                            Returned to depot · {o.invoiceNo}
+                          </Badge>
+                        )}
                         <Badge tone={o.paymentMode === 'CREDIT' ? 'blue' : 'amber'}>{o.paymentMode === 'CREDIT' ? 'Credit' : `COD ${o.paymentMode}`}</Badge>
                         {!!o.customer.gstin && <Badge tone="indigo">e-Invoice</Badge>}
                       </div>
@@ -130,6 +140,7 @@ export default function DispatchBoard() {
                             onChange={(e) => setSelected((s) => ({ ...s, [o.id]: { ...s[o.id], priority: e.target.value } }))}
                           />
                         </label>
+                        {o.status !== 'RETURNED_TO_DEPOT' && (
                         <label className="text-xs text-slate-500">
                           Freight ₹
                           <input
@@ -141,6 +152,7 @@ export default function DispatchBoard() {
                             onChange={(e) => setSelected((s) => ({ ...s, [o.id]: { ...s[o.id], extraCharges: e.target.value } }))}
                           />
                         </label>
+                        )}
                       </div>
                     )}
                   </li>
@@ -158,9 +170,9 @@ export default function DispatchBoard() {
             <select className="input" value={vehicleId} onChange={(e) => setVehicleId(e.target.value)}>
               <option value="">Select vehicle…</option>
               {fleet?.vehicles.map((v) => (
-                <option key={v.id} value={v.id} disabled={!!v.activeTrip}>
-                  {v.regNumber} — {v.model}
-                  {v.activeTrip ? ` (on ${v.activeTrip.tripNumber})` : ''}
+                <option key={v.id} value={v.id} disabled={!!v.activeTrip || !!v.activeTransfer}>
+                  {v.regNumber} — {v.model} · {v.yardName ?? 'no yard recorded'}
+                  {v.activeTrip ? ` (on ${v.activeTrip.tripNumber})` : v.activeTransfer ? ` (on transfer ${v.activeTransfer.challanNo})` : ''}
                 </option>
               ))}
             </select>
@@ -205,7 +217,7 @@ export default function DispatchBoard() {
 
           {vehicle && (
             <div className="rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-600">
-              Payload capacity {formatQty(vehicle.payloadCapacity, 0)} Kg · Odometer {formatQty(vehicle.currentOdometer, 0)} km
+              Parked at <b>{vehicle.yardName ?? 'no yard recorded'}</b> · Payload capacity {formatQty(vehicle.payloadCapacity, 0)} Kg · Odometer {formatQty(vehicle.currentOdometer, 0)} km
               <div className="text-slate-400">Load weight needs item weights, which the seed does not carry yet.</div>
             </div>
           )}
@@ -240,14 +252,19 @@ export default function DispatchBoard() {
               <div className="mb-1 text-[11px] text-violet-700">Assigning creates no invoice. Security ticks the load, then <b>Release</b> below mints:</div>
               <ul className="space-y-0.5">
                 <li className="flex items-center gap-1.5">
-                  <FileText className="h-3.5 w-3.5" /> {chosen.length} tax invoice(s), FW/FR numbered in stop order
+                  <FileText className="h-3.5 w-3.5" /> {fresh.length} tax invoice(s), FW/FR numbered in stop order
                 </li>
                 <li className="flex items-center gap-1.5">
-                  <QrCode className="h-3.5 w-3.5" /> {chosen.filter((o) => o.customer.gstin).length} e-Invoice(s) with IRN &amp; QR (GST-registered buyers)
+                  <QrCode className="h-3.5 w-3.5" /> {fresh.filter((o) => o.customer.gstin).length} e-Invoice(s) with IRN &amp; QR (GST-registered buyers)
                 </li>
                 <li className="flex items-center gap-1.5">
-                  <Truck className="h-3.5 w-3.5" /> {chosen.filter((o) => o.ewayBillRequired).length} e-Way Bill(s), Part B {vehicle ? <b className="font-mono">{vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b> : 'from the vehicle above'}
+                  <Truck className="h-3.5 w-3.5" /> {fresh.filter((o) => o.ewayBillRequired).length} e-Way Bill(s), Part B {vehicle ? <b className="font-mono">{vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b> : 'from the vehicle above'}
                 </li>
+                {chosen.length > fresh.length && (
+                  <li className="flex items-center gap-1.5">
+                    <Undo2 className="h-3.5 w-3.5" /> {chosen.length - fresh.length} returned order(s) keep their invoice; only their e-Way Bill Part B is updated
+                  </li>
+                )}
               </ul>
               <div className="mt-1 text-[11px] text-violet-700">Download them as merged PDFs from the manifest that opens on release. IRN / e-Way Bill numbers are DEMO until the GSP API is connected.</div>
             </div>
@@ -255,7 +272,8 @@ export default function DispatchBoard() {
           <button
             type="button"
             onClick={generate}
-            disabled={!vehicleId || !driverId || !routeName.trim() || chosen.length === 0 || !!priorityError || create.isPending}
+            title={paused ? OFFLINE_PAUSED_TITLE : undefined}
+            disabled={paused || !vehicleId || !driverId || !routeName.trim() || chosen.length === 0 || !!priorityError || create.isPending}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3.5 font-semibold text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-emerald-300 disabled:shadow-none"
           >
             <Truck className="h-5 w-5" /> Assign to vehicle for loading
@@ -264,6 +282,7 @@ export default function DispatchBoard() {
       </div>
 
       <LoadingBay trips={loadingTrips} onReleased={setManifestTrip} />
+      <TripsOnRoad trips={trips} onOpen={setManifestTrip} />
 
       {/* Recent trips */}
       <section className="mt-6">
@@ -347,7 +366,7 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
         {trips.map((t) => {
           const lines = t.orders.flatMap((o) => o.items);
           const ticked = lines.filter((l) => l.loaded).length;
-          const ewbs = t.orders.filter((o) => o.ewayBillRequired).length;
+          const ewbs = t.orders.filter((o) => o.ewayBillRequired && !o.invoiceNo).length;
           return (
             <div key={t.id} className={cx('card overflow-hidden border-trip-200', t.status === 'LOAD_CHECKED' && 'ring-1 ring-violet-200')}>
               <div className="flex flex-wrap items-start justify-between gap-2 border-b border-trip-200 bg-trip-50 px-4 py-3">
@@ -387,7 +406,7 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
                         {o.status === 'RECHECK' && o.recheckReason && <span className="text-rose-700"> · {o.recheckReason}</span>}
                       </div>
                     </div>
-                    <Button size="sm" variant="ghost" className="text-rose-700" disabled={revoke.isPending} onClick={() => onRevoke(o)}>
+                    <Button size="sm" variant="ghost" offline="pause" className="text-rose-700" disabled={revoke.isPending} onClick={() => onRevoke(o)}>
                       <Undo2 className="h-3.5 w-3.5" /> Revoke
                     </Button>
                   </li>
@@ -395,8 +414,9 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
               </ul>
               <div className="border-t border-slate-100 bg-slate-50/60 px-4 py-3">
                 <div className="mb-2 text-[11px] text-slate-500">
-                  Release mints {t.orders.length} tax invoice(s) in stop order, {t.orders.filter((o) => o.customer.gstin).length} e-Invoice(s) and {ewbs} e-Way Bill(s) with Part B{' '}
+                  Release mints {t.orders.filter((o) => !o.invoiceNo).length} tax invoice(s) in stop order, {t.orders.filter((o) => !o.invoiceNo && o.customer.gstin).length} e-Invoice(s) and {ewbs} e-Way Bill(s) with Part B{' '}
                   <b className="font-mono">{t.vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b>; credit orders are charged to account.
+                  {t.orders.some((o) => o.invoiceNo) && ` ${t.orders.filter((o) => o.invoiceNo).length} returned order(s) keep their invoice; their e-Way Bill Part B moves to this vehicle.`}
                 </div>
                 <Button
                   variant="success"
@@ -405,9 +425,13 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
                   onClick={() =>
                     release.mutate(t.id, {
                       onSuccess: (r) => {
-                        const irns = r.generatedInvoices.filter((g) => g.irn).length;
-                        const ewb = r.generatedInvoices.filter((g) => g.ewbNo).length;
-                        toast.success(`${r.tripNumber} released on ${r.vehicleReg}: ${r.generatedInvoices.length} invoice(s), ${irns} e-Invoice(s), ${ewb} e-Way Bill(s). The driver can start.`);
+                        const minted = r.generatedInvoices.filter((g) => !g.reused);
+                        const reused = r.generatedInvoices.length - minted.length;
+                        const irns = minted.filter((g) => g.irn).length;
+                        const ewb = minted.filter((g) => g.ewbNo).length;
+                        toast.success(
+                          `${r.tripNumber} released on ${r.vehicleReg}: ${minted.length} invoice(s), ${irns} e-Invoice(s), ${ewb} e-Way Bill(s)${reused ? `; ${reused} returned order(s) keep their invoice, e-Way Bill Part B updated` : ''}. The driver can start.`,
+                        );
                         onReleased(r.tripId);
                       },
                     })
@@ -440,7 +464,7 @@ export function ManifestModal({ trip, onClose }: { trip: TripView | null; onClos
           <Button variant="secondary" onClick={onClose}>
             Close
           </Button>
-          <Button onClick={() => window.print()}>
+          <Button offline="ok" onClick={() => window.print()}>
             <Printer className="h-4 w-4" /> Print manifest
           </Button>
         </>

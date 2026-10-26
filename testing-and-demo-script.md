@@ -39,6 +39,7 @@ npm run dev      # http://localhost:3000
 * Clicking a persona opens that role's home screen. Red badges show work waiting: discrepancies for Billing, picks and stock alerts for the Godown, trucks to check for Security, credit holds for the Supervisor.
 * Billing and Supervisor use a desktop sidebar. Godown, Security and Driver are phone apps, so show them at phone width (dev tools → device toolbar, 375 px).
 * Data syncs across browser tabs: keep Billing on a desktop tab and the Godown/Security/Driver views on a phone-width tab.
+* D: the phone apps' header has a connection pill (**Online / Offline** and the outbox count); its sheet has the **Simulate offline** switch for the demo (per tab). See Scenario 17.
 * **Optional opener:** Billing → **Overview** shows live receivables of `₹24,84,458.00` and overdue of `₹7,16,249.00` across 4 customers, all computed from the bill-wise seed. The MD dashboard (Scenario 7) shows the same two figures on a fresh seed.
 * Billing, Supervisor and MD use desktop screens; the MD can open every screen, so dashboard tiles click straight through to orders, receipts, customers and the stock ledger.
 
@@ -601,6 +602,62 @@ Run it right after Scenario 9.
 
 ---
 
+## 15c. Scenario 17: Trip Overrides on the Road, Yards & Vehicle Location, and Offline Mode (D)
+
+**Goal:** Show batch D. The supervisor adds a stop to a truck that is already on the road, moves an undelivered stop to another truck and takes one back to the depot; the returned order later goes out on a third truck with the same invoice and only its e-Way Bill's Part B updated. Every journey records where the vehicle was taken from and parked at, a wrong yard is flagged for the MD, and the fleet board shows where every vehicle is. Finally the driver's phone works offline: the delivery and the trip close wait in the outbox and sync when it is back online, and one sync fails because the supervisor changed the stop meanwhile.
+
+> Run this on its own: click **Reset demo** first. It mints ORD-2026-0001…0004, TRIP-2026-0045…0047, FR-03009 and FW-05696…05698, and RCT-00001. Use two windows: a **desktop** window (Anjali, Vinod, Arun, Mohan) and a **phone** window at 375 px (Suresh, Rajesh). "Simulate offline" is per window, so the desktop window stays online.
+
+**Before:** seeded yards **Yard 1** (KL-01-CD-4512 Bolero), **Yard 2** (KL-01-BR-7567 Tata Ace), **Yard 3** (KL-01-BW-8821 Dost) and **Yard 4** (empty). The 30-day history's trips all start where the vehicle was last parked and end at these yards, so there is no mismatch yet.
+
+### Step 1: Orders and two trips (desktop)
+1. **Anjali → New order**, four cash-on-delivery orders of **FORTUNE FRYOLA SUN 1 LTR** from Chackai at Cash & Carry (₹180 + 5%): **THE CHINESE BOX × 2** (ORD-2026-0001, ₹378), **Hotel Sea Pearl × 3** (ORD-2026-0002, ₹567), **Lulu Hypermarket (Kottiyam) × 1** (ORD-2026-0003, ₹189), **OLDSKOOL CAFE - UD × 2** (ORD-2026-0004, ₹378). **Manoj** picks all four.
+2. **Anjali → Dispatch:** ✅ the vehicle list shows each vehicle's yard: *KL-01-BR-7567 — Tata Ace Gold (Mini-truck) · Yard 2*. Assign **0001 + 0002** to KL-01-BR-7567 with **Suresh** → **TRIP-2026-0045**; **0003** to KL-01-BW-8821 with **Rajesh** → **TRIP-2026-0046**. Leave 0004 at the bay.
+3. **Vinod** ticks and signs off both trucks; **Anjali** releases 0045 then 0046. ✅ FR-03009 (The Chinese Box), FW-05696 (Hotel Sea Pearl), FW-05697 (Lulu).
+
+### Step 2: Start with a different yard (phone)
+1. **Suresh → Run sheet:** ✅ *Start of day* has **Taken from (yard)** buttons; *Yard 2 · on record*. Tap **Yard 3**: ✅ *KL-01-BR-7567 is recorded at Yard 2. That's fine if it was moved: the office sees a location mismatch.* Odometer `48250` → **Begin delivery run**. ✅ *Started at 48,250 km · from Yard 3*. Without a yard the button stays disabled.
+2. **Rajesh** starts TRIP-0046 from **Yard 3** at `62890` (no mismatch).
+
+### Step 3: Supervisor overrides (desktop, Arun)
+1. **Arun → Dispatch → On the road:** ✅ both trips with their stops. (**Anjali** sees the same list read-only: *Only the supervisor can change a trip once it has started.*)
+2. **Add stop** on TRIP-0045 → ✅ ORD-2026-0004 OLDSKOOL CAFE is offered → reason `Customer called; loaded at the Chackai gate` → **Confirm loaded & add stop**. ✅ *ORD-2026-0004 is stop 3 on TRIP-2026-0045: invoice FW-05698/26-27, e-Invoice, e-Way Bill …*. The order detail shows the e-Way Bill with Part B **KL01BR7567**. Suresh's run sheet shows stop 3. Without a reason the button stays disabled.
+3. **Move** on Hotel Sea Pearl (FW-05696) → **TRIP-2026-0046** → reason `Rajesh passes Kovalam first`. ✅ It is stop 2 on TRIP-0046 and its e-Way Bill Part B is now **KL01BW8821** (same EWB number); *Rajesh Nair collects ₹567.00 on delivery*.
+4. **Return to depot** on The Chinese Box (FR-03009) → reason `Shop shut today`. ✅ *ORD-2026-0001 is returned to the depot, still invoiced as FR-03009/26-27.* It is back at the top of the dispatch bay with a **Returned to depot · FR-03009/26-27** badge and no freight field; **Orders → Returned to depot** lists it; the order can no longer be edited or rechecked.
+5. ✅ TRIP-0045's card: *Taken off: ORD-2026-0002 (moved to TRIP-2026-0046), ORD-2026-0001 (returned to depot)*. **Suresh's run sheet:** ✅ a *Changed by the supervisor* card: Hotel Sea Pearl *moved to TRIP-2026-0046*, The Chinese Box *taken off this trip. Bring the goods back to the depot.*
+6. **Activity log → area Dispatch, search `override`:** ✅ *Trip override: stop added*, *loaded outside the gate check* (*confirmed by Arun Varma: …*), *stop moved* (chips TRIP-0045 → TRIP-0046), *stop returned to depot* (status *Out for Delivery → Returned to depot*), each *as Supervisor*.
+
+### Step 4: Fleet board and yards (desktop)
+1. **Arun → Management → Fleet board:** ✅ Yard 1: KL-01-CD-4512 *Free*; Yards 2, 3 and 4 empty; **On the road:** KL-01-BR-7567 *On the road* **Mismatch**, *Taken from Yard 3 · last parked Yard 2*, and KL-01-BW-8821. The header reads **1 location mismatch(es)**.
+2. Tap **KL-01-BR-7567** → **Location history:** ✅ first row *TRIP-2026-0045 · Suresh Kumar · Yard 3 → on the road*, highlighted, *Recorded at Yard 2, taken from Yard 3*; below it the demo history's trips, each taken from where the previous one parked.
+3. **Rename** Yard 1 → `Chackai front yard` ✅ everywhere (the dispatch vehicle list, the drivers' yard buttons, the history). Yard 2's bin is disabled (*A yard with vehicles recorded there cannot be removed*); Yard 4's works. **Add a yard** and **Correct yard** (a yard and a required reason, shown as a *Correction* row in the history) are there too. **Anjali, Manoj and the drivers** have no way to change yards.
+4. **Mohan → MD dashboard:** ✅ a **Fleet & yards** card (each yard's vehicles, *On the road 2*, *1 location mismatch(es)*); **Exceptions** adds **Trip overrides 3** (*1 added · 1 returned to depot · 1 moved*) and **Location mismatches 1** (*KL-01-BR-7567 recorded at Yard 2, taken from Yard 3 (TRIP-2026-0045)*).
+
+### Step 5: Offline delivery and close (phone, Suresh)
+1. Tap the **Online** pill in the header → **Simulate offline** on. ✅ The pill turns amber *Offline* and a banner reads *Offline (simulated). This phone keeps working: changes wait in the outbox…*. (It behaves exactly like a lost connection: `navigator.onLine` is false.)
+2. Open stop 3 **OLDSKOOL CAFE**: tick the items, collect ₹378 cash, **Use sample receipt**, receiver `Store manager` → **Submit**. ✅ Toast *Offline: "Deliver FW-05698/26-27 · OLDSKOOL CAFE - UD" is saved on this phone…*; the pill shows **Offline 1**; the stop shows **Will sync**; *1/1 stops delivered*.
+3. **All stops done — close trip:** ✅ *Cash to hand over ₹378.00* (the queued delivery counts). End odometer `48281`, **Parked at Yard 2** (required) → **Close trip**. ✅ **Offline 2**; the run sheet says *Trip close saved on this phone · Will sync*. The pill's sheet lists both items in order, each *Will sync*.
+4. **Desktop window:** ✅ nothing has reached the office yet: TRIP-0045 is still on the road and the stop undelivered.
+5. **Simulate offline** off. ✅ *2 change(s) from this phone synced.* TRIP-0045 is closed (31 km), FW-05698 delivered with **RCT-00001/26-27**, and the fleet board shows KL-01-BR-7567 back at **Yard 2**, *Free*. The outbox is empty.
+
+### Step 6: A sync that fails (phone Rajesh + desktop Arun)
+1. **Rajesh** (phone): **Simulate offline** on → deliver **Lulu** (FW-05697, ₹189 cash) → ✅ *Will sync*.
+2. **Arun** (desktop, online): **On the road → TRIP-0046 → Lulu → Return to depot**, reason `Lulu cancelled`. ✅ It works: the desktop never sends the phone's waiting delivery.
+3. **Rajesh:** **Simulate offline** off. ✅ A red banner *1 change(s) couldn't sync*, the pill turns red, and the outbox shows **Couldn't sync** with *ORD-2026-0003 is no longer on your trip: the supervisor returned it to the depot.* and **Retry / Discard**. **Retry** → ✅ the same error (nothing is delivered twice). **Discard** → ✅ the outbox is empty. Nothing was lost silently, and items that synced never run again.
+4. Rajesh delivers **Hotel Sea Pearl** (₹567) online and closes TRIP-0046 at `62910`, **parked at Yard 3**.
+
+### Step 7: The returned orders go out again (desktop)
+1. **Anjali → Dispatch:** ✅ The Chinese Box (FR-03009) and Lulu (FW-05697) are at the bay as *Returned to depot*. Assign both to **KL-01-CD-4512** (*· Chackai front yard*) with **Suresh** → **TRIP-2026-0047**. ✅ The release panel says *2 returned order(s) keep their invoice; only their e-Way Bill Part B is updated*.
+2. **Vinod** checks the load as usual (✅ both orders' lines are on his list) and signs off. **Anjali → Release:** ✅ *0 invoice(s), 0 e-Invoice(s), 0 e-Way Bill(s); 2 returned order(s) keep their invoice, e-Way Bill Part B updated*. Each order's e-Way Bill keeps its number with Part B **KL01CD4512** and a new *Part B updated* time; the activity log shows *Out again (already invoiced)* and *e-Way Bill Part B updated* (*KL01BR7567 → KL01CD4512*). ✅ No FR/FW number was used; **Reports → Sales register** still has FR-03009 and FW-05697 once each, on the day they were invoiced.
+
+### Step 8: Desktop screens offline, and the installed app
+1. Take the **desktop** window offline for real (browser dev tools → Network → *Offline*, or switch off Wi-Fi). ✅ A banner on every screen: *Saving is paused on this screen: buttons that save are disabled until the connection is back, and nothing has been saved half-way.* Save buttons are greyed with the tooltip *Offline: saving is paused…*; reading, printing and downloads still work. Back online, everything works again.
+2. **Installable app** (production build: `npm run build && npm run preview` → `http://localhost:4173`, or the Vercel deployment, which a phone needs because installing requires HTTPS): ✅ the browser offers **Install** (PC: the icon at the right of the address bar; Android: **⋮ → Add to Home screen**; iPhone Safari: **Share → Add to Home Screen**); the installed app opens with no connection (the service worker caches the app shell). After a new deployment, a card says **New version available · Reload**; *Reload* switches to the new build, and waiting outbox items are kept.
+
+> **Single device:** the outbox lives in this browser (each tab is one "device"). Real multi-device sync arrives with the Phase 2 backend.
+
+---
+
 ## 16. Automated Verification
 
 ```bash
@@ -608,7 +665,7 @@ cd client
 npm test
 ```
 
-| Area | What the 169 tests assert |
+| Area | What the 189 tests assert |
 | :--- | :--- |
 | Calculation engine | The API spec's `17 × ₹580 @ 5%` = `₹10,353.00`; counter sale `₹368.00`; IGST `10 × ₹135 @ 5%` = `₹67.50`; amount in Indian words |
 | Seed integrity | For every customer, the bill-wise balances add up to `currentOutstanding` |
@@ -661,6 +718,9 @@ npm test
 | E reorder | Suggested = 2 × reorder level − available − on order, rounded up to the unit (no float noise), 0 when open POs cover it; the supplier is the latest PO that went out (drafts don't count); any item can be pre-filled in the order asked |
 | E movement history | Receipts (GRN, inspector), sales (invoice), pick shortages, damage (quarantine column, physical unchanged), transfers out and in, and count adjustments (supervisor), per godown or both; opening + movements = physical stock now; on the demo history every item reconciles and no balance goes below zero |
 | Note dialog | Resolves to the trimmed note or null on cancel; a new question cancels an open one |
+| D trip overrides | Supervisor only (billing, MD, driver and security refused), a reason every time, trips on the road only; an added stop is released as billing would (FW/FR invoice, IRN for B2B, e-Way Bill with the trip's vehicle, credit charged), audited as loaded outside the gate check, next stop number, on the run sheet; a removed stop is Returned to depot with its invoice, IRN and e-Way Bill, stock billed and sales unchanged, not editable; on a later trip the gate checks it and release mints no new number and only updates Part B; a returned order revoked from a loading truck goes back to the depot; moves to a trip on the road (Part B now) or still loading (into its load check, Part B at release); cash on delivery follows the delivering driver |
+| D yards | Start and close need a yard; the close sets the vehicle's yard; a taken-from yard other than the record is accepted and flagged (`KL-01-BR-7567 recorded at Yard 2, taken from Yard 3`) on the MD dashboard and the fleet board; only the supervisor adds, renames, removes yards and corrects a vehicle (with a reason); a yard with a vehicle recorded there cannot be removed; transfers record both yards and keep the vehicle busy; the demo history ends at the seeded yards with no mismatch |
+| D outbox | Offline writes queue in order and replay in order once online; the queue survives a reload; a failed item keeps its error, blocks what follows, and Retry / Discard carry on; overlapping replays run each item once; a tab replays only its own items (and those of a tab that has gone); writes are refused while offline with nothing half-saved; a replayed delivery for a stop the supervisor returned fails visibly |
 
 > The REST endpoints in `API_SPECIFICATION.md` arrive with the Phase 2 backend. The mock API in `client/src/services/` uses the same request and response shapes.
 
@@ -702,4 +762,7 @@ npm test
 | **Reorder & Stock History (E)** | Low-stock items can be raised as a PO pre-filled with the last supplier, last rate and a suggested quantity; the godown sees deliveries due; every item's movement history explains its physical stock line by line. | [ ] |
 | **Activity Log** | Every action on every desk appears with user, time, area and links to the order, customer, trip, receipt, batch or closing it touched. Order entries show the status before → after. It filters by user, area, dates and document number. There is no way to edit or delete an entry, and billing cannot open it. | [ ] |
 | **Reports & CSV** | Sales register, HSN summary, collections, receivables ageing, stock position and damage register show on screen for any date range. Their totals equal the MD dashboard for the same dates. Each downloads as a CSV that opens cleanly in Excel (₹, commas and quotes intact, numbers summable, TOTAL row). | [ ] |
+| **Trip Overrides (D)** | On a trip that has started, only the supervisor can add a stop (loaded outside the gate check, released with invoice, IRN and e-Way Bill on that vehicle), take an undelivered stop back to the depot (it keeps its invoice and e-Way Bill) or move it to another open trip; each needs a reason and is logged. A returned order goes out again with only its e-Way Bill Part B updated. | [ ] |
+| **Yards & Fleet Board (D)** | Every trip and transfer records taken-from and parked-at yards chosen by the person doing it; a different yard from the record is flagged; the fleet board shows each yard's vehicles and state and each vehicle's location history; only the supervisor manages yards. | [ ] |
+| **Offline Mode (D)** | The app installs and opens with no connection; phone apps queue writes as "Will sync" and replay them in order, showing "Couldn't sync" with Retry / Discard when the data changed; desktop screens pause saving; a new build offers a reload. | [ ] |
 | **Godown Alerts** | The godown's Alerts tab badges and lists items at or below reorder level (by godown and in total, with the shortfall) and batches within the near-expiry window or expired. Tapping a batch opens the damage logger pre-filled as Expired. Quarantining it clears the alert. | [ ] |

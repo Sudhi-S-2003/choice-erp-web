@@ -3,12 +3,14 @@
 import { ArrowLeft, CalendarCheck, ChevronRight, ClipboardCheck, Send } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { SyncChip } from '../../components/Offline';
 import { Badge, Button, EmptyState, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useCountSheet, useGodownCounts } from '../../hooks/useApi';
 import { formatDate, formatExpiry } from '../../lib/format';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { api } from '../../services/api';
+import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 
 export default function Counts() {
@@ -95,9 +97,27 @@ export function CountSheetPage() {
   useEffect(() => {
     if (sheet) setCounts((c) => (Object.keys(c).length ? c : Object.fromEntries(sheet.lines.map((l) => [l.id, l.countedQty == null ? '' : String(l.countedQty)]))));
   }, [sheet]);
-  const submit = useAction(() => api.submitCount(id!, { lines: sheet!.lines.map((l) => ({ lineId: l.id, countedQty: Number(counts[l.id]) })) }, actor.id));
+  // D (offline mode): the count waits in the outbox without a connection (starting a count needs one).
+  const waiting = useOutboxFor(id ? `count:${id}` : null, 'submitCount');
+  const submit = useQueuedAction(() =>
+    queued('submitCount', [id!, { lines: sheet!.lines.map((l) => ({ lineId: l.id, countedQty: Number(counts[l.id]) })) }, actor.id], `Submit count ${sheet?.countNo ?? ''}`, [`count:${id}`]),
+  );
   if (isLoading) return null;
   if (!sheet) return <p className="p-4 text-slate-500">Count not found.</p>;
+  if (waiting) {
+    return (
+      <div className="mx-auto mt-10 max-w-md px-3">
+        <div className="card space-y-2 p-6 text-center">
+          <p className="font-semibold">{sheet.countNo}</p>
+          <SyncChip refKey={`count:${sheet.id}`} op="submitCount" />
+          <p className="text-sm text-slate-500">Count saved on this phone. It is submitted when it syncs.</p>
+          <Link to="/inventory/counts" className="inline-block font-semibold text-brand-700">
+            Back to counts
+          </Link>
+        </div>
+      </div>
+    );
+  }
   const mine = sheet.assignedTo === actor.id;
   const filled = sheet.lines.filter((l) => counts[l.id] !== '' && counts[l.id] != null && Number(counts[l.id]) >= 0).length;
 
@@ -175,6 +195,7 @@ export function CountSheetPage() {
             disabled={!mine || filled < sheet.lines.length || submit.isPending}
             onClick={() =>
               submit.mutate(undefined, {
+                onQueued: () => navigate('/inventory/counts'),
                 onSuccess: (c) => {
                   // Neutral on purpose: the counter learns nothing about the system quantity.
                   toast.success(`${c.countNo} submitted. Thank you.`);

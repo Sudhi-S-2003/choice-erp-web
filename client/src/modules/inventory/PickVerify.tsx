@@ -2,16 +2,17 @@
 import { AlertTriangle, ArrowLeft, Check, CheckCircle2, ChevronDown, PackageCheck, RotateCcw, Send } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { SyncChip } from '../../components/Offline';
 import { Badge, Button, PriorityBadge, StatusBadge, cx } from '../../components/ui';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { ClaimBar } from '../staff/Handover';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useOrder } from '../../hooks/useApi';
+import { useOrder } from '../../hooks/useApi';
 import { daysUntil, formatExpiry, formatQty } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
-import { api } from '../../services/api';
 import { DISCREPANCY_LABELS } from '../../services/inventory';
 import type { OrderLineView } from '../../services/views';
+import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import type { DiscrepancyReason } from '../../types';
 import { askNote } from '../../store/noteDialog';
@@ -40,11 +41,15 @@ export default function PickVerify() {
   const [checks, setChecks] = useState<Record<string, LineCheck>>({});
   const [open, setOpen] = useState<string | null>(null);
 
-  const recheck = useAction((reason: string) => api.requestRecheck(id!, reason, actor.id));
-  const verify = useAction(() =>
-    api.verifyOrder(
-      id!,
-      {
+  // D (offline mode): the pick and a recheck wait in the outbox without a connection.
+  const waiting = useOutboxFor(id ? `order:${id}` : null);
+  const recheck = useQueuedAction((reason: string) => queued('requestRecheck', [id!, reason, actor.id], `Recheck ${order?.orderNo ?? ''}`, [`order:${id}`]));
+  const verify = useQueuedAction(() =>
+    queued(
+      'verifyOrder',
+      [
+        id!,
+        {
         // C1: only the lines still to pick; lines kept from an earlier pick keep their verification.
         verificationResults: order!.items.filter((l) => l.verifiedQty == null).map((l) => {
           const c = checks[l.id];
@@ -52,14 +57,32 @@ export default function PickVerify() {
             ? { orderItemId: l.id, verifiedQty: Number(c.qty), isDiscrepancy: true, reason: c.reason ?? undefined, notes: c.notes }
             : { orderItemId: l.id, verifiedQty: l.requestedQty, isDiscrepancy: false };
         }),
-      },
-      actor.id,
+        },
+        actor.id,
+      ],
+      `Pick ${order?.orderNo ?? ''} · ${order?.customer.name ?? ''}`,
+      [`order:${id}`],
     ),
   );
 
   if (isLoading) return null;
   if (!order) return <p className="text-slate-500">Order not found.</p>;
   const claimedByOther = !!order.pickerId && order.pickerId !== actor.id;
+
+  if (waiting) {
+    return (
+      <div className="mx-auto mt-10 max-w-md px-3">
+        <div className="card space-y-2 p-6 text-center">
+          <p className="font-semibold">{order.orderNo} · {order.customer.name}</p>
+          <SyncChip refKey={`order:${order.id}`} />
+          <p className="text-sm text-slate-500">Saved on this phone: “{waiting.label}”. It syncs when you're back online.</p>
+          <Link to="/inventory/queue" className="inline-block font-semibold text-brand-700">
+            Back to queue
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   if (order.status !== 'PENDING_INVENTORY' && order.status !== 'RECHECK') {
     const canRecheck = order.status === 'VERIFIED' || order.status === 'LOADING' || order.status === 'LOAD_CHECKED';
@@ -76,7 +99,7 @@ export default function PickVerify() {
               disabled={recheck.isPending}
               onClick={async () => {
                 const reason = await askNote({ title: `Recheck ${order.orderNo}?`, message: 'It goes back to the queue to pick again.', label: 'Why does it need a recheck?', confirmLabel: 'Request recheck', tone: 'warning' });
-                if (reason) recheck.mutate(reason, { onSuccess: () => toast.warning(`${order.orderNo} is back in the queue for a recheck.`) });
+                if (reason) recheck.mutate(reason, { onSuccess: () => toast.warning(`${order.orderNo} is back in the queue for a recheck.`), onQueued: () => navigate('/inventory/queue') });
               }}
             >
               <RotateCcw className="h-5 w-5" /> Request recheck
@@ -107,6 +130,7 @@ export default function PickVerify() {
 
   const submit = () =>
     verify.mutate(undefined, {
+      onQueued: () => navigate('/inventory/queue'),
       onSuccess: (r) => {
         if (r.status === 'VERIFIED') toast.success(`${order.orderNo} picked and staged for dispatch.`);
         else toast.warning(`${order.orderNo}: ${r.notification}`);

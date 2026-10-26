@@ -295,6 +295,9 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
         closedAt: closedAt.toISOString(),
         createdAt: assignedAt.toISOString(),
         updatedAt: closedAt.toISOString(),
+        takenFromYardId: null,
+        recordedYardId: null,
+        parkedAtYardId: null,
       });
       tripPlans.set(trips.length - 1, group);
     });
@@ -307,6 +310,19 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
       t.endOdometer = reading;
       t.startOdometer = reading - t.totalDistance!;
       reading = t.startOdometer - int(0, 6); // yard moves between runs
+    }
+  }
+  // D: yards. Each run is taken from where the vehicle was last parked, and the last run parks at the
+  // vehicle's seeded yard, so there is no location mismatch in the history. Most runs come back to the
+  // yard they left; every third one started from the next yard along. Draws nothing from the PRNG.
+  const yardIds = db.yards.map((y) => y.id);
+  for (const v of db.vehicles) {
+    const runs = trips.filter((x) => x.vehicleId === v.id);
+    let parked = v.currentYardId;
+    for (let k = runs.length - 1; k >= 0; k--) {
+      const taken = k % 3 === 0 && parked ? yardIds[(yardIds.indexOf(parked) + 1) % yardIds.length] : parked;
+      Object.assign(runs[k], { parkedAtYardId: parked, takenFromYardId: taken, recordedYardId: taken });
+      parked = taken;
     }
   }
 

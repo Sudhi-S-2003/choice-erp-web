@@ -4,29 +4,36 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction } from '../../hooks/useApi';
+import { useYards } from '../../hooks/useApi';
 import { round2 } from '../../lib/calc';
 import { formatINR, formatKm } from '../../lib/format';
 import { MobileSheet } from '../../layouts/Layouts';
-import { api } from '../../services/api';
+import type { DeliverInput } from '../../services/schemas';
+import { queued, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
-import { DriverHeader, TripCard, useActiveTrip } from './RunSheet';
+import { YardPicker } from '../../components/YardPicker';
+import { DriverHeader, TripCard, useActiveTrip, useTripOutbox } from './RunSheet';
 
 export default function TripEnd() {
   const { trip, isLoading } = useActiveTrip();
   const actor = useActor();
   const navigate = useNavigate();
   const [odo, setOdo] = useState('');
-  const close = useAction(() => api.completeTrip(trip!.id, Number(odo), actor.id));
+  const [yardId, setYardId] = useState('');
+  const { data: yards = [] } = useYards();
+  const sync = useTripOutbox(trip);
+  const close = useQueuedAction(() =>
+    queued('completeTrip', [trip!.id, Number(odo), yardId, actor.id], `Close ${trip!.tripNumber} at ${odo} km, parked at ${yards.find((y) => y.id === yardId)?.name ?? 'a yard'}`, [`trip:${trip!.id}`]),
+  );
 
   if (isLoading) return null;
-  if (!trip || trip.status !== 'OUT_FOR_DELIVERY') {
+  if (!trip || (trip.status !== 'OUT_FOR_DELIVERY' && !sync.startQueued) || sync.closeQueued) {
     return (
       <>
         <DriverHeader trip={null} title="Close trip" />
         <MobileSheet>
           <div className="card p-6 text-center text-sm text-slate-600">
-            No trip on the road right now.{' '}
+            {sync.closeQueued ? 'Trip close saved on this phone; it syncs when you are back online.' : 'No trip on the road right now.'}{' '}
             <Link to="/driver/run-sheet" className="font-semibold text-teal-700">
               Back to run sheet
             </Link>
@@ -36,13 +43,18 @@ export default function TripEnd() {
     );
   }
 
-  const pending = trip.orders.filter((o) => o.status !== 'DELIVERED');
+  // D: deliveries saved on this phone while offline count as done; their collection is counted too.
+  const pending = trip.orders.filter((o) => o.status !== 'DELIVERED' && !sync.deliverQueued(o.id));
+  const queuedCollection = sync.queuedFor().flatMap((i) => (i.args[1] as DeliverInput).collection ?? []);
   const sumMode = (mode: 'CASH' | 'UPI' | 'CHEQUE') =>
-    round2(trip.orders.flatMap((o) => o.receipts).reduce((s, r) => s + r.components.filter((c) => c.mode === mode).reduce((a, c) => a + c.amount, 0), 0));
+    round2(
+      trip.orders.flatMap((o) => o.receipts).reduce((s, r) => s + r.components.filter((c) => c.mode === mode).reduce((a, c) => a + c.amount, 0), 0) +
+        queuedCollection.filter((c) => c.mode === mode).reduce((a, c) => a + c.amount, 0),
+    );
   const cash = sumMode('CASH');
   const upi = sumMode('UPI');
   const cheque = sumMode('CHEQUE');
-  const start = trip.startOdometer ?? 0;
+  const start = trip.startOdometer ?? sync.queuedStartOdometer ?? trip.vehicle.currentOdometer;
   const end = Number(odo);
   const distance = odo !== '' ? round2(end - start) : null;
   const odoError = odo !== '' && end <= start ? `Must be greater than the start reading of ${formatKm(start)} km.` : null;
@@ -68,7 +80,7 @@ export default function TripEnd() {
               {trip.orders.map((o) => (
                 <li key={o.id} className="flex items-center justify-between gap-2 py-2">
                   <span className="flex min-w-0 items-center gap-2">
-                    {o.status === 'DELIVERED' ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" /> : <span className="h-4 w-4 shrink-0 rounded-full border-2 border-amber-400" />}
+                    {o.status === 'DELIVERED' || sync.deliverQueued(o.id) ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" /> : <span className="h-4 w-4 shrink-0 rounded-full border-2 border-amber-400" />}
                     <span className="truncate">
                       {o.tripStopPriority}. {o.customer.name}
                     </span>
@@ -129,6 +141,10 @@ export default function TripEnd() {
                 />
                 {odoError && <span className="text-xs text-rose-600">{odoError}</span>}
               </label>
+              <div>
+                <span className="label">Parked at (yard)</span>
+                <YardPicker value={yardId} onChange={setYardId} />
+              </div>
               <div className="flex items-center justify-between rounded-xl bg-teal-50 px-3 py-2.5 text-sm text-teal-900">
                 <span>Total trip distance</span>
                 <b className="text-lg tabular-nums">{distance != null && !odoError ? `${formatKm(distance)} km` : '—'}</b>
@@ -136,9 +152,10 @@ export default function TripEnd() {
               <Button
                 size="xl"
                 className="w-full bg-teal-600 shadow-teal-600/20 hover:bg-teal-700 disabled:bg-teal-300"
-                disabled={odo === '' || !!odoError || close.isPending}
+                disabled={odo === '' || !!odoError || !yardId || close.isPending}
                 onClick={() =>
                   close.mutate(undefined, {
+                    onQueued: () => navigate('/driver/run-sheet'),
                     onSuccess: (r) => {
                       toast.success(
                         `${trip.tripNumber} closed · ${formatKm(r.totalDistance)} km. Vehicle is free for the next run.${cash > 0 ? ` Hand ${formatINR(cash)} cash to ${trip.collector ? `${trip.collector.fullName.split(' (')[0]} (collector)` : 'the billing counter'}.` : ''}${trip.cheques.length ? ` Hand over ${trip.cheques.length} cheque(s) too.` : ''}`,

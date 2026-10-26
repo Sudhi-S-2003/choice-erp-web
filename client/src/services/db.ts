@@ -3,6 +3,7 @@
 // Prisma `$transaction` will give once the Express backend replaces this module.
 import { buildDemoSeed } from '../data/demoHistory';
 import type { Database } from '../types';
+import { ApiError } from './errors';
 import { resetGateRole } from './roles';
 
 // v3: Phase A tables (collections, handovers, closings, discrepancies) + 30-day demo history.
@@ -18,7 +19,10 @@ import { resetGateRole } from './roles';
 // v9: E — the Purchase role (Divya: Billing + Purchase), suppliers with opening payables, purchase orders
 //     with approval, two-step receiving (arrival, godown inspection), supplier bills with the 3-way check,
 //     supplier payments, stock-take schedules and blind counts, product groups and the PO approval limit.
-const STORAGE_KEY = 'choice-erp-mvp-db-v9';
+// v10: D — trip overrides on the road (added / removed / moved stops, RETURNED_TO_DEPOT orders that keep
+//      their invoice and e-Way Bill), parking yards with each vehicle's current yard, taken-from /
+//      parked-at yards on every trip and transfer, and the supervisor's yard corrections.
+const STORAGE_KEY = 'choice-erp-mvp-db-v10';
 
 const storage = (): Storage | null => {
   try {
@@ -52,7 +56,32 @@ const notify = () => listeners.forEach((l) => l());
 
 export const getDb = (): Readonly<Database> => db;
 
+// D (offline mode): while this tab has no connection the "server" is out of reach. Writes are refused
+// as a failed request would be (the phone apps queue them in their outbox instead), and changes other
+// tabs save are not picked up until the connection is back, as a phone off the network would not see
+// them. Coming back online reloads the saved state first, so a replay never writes over newer data.
+let offline = false;
+let staleWhileOffline = false;
+
+export const OFFLINE_MESSAGE = 'You are offline: nothing was saved. Try again once the connection is back.';
+
+export function setOffline(next: boolean) {
+  if (offline === next) return;
+  offline = next;
+  if (!offline && staleWhileOffline) {
+    staleWhileOffline = false;
+    const saved = load();
+    if (saved) {
+      db = saved;
+      notify();
+    }
+  }
+}
+
+export const isOffline = () => offline;
+
 export function transact<T>(fn: (draft: Database) => T): T {
+  if (offline) throw new ApiError(503, 'OFFLINE', OFFLINE_MESSAGE);
   const draft = structuredClone(db);
   resetGateRole();
   const result = fn(draft);
@@ -77,6 +106,10 @@ export function subscribe(listener: () => void) {
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
     if (e.key !== STORAGE_KEY) return;
+    if (offline) {
+      staleWhileOffline = true;
+      return;
+    }
     const next = load();
     if (next) {
       db = next;

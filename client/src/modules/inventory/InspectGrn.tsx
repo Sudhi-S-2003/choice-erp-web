@@ -5,15 +5,16 @@
 import { AlertTriangle, ArrowLeft, CheckCircle2, PackageCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { SyncChip } from '../../components/Offline';
 import { Badge, Button, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useReceivingNote, useSettings } from '../../hooks/useApi';
+import { useReceivingNote, useSettings } from '../../hooks/useApi';
 import { round3 } from '../../lib/calc';
 import { daysUntil, formatExpiry, formatQty } from '../../lib/format';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
-import { api } from '../../services/api';
 import { localDate } from '../../services/orders';
 import { REJECT_REASON_LABEL, type GrnView } from '../../services/purchase';
+import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import type { GoodsCondition, RejectReason } from '../../types';
 
@@ -71,21 +72,42 @@ export default function InspectGrn() {
             ),
       );
   }, [grn]);
-  const inspect = useAction(() =>
-    api.inspectGrn(
-      id!,
-      {
-        lines: grn!.lines.map((l) => {
-          const c = checks[l.id];
-          return { grnLineId: l.id, receivedQty: Number(c.received) || 0, batchNumber: c.batch, expiryDate: c.expiry, condition: c.condition, acceptedQty: Number(c.accepted) || 0, reason: c.reason ?? undefined, note: c.note };
-        }),
-      },
-      actor.id,
+  // D (offline mode): the inspection waits in the outbox without a connection.
+  const waiting = useOutboxFor(id ? `grn:${id}` : null, 'inspectGrn');
+  const inspect = useQueuedAction(() =>
+    queued(
+      'inspectGrn',
+      [
+        id!,
+        {
+          lines: grn!.lines.map((l) => {
+            const c = checks[l.id];
+            return { grnLineId: l.id, receivedQty: Number(c.received) || 0, batchNumber: c.batch, expiryDate: c.expiry, condition: c.condition, acceptedQty: Number(c.accepted) || 0, reason: c.reason ?? undefined, note: c.note };
+          }),
+        },
+        actor.id,
+      ],
+      `Inspect ${grn?.grnNo ?? ''}`,
+      [`grn:${id}`],
     ),
   );
 
   if (isLoading) return null;
   if (!grn) return <p className="p-4 text-slate-500">Receiving note not found.</p>;
+  if (waiting) {
+    return (
+      <div className="mx-auto mt-10 max-w-md px-3">
+        <div className="card space-y-2 p-6 text-center">
+          <p className="font-semibold">{grn.grnNo}</p>
+          <SyncChip refKey={`grn:${grn.id}`} op="inspectGrn" />
+          <p className="text-sm text-slate-500">Inspection saved on this phone. Stock is added when it syncs.</p>
+          <Link to="/inventory/receiving" className="inline-block font-semibold text-brand-700">
+            Back to receiving
+          </Link>
+        </div>
+      </div>
+    );
+  }
   if (grn.status !== 'AWAITING_INSPECTION') {
     return (
       <div className="mx-auto mt-10 max-w-md px-3">
@@ -266,6 +288,7 @@ export default function InspectGrn() {
             disabled={!allOk || !mine || inspect.isPending}
             onClick={() =>
               inspect.mutate(undefined, {
+                onQueued: () => navigate('/inventory/receiving'),
                 onSuccess: (g) => {
                   toast.success(`${g.grnNo} inspected: ${acceptedTotal} line(s) into stock.`);
                   navigate('/inventory/receiving');

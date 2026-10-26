@@ -250,7 +250,17 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
   const damage = db.damageLogs.filter((l) => since(l.loggedAt, from));
   const closings = db.counterClosings.filter((c) => c.date >= from);
   const batchItem = (batchId: string) => db.batches.find((b) => b.id === batchId)?.itemId ?? '';
+  // D: supervisor trip overrides and vehicles taken from a yard other than the one on record.
+  const tripOverrides = events.filter((e) => e.action === 'STOP_ADDED' || e.action === 'STOP_REMOVED' || e.action === 'STOP_MOVED');
+  const mismatches = events.filter((e) => e.action === 'YARD_MISMATCH');
   const exceptions = {
+    tripOverrides: {
+      count: tripOverrides.length,
+      added: tripOverrides.filter((e) => e.action === 'STOP_ADDED').length,
+      removed: tripOverrides.filter((e) => e.action === 'STOP_REMOVED').length,
+      moved: tripOverrides.filter((e) => e.action === 'STOP_MOVED').length,
+    },
+    locationMismatches: { count: mismatches.length, latest: mismatches.map((e) => e.detail).slice(-3).reverse() },
     creditOverrides: { count: overrides.length, value: sumBy(overrides, (o) => o.creditApprovedAmount ?? o.grandTotal) },
     creditHolds: byStatus.CREDIT_HOLD ?? 0,
     discrepancies: (['SHORTAGE', 'DAMAGED', 'EXPIRED', 'WRONG_BRAND_BATCH'] as DiscrepancyReason[]).map((reason) => {

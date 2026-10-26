@@ -14,6 +14,7 @@ import * as inventory from './inventory';
 import * as lookups from './lookups';
 import * as movements from './movements';
 import * as orders from './orders';
+import * as overrides from './overrides';
 import * as overviewSvc from './overview';
 import * as payables from './payables';
 import * as purchase from './purchase';
@@ -26,6 +27,7 @@ import * as shortcodes from './shortcodes';
 import * as staff from './staff';
 import * as stocktake from './stocktake';
 import * as transfers from './transfers';
+import * as yards from './yards';
 
 const call = <T>(fn: () => T): Promise<T> => Promise.resolve().then(fn);
 
@@ -69,7 +71,7 @@ export const api = {
   inventoryAlerts: () => call(alerts.listInventoryAlerts),
   transfers: () => call(transfers.listTransfers),
   createTransfer: (body: unknown, actorId: string) => call(() => transfers.createTransfer(body, actorId)),
-  receiveTransfer: (id: string, actorId: string) => call(() => transfers.receiveTransfer(id, actorId)),
+  receiveTransfer: (id: string, parkedAtYardId: string, actorId: string) => call(() => transfers.receiveTransfer(id, { parkedAtYardId }, actorId)),
 
   dispatchStaging: () => call(dispatch.dispatchStaging),
   counterPickups: () => call(dispatch.counterPickups),
@@ -83,9 +85,22 @@ export const api = {
   trips: () => call(dispatch.listTrips),
   trip: (id: string) => call(() => dispatch.getTrip(id)),
   driverTrips: (driverId: string) => call(() => dispatch.driverTrips(driverId)),
-  startTrip: (id: string, startOdometer: number, driverId: string) => call(() => dispatch.startTrip(id, { startOdometer }, driverId)),
+  startTrip: (id: string, startOdometer: number, takenFromYardId: string, driverId: string) => call(() => dispatch.startTrip(id, { startOdometer, takenFromYardId }, driverId)),
   deliverOrder: (id: string, body: DeliverInput, driverId: string) => call(() => dispatch.deliverOrder(id, body, driverId)),
-  completeTrip: (id: string, endOdometer: number, driverId: string) => call(() => dispatch.completeTrip(id, { endOdometer }, driverId)),
+  completeTrip: (id: string, endOdometer: number, parkedAtYardId: string, driverId: string) => call(() => dispatch.completeTrip(id, { endOdometer, parkedAtYardId }, driverId)),
+
+  // D: supervisor overrides on trips on the road; yards, the fleet board and vehicle location history.
+  addStop: (tripId: string, body: unknown, actorId: string) => call(() => overrides.addStop(tripId, body, actorId)),
+  removeStop: (orderId: string, reason: string, actorId: string) => call(() => overrides.removeStop(orderId, { reason }, actorId)),
+  moveStop: (orderId: string, toTripId: string, reason: string, actorId: string) => call(() => overrides.moveStop(orderId, { toTripId, reason }, actorId)),
+  overrideOptions: () => call(overrides.overrideOptions),
+  yards: () => call(yards.listYards),
+  createYard: (name: string, actorId: string) => call(() => yards.createYard({ name }, actorId)),
+  renameYard: (id: string, name: string, actorId: string) => call(() => yards.renameYard(id, { name }, actorId)),
+  removeYard: (id: string, actorId: string) => call(() => yards.removeYard(id, actorId)),
+  setVehicleYard: (vehicleId: string, yardId: string, reason: string, actorId: string) => call(() => yards.setVehicleYard(vehicleId, { yardId, reason }, actorId)),
+  fleetBoard: () => call(yards.fleetBoard),
+  vehicleHistory: (vehicleId: string) => call(() => yards.vehicleHistory(vehicleId)),
 
   receivables: () => call(collections.listReceivables),
   customerLedger: (customerId: string) => call(() => collections.customerLedger(customerId)),

@@ -146,7 +146,7 @@ export default function StockTake() {
                     <td className="px-3 py-2 text-right tabular-nums">{s.batches}</td>
                     <td className="px-3 py-2 text-right">
                       {isAdmin && (
-                        <Button size="sm" variant="ghost" onClick={() => toggle.mutate({ id: s.id, active: !s.active })}>
+                        <Button size="sm" variant="ghost" offline="pause" onClick={() => toggle.mutate({ id: s.id, active: !s.active })}>
                           {s.active ? (
                             <>
                               <Pause className="h-3.5 w-3.5" /> Pause

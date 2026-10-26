@@ -195,10 +195,10 @@ describe('Scenario 1: credit hold → discrepancy → assign → load check → 
       loadAndRelease({ vehicleId: 'veh-tata-ace', driverId: 'usr-rajesh', routeName: 'x', stops: [{ orderId: created.id, priority: 1 }] }, BILLING),
     ).toThrow(/open trip/);
 
-    expect(() => dispatch.startTrip(manifest.tripId, { startOdometer: 48000 }, DRIVER)).toThrow(/below/);
-    dispatch.startTrip(manifest.tripId, { startOdometer: 48250 }, DRIVER);
+    expect(() => dispatch.startTrip(manifest.tripId, { startOdometer: 48000, takenFromYardId: 'yard-2' }, DRIVER)).toThrow(/below/);
+    dispatch.startTrip(manifest.tripId, { startOdometer: 48250, takenFromYardId: 'yard-2' }, DRIVER);
     expect(orders.getOrder(created.id).status).toBe('OUT_FOR_DELIVERY');
-    expect(() => dispatch.completeTrip(manifest.tripId, { endOdometer: 48278 }, DRIVER)).toThrow(/pending/);
+    expect(() => dispatch.completeTrip(manifest.tripId, { endOdometer: 48278, parkedAtYardId: 'yard-2' }, DRIVER)).toThrow(/pending/);
     expect(() => dispatch.deliverOrder(created.id, { podPhotoUrl: '', receiverName: 'Chef Rajesh' }, DRIVER)).toThrow(/mandatory/);
     expect(() =>
       dispatch.deliverOrder(created.id, { podPhotoUrl: POD, receiverName: 'Chef Rajesh', collection: [{ mode: 'CASH', amount: 100 }] }, DRIVER),
@@ -206,8 +206,8 @@ describe('Scenario 1: credit hold → discrepancy → assign → load check → 
     dispatch.deliverOrder(created.id, { podPhotoUrl: POD, receiverName: 'Chef Rajesh' }, DRIVER);
     expect(orders.getOrder(created.id)).toMatchObject({ status: 'DELIVERED', deliveredByDriverId: DRIVER, inventoryCheckerId: GODOWN, billingAgentId: BILLING, receiptIds: [] });
 
-    expect(() => dispatch.completeTrip(manifest.tripId, { endOdometer: 48250 }, DRIVER)).toThrow(/greater/);
-    expect(dispatch.completeTrip(manifest.tripId, { endOdometer: 48278 }, DRIVER)).toMatchObject({ status: 'TRIP_CLOSED', totalDistance: 28 });
+    expect(() => dispatch.completeTrip(manifest.tripId, { endOdometer: 48250, parkedAtYardId: 'yard-2' }, DRIVER)).toThrow(/greater/);
+    expect(dispatch.completeTrip(manifest.tripId, { endOdometer: 48278, parkedAtYardId: 'yard-2' }, DRIVER)).toMatchObject({ status: 'TRIP_CLOSED', totalDistance: 28 });
     expect(getDb().vehicles.find((v) => v.id === 'veh-tata-ace')!.currentOdometer).toBe(48278);
   });
 
@@ -223,7 +223,7 @@ describe('Scenario 1: credit hold → discrepancy → assign → load check → 
     const m = loadAndRelease({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'Central', stops: [{ orderId: o.id, priority: 1 }] }, BILLING);
     expect(m.generatedInvoices[0].invoiceNo).toBe('FR-03009/26-27');
     expect(orders.getOrder(o.id).collectable).toBe(1890);
-    dispatch.startTrip(m.tripId, { startOdometer: 62890 }, 'usr-rajesh');
+    dispatch.startTrip(m.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, 'usr-rajesh');
     expect(() => dispatch.deliverOrder(o.id, { podPhotoUrl: POD, receiverName: 'Owner' }, 'usr-rajesh')).toThrow(/Collect/);
     const r = dispatch.deliverOrder(
       o.id,
@@ -424,7 +424,7 @@ describe.each([
     verifyAll(box.id);
     const t2 = loadAndRelease({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'r', stops: [{ orderId: box.id, priority: 1 }, { orderId: cape.id, priority: 2 }] }, BILLING);
     expect(t2.generatedInvoices.map((g) => g.invoiceNo)).toEqual(['FR-03010/26-27', 'FW-05697/26-27']);
-    dispatch.startTrip(t2.tripId, { startOdometer: 62890 }, 'usr-rajesh');
+    dispatch.startTrip(t2.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, 'usr-rajesh');
     const r = dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 890, reference: 'UPI/88213' }] }, 'usr-rajesh');
     expect(r.receiptNo).toBe('RCT-00002/26-27');
     expect(s1.orderNo).toMatch(/-0001$/);

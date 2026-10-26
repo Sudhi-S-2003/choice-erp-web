@@ -3,14 +3,15 @@
 // is LOADING, no documents yet), security checks the load (services/security.ts), and billing RELEASES
 // the load-checked trip — that is where invoices, IRNs, e-Way Bills and credit charges are created.
 import { round2 } from '../lib/calc';
-import type { Database, DeliveryTrip, PaymentComponent, SalesOrder } from '../types';
+import type { Database, DeliveryTrip, PaymentComponent, SalesOrder, Vehicle } from '../types';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, notFound } from './errors';
-import { dispatchGodownFor, issueEwayBill, needsEwayBill } from './compliance';
+import { dispatchGodownFor, issueEwayBill, needsEwayBill, vehicleNoFor } from './compliance';
 import { applyTotals, assertStatus, audit, auditEInvoice, chargeToAccount, finalizeBilling, findCustomer, findOrder, findTrip, issueReceipt } from './orders';
 import { holds } from './roles';
 import { completeTripSchema, deliverSchema, manifestSchema, parse, startTripSchema } from './schemas';
 import { toOrderView, toTripView } from './views';
+import { parkVehicle, takeVehicleFrom, yardName } from './yards';
 
 /** A vehicle and its driver are busy from assignment until the trip closes. */
 export const ACTIVE_TRIP: DeliveryTrip['status'][] = ['LOADING', 'LOAD_CHECKED', 'STAGED', 'OUT_FOR_DELIVERY'];
@@ -19,11 +20,11 @@ export const ACTIVE_TRIP: DeliveryTrip['status'][] = ['LOADING', 'LOAD_CHECKED',
 export const byUrgency = (a: SalesOrder, b: SalesOrder) =>
   Number(b.priority === 'URGENT') - Number(a.priority === 'URGENT') || a.wantedBy.localeCompare(b.wantedBy) || a.updatedAt.localeCompare(b.updatedAt);
 
-/** Verified delivery orders not yet on a truck. */
+/** Verified delivery orders not yet on a truck, and (D) invoiced orders returned to the depot. */
 export function dispatchStaging() {
   const db = getDb();
   return db.orders
-    .filter((o) => o.status === 'VERIFIED' && o.deliveryRequired && !o.deliveryTripId)
+    .filter((o) => (o.status === 'VERIFIED' || o.status === 'RETURNED_TO_DEPOT') && o.deliveryRequired && !o.deliveryTripId)
     .sort(byUrgency)
     .map((o) => toOrderView(db, o));
 }
@@ -36,8 +37,15 @@ export function counterPickups() {
 export function fleet() {
   const db = getDb();
   const active = db.trips.filter((t) => ACTIVE_TRIP.includes(t.status));
+  const inTransit = db.transfers.filter((t) => t.status === 'IN_TRANSIT');
   return {
-    vehicles: db.vehicles.map((v) => ({ ...v, activeTrip: active.find((t) => t.vehicleId === v.id) ?? null })),
+    // D: each vehicle's current yard, and a G2G transfer on the road also makes it busy.
+    vehicles: db.vehicles.map((v) => ({
+      ...v,
+      activeTrip: active.find((t) => t.vehicleId === v.id) ?? null,
+      activeTransfer: inTransit.find((t) => t.vehicleId === v.id) ?? null,
+      yardName: v.currentYardId ? yardName(db, v.currentYardId) : null,
+    })),
     drivers: db.users
       .filter((u) => holds(u, 'DRIVER'))
       .map((u) => ({ ...u, activeTrip: active.find((t) => t.driverId === u.id) ?? null })),
@@ -69,6 +77,8 @@ export function assignTrip(input: unknown, actorId: string) {
     if (db.trips.some((t) => t.vehicleId === vehicle.id && ACTIVE_TRIP.includes(t.status))) {
       throw conflict('VEHICLE_BUSY', `${vehicle.regNumber} is already on an open trip.`);
     }
+    const transfer = db.transfers.find((t) => t.vehicleId === vehicle.id && t.status === 'IN_TRANSIT');
+    if (transfer) throw conflict('VEHICLE_BUSY', `${vehicle.regNumber} is on transfer ${transfer.challanNo} until the other godown receives it.`);
     if (db.trips.some((t) => t.driverId === driver.id && ACTIVE_TRIP.includes(t.status))) {
       throw conflict('DRIVER_BUSY', `${driver.fullName} is already on an open trip.`);
     }
@@ -96,6 +106,9 @@ export function assignTrip(input: unknown, actorId: string) {
       closedAt: null,
       createdAt: now,
       updatedAt: now,
+      takenFromYardId: null,
+      recordedYardId: null,
+      parkedAtYardId: null,
     };
     db.trips.push(trip);
 
@@ -103,16 +116,27 @@ export function assignTrip(input: unknown, actorId: string) {
       .sort((a, b) => a.priority - b.priority)
       .map((stop) => {
         const order = findOrder(db, stop.orderId);
-        assertStatus(order, ['VERIFIED'], 'assign to a vehicle');
+        assertStatus(order, ['VERIFIED', 'RETURNED_TO_DEPOT'], 'assign to a vehicle');
         if (!order.deliveryRequired) throw conflict('COUNTER_ORDER', `${order.orderNo} is a counter pickup.`);
         if (order.deliveryTripId) throw conflict('ALREADY_ON_TRUCK', `${order.orderNo} is already on a truck.`);
-        order.extraCharges = round2(stop.extraCharges ?? 0);
-        applyTotals(order);
+        // D: a returned order is already invoiced; its totals (freight included) stay as invoiced.
+        const returned = order.status === 'RETURNED_TO_DEPOT';
+        if (!returned) {
+          order.extraCharges = round2(stop.extraCharges ?? 0);
+          applyTotals(order);
+        }
         order.status = 'LOADING';
         order.deliveryTripId = trip.id;
         order.tripStopPriority = stop.priority;
         for (const l of order.items) l.loaded = false;
-        audit(db, actorId, order.id, 'ASSIGNED_FOR_LOADING', `${trip.tripNumber} stop ${stop.priority} on ${vehicle.regNumber}; waiting for the security load check`, { tripId: trip.id });
+        audit(
+          db,
+          actorId,
+          order.id,
+          'ASSIGNED_FOR_LOADING',
+          `${trip.tripNumber} stop ${stop.priority} on ${vehicle.regNumber}; waiting for the security load check${returned ? ` (already invoiced as ${order.invoiceNo}; the e-Way Bill Part B is updated at release)` : ''}`,
+          { tripId: trip.id },
+        );
         return { orderId: order.id, orderNo: order.orderNo, priority: stop.priority };
       });
     // Trip-level entry after the per-order ones, so the newest-first log leads with it.
@@ -128,6 +152,15 @@ export function assignTrip(input: unknown, actorId: string) {
     );
     return { tripId: trip.id, tripNumber: trip.tripNumber, vehicleReg: vehicle.regNumber, stops, status: trip.status };
   });
+}
+
+/** One stop's documents at release. D: `reused` = already invoiced (returned to the depot); only Part B changed. */
+export interface GeneratedInvoice {
+  orderId: string;
+  invoiceNo: string;
+  irn: string | null;
+  ewbNo: string | null;
+  reused?: true;
 }
 
 /**
@@ -150,6 +183,15 @@ export function releaseTrip(tripId: string, actorId: string) {
 
     // Invoices are minted in stop order so FW/FR numbers follow the route sequence.
     const generatedInvoices = stops.map((order) => {
+      // D: an order returned to the depot keeps its invoice, IRN and e-Way Bill: only Part B changes.
+      if (order.invoiceNo) {
+        order.status = 'ASSIGNED_TO_VEHICLE';
+        order.updatedAt = nowIso();
+        audit(db, actorId, order.id, 'RERELEASED', `Already invoiced as ${order.invoiceNo}; out again on ${trip.tripNumber} stop ${order.tripStopPriority} on ${vehicle.regNumber}, no new invoice`, { tripId: trip.id });
+        updatePartB(db, order, vehicle, actorId, trip.id);
+        const reused: GeneratedInvoice = { orderId: order.id, invoiceNo: order.invoiceNo, irn: order.einvoice?.irn ?? null, ewbNo: order.ewayBill?.ewbNo ?? null, reused: true };
+        return reused;
+      }
       const invoiceNo = finalizeBilling(db, order);
       if (order.paymentMode === 'CREDIT') chargeToAccount(db, order, order.grandTotal);
       order.status = 'ASSIGNED_TO_VEHICLE';
@@ -171,7 +213,8 @@ export function releaseTrip(tripId: string, actorId: string) {
         );
         audit(db, actorId, order.id, 'EWAY_BILL_GENERATED', `EWB ${order.ewayBill.ewbNo} for ${invoiceNo}; Part B ${order.ewayBill.vehicleNo} (DEMO)`, { tripId: trip.id });
       }
-      return { orderId: order.id, invoiceNo, irn: order.einvoice?.irn ?? null, ewbNo: order.ewayBill?.ewbNo ?? null };
+      const minted: GeneratedInvoice = { orderId: order.id, invoiceNo, irn: order.einvoice?.irn ?? null, ewbNo: order.ewayBill?.ewbNo ?? null };
+      return minted;
     });
     trip.status = 'STAGED';
     trip.releasedBy = actorId;
@@ -187,6 +230,17 @@ export function releaseTrip(tripId: string, actorId: string) {
     );
     return { tripId: trip.id, tripNumber: trip.tripNumber, vehicleReg: vehicle.regNumber, generatedInvoices, status: trip.status };
   });
+}
+
+/**
+ * D: the goods of an invoiced order go out on another vehicle: only the e-Way Bill's Part B (vehicle
+ * number and its update time) changes, and the change is logged. No new invoice or e-Way Bill number.
+ */
+export function updatePartB(db: Database, order: SalesOrder, vehicle: Vehicle, actorId: string, tripId: string) {
+  if (!order.ewayBill) return;
+  const from = order.ewayBill.vehicleNo;
+  order.ewayBill = { ...order.ewayBill, vehicleNo: vehicleNoFor(vehicle.regNumber), partBUpdatedAt: nowIso() };
+  audit(db, actorId, order.id, 'EWB_PART_B_UPDATED', `EWB ${order.ewayBill.ewbNo} for ${order.invoiceNo}: Part B ${from} → ${order.ewayBill.vehicleNo} (DEMO); same invoice and e-Way Bill`, { tripId });
 }
 
 export function listTrips() {
@@ -210,7 +264,7 @@ export function driverTrips(driverId: string) {
 
 /** POST /api/driver/trips/:tripId/start — only once billing has released the trip. Starting locks its orders. */
 export function startTrip(tripId: string, input: unknown, driverId: string) {
-  const { startOdometer } = parse(startTripSchema, input);
+  const { startOdometer, takenFromYardId } = parse(startTripSchema, input);
   return transact((db) => {
     const trip = findTrip(db, tripId);
     if (trip.driverId !== driverId) throw conflict('NOT_YOUR_TRIP', 'This trip is assigned to another driver.');
@@ -222,6 +276,9 @@ export function startTrip(tripId: string, input: unknown, driverId: string) {
     if (startOdometer < vehicle.currentOdometer) {
       throw badRequest('ODOMETER_BACKWARDS', `Start reading cannot be below the last recorded ${vehicle.currentOdometer} km.`);
     }
+    // D: the driver says which yard the vehicle was taken from; one different from the record is flagged.
+    trip.recordedYardId = takeVehicleFrom(db, vehicle, takenFromYardId, driverId, { label: trip.tripNumber, refs: { tripId: trip.id } });
+    trip.takenFromYardId = takenFromYardId;
     trip.startOdometer = startOdometer;
     trip.status = 'OUT_FOR_DELIVERY';
     trip.startedAt = nowIso();
@@ -233,7 +290,7 @@ export function startTrip(tripId: string, input: unknown, driverId: string) {
       audit(db, driverId, o.id, 'OUT_FOR_DELIVERY', `${trip.tripNumber} departed at ${startOdometer} km`, { tripId: trip.id });
     }
     // Trip-level entry after the per-order ones, as for the release, so the newest-first log leads with it.
-    audit(db, driverId, null, 'TRIP_STARTED', `${trip.tripNumber} left on ${vehicle.regNumber} at ${startOdometer} km with ${stops.length} stop(s)`, { tripId: trip.id });
+    audit(db, driverId, null, 'TRIP_STARTED', `${trip.tripNumber} left on ${vehicle.regNumber} at ${startOdometer} km with ${stops.length} stop(s); taken from ${yardName(db, takenFromYardId)}`, { tripId: trip.id });
     return { tripId: trip.id, status: trip.status, startedAt: trip.startedAt };
   });
 }
@@ -245,6 +302,8 @@ export function deliverOrder(orderId: string, input: unknown, driverId: string) 
   const body = parse(deliverSchema, input);
   return transact((db) => {
     const order = findOrder(db, orderId);
+    // D: the supervisor may have taken the stop off the trip meanwhile (an offline delivery syncing late).
+    if (order.status === 'RETURNED_TO_DEPOT') throw conflict('NOT_ON_TRIP', `${order.orderNo} is no longer on your trip: the supervisor returned it to the depot.`);
     assertStatus(order, ['OUT_FOR_DELIVERY'], 'mark delivered');
     const trip = findTrip(db, order.deliveryTripId!);
     if (trip.driverId !== driverId) throw conflict('NOT_YOUR_TRIP', 'This stop is on another driver’s trip.');
@@ -290,7 +349,7 @@ export function deliverOrder(orderId: string, input: unknown, driverId: string) 
 
 /** POST /api/driver/trips/:tripId/complete */
 export function completeTrip(tripId: string, input: unknown, driverId: string) {
-  const { endOdometer } = parse(completeTripSchema, input);
+  const { endOdometer, parkedAtYardId } = parse(completeTripSchema, input);
   return transact((db) => {
     const trip = findTrip(db, tripId);
     if (trip.driverId !== driverId) throw conflict('NOT_YOUR_TRIP', 'This trip is assigned to another driver.');
@@ -300,13 +359,16 @@ export function completeTrip(tripId: string, input: unknown, driverId: string) {
     if (endOdometer <= (trip.startOdometer ?? 0)) {
       throw badRequest('ODOMETER_BACKWARDS', `End reading must be greater than the start reading of ${trip.startOdometer} km.`);
     }
+    const vehicle = db.vehicles.find((v) => v.id === trip.vehicleId)!;
+    const yard = parkVehicle(db, vehicle, parkedAtYardId); // D: parked at becomes the vehicle's current yard
+    trip.parkedAtYardId = yard.id;
     trip.endOdometer = endOdometer;
     trip.totalDistance = round2(endOdometer - trip.startOdometer!);
     trip.status = 'TRIP_CLOSED';
     trip.closedAt = nowIso();
     trip.updatedAt = trip.closedAt;
-    db.vehicles.find((v) => v.id === trip.vehicleId)!.currentOdometer = endOdometer;
-    audit(db, driverId, null, 'TRIP_CLOSED', `${trip.tripNumber} closed; ${trip.totalDistance} km`, { tripId: trip.id });
+    vehicle.currentOdometer = endOdometer;
+    audit(db, driverId, null, 'TRIP_CLOSED', `${trip.tripNumber} closed; ${trip.totalDistance} km; parked at ${yard.name}`, { tripId: trip.id });
     return {
       tripId: trip.id,
       status: trip.status,

@@ -184,11 +184,11 @@ describe('counter closing & driver cash handover', () => {
     );
     verifyAll(box.id);
     const t = loadAndRelease({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'Central', stops: [{ orderId: box.id, priority: 1 }] }, BILLING);
-    dispatch.startTrip(t.tripId, { startOdometer: 62890 }, 'usr-rajesh');
+    dispatch.startTrip(t.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, 'usr-rajesh');
     dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 890, reference: 'UPI/88213' }] }, 'usr-rajesh');
     expect(buildDashboard(getDb(), 'TODAY').fleet).toMatchObject({ cashWithDrivers: 1000, tripsOnRoad: 1 });
     expect(() => receiveHandover({ tripId: t.tripId, amount: 1000 }, BILLING)).toThrow(/still on the road/);
-    dispatch.completeTrip(t.tripId, { endOdometer: 62912 }, 'usr-rajesh');
+    dispatch.completeTrip(t.tripId, { endOdometer: 62912, parkedAtYardId: 'yard-3' }, 'usr-rajesh');
     expect(counterDay().pendingHandovers.map((p) => p.id)).toEqual([t.tripId]);
     expect(() => receiveHandover({ tripId: t.tripId, amount: 900 }, BILLING)).toThrow(/note/);
     receiveHandover({ tripId: t.tripId, amount: 1000 }, BILLING);
@@ -273,9 +273,9 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
     orders.adjustOrder(s1.id, { resubmitToInventory: true, adjustedItems: [line('item-ctl1001', 'gdn-chk', 10, 620), line('item-ctl1001', 'gdn-ptt', 5, 620)] }, BILLING);
     verifyAll(s1.id);
     const t1 = loadAndRelease({ vehicleId: 'veh-tata-ace', driverId: 'usr-suresh', routeName: 'r', stops: [{ orderId: s1.id, priority: 1 }] }, BILLING);
-    dispatch.startTrip(t1.tripId, { startOdometer: 48250 }, 'usr-suresh');
+    dispatch.startTrip(t1.tripId, { startOdometer: 48250, takenFromYardId: 'yard-2' }, 'usr-suresh');
     dispatch.deliverOrder(s1.id, { podPhotoUrl: POD, receiverName: 'Chef Rajesh (Head Kitchen)' }, 'usr-suresh');
-    dispatch.completeTrip(t1.tripId, { endOdometer: 48278 }, 'usr-suresh');
+    dispatch.completeTrip(t1.tripId, { endOdometer: 48278, parkedAtYardId: 'yard-2' }, 'usr-suresh');
     // §3 Scenario 2: counter sale FR-03009, ₹168 cash + ₹200 UPI → RCT-00001
     orders.createCounterSale(
       { ...base, deliveryRequired: false, submitToInventory: false, customerId: 'cust-006', priceLevel: 'Cash & Carry', paymentMode: 'CASH', items: [line('item-fruit-88', 'gdn-chk', 2, 28.8), line('item-2m-white', 'gdn-chk', 1, 257.14)] },
@@ -294,7 +294,7 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
     verifyAll(cape.id);
     verifyAll(box.id);
     const t2 = loadAndRelease({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'r', stops: [{ orderId: box.id, priority: 1 }, { orderId: cape.id, priority: 2 }] }, BILLING);
-    dispatch.startTrip(t2.tripId, { startOdometer: 62890 }, 'usr-rajesh');
+    dispatch.startTrip(t2.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, 'usr-rajesh');
     dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 890, reference: 'UPI/88213' }] }, 'usr-rajesh');
     dispatch.deliverOrder(cape.id, { podPhotoUrl: POD, receiverName: 'Chef' }, 'usr-rajesh');
     // §7 Scenario 6: grace 10 days blocks an OLDSKOOL credit order, then back to 30
@@ -333,7 +333,7 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
     expect(paid.ageing.find((a) => a.key === 'D30_PLUS')!.amount).toBe(0);
 
     // §10 Scenario 9: Rajesh closes at 62,912 km; the counter receives ₹1,000 and closes ₹100 short
-    dispatch.completeTrip(t2.tripId, { endOdometer: 62912 }, 'usr-rajesh');
+    dispatch.completeTrip(t2.tripId, { endOdometer: 62912, parkedAtYardId: 'yard-3' }, 'usr-rajesh');
     expect(buildDashboard(getDb(), 'TODAY').fleet).toMatchObject({ cashWithDrivers: 1000, kmToday: 50 });
     receiveHandover({ tripId: t2.tripId, amount: 1000 }, BILLING);
     expect(buildDashboard(getDb(), 'TODAY').fleet.cashWithDrivers).toBe(0);

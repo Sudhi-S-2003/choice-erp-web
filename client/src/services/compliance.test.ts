@@ -113,7 +113,7 @@ describe('godown-to-godown transfers (delivery challan)', () => {
 
   it('dispatches on a challan with an e-Way Bill, then lands as the same batch at the other godown', () => {
     const before = ft901().qtyPhysical;
-    const t = createTransfer({ fromGodownId: 'gdn-chk', toGodownId: 'gdn-ptt', vehicleId: 'veh-dost', distanceKm: 4, lines: [{ batchId: 'batch-ft-901', qty: 20 }] }, GODOWN);
+    const t = createTransfer({ fromGodownId: 'gdn-chk', toGodownId: 'gdn-ptt', vehicleId: 'veh-dost', takenFromYardId: 'yard-3', distanceKm: 4, lines: [{ batchId: 'batch-ft-901', qty: 20 }] }, GODOWN);
     expect(t.challanNo).toMatch(/^DC-00001\/\d{2}-\d{2}$/);
     expect(t.status).toBe('IN_TRANSIT');
     expect(t.ewayBill).toMatchObject({ docType: 'CHL', docNo: t.challanNo, vehicleNo: 'KL01BW8821', distanceKm: 4 });
@@ -121,19 +121,19 @@ describe('godown-to-godown transfers (delivery challan)', () => {
     expect(ft901().qtyPhysical).toBe(before - 20);
     expect(getDb().batches.some((b) => b.godownId === 'gdn-ptt' && b.batchNumber === 'FT-901')).toBe(false);
 
-    const r = receiveTransfer(t.id, 'usr-biju');
+    const r = receiveTransfer(t.id, { parkedAtYardId: 'yard-3' }, 'usr-biju');
     expect(r.status).toBe('RECEIVED');
     const landed = getDb().batches.find((b) => b.godownId === 'gdn-ptt' && b.batchNumber === 'FT-901')!;
     expect(landed.qtyPhysical).toBe(20);
     expect(landed.expiryDate).toBe(ft901().expiryDate);
-    expect(() => receiveTransfer(t.id, 'usr-biju')).toThrow(/already received/);
+    expect(() => receiveTransfer(t.id, { parkedAtYardId: 'yard-3' }, 'usr-biju')).toThrow(/already received/);
     expect(listTransfers()[0]).toMatchObject({ id: t.id, receivedBy: 'usr-biju' });
     expect(getDb().audit.map((e) => e.action).slice(-2)).toEqual(['TRANSFER_DISPATCHED', 'TRANSFER_RECEIVED']);
   });
 
   it('refuses more than the free stock, the wrong godown, the same godown and a busy vehicle', () => {
     const free = ft901().qtyPhysical;
-    const base = { fromGodownId: 'gdn-chk', toGodownId: 'gdn-ptt', vehicleId: 'veh-dost', distanceKm: 4 };
+    const base = { fromGodownId: 'gdn-chk', toGodownId: 'gdn-ptt', vehicleId: 'veh-dost', takenFromYardId: 'yard-3', distanceKm: 4 };
     expect(() => createTransfer({ ...base, lines: [{ batchId: 'batch-ft-901', qty: free + 1 }] }, GODOWN)).toThrow(/free to move/);
     expect(() => createTransfer({ ...base, lines: [{ batchId: 'batch-ft-902', qty: 1 }] }, GODOWN)).toThrow(/not stored/);
     expect(() => createTransfer({ ...base, toGodownId: 'gdn-chk', lines: [{ batchId: 'batch-ft-901', qty: 1 }] }, GODOWN)).toThrow(/different godowns/);

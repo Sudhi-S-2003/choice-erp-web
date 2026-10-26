@@ -4,19 +4,19 @@
 import { AlertTriangle, ArrowLeft, Check, CheckCheck, RotateCcw, ShieldCheck, Undo2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { SyncChip } from '../../components/Offline';
 import { shortName } from '../../components/RoleSwitcherBar';
 import { Badge, Button, Segmented, StatusBadge, TripBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useTrip } from '../../hooks/useApi';
+import { useTrip } from '../../hooks/useApi';
 import { formatDateTime, formatQty } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { ClaimBar } from '../staff/Handover';
-import { api } from '../../services/api';
 import type { OrderLineView, OrderView } from '../../services/views';
+import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import { ExpiryBadge } from '../inventory/PickVerify';
-import { loadProgress } from './LoadingTrips';
 import { askNote } from '../../store/noteDialog';
 
 /** Why an order on the truck cannot be ticked right now. */
@@ -48,18 +48,38 @@ export default function LoadCheck() {
   const actor = useActor();
   const [flag, setFlag] = useState<Flag | null>(null);
 
-  const mark = useAction((v: { orderId: string; lineIds: string[]; loaded: boolean }) => api.markLoaded(v.orderId, v.lineIds, v.loaded, actor.id));
-  const sendFlag = useAction((v: { orderId: string; flag: Flag }) =>
-    api.flagLoadLine(v.orderId, { lineId: v.flag.lineId, issue: v.flag.issue, foundQty: v.flag.issue === 'SHORT' ? Number(v.flag.found) : undefined, reason: v.flag.reason }, actor.id),
+  // D (offline mode): ticks, flags, rechecks and the sign-off wait in the outbox without a connection.
+  const outboxItems = useOutbox((s) => s.items);
+  const orderNo = (orderId: string) => trip?.orders.find((o) => o.id === orderId)?.orderNo ?? '';
+  const mark = useQueuedAction((v: { orderId: string; lineIds: string[]; loaded: boolean }) =>
+    queued('markLoaded', [v.orderId, v.lineIds, v.loaded, actor.id], `${v.loaded ? 'Tick' : 'Untick'} ${v.lineIds.length} line(s) of ${orderNo(v.orderId)}`, [`order:${v.orderId}`, ...v.lineIds.map((l) => `line:${l}`)]),
   );
-  const recheck = useAction((v: { orderId: string; reason: string }) => api.requestRecheck(v.orderId, v.reason, actor.id));
-  const signOff = useAction(() => api.signOffLoad(id!, actor.id));
+  const sendFlag = useQueuedAction((v: { orderId: string; flag: Flag }) =>
+    queued(
+      'flagLoadLine',
+      [v.orderId, { lineId: v.flag.lineId, issue: v.flag.issue, foundQty: v.flag.issue === 'SHORT' ? Number(v.flag.found) : undefined, reason: v.flag.reason }, actor.id],
+      `Flag a line of ${orderNo(v.orderId)} ${v.flag.issue === 'SHORT' ? 'short' : 'missing'}`,
+      [`order:${v.orderId}`, `line:${v.flag.lineId}`],
+    ),
+  );
+  const recheck = useQueuedAction((v: { orderId: string; reason: string }) => queued('requestRecheck', [v.orderId, v.reason, actor.id], `Recheck ${orderNo(v.orderId)}`, [`order:${v.orderId}`]));
+  const signOff = useQueuedAction(() => queued('signOffLoad', [id!, actor.id], `Sign off the load of ${trip?.tripNumber ?? ''}`, [`trip:${id}`]));
 
   if (isLoading) return null;
   if (!trip) return <p className="p-4 text-slate-500">Trip not found.</p>;
 
-  const p = loadProgress(trip);
-  const checkable = trip.status === 'LOADING';
+  // A tick waiting in the outbox counts as made; an order flagged or sent for a recheck counts as away.
+  const queuedTick = (lineId: string) => {
+    const item = [...outboxItems].reverse().find((i) => i.op === 'markLoaded' && i.refs.includes(`line:${lineId}`));
+    return item ? (item.args[2] as boolean) : null;
+  };
+  const isLoaded = (l: OrderLineView) => queuedTick(l.id) ?? l.loaded;
+  const sentBack = (o: OrderView) => outboxItems.some((i) => (i.op === 'flagLoadLine' || i.op === 'requestRecheck') && i.refs.includes(`order:${o.id}`));
+  const signOffQueued = outboxItems.some((i) => i.op === 'signOffLoad' && i.refs.includes(`trip:${trip.id}`));
+  const onTruckOrders = trip.orders.filter((o) => (o.status === 'LOADING' || o.status === 'LOAD_CHECKED') && !sentBack(o));
+  const truckLines = onTruckOrders.flatMap((o) => o.items);
+  const p = { ticked: truckLines.filter(isLoaded).length, lines: truckLines.length, away: trip.orders.length - onTruckOrders.length };
+  const checkable = trip.status === 'LOADING' && !signOffQueued;
   const ready = checkable && trip.orders.length > 0 && p.away === 0 && p.ticked === p.lines;
   const blockers = [p.away > 0 && `${p.away} order(s) are with the godown`, p.ticked < p.lines && `${p.lines - p.ticked} line(s) not ticked`].filter(Boolean);
 
@@ -117,8 +137,8 @@ export default function LoadCheck() {
 
           {trip.orders.map((o) => {
             const note = awayNote(o);
-            const onTruck = o.status === 'LOADING' || o.status === 'LOAD_CHECKED';
-            const allTicked = o.items.every((l) => l.loaded);
+            const onTruck = (o.status === 'LOADING' || o.status === 'LOAD_CHECKED') && !sentBack(o);
+            const allTicked = o.items.every(isLoaded);
             return (
               <section key={o.id} className={cx('card overflow-hidden', note ? 'border-alert-200 ring-1 ring-rose-200' : 'border-order-200')}>
                 <header className={cx('flex flex-wrap items-start justify-between gap-2 border-b px-4 py-3', note ? 'border-alert-200 bg-alert-50' : 'border-order-200 bg-order-50')}>
@@ -127,10 +147,11 @@ export default function LoadCheck() {
                       <span className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">{o.tripStopPriority}</span>
                       <span className="font-mono text-sm font-semibold text-slate-500">{o.orderNo}</span>
                       <StatusBadge status={o.status} />
+                      <SyncChip refKey={`order:${o.id}`} />
                     </div>
                     <div className="mt-0.5 break-words text-base font-semibold text-slate-900">{o.customer.name}</div>
                   </div>
-                  {checkable && o.status === 'LOADING' && (
+                  {checkable && o.status === 'LOADING' && onTruck && (
                     <Button size="sm" variant="secondary" disabled={allTicked || mark.isPending} onClick={() => mark.mutate({ orderId: o.id, lineIds: o.items.map((l) => l.id), loaded: true })}>
                       <CheckCheck className="h-3.5 w-3.5" /> Tick all
                     </Button>
@@ -144,18 +165,19 @@ export default function LoadCheck() {
                 <ul className="divide-y divide-slate-100">
                   {o.items.map((l) => {
                     const f = flag?.lineId === l.id ? flag : null;
-                    const canTick = checkable && o.status === 'LOADING';
+                    const canTick = checkable && o.status === 'LOADING' && onTruck;
+                    const loaded = isLoaded(l);
                     return (
                       <li key={l.id} className="px-3 py-2.5">
                         <div className="flex items-start gap-3">
                           <button
                             type="button"
                             disabled={!canTick || mark.isPending}
-                            onClick={() => mark.mutate({ orderId: o.id, lineIds: [l.id], loaded: !l.loaded })}
-                            aria-label={l.loaded ? `Untick ${l.item.name}` : `Tick ${l.item.name} as loaded`}
+                            onClick={() => mark.mutate({ orderId: o.id, lineIds: [l.id], loaded: !loaded })}
+                            aria-label={loaded ? `Untick ${l.item.name}` : `Tick ${l.item.name} as loaded`}
                             className={cx(
                               'flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border-2 transition-colors',
-                              l.loaded ? 'border-emerald-500 bg-emerald-500 text-white' : 'border-slate-300 bg-white text-slate-300',
+                              loaded ? 'border-emerald-500 bg-emerald-500 text-white' : 'border-slate-300 bg-white text-slate-300',
                               !canTick && 'opacity-60',
                             )}
                           >
@@ -170,6 +192,7 @@ export default function LoadCheck() {
                               {l.batch && <Badge tone="slate">Batch {l.batch.batchNumber}</Badge>}
                               {l.batch && <ExpiryBadge iso={l.batch.expiryDate} />}
                               <span>{shortGodown(l.godown.name)}</span>
+                              <SyncChip refKey={`line:${l.id}`} />
                             </div>
                           </div>
                           {onTruck && checkable && !f && (
@@ -233,7 +256,7 @@ export default function LoadCheck() {
                 </ul>
                 {onTruck && checkable && (
                   <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 px-3 py-2">
-                    {o.status === 'LOADING' && o.items.some((l) => l.loaded) && (
+                    {o.status === 'LOADING' && o.items.some(isLoaded) && (
                       <Button size="sm" variant="ghost" onClick={() => mark.mutate({ orderId: o.id, lineIds: o.items.map((l) => l.id), loaded: false })}>
                         <Undo2 className="h-3.5 w-3.5" /> Untick all
                       </Button>
@@ -248,6 +271,13 @@ export default function LoadCheck() {
           })}
         </div>
       </MobileSheet>
+      {signOffQueued && (
+        <div className="fixed inset-x-0 bottom-[60px] z-20 border-t border-slate-200/80 bg-white/90 p-3 backdrop-blur">
+          <div className="mx-auto flex max-w-md items-center justify-center gap-2 text-sm font-semibold text-slate-800">
+            Sign-off saved on this phone <SyncChip refKey={`trip:${trip.id}`} op="signOffLoad" />
+          </div>
+        </div>
+      )}
       {checkable && (
         <div className="fixed inset-x-0 bottom-[60px] z-20 border-t border-slate-200/80 bg-white/90 p-3 backdrop-blur">
           <div className="mx-auto max-w-md">

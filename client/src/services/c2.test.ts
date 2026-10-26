@@ -54,10 +54,10 @@ function closedCashTrip(collectorId: string | null, driverId = RAJESH, vehicleId
   const box = boxOrder();
   pick(box.id);
   const t = loadAndRelease({ vehicleId, driverId, collectorId, routeName: 'Central', stops: [{ orderId: box.id, priority: 1 }] }, BILLING);
-  const start = db().vehicles.find((v) => v.id === vehicleId)!.currentOdometer;
-  dispatch.startTrip(t.tripId, { startOdometer: start }, driverId);
+  const { currentOdometer: start, currentYardId: yard } = db().vehicles.find((v) => v.id === vehicleId)!;
+  dispatch.startTrip(t.tripId, { startOdometer: start, takenFromYardId: yard! }, driverId);
   dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 890, reference: 'UPI/88213' }] }, driverId);
-  return { tripId: t.tripId, tripNumber: t.tripNumber, close: () => dispatch.completeTrip(t.tripId, { endOdometer: start + 22 }, driverId) };
+  return { tripId: t.tripId, tripNumber: t.tripNumber, close: () => dispatch.completeTrip(t.tripId, { endOdometer: start + 22, parkedAtYardId: yard! }, driverId) };
 }
 
 beforeEach(() => resetDb(buildSeed()));
@@ -433,8 +433,8 @@ describe('responsibility handover (C2 E, point 16)', () => {
     tickAll(t.tripId);
     security.signOffLoad(t.tripId, SECURITY);
     dispatch.releaseTrip(t.tripId, BILLING);
-    expect(() => dispatch.startTrip(t.tripId, { startOdometer: 62890 }, SURESH)).toThrow(/another driver/);
-    dispatch.startTrip(t.tripId, { startOdometer: 62890 }, RAJESH);
+    expect(() => dispatch.startTrip(t.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, SURESH)).toThrow(/another driver/);
+    dispatch.startTrip(t.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, RAJESH);
     expect(() => duties.requestHandover({ kind: 'TRIP', tripId: t.tripId, toUserId: SURESH, reason: 'Swap' }, RAJESH)).toThrow(/already started; its driver can no longer change/);
   });
 
@@ -512,9 +512,9 @@ describe('Scenario 15 (testing-and-demo-script.md): C2 on a fresh seed', () => {
     tickAll(t.tripId);
     security.signOffLoad(t.tripId, SECURITY);
     expect(dispatch.releaseTrip(t.tripId, BILLING).generatedInvoices[0].invoiceNo).toBe('FR-03009/26-27');
-    dispatch.startTrip(t.tripId, { startOdometer: 62890 }, RAJESH);
+    dispatch.startTrip(t.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, RAJESH);
     expect(dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 890, reference: 'UPI/88213' }] }, RAJESH).receiptNo).toBe('RCT-00001/26-27');
-    dispatch.completeTrip(t.tripId, { endOdometer: 62912 }, RAJESH);
+    dispatch.completeTrip(t.tripId, { endOdometer: 62912, parkedAtYardId: 'yard-3' }, RAJESH);
     expect(buildDashboard(db(), 'TODAY').fleet).toMatchObject({ cashWithDrivers: 1000, cashWithCollectors: 0 });
     receiveHandover({ tripId: t.tripId, amount: 1000 }, SECURITY);
     expect(buildDashboard(db(), 'TODAY').fleet).toMatchObject({ cashWithDrivers: 0, cashWithCollectors: 1000 });

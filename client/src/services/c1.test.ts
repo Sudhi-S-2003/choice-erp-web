@@ -73,13 +73,13 @@ describe('assign → security load check → release', () => {
     const id = verifiedOrder('cust-005', [line('item-fort-sun', 6, 180)]);
     const t = assign([id]);
     expect(() => dispatch.releaseTrip(t.tripId, BILLING)).toThrow(/not been load-checked/);
-    expect(() => dispatch.startTrip(t.tripId, { startOdometer: 31410 }, DRIVER)).toThrow(/not released/);
+    expect(() => dispatch.startTrip(t.tripId, { startOdometer: 31410, takenFromYardId: 'yard-1' }, DRIVER)).toThrow(/not released/);
     tickAll(t.tripId);
     security.signOffLoad(t.tripId, SECURITY);
-    expect(() => dispatch.startTrip(t.tripId, { startOdometer: 31410 }, DRIVER)).toThrow(/not released/);
+    expect(() => dispatch.startTrip(t.tripId, { startOdometer: 31410, takenFromYardId: 'yard-1' }, DRIVER)).toThrow(/not released/);
     dispatch.releaseTrip(t.tripId, BILLING);
     expect(() => dispatch.releaseTrip(t.tripId, BILLING)).toThrow(/already released/);
-    expect(dispatch.startTrip(t.tripId, { startOdometer: 31410 }, DRIVER).status).toBe('OUT_FOR_DELIVERY');
+    expect(dispatch.startTrip(t.tripId, { startOdometer: 31410, takenFromYardId: 'yard-1' }, DRIVER).status).toBe('OUT_FOR_DELIVERY');
   });
 
   it('lets only security tick and sign off, and only with every line ticked', () => {
@@ -264,7 +264,7 @@ describe('locking after release and trip start', () => {
     expect(edit).toThrow(/released on TRIP-2026-0045 as FW-05696\/26-27; it can no longer be edited/);
     expect(() => orders.requestRecheck(id, { reason: 'x' }, SECURITY)).toThrow(/no longer be sent for a recheck/);
     expect(() => orders.revokeFromTrip(id, {}, BILLING)).toThrow(/no longer be revoked/);
-    dispatch.startTrip(r.tripId, { startOdometer: 31410 }, DRIVER);
+    dispatch.startTrip(r.tripId, { startOdometer: 31410, takenFromYardId: 'yard-1' }, DRIVER);
     expect(edit).toThrow(/trip has started; it can no longer be edited/);
     expect(order(id).editable).toBe(false);
     // Counter pickups stay editable until they are paid.
@@ -281,7 +281,7 @@ describe('driver cheques', () => {
   const onRoad = (items: ReturnType<typeof line>[]) => {
     const id = verifiedOrder('cust-005', items);
     const r = loadAndRelease({ vehicleId: 'veh-bolero', driverId: DRIVER, routeName: 'r', stops: [{ orderId: id, priority: 1 }] }, BILLING);
-    dispatch.startTrip(r.tripId, { startOdometer: 31410 }, DRIVER);
+    dispatch.startTrip(r.tripId, { startOdometer: 31410, takenFromYardId: 'yard-1' }, DRIVER);
     return { id, tripId: r.tripId };
   };
   const cheque = (amount: number, over: Record<string, unknown> = {}) => ({ mode: 'CHEQUE' as const, amount, reference: '004517', bankName: 'Federal Bank', chequeDate: localDate(), photoUrl: CHEQUE_PHOTO, ...over });
@@ -309,7 +309,7 @@ describe('driver cheques', () => {
     const { id, tripId } = onRoad([line('item-fort-sun', 6, 180), line('item-milk-uht', 4, 259.2)]);
     dispatch.deliverOrder(id, { podPhotoUrl: POD, receiverName: 'Chef', collection: [{ mode: 'CASH', amount: 223 }, cheque(2000)] }, DRIVER);
     expect(tripCash(db(), tripId)).toBe(223);
-    dispatch.completeTrip(tripId, { endOdometer: 31432 }, DRIVER);
+    dispatch.completeTrip(tripId, { endOdometer: 31432, parkedAtYardId: 'yard-1' }, DRIVER);
     const t = trip(tripId);
     expect(t).toMatchObject({ cashCollected: 223, chequeTotal: 2000 });
     expect(t.cheques).toEqual([expect.objectContaining({ number: '004517', bankName: 'Federal Bank', amount: 2000, customer: 'Hotel Sea Pearl', photoUrl: CHEQUE_PHOTO })]);
@@ -326,7 +326,7 @@ describe('driver cheques', () => {
   it('lets a cheque-only trip hand over with no cash', () => {
     const { id, tripId } = onRoad([line('item-fort-sun', 6, 180)]);
     dispatch.deliverOrder(id, { podPhotoUrl: POD, receiverName: 'Chef', collection: [cheque(1134)] }, DRIVER);
-    dispatch.completeTrip(tripId, { endOdometer: 31432 }, DRIVER);
+    dispatch.completeTrip(tripId, { endOdometer: 31432, parkedAtYardId: 'yard-1' }, DRIVER);
     expect(counterDay().pendingHandovers.map((p) => p.id)).toEqual([tripId]);
     expect(receiveHandover({ tripId, amount: 0 }, BILLING)).toMatchObject({ expected: 0, amount: 0 });
     expect(activityRows(db()).find((x) => x.action === 'CASH_HANDOVER')!.detail).toMatch(/1 cheque\(s\) 004517 ₹1,134.00 checked \(not cash\)/);
@@ -358,10 +358,10 @@ describe('Scenario 14 (testing-and-demo-script.md): recheck, an added item, revo
     const released = dispatch.releaseTrip(t.tripId, BILLING);
     expect(released.generatedInvoices.map((g) => [g.invoiceNo, g.ewbNo, !!g.irn])).toEqual([['FW-05696/26-27', '321000000001', true]]);
     expect(() => orders.adjustOrder(seaPearl.id, { resubmitToInventory: true, adjustedItems: asLines(seaPearl.id) }, BILLING)).toThrow(/no longer be edited/);
-    dispatch.startTrip(t.tripId, { startOdometer: 31410 }, DRIVER);
+    dispatch.startTrip(t.tripId, { startOdometer: 31410, takenFromYardId: 'yard-1' }, DRIVER);
     const d = dispatch.deliverOrder(seaPearl.id, { podPhotoUrl: POD, receiverName: 'Head chef', collection: [cheque(2223)] }, DRIVER);
     expect(d.receiptNo).toBe('RCT-00001/26-27');
-    dispatch.completeTrip(t.tripId, { endOdometer: 31432 }, DRIVER);
+    dispatch.completeTrip(t.tripId, { endOdometer: 31432, parkedAtYardId: 'yard-1' }, DRIVER);
     expect(trip(t.tripId)).toMatchObject({ cashCollected: 0, chequeTotal: 2223, totalDistance: 22 });
     receiveHandover({ tripId: t.tripId, amount: 0 }, BILLING);
     expect(counterDay()).toMatchObject({ changeFloat: 4000, cashSales: 0, driverCash: 0 });

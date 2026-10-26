@@ -85,9 +85,9 @@ describe('item movement history', () => {
     purchase.inspectGrn(grn.id, { lines: [{ grnLineId: line.id, receivedQty: 100, acceptedQty: 96, batchNumber: 'FT-901', expiryDate: '2027-07-31', condition: 'DAMAGED', reason: 'DAMAGED', note: 'Leaking' }] }, MANOJ);
     // Transferred 20 to Pattom and received there; 2 damaged on the shelf.
     tick();
-    const t = createTransfer({ fromGodownId: 'gdn-chk', toGodownId: 'gdn-ptt', vehicleId: 'veh-dost', distanceKm: 4, lines: [{ batchId: 'batch-ft-901', qty: 20 }] }, MANOJ);
+    const t = createTransfer({ fromGodownId: 'gdn-chk', toGodownId: 'gdn-ptt', vehicleId: 'veh-dost', takenFromYardId: 'yard-3', distanceKm: 4, lines: [{ batchId: 'batch-ft-901', qty: 20 }] }, MANOJ);
     tick();
-    receiveTransfer(t.id, BIJU);
+    receiveTransfer(t.id, { parkedAtYardId: 'yard-3' }, BIJU);
     tick();
     inventory.logDamage({ godownId: 'gdn-chk', batchId: 'batch-ft-901', quantity: 2, category: 'LEAKING' }, MANOJ);
     // Counted 6 short at Chackai; the supervisor approves.

@@ -108,22 +108,23 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
           order && (
             <>
               {CANCELLABLE.includes(order.status) && (
-                <Button variant="ghost" onClick={onCancel} className="mr-auto text-rose-600 hover:bg-rose-50 hover:text-rose-700">
+                <Button variant="ghost" offline="pause" onClick={onCancel} className="mr-auto text-rose-600 hover:bg-rose-50 hover:text-rose-700">
                   <Ban className="h-4 w-4" /> Cancel order
                 </Button>
               )}
               {order.onLoadingTruck && (
-                <Button variant="ghost" onClick={onRevoke} disabled={revoke.isPending} className="text-rose-700 hover:bg-rose-50">
+                <Button variant="ghost" offline="pause" onClick={onRevoke} disabled={revoke.isPending} className="text-rose-700 hover:bg-rose-50">
                   <Undo2 className="h-4 w-4" /> Revoke from truck
                 </Button>
               )}
               {RECHECKABLE.includes(order.status) && (
-                <Button variant="secondary" onClick={onRecheck} disabled={recheck.isPending}>
+                <Button variant="secondary" offline="pause" onClick={onRecheck} disabled={recheck.isPending}>
                   <RotateCcw className="h-4 w-4" /> Request recheck
                 </Button>
               )}
               {order.editable && (
                 <Button
+                  offline="ok"
                   onClick={() => {
                     loadDraftIntoEntry(order);
                     onClose();

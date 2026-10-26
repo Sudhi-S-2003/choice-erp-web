@@ -6,8 +6,9 @@ import { Link } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
 import { Badge, Button, EmptyState, PriorityBadge, StatusBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useOrders, usePickingQueue } from '../../hooks/useApi';
-import { api } from '../../services/api';
+import { useOrders, usePickingQueue } from '../../hooks/useApi';
+import { SyncChip } from '../../components/Offline';
+import { queued, useQueuedAction } from '../../store/outbox';
 import type { OrderView } from '../../services/views';
 import { toast } from '../../store/toast';
 import { formatDate } from '../../lib/format';
@@ -26,12 +27,12 @@ function PickedOrders() {
   const actor = useActor();
   const { data: picked = [] } = useOrders(['VERIFIED', 'LOADING', 'LOAD_CHECKED']);
   const [open, setOpen] = useState(false);
-  const recheck = useAction((v: { id: string; reason: string }) => api.requestRecheck(v.id, v.reason, actor.id));
+  const recheck = useQueuedAction((v: { id: string; orderNo: string; reason: string }) => queued('requestRecheck', [v.id, v.reason, actor.id], `Recheck ${v.orderNo}`, [`order:${v.id}`]));
   if (picked.length === 0) return null;
   const ask = async (o: OrderView) => {
     const reason = await askNote({ title: `Recheck ${o.orderNo}?`, message: 'It comes back to your queue to pick again.', label: 'Why does it need a recheck?', confirmLabel: 'Request recheck', tone: 'warning' });
     if (!reason) return;
-    recheck.mutate({ id: o.id, reason }, { onSuccess: () => toast.warning(`${o.orderNo} is back in your queue for a recheck.`) });
+    recheck.mutate({ id: o.id, orderNo: o.orderNo, reason }, { onSuccess: () => toast.warning(`${o.orderNo} is back in your queue for a recheck.`) });
   };
   return (
     <section className="mt-5">
@@ -47,6 +48,7 @@ function PickedOrders() {
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-mono text-xs font-semibold text-slate-500">{o.orderNo}</span>
                   <StatusBadge status={o.status} />
+                  <SyncChip refKey={`order:${o.id}`} />
                   {o.trip && <span className="text-xs text-slate-500">{o.trip.tripNumber}</span>}
                 </div>
                 <div className="truncate text-sm font-semibold text-slate-900">{o.customer.name}</div>
@@ -106,6 +108,7 @@ export default function PickingQueue() {
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono text-sm font-semibold text-slate-500">{o.orderNo}</span>
                         <PriorityBadge priority={o.priority} />
+                        <SyncChip refKey={`order:${o.id}`} />
                         {o.status === 'RECHECK' && (
                           <Badge tone="amber">
                             <RotateCcw className="h-3 w-3" /> Recheck

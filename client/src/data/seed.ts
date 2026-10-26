@@ -54,9 +54,9 @@ export function buildSeed(now: Date = new Date()): Database {
   ] satisfies User[];
 
   const vehicles = [
-    { id: 'veh-tata-ace', regNumber: 'KL-01-BR-7567', model: 'Tata Ace Gold (Mini-truck)', payloadCapacity: 1000, currentOdometer: 48250 },
-    { id: 'veh-bolero', regNumber: 'KL-01-CD-4512', model: 'Mahindra Bolero Maxi-Truck', payloadCapacity: 1500, currentOdometer: 31410 },
-    { id: 'veh-dost', regNumber: 'KL-01-BW-8821', model: 'Ashok Leyland Dost', payloadCapacity: 1250, currentOdometer: 62890 },
+    { id: 'veh-tata-ace', regNumber: 'KL-01-BR-7567', model: 'Tata Ace Gold (Mini-truck)', payloadCapacity: 1000, currentOdometer: 48250, currentYardId: 'yard-2' },
+    { id: 'veh-bolero', regNumber: 'KL-01-CD-4512', model: 'Mahindra Bolero Maxi-Truck', payloadCapacity: 1500, currentOdometer: 31410, currentYardId: 'yard-1' },
+    { id: 'veh-dost', regNumber: 'KL-01-BW-8821', model: 'Ashok Leyland Dost', payloadCapacity: 1250, currentOdometer: 62890, currentYardId: 'yard-3' },
   ];
 
   // C1 (22 Oct): Cash & Carry is every customer's default price level; billing can still pick
@@ -273,6 +273,9 @@ export function buildSeed(now: Date = new Date()): Database {
     prices,
     batches,
     vehicles,
+    // D: parking yards with placeholder names (the supervisor renames them); Yard 4 starts empty.
+    yards: [1, 2, 3, 4].map((n) => ({ id: `yard-${n}`, name: `Yard ${n}`, active: true, createdAt: at(30) })),
+    yardCorrections: [],
     orders: [],
     receipts: [],
     trips: [],

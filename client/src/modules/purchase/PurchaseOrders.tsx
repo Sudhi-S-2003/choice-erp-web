@@ -36,7 +36,7 @@ export default function PurchaseOrders() {
         subtitle="Raise a PO, get it approved when it is above the limit, mark it sent and receive against it."
         actions={
           (actor.holds('PURCHASE') || actor.holds('ADMIN')) && (
-            <Button onClick={() => navigate('/purchase/orders/new')}>
+            <Button offline="ok" onClick={() => navigate('/purchase/orders/new')}>
               <FilePlus2 className="h-4 w-4" /> New purchase order
             </Button>
           )

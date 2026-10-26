@@ -94,6 +94,25 @@ export interface TripView extends DeliveryTrip {
   securityUser: User | null;
   /** C2: who receives the driver's cash; null = the billing counter. */
   collector: User | null;
+  /** D: yard names for the journey, and whether the taken-from yard differed from the vehicle's record. */
+  takenFromYard: string | null;
+  parkedAtYard: string | null;
+  recordedYard: string | null;
+  yardMismatch: boolean;
+  /** D: stops the supervisor took off this trip on the road (returned to the depot or moved). */
+  removedStops: RemovedStop[];
+}
+
+/** D: an undelivered stop taken off a trip by a supervisor override. */
+export interface RemovedStop {
+  orderId: string;
+  orderNo: string;
+  invoiceNo: string | null;
+  customer: string;
+  /** The trip it was moved to; null = returned to the depot. */
+  movedTo: string | null;
+  detail: string;
+  at: string;
 }
 
 export interface CustomerView extends Customer {
@@ -144,7 +163,7 @@ export function toOrderView(db: Database, o: SalesOrder): OrderView {
     collectable: o.deliveryRequired && o.paymentMode !== 'CREDIT' ? Math.max(0, round2(o.grandTotal - o.amountReceived)) : 0,
     ewayBillRequired: o.deliveryRequired && o.grandTotal > db.settings.ewayThreshold,
     discrepancyReasons: [...new Set(db.discrepancies.filter((d) => d.orderId === o.id).map((d) => d.reason))],
-    editable: EDITABLE.includes(o.status),
+    editable: EDITABLE.includes(o.status) && !o.invoiceNo,
     onLoadingTruck: !!trip && (trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED'),
     recheckRequestedByUser: userById(db, o.recheckRequestedBy),
     billingOwner: userById(db, o.billingOwnerId ?? o.billingAgentId),
@@ -191,6 +210,19 @@ export function tripCash(db: Database, tripId: string) {
   );
 }
 
+const yardLabel = (db: Database, id: string | null) => (id ? db.yards?.find((y) => y.id === id)?.name ?? 'Unknown yard' : null);
+
+/** D: stops taken off this trip by a supervisor override, from the audit trail. */
+function removedStops(db: Database, tripId: string): RemovedStop[] {
+  return db.audit
+    .filter((e) => e.orderId && ((e.action === 'STOP_REMOVED' && e.refs?.tripId === tripId) || (e.action === 'STOP_MOVED' && e.refs?.fromTripId === tripId)))
+    .map((e) => {
+      const o = db.orders.find((x) => x.id === e.orderId)!;
+      const to = e.action === 'STOP_MOVED' ? db.trips.find((x) => x.id === e.refs?.tripId) : undefined;
+      return { orderId: o.id, orderNo: o.orderNo, invoiceNo: o.invoiceNo, customer: db.customers.find((c) => c.id === o.customerId)?.name ?? '', movedTo: to?.tripNumber ?? null, detail: e.detail, at: e.at };
+    });
+}
+
 export function toTripView(db: Database, t: DeliveryTrip): TripView {
   const cheques = tripCheques(db, t.id);
   return {
@@ -209,6 +241,11 @@ export function toTripView(db: Database, t: DeliveryTrip): TripView {
     releasedByUser: userById(db, t.releasedBy),
     securityUser: userById(db, t.securityId),
     collector: userById(db, t.collectorId),
+    takenFromYard: yardLabel(db, t.takenFromYardId),
+    parkedAtYard: yardLabel(db, t.parkedAtYardId),
+    recordedYard: yardLabel(db, t.recordedYardId),
+    yardMismatch: !!t.takenFromYardId && t.recordedYardId !== t.takenFromYardId,
+    removedStops: removedStops(db, t.id),
   };
 }
 

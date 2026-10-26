@@ -2,14 +2,15 @@
 import { ArrowLeft, Banknote, Camera, CheckCircle2, FileImage, MapPin, Phone, QrCode, RefreshCw, ScrollText } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { SyncChip } from '../../components/Offline';
 import { Button, StatusBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useOrder } from '../../hooks/useApi';
+import { useOrder } from '../../hooks/useApi';
 import { round2 } from '../../lib/calc';
 import { formatINR, formatQty } from '../../lib/format';
 import { getGeo, mockChequePhoto, mockReceiptPhoto, processChequePhoto, processPodPhoto } from '../../lib/pod';
 import { MobileSheet } from '../../layouts/Layouts';
-import { api } from '../../services/api';
+import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import { DriverHeader, PaymentBadge } from './RunSheet';
 
@@ -55,10 +56,15 @@ export default function StopDelivery() {
     else setCash(String(order.collectable));
   }, [order?.collectable, order?.paymentMode]);
 
-  const deliver = useAction(() =>
-    api.deliverOrder(
-      id!,
-      {
+  // D: offline, the delivery (POD photo, payments, cheque photo) waits in the outbox and syncs later.
+  const startQueued = useOutboxFor(order?.deliveryTripId ? `trip:${order.deliveryTripId}` : null, 'startTrip');
+  const deliverQueued = useOutboxFor(id ? `order:${id}` : null, 'deliverOrder');
+  const deliver = useQueuedAction(() =>
+    queued(
+      'deliverOrder',
+      [
+        id!,
+        {
         podPhotoUrl: photo ?? '',
         receiverName: receiver,
         notes,
@@ -68,8 +74,11 @@ export default function StopDelivery() {
           ...(Number(upi) > 0 ? [{ mode: 'UPI' as const, amount: Number(upi), reference: upiRef || undefined }] : []),
           ...(Number(chq) > 0 ? [{ mode: 'CHEQUE' as const, amount: Number(chq), reference: chqNo.trim(), bankName: chqBank.trim(), chequeDate: chqDate, photoUrl: chqPhoto ?? '' }] : []),
         ],
-      },
-      actor.id,
+        },
+        actor.id,
+      ],
+      `Deliver ${order?.invoiceNo ?? ''} · ${order?.customer.name ?? ''}`,
+      [`order:${id}`],
     ),
   );
 
@@ -82,13 +91,21 @@ export default function StopDelivery() {
     </Link>
   );
 
-  if (order.status !== 'OUT_FOR_DELIVERY') {
+  const onTheRoad = order.status === 'OUT_FOR_DELIVERY' || (order.status === 'ASSIGNED_TO_VEHICLE' && !!startQueued);
+  if (!onTheRoad || deliverQueued) {
     return (
       <>
         <DriverHeader trip={null} title={order.customer.name} back={back} />
         <MobileSheet>
           <div className="card p-4 text-center">
-            <StatusBadge status={order.status} />
+            {deliverQueued ? (
+              <div className="space-y-1">
+                <SyncChip refKey={`order:${order.id}`} op="deliverOrder" />
+                <p className="text-sm text-slate-600">Delivery saved on this phone with its photo and payment. It syncs when you're back online.</p>
+              </div>
+            ) : (
+              <StatusBadge status={order.status} />
+            )}
             {order.podPhotoUrl && <img src={order.podPhotoUrl} alt="Proof of delivery" className="mt-3 w-full rounded-xl" />}
           </div>
         </MobileSheet>
@@ -304,6 +321,7 @@ export default function StopDelivery() {
             disabled={!ready || deliver.isPending}
             onClick={() =>
               deliver.mutate(undefined, {
+                onQueued: () => navigate('/driver/run-sheet'),
                 onSuccess: (r) => {
                   toast.success(`${order.customer.name} delivered.${r.receiptNo ? ` Receipt ${r.receiptNo} issued.` : ''}`);
                   navigate('/driver/run-sheet');

@@ -50,7 +50,7 @@ function CodeRow({ item, taken }: { item: ItemView; taken: Map<string, string> }
           <Button size="sm" disabled={!changed || !value || !!clash || invalid || save.isPending} onClick={() => submit(value)}>
             Save
           </Button>
-          <Button size="sm" variant="secondary" disabled={!item.shortCode || save.isPending} onClick={() => {
+          <Button size="sm" variant="secondary" offline="pause" disabled={!item.shortCode || save.isPending} onClick={() => {
               setCode('');
               submit(null);
             }}>

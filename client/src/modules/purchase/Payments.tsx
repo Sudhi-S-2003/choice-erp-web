@@ -157,7 +157,7 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
         doneView ? (
           <>
             <VoucherButton payment={doneView} size="md" />
-            <Button onClick={onClose}>Done</Button>
+            <Button offline="ok" onClick={onClose}>Done</Button>
           </>
         ) : (
           <>

@@ -794,7 +794,7 @@ export function CollectionReceiptModal({ receipt, onClose }: { receipt: ReceiptV
         </span>
       }
       footer={
-        <Button onClick={() => window.print()}>
+        <Button offline="ok" onClick={() => window.print()}>
           <Printer className="h-4 w-4" /> Print
         </Button>
       }
@@ -837,7 +837,7 @@ export function InvoiceModal({ order, onClose, extra }: { order: OrderView | nul
             ),
           )}
           {order && !receipt && <OrderDocuments order={order} />}
-          <Button onClick={() => window.print()}>
+          <Button offline="ok" onClick={() => window.print()}>
             <Printer className="h-4 w-4" /> Print
           </Button>
         </>

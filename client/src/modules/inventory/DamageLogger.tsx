@@ -5,15 +5,16 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Combobox, tokenMatch } from '../../components/Combobox';
 import { shortName } from '../../components/RoleSwitcherBar';
+import { SyncChip } from '../../components/Offline';
 import { Button, cx } from '../../components/ui';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useDamageLogs, useGodowns, useItems } from '../../hooks/useApi';
+import { useDamageLogs, useGodowns, useItems } from '../../hooks/useApi';
 import { round3 } from '../../lib/calc';
 import { formatDateTime, formatQty } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
-import { api } from '../../services/api';
 import type { ItemView } from '../../services/views';
+import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import type { DamageCategory } from '../../types';
 import { ExpiryBadge } from './PickVerify';
@@ -68,18 +69,26 @@ export default function DamageLogger() {
   const q = Number(qty);
   const qtyError = qty !== '' && (q <= 0 || q > available) ? `Enter between 0 and ${formatQty(available, item?.uomPrecision ?? 0)}` : null;
 
-  const log = useAction(() => api.logDamage({ godownId, batchId, quantity: q, category, remarks }, actor.id));
+  // D (offline mode): a damage entry waits in the outbox without a connection.
+  const queuedLogs = useOutbox((s) => s.items).filter((i) => i.op === 'logDamage');
+  const log = useQueuedAction(() =>
+    queued('logDamage', [{ godownId, batchId, quantity: q, category, remarks }, actor.id], `Quarantine ${formatQty(q, item?.uomPrecision ?? 0)} ${item?.primaryUom ?? ''} ${item?.name ?? ''} (${batch?.batchNumber ?? ''})`, [`batch:${batchId}`]),
+  );
+  const clear = () => {
+    setQty('');
+    setCategory(null);
+    setRemarks('');
+    setPrefilled(null);
+  };
 
   const submit = () =>
     log.mutate(undefined, {
+      onQueued: clear,
       onSuccess: () => {
         toast.success(
           `${formatQty(q, item!.uomPrecision)} ${item!.primaryUom} quarantined from ${batch!.batchNumber}. Available: ${formatQty(available, item!.uomPrecision)} → ${formatQty(round3(available - q), item!.uomPrecision)} ${item!.primaryUom}`,
         );
-        setQty('');
-        setCategory(null);
-        setRemarks('');
-        setPrefilled(null);
+        clear();
       },
     });
 
@@ -88,6 +97,12 @@ export default function DamageLogger() {
     <MobileHeader subtitle="Godown · I.3" title="Damage & expiry log" />
     <MobileSheet wide>
     <div className="space-y-5">
+      {queuedLogs.map((i) => (
+        <div key={i.id} className="card flex flex-wrap items-center justify-between gap-2 p-4 text-sm">
+          <span className="min-w-0">{i.label}</span>
+          <SyncChip refKey={i.refs[0]} op="logDamage" />
+        </div>
+      ))}
       <section className="card space-y-5 p-5">
         <p className="-mt-1 text-sm text-slate-500">Quarantine damaged or expired goods found on the shelf so billing can never sell them.</p>
         {prefilled && (

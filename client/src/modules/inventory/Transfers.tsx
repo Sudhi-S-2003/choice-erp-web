@@ -6,16 +6,18 @@ import { ArrowRight, ArrowRightLeft, PackageCheck, Plus, Trash2, Truck } from 'l
 import { useState } from 'react';
 import { Combobox, tokenMatch } from '../../components/Combobox';
 import { shortName } from '../../components/RoleSwitcherBar';
+import { SyncChip } from '../../components/Offline';
 import { Badge, Button, cx } from '../../components/ui';
+import { YardPicker } from '../../components/YardPicker';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useFleet, useGodowns, useItems, useTransfers } from '../../hooks/useApi';
+import { useFleet, useGodowns, useItems, useTransfers, useYards } from '../../hooks/useApi';
 import { round3 } from '../../lib/calc';
 import { formatDateTime, formatExpiry, formatINR, formatQty } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
-import { api } from '../../services/api';
 import type { TransferView } from '../../services/transfers';
 import type { ItemView } from '../../services/views';
+import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import { TransferDocuments } from '../documents/Downloads';
 import { groupEwb } from '../documents/Sheets';
@@ -41,6 +43,9 @@ export default function Transfers() {
   const [qty, setQty] = useState('');
   const [lines, setLines] = useState<Line[]>([]);
   const [vehicleId, setVehicleId] = useState('');
+  const [yardId, setYardId] = useState('');
+  const { data: yards = [] } = useYards();
+  const queuedTransfers = useOutbox((s) => s.items).filter((i) => i.op === 'createTransfer');
   const [distance, setDistance] = useState(DEFAULT_DISTANCE_KM);
   const [notes, setNotes] = useState('');
   const [latestId, setLatestId] = useState<string | null>(null);
@@ -88,14 +93,27 @@ export default function Transfers() {
     setBatchId(null);
   };
 
-  const dispatch = useAction(() => api.createTransfer({ fromGodownId: fromId, toGodownId: toId, vehicleId, distanceKm: Number(distance), notes, lines }, actor.id));
+  const reset = () => {
+    setLines([]);
+    setNotes('');
+    setVehicleId('');
+    setYardId('');
+  };
+  // D: the dispatcher says which yard the vehicle was taken from; offline, the dispatch waits in the outbox.
+  const dispatch = useQueuedAction(() =>
+    queued(
+      'createTransfer',
+      [{ fromGodownId: fromId, toGodownId: toId, vehicleId, takenFromYardId: yardId, distanceKm: Number(distance), notes, lines }, actor.id],
+      `Dispatch ${lines.length} batch(es) ${shortGodown(godowns.find((g) => g.id === fromId)?.name ?? '')} → ${shortGodown(godowns.find((g) => g.id === toId)?.name ?? '')} on ${fleet?.vehicles.find((v) => v.id === vehicleId)?.regNumber ?? ''}`,
+      ['transfer:new'],
+    ),
+  );
   const submit = () =>
     dispatch.mutate(undefined, {
+      onQueued: reset,
       onSuccess: (t) => {
         toast.success(`${t.challanNo} dispatched with e-Way Bill ${groupEwb(t.ewayBill!.ewbNo)}. Download the challan below.`);
-        setLines([]);
-        setNotes('');
-        setVehicleId('');
+        reset();
         setLatestId(t.id);
       },
     });
@@ -104,7 +122,8 @@ export default function Transfers() {
   const inTransit = transfers.filter((t) => t.status === 'IN_TRANSIT');
   const received = transfers.filter((t) => t.status === 'RECEIVED').slice(0, 8);
   const latest = transfers.find((t) => t.id === latestId) ?? null;
-  const ready = lines.length > 0 && !!vehicleId && Number(distance) > 0 && fromId !== toId;
+  const ready = lines.length > 0 && !!vehicleId && !!yardId && Number(distance) > 0 && fromId !== toId;
+  const vehicle = fleet?.vehicles.find((v) => v.id === vehicleId);
 
   return (
     <>
@@ -229,9 +248,9 @@ export default function Transfers() {
                 <select className="input min-h-[48px]" value={vehicleId} onChange={(e) => setVehicleId(e.target.value)}>
                   <option value="">Select vehicle…</option>
                   {fleet?.vehicles.map((v) => (
-                    <option key={v.id} value={v.id} disabled={!!v.activeTrip}>
-                      {v.regNumber}
-                      {v.activeTrip ? ` (on ${v.activeTrip.tripNumber})` : ''}
+                    <option key={v.id} value={v.id} disabled={!!v.activeTrip || !!v.activeTransfer}>
+                      {v.regNumber} · {v.yardName ?? 'no yard'}
+                      {v.activeTrip ? ` (on ${v.activeTrip.tripNumber})` : v.activeTransfer ? ` (on ${v.activeTransfer.challanNo})` : ''}
                     </option>
                   ))}
                 </select>
@@ -241,6 +260,17 @@ export default function Transfers() {
                 <input type="number" min={1} className="input min-h-[48px]" value={distance} onChange={(e) => setDistance(e.target.value)} />
               </label>
             </div>
+            {vehicle && (
+              <div>
+                <span className="label">Vehicle taken from (yard)</span>
+                <YardPicker value={yardId} onChange={setYardId} recordedId={vehicle.currentYardId} />
+                {yardId && vehicle.currentYardId && yardId !== vehicle.currentYardId && (
+                  <p className="mt-1.5 text-xs text-amber-700">
+                    {vehicle.regNumber} is recorded at {yards.find((y) => y.id === vehicle.currentYardId)?.name}. Fine if it was moved: the office sees a location mismatch.
+                  </p>
+                )}
+              </div>
+            )}
             <label className="block">
               <span className="label">Notes (optional)</span>
               <input className="input min-h-[48px]" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. Top-up Pettah for Lulu order" />
@@ -254,6 +284,12 @@ export default function Transfers() {
             <h2 className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-slate-900">
               <ArrowRightLeft className="h-4 w-4" /> In transit <Badge tone={inTransit.length ? 'amber' : 'slate'}>{inTransit.length}</Badge>
             </h2>
+            {queuedTransfers.map((i) => (
+              <div key={i.id} className="card mb-3 flex flex-wrap items-center justify-between gap-2 p-4 text-sm">
+                <span className="min-w-0">{i.label}</span>
+                <SyncChip refKey="transfer:new" />
+              </div>
+            ))}
             {inTransit.length === 0 ? (
               <p className="card p-4 text-sm text-slate-400">Nothing on the road between godowns.</p>
             ) : (
@@ -297,7 +333,13 @@ function GodownPick({ label, godowns, value, onChange }: { label: string; godown
 }
 
 function TransferCard({ t, actorId }: { t: TransferView; actorId: string }) {
-  const receive = useAction(() => api.receiveTransfer(t.id, actorId));
+  const [yardId, setYardId] = useState('');
+  const { data: yards = [] } = useYards();
+  // D: the receiving godown says where the vehicle is parked; offline, the receipt waits in the outbox.
+  const receive = useQueuedAction(() =>
+    queued('receiveTransfer', [t.id, yardId, actorId], `Receive ${t.challanNo} at ${shortGodown(t.to.name)}, vehicle parked at ${yards.find((y) => y.id === yardId)?.name ?? ''}`, [`transfer:${t.id}`]),
+  );
+  const pending = useOutbox((s) => s.items.some((i) => i.op === 'receiveTransfer' && i.refs.includes(`transfer:${t.id}`)));
   return (
     <div className="card space-y-3 p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -305,6 +347,7 @@ function TransferCard({ t, actorId }: { t: TransferView; actorId: string }) {
           <div className="flex items-center gap-2">
             <span className="font-mono text-sm font-semibold">{t.challanNo}</span>
             <Badge tone={t.status === 'IN_TRANSIT' ? 'amber' : 'emerald'}>{t.status === 'IN_TRANSIT' ? 'In transit' : 'Received'}</Badge>
+            <SyncChip refKey={`transfer:${t.id}`} />
           </div>
           <div className="mt-0.5 text-sm">
             {shortGodown(t.from.name)} → {shortGodown(t.to.name)} · {t.vehicle.regNumber}
@@ -317,17 +360,29 @@ function TransferCard({ t, actorId }: { t: TransferView; actorId: string }) {
             {t.receivedAt && ` · received ${formatDateTime(t.receivedAt)} by ${t.receivedByUser ? shortName(t.receivedByUser.fullName) : '—'}`}
             {t.ewayBill && ` · EWB ${groupEwb(t.ewayBill.ewbNo)}`}
           </div>
+          {t.takenFromYard && (
+            <div className="text-xs text-slate-400">
+              Vehicle taken from {t.takenFromYard}
+              {t.parkedAtYard && ` · parked at ${t.parkedAtYard}`}
+            </div>
+          )}
         </div>
         <div className="text-right text-sm font-semibold tabular-nums">{formatINR(t.totalValue)}</div>
       </div>
+      {t.status === 'IN_TRANSIT' && !pending && (
+        <div>
+          <span className="label">Vehicle parked at (yard)</span>
+          <YardPicker value={yardId} onChange={setYardId} />
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <TransferDocuments transfer={t} />
-        {t.status === 'IN_TRANSIT' && (
+        {t.status === 'IN_TRANSIT' && !pending && (
           <Button
             variant="success"
             size="lg"
-            disabled={receive.isPending}
-            onClick={() => receive.mutate(undefined, { onSuccess: (r) => toast.success(`${r.challanNo} received at ${r.to.name}; stock added.`) })}
+            disabled={!yardId || receive.isPending}
+            onClick={() => receive.mutate(undefined, { onSuccess: (r) => toast.success(`${r.challanNo} received at ${r.to.name}; stock added. Vehicle parked at ${r.parkedAtYard}.`) })}
           >
             <PackageCheck className="h-4 w-4" /> Confirm received at {shortGodown(t.to.name)}
           </Button>

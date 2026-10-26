@@ -81,6 +81,13 @@ export const useStockTake = () => useQuery({ queryKey: ['stock-take'], queryFn: 
 export const useGodownCounts = () => useQuery({ queryKey: ['godown-counts'], queryFn: api.godownCounts });
 export const useCountSheet = (id: string | undefined) => useQuery({ queryKey: ['count-sheet', id], queryFn: () => api.countSheet(id!), enabled: !!id });
 
+// D: trip overrides, yards, the fleet board and vehicle location history.
+export const useOverrideOptions = () => useQuery({ queryKey: ['override-options'], queryFn: api.overrideOptions });
+export const useYards = () => useQuery({ queryKey: ['yards'], queryFn: api.yards });
+export const useFleetBoard = () => useQuery({ queryKey: ['fleet-board'], queryFn: api.fleetBoard });
+export const useVehicleHistory = (vehicleId: string | null) =>
+  useQuery({ queryKey: ['vehicle-history', vehicleId], queryFn: () => api.vehicleHistory(vehicleId!), enabled: !!vehicleId });
+
 /** Mutation with error toasts; success handling stays with the caller. */
 export function useAction<TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>) {
   return useMutation({

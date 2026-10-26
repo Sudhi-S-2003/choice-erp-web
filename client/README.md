@@ -10,15 +10,16 @@ for real `fetch` calls without touching screens or hooks.
 ```bash
 npm install
 npm run dev      # http://localhost:3000
-npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, C2 roles / collectors / float / handovers / crew board / codes, E purchase / receiving / supplier bills / payments / stock-take, demo scenarios)
-npm run build
+npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, C2 roles / collectors / float / handovers / crew board / codes, E purchase / receiving / supplier bills / payments / stock-take, D trip overrides / yards / outbox, demo scenarios)
+npm run build    # also writes dist/sw.js, the offline service worker (D)
+npm run preview  # the production build, where the service worker and "Install" work
 ```
 
 Use the persona bar at the top to switch between Anjali (Billing), Divya (Purchase, E), Manoj (Godown), Vinod (Security),
 Suresh/Rajesh (Driver), Arun (Supervisor) and Mohan (MD). A desk with several people gets a person
 dropdown, and someone with several roles (Biju Thomas: Godown + Security; Divya R: Billing + Purchase) an **Acting as** switch.
 Data persists in `localStorage` (key
-`choice-erp-mvp-db-v9`) and syncs across tabs, so you can keep billing on a desktop tab and the
+`choice-erp-mvp-db-v10`) and syncs across tabs, so you can keep billing on a desktop tab and the
 godown/security/driver views on a phone-sized tab. **Reset demo** restores the seed and rebuilds the demo history.
 
 ### Demo history (not real data)
@@ -56,6 +57,10 @@ otherwise.
 | `src/modules/admin/PurchaseApprovals.tsx`, `StockTake.tsx` | E: the supervisor's PO approvals and bill differences; count schedules and variance approvals |
 | `src/services/reorder.ts`, `movements.ts` | E round 2: reorder suggestions for low stock; the item movement history |
 | `src/store/noteDialog.ts`, `src/components/NoteDialog.tsx` | E round 2: the in-app note dialog (`askNote`) |
+| `src/services/overrides.ts`, `src/modules/billing/TripOverrides.tsx` | D: the supervisor's add / move / return-to-depot on trips on the road |
+| `src/services/yards.ts`, `src/modules/admin/FleetBoard.tsx`, `src/components/YardPicker.tsx` | D: yards, taken-from / parked-at checks, mismatches, the fleet board and location history |
+| `src/lib/outbox.ts`, `src/store/outbox.ts`, `src/store/network.ts`, `src/components/Offline.tsx` | D: the phone apps' outbox, connection state and "Simulate offline", the offline banner, the outbox sheet and sync chips |
+| `pwa/service-worker.js`, `pwa/plugin.ts`, `public/manifest.webmanifest`, `public/icons/`, `src/store/appUpdate.ts` | D: the installable app — service worker template, the build plugin that writes `sw.js`, manifest and icons, the "New version available" prompt |
 
 ## Features beyond the base specs (from the blueprint)
 
@@ -247,6 +252,38 @@ Batch E of the post-MVP change list: point 18 (purchase) and point 11 (stock-tak
 - **Expected deliveries:** the godown's Receive tab lists sent / partly received POs due today or overdue, with what is still pending per line.
 - **Item movement history** (`services/movements.ts`): every change to an item's physical stock from the records that made it (receipts, sales invoices, pick shortages, transfers out and in, approved count adjustments), with damage in its own *quarantined* column. Opening = physical now − the movements, so it always closes at the shelf. A **Movement history** button on every Stock ledger card (desktop and godown phone), per godown or both.
 - **Demo history:** PO-H0004 (Coimbatore sauces, Pattom) is now delivered 32 days ago, before the sales history starts, so Pattom never sells stock it hadn't received; its bill date (8 days ago), the payables and every dashboard figure are unchanged.
+
+## D: trip overrides, yards and vehicle location, offline mode (26 Oct)
+
+Batch D of the post-MVP change list. Automatic route grouping is not part of it.
+
+- **Supervisor overrides on trips on the road** (`services/overrides.ts`; Dispatch → *On the road*). Only the supervisor (ADMIN), only on a trip that has started, and every override needs a reason (the dialogs refuse a blank one). Billing sees the list read-only. Logged in the activity log's Dispatch area as *Trip override: …*.
+  - **Add a stop:** a verified delivery order (or one returned to the depot) goes onto the truck. The supervisor's confirmation stands in for the gate's load check: the lines are marked loaded and the log says *loaded outside the gate check*. Then it is released exactly as billing's release would: FW/FR invoice, IRN for B2B, an e-Way Bill with **this trip's vehicle** as Part B, credit charged to account; optional freight. It gets the next stop number, shows on the driver's run sheet and is Out for Delivery.
+  - **Return to depot:** an undelivered stop leaves the trip as **`RETURNED_TO_DEPOT`** (new status, *Returned to depot*). It keeps its invoice, IRN and e-Way Bill and its stock stays billed (the goods are back, already invoiced), so sales and every report stay as invoiced. It cannot be edited or rechecked. It waits at the dispatch bay (with a badge) for another trip; assigning it keeps its invoiced totals and freight; the new trip's normal security load check covers it; and **release mints nothing for it: only the e-Way Bill's Part B** (vehicle number and *Part B updated* time) changes, logged as *e-Way Bill Part B updated* and *Out again (already invoiced)*. Taking it off a truck that is still loading sends it back to the depot (not to staging).
+  - **Move:** an undelivered stop goes to another trip that is loading, load-checked, released or on the road, as its next stop. To a trip on the road or released, Part B moves to that vehicle now (a released trip records it as loaded outside the gate check); to a trip still loading or load-checked, the order joins that trip's load check (a signed-off load must be signed off again) and Part B follows at its release.
+  - Both run sheets update, and the driver's run sheet lists stops taken off by the supervisor (*Changed by the supervisor*). Cash on delivery follows the order: the driver who delivers it collects, so the cash is on that trip and goes to that trip's collector.
+  - Dashboards: order flow counts *Returned to depot*; Exceptions adds **Trip overrides** (added / returned / moved). The crew board shows returned orders under *Verified · staging* marked as returned (no new stage, so the board's columns are unchanged). The activity log replays the new status.
+- **Yards and vehicle location** (`services/yards.ts`). Seeded **Yard 1–4** (placeholder names); `Vehicle.currentYardId` seeded (Bolero Yard 1, Tata Ace Yard 2, Dost Yard 3).
+  - **Every journey records two yards chosen by the person doing it:** *taken from* when the driver starts a trip (beside the start odometer) or the godown dispatches a transfer, and *parked at* when the driver closes the trip or the godown receives the transfer (both required). Parked at becomes the vehicle's current yard. A taken-from yard other than the recorded one is accepted and **flagged** as a location mismatch (`KL-01-BR-7567 recorded at Yard 2, taken from Yard 3 (TRIP-…)`) in the activity log and the MD dashboard's Exceptions.
+  - **Only the supervisor** adds, renames and removes yards (remove only when no vehicle is recorded there; removed yards are kept inactive so history keeps the names) and corrects a vehicle's yard by hand with a reason (`YardCorrection`).
+  - **Fleet board** (`/admin/fleet`, supervisor and MD; *Fleet board* in the Management group; a **Fleet & yards** card on the MD dashboard): each yard with its vehicles and state (free, loading, load checked, released), what is on the road (trips, and transfers in transit), and per vehicle the **location history** (date, trip / challan, person, taken from → parked at, corrections, mismatches highlighted).
+  - The Dispatch and transfer vehicle lists show each vehicle's yard. A vehicle on a G2G transfer in transit is now busy for trips too (and for another transfer), so a vehicle is on one journey at a time.
+  - **Demo history:** each historical trip is taken from where the vehicle was last parked and parks where the next one starts, ending at the seeded yard: no mismatch. It is a deterministic pass that draws nothing from the history's random generator, so no existing figure changes.
+- **Offline mode (demo level).**
+  - **Installable PWA:** `public/manifest.webmanifest`, icons (any + maskable), and a hand-written service worker (`pwa/service-worker.js`). `vite build` runs `pwa/plugin.ts`, which writes `dist/sw.js` with the exact list of build files to precache (HTML, JS, CSS, fonts, icons, the lazy PDF chunks) and a version hash. **Why not `vite-plugin-pwa`:** one small worker with no Workbox runtime or extra dependency tree to pin against Vite 5, and the update prompt is the app's own. Pages are network-first with the cached app shell as the fallback (so every route opens offline); hashed `/assets/*` are cache-first. The dev server never registers the worker.
+  - **Updates:** a new build installs alongside and waits; the app shows **New version available · Reload** (`store/appUpdate.ts`), which activates it and reloads. It checks for a new build every 30 minutes and when the app comes back to the foreground.
+  - **Installing it.** Browsers offer *Install* only on HTTPS or `localhost`, and only for the production build (the dev server on :3000 never registers the worker).
+    - **PC:** `npm run build && npm run preview`, open `http://localhost:4173` in Chrome or Edge → the install icon at the right of the address bar (or **⋮ → Cast, save and share → Install page as app**). It opens in its own window with a Start-menu shortcut.
+    - **Phone:** use the Vercel URL (HTTPS); a phone cannot install from the PC's LAN address over plain HTTP. **Android Chrome:** **⋮ → Add to Home screen / Install app**. **iPhone Safari:** **Share → Add to Home Screen**.
+    - **Uninstall:** in the app's **⋮** menu (PC), or long-press the icon (phone). The installed app has its own demo data (`localStorage` per origin), separate from the dev server's.
+  - **Vercel:** `vercel.json` serves `sw.js` with `Cache-Control: no-cache, no-store, must-revalidate` (and `Service-Worker-Allowed: /`), the manifest as `application/manifest+json`, `index.html` with `no-cache` and `/assets/*` as immutable; the SPA rewrite to `/index.html` excludes `sw.js`, the manifest, icons and assets.
+  - **Connection state** (`store/network.ts`) follows `navigator.onLine` and the online / offline events. **Simulate offline** (in the phone apps' connection sheet, per tab) behaves exactly like a lost connection: it makes `navigator.onLine` read false and fires the offline event.
+  - While a tab is offline the mock API refuses writes as a failed request would (`OFFLINE`, nothing half-saved), and it does not pick up other tabs' changes until it is back online; it then reloads the saved data before replaying anything.
+  - **Phone apps queue their writes** (`lib/outbox.ts`, `store/outbox.ts`) in a persisted outbox and replay them in order when back online: driver start (with the taken-from yard), delivery (POD photo, payments, cheque photo), close (with the parked-at yard); godown pick verify, recheck, receiving inspection, stock count, damage log, transfer dispatch and receipt; security ticks, flags, recheck and sign-off. Each queued item shows **Will sync**; the header pill shows the count; the sheet lists the items. Screens treat a queued start as started and a queued delivery as done so work carries on (no other optimistic data). A replay the service refuses shows **Couldn't sync** with the error and **Retry / Discard**, and blocks only that tab's later items; a successful item is removed before the next runs, so nothing replays twice; nothing is dropped silently. Starting a stock count needs a connection (counting an open one does not).
+  - **Desktop screens** (billing, purchase, supervisor, MD) pause saving while offline: a banner says so, and buttons that save (primary / success / danger / warning, and the secondary ones that save) are disabled with *Offline: saving is paused until the connection is back*; reading, printing and downloads still work.
+  - **Single device.** The outbox lives in this browser; each tab counts as one device (a phone tab beside a desktop tab), so a tab replays only its own items (a closed tab's items are taken over by another online tab after 45 s). **Real multi-device sync needs the Phase 2 backend.**
+- **Also:** the MD dashboard's grids no longer widen past a 375 px screen (the *Top 5 overdue risk* table made the receivables row 566 px wide).
+- **Storage key** moves to `choice-erp-mvp-db-v10`; the outbox uses `choice-erp-outbox-v1`.
 
 ## Where the specs disagreed, and what the MVP does
 

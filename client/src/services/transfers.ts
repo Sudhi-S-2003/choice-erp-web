@@ -10,8 +10,9 @@ import { issueEwayBill, vehicleNoFor } from './compliance';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, notFound } from './errors';
 import { audit, fiscalYear } from './orders';
-import { parse, transferSchema } from './schemas';
+import { parse, receiveTransferSchema, transferSchema } from './schemas';
 import { availableQty, batchById } from './stock';
+import { parkVehicle, takeVehicleFrom, yardName } from './yards';
 
 // A vehicle is busy from assignment (C1: loading) until the trip closes.
 const ACTIVE_TRIP = ['LOADING', 'LOAD_CHECKED', 'STAGED', 'OUT_FOR_DELIVERY'];
@@ -34,6 +35,8 @@ export function createTransfer(input: unknown, actorId: string) {
     if (!vehicle) throw notFound('Vehicle');
     const onTrip = db.trips.find((t) => t.vehicleId === vehicle.id && ACTIVE_TRIP.includes(t.status));
     if (onTrip) throw conflict('VEHICLE_BUSY', `${vehicle.regNumber} is on ${onTrip.tripNumber}.`);
+    const moving = db.transfers.find((t) => t.vehicleId === vehicle.id && t.status === 'IN_TRANSIT');
+    if (moving) throw conflict('VEHICLE_BUSY', `${vehicle.regNumber} is on transfer ${moving.challanNo} until it is received.`);
     if (new Set(body.lines.map((l) => l.batchId)).size !== body.lines.length) throw badRequest('DUPLICATE_BATCH', 'Each batch can appear only once.');
 
     const lines = body.lines.map((l) => {
@@ -65,7 +68,12 @@ export function createTransfer(input: unknown, actorId: string) {
       createdAt: now,
       receivedBy: null,
       receivedAt: null,
+      takenFromYardId: body.takenFromYardId,
+      recordedYardId: null,
+      parkedAtYardId: null,
     };
+    // D: the godown person dispatching it says which yard the vehicle was taken from.
+    transfer.recordedYardId = takeVehicleFrom(db, vehicle, body.takenFromYardId, actorId, { label: challanNo, refs: { transferId: transfer.id } });
     transfer.ewayBill = issueEwayBill(db, { docType: 'CHL', docNo: challanNo, fromGodownId: from.id, distanceKm: body.distanceKm, vehicleRegNumber: vehicle.regNumber }, new Date(now));
     db.transfers.push(transfer);
     audit(
@@ -73,18 +81,21 @@ export function createTransfer(input: unknown, actorId: string) {
       actorId,
       null,
       'TRANSFER_DISPATCHED',
-      `${challanNo}: ${lines.length} batch(es) ${from.name} → ${to.name} on ${vehicleNoFor(vehicle.regNumber)}; EWB ${transfer.ewayBill.ewbNo} (DEMO)`,
+      `${challanNo}: ${lines.length} batch(es) ${from.name} → ${to.name} on ${vehicleNoFor(vehicle.regNumber)}; EWB ${transfer.ewayBill.ewbNo} (DEMO); taken from ${yardName(db, body.takenFromYardId)}`,
       { transferId: transfer.id, batchId: lines[0].batchId },
     );
     return toTransferView(db, transfer);
   });
 }
 
-/** POST /api/inventory/transfers/:id/receive — the receiving godown confirms; stock lands there. */
-export function receiveTransfer(id: string, actorId: string) {
+/** POST /api/inventory/transfers/:id/receive — the receiving godown confirms; stock lands there. D: and says where the vehicle is parked. */
+export function receiveTransfer(id: string, input: unknown, actorId: string) {
+  const { parkedAtYardId } = parse(receiveTransferSchema, input);
   return transact((db) => {
     const t = findTransfer(db, id);
     if (t.status !== 'IN_TRANSIT') throw conflict('INVALID_STATE', `${t.challanNo} was already received.`);
+    const yard = parkVehicle(db, db.vehicles.find((v) => v.id === t.vehicleId)!, parkedAtYardId);
+    t.parkedAtYardId = yard.id;
     for (const line of t.lines) {
       const src = batchById(db, line.batchId);
       let dest = db.batches.find((b) => b.itemId === line.itemId && b.godownId === t.toGodownId && b.batchNumber === src.batchNumber);
@@ -99,7 +110,7 @@ export function receiveTransfer(id: string, actorId: string) {
     t.receivedBy = actorId;
     t.receivedAt = nowIso();
     const to = db.godowns.find((g) => g.id === t.toGodownId)!;
-    audit(db, actorId, null, 'TRANSFER_RECEIVED', `${t.challanNo}: ${t.lines.length} batch(es) received at ${to.name}`, { transferId: t.id, batchId: t.lines[0].toBatchId ?? undefined });
+    audit(db, actorId, null, 'TRANSFER_RECEIVED', `${t.challanNo}: ${t.lines.length} batch(es) received at ${to.name}; vehicle parked at ${yard.name}`, { transferId: t.id, batchId: t.lines[0].toBatchId ?? undefined });
     return toTransferView(db, t);
   });
 }
@@ -115,6 +126,8 @@ export function toTransferView(db: Database, t: StockTransfer) {
     company: db.companies.find((c) => c.code === (db.settings.invoicingCompanyCode ?? 'CTL')) ?? db.companies[0],
     createdByUser: user(t.createdBy),
     receivedByUser: user(t.receivedBy),
+    takenFromYard: t.takenFromYardId ? yardName(db, t.takenFromYardId) : null,
+    parkedAtYard: t.parkedAtYardId ? yardName(db, t.parkedAtYardId) : null,
     lines: t.lines.map((l) => {
       const batch = db.batches.find((b) => b.id === l.batchId)!;
       return { ...l, item: db.items.find((i) => i.id === l.itemId)!, batch };

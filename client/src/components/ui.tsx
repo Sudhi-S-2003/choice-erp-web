@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, Flame, Info, ShieldAlert, ShieldCheck, X, XCircle } from 'lucide-react';
 import { useEffect, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useWritesPaused } from '../store/network';
 import { useToasts } from '../store/toast';
 import type { CreditStatus, HandoverStatus, OrderPriority, OrderStatus, TripStatus } from '../types';
 
@@ -26,16 +27,28 @@ const SIZES: Record<Size, string> = {
   xl: 'min-h-[56px] px-5 text-base',
 };
 
+/** D: offline on a desktop screen, buttons of these variants (the ones that save) are disabled. */
+const PAUSABLE: Variant[] = ['primary', 'success', 'danger', 'warning', 'dark'];
+export const OFFLINE_PAUSED_TITLE = 'Offline: saving is paused until the connection is back';
+
+/**
+ * `offline`: D (offline mode) — on a desktop screen without a connection, saving buttons are disabled.
+ * 'ok' keeps a button usable (print, download, navigation); 'pause' disables a secondary / ghost button that saves.
+ */
 export function Button({
   variant = 'primary',
   size = 'md',
   className,
+  offline,
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: Size }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: Size; offline?: 'ok' | 'pause' }) {
+  const paused = useWritesPaused() && (offline === 'pause' || (offline !== 'ok' && PAUSABLE.includes(variant)));
   return (
     <button
       type="button"
       {...props}
+      disabled={props.disabled || paused}
+      title={paused ? OFFLINE_PAUSED_TITLE : props.title}
       className={cx(
         'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl font-semibold transition-all',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 active:scale-[0.98] disabled:cursor-not-allowed disabled:active:scale-100',
@@ -82,6 +95,7 @@ export const ORDER_STATUS: Record<OrderStatus, { label: string; tone: Tone }> = 
   ASSIGNED_TO_VEHICLE: { label: 'Released', tone: 'indigo' },
   OUT_FOR_DELIVERY: { label: 'Out for Delivery', tone: 'teal' },
   DELIVERED: { label: 'Delivered', tone: 'emerald' },
+  RETURNED_TO_DEPOT: { label: 'Returned to depot', tone: 'amber' },
   CANCELLED: { label: 'Cancelled', tone: 'slate' },
 };
 

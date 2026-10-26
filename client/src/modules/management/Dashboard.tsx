@@ -14,9 +14,11 @@ import {
   Gauge,
   HandCoins,
   IndianRupee,
+  MapPin,
   PackageX,
   PackageSearch,
   Percent,
+  Route,
   ShieldAlert,
   Truck,
   Users,
@@ -28,7 +30,7 @@ import { useNavigate } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
 import { Badge, Button, CreditStageBadge, KpiTile, ORDER_STATUS, PageHeader, SectionTitle, Segmented, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useDashboard } from '../../hooks/useApi';
+import { useDashboard, useFleetBoard } from '../../hooks/useApi';
 import { formatDate, formatINR, formatINRCompact, formatKm, formatMinutes, formatQty } from '../../lib/format';
 import type { DashboardPeriod } from '../../services/dashboard';
 import { DISCREPANCY_LABELS } from '../../services/inventory';
@@ -46,7 +48,7 @@ const TYPE_SERIES: Series[] = [
   { key: 'WALKIN', label: CUSTOMER_TYPE_LABEL.WALKIN, color: '#eda100' },
 ];
 
-const FLOW: OrderStatus[] = ['CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'RECHECK', 'VERIFIED', 'LOADING', 'LOAD_CHECKED', 'ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY'];
+const FLOW: OrderStatus[] = ['CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'RECHECK', 'VERIFIED', 'LOADING', 'LOAD_CHECKED', 'ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'RETURNED_TO_DEPOT'];
 
 const PERIOD_LABEL: Record<DashboardPeriod, string> = { TODAY: 'today', MTD: 'month to date', L30: 'last 30 days' };
 
@@ -152,7 +154,7 @@ export default function Dashboard() {
         />
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
         <Card title="Sales — last 14 days" action={<Legend series={TYPE_SERIES} />}>
           <StackedColumns
             series={TYPE_SERIES}
@@ -211,7 +213,7 @@ export default function Dashboard() {
         </Card>
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
         <Card title="Receivables ageing" action={<DrillLink onClick={() => navigate('/billing/customers')}>All customers</DrillLink>}>
           <div className="space-y-3">
             {d.ageing.map((a) => (
@@ -296,7 +298,7 @@ export default function Dashboard() {
         </div>
       </Card>
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
         <Card
           title={
             <span>
@@ -405,7 +407,7 @@ export default function Dashboard() {
         </div>
       </Card>
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
         <Card title="Fleet today" action={<DrillLink onClick={() => navigate('/billing/dispatch')}>Dispatch</DrillLink>}>
           <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
             {[
@@ -461,8 +463,10 @@ export default function Dashboard() {
         </Card>
       </div>
 
+      <FleetYardsCard mismatches={d.exceptions.locationMismatches.count} periodLabel={PERIOD_LABEL[period]} onOpen={() => navigate('/admin/fleet')} />
+
       <Card title={`Exceptions · ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={() => navigate(`/admin/activity?from=${d.from}`)}>Activity log</DrillLink>}>
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           <ExceptionBlock title="Credit overrides granted" icon={<ShieldAlert className="h-4 w-4" />} onClick={() => orders({ credit: 'OVERRIDDEN', from: d.from })}>
             <div className="font-display text-2xl font-semibold tabular-nums">{d.exceptions.creditOverrides.count}</div>
             <div className="text-xs text-slate-500">worth {formatINR(d.exceptions.creditOverrides.value)}</div>
@@ -507,9 +511,53 @@ export default function Dashboard() {
               short {formatINR(-d.exceptions.cashVariance.shortage)} · excess {formatINR(d.exceptions.cashVariance.excess)}
             </div>
           </ExceptionBlock>
+          {/* D: supervisor changes to trips on the road, and vehicles taken from a yard other than the recorded one. */}
+          <ExceptionBlock title="Trip overrides" icon={<Route className="h-4 w-4" />} onClick={() => navigate(`/admin/activity?from=${d.from}&area=DISPATCH&q=override`)}>
+            <div className="font-display text-2xl font-semibold tabular-nums">{d.exceptions.tripOverrides.count}</div>
+            <div className="text-xs text-slate-500">
+              {d.exceptions.tripOverrides.added} added · {d.exceptions.tripOverrides.removed} returned to depot · {d.exceptions.tripOverrides.moved} moved
+            </div>
+          </ExceptionBlock>
+          <ExceptionBlock title="Location mismatches" icon={<MapPin className="h-4 w-4" />} onClick={() => navigate('/admin/fleet')}>
+            <div className="font-display text-2xl font-semibold tabular-nums">{d.exceptions.locationMismatches.count}</div>
+            <ul className="space-y-0.5 text-xs text-slate-500">
+              {d.exceptions.locationMismatches.latest.length === 0 ? <li>Every vehicle was taken from the yard on record.</li> : d.exceptions.locationMismatches.latest.map((m) => <li key={m}>{m}</li>)}
+            </ul>
+          </ExceptionBlock>
         </div>
       </Card>
     </div>
+  );
+}
+
+/** D: the fleet board in brief — each yard's vehicles, what is on the road, mismatches. */
+function FleetYardsCard({ mismatches, periodLabel, onOpen }: { mismatches: number; periodLabel: string; onOpen: () => void }) {
+  const { data: board } = useFleetBoard();
+  if (!board) return null;
+  return (
+    <Card title="Fleet & yards" action={<DrillLink onClick={onOpen}>Fleet board</DrillLink>}>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+        {board.yards.map((y) => (
+          <button key={y.id} type="button" onClick={onOpen} className="rounded-xl bg-trip-50 px-3 py-2.5 text-left ring-1 ring-inset ring-trip-200 hover:ring-trip-200/0 hover:shadow-card">
+            <div className="flex items-center gap-1 text-xs font-semibold text-slate-700">
+              <MapPin className="h-3.5 w-3.5 text-teal-600" /> <span className="truncate">{y.name}</span>
+            </div>
+            <div className="mt-0.5 font-display text-xl font-semibold tabular-nums">{y.vehicles.length}</div>
+            <div className="truncate text-[11px] text-slate-500">{y.vehicles.map((v) => `${v.regNumber.slice(-4)} ${v.stateLabel.toLowerCase()}`).join(' · ') || 'empty'}</div>
+          </button>
+        ))}
+        <button type="button" onClick={onOpen} className="rounded-xl bg-slate-50 px-3 py-2.5 text-left ring-1 ring-inset ring-slate-200">
+          <div className="flex items-center gap-1 text-xs font-semibold text-slate-700">
+            <Truck className="h-3.5 w-3.5 text-teal-600" /> On the road
+          </div>
+          <div className="mt-0.5 font-display text-xl font-semibold tabular-nums">{board.onRoad.length}</div>
+          <div className="truncate text-[11px] text-slate-500">{board.onRoad.map((v) => `${v.regNumber.slice(-4)} ${v.trip?.tripNumber ?? v.transfer?.challanNo ?? ''}`).join(' · ') || 'none'}</div>
+        </button>
+      </div>
+      <div className={cx('mt-3 flex items-center gap-1.5 text-xs', mismatches ? 'font-semibold text-rose-700' : 'text-slate-500')}>
+        <AlertTriangle className="h-3.5 w-3.5" /> {mismatches} location mismatch(es) · {periodLabel}
+      </div>
+    </Card>
   );
 }
 

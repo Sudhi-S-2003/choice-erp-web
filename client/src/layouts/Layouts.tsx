@@ -6,6 +6,7 @@ import {
   BookUser,
   Building2,
   CalendarCheck,
+  CarFront,
   ClipboardCheck,
   ClipboardList,
   FileCheck2,
@@ -45,6 +46,7 @@ import {
   useTransfers,
   useUsers,
 } from '../hooks/useApi';
+import { NetworkPill } from '../components/Offline';
 import { MyDesk } from '../modules/staff/MyDesk';
 import { holds } from '../services/roles';
 import { DESK_DEFAULT, ROLE_HOME, useSession } from '../store/session';
@@ -142,6 +144,7 @@ function DesktopShell() {
       { to: '/management/dashboard', label: 'MD dashboard', icon: <BarChart3 className={icon} /> },
       { to: '/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} /> },
       { to: '/admin/activity', label: 'Activity log', icon: <History className={icon} /> },
+      { to: '/admin/fleet', label: 'Fleet board', icon: <CarFront className={icon} /> },
     ],
   };
   // E: the Purchase desk (Purchase role; the supervisor and the MD see it too).
@@ -319,11 +322,15 @@ export function MobileHeader({ title, subtitle, variant = 'brand', right }: { ti
       <div className="pointer-events-none absolute -right-10 -top-16 h-48 w-48 rounded-full bg-white/10" />
       <div className="pointer-events-none absolute -bottom-20 left-10 h-40 w-40 rounded-full bg-white/5" />
       <div className="relative mx-auto flex max-w-3xl items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <div className="text-label-md font-medium uppercase tracking-wider text-white/70">{subtitle}</div>
           <h1 className="mt-0.5 text-headline-sm font-bold">{title}</h1>
         </div>
-        {right}
+        {/* D: connection state and the outbox count, on every phone screen. */}
+        <div className="flex shrink-0 flex-col items-end gap-2">
+          <NetworkPill />
+          {right}
+        </div>
       </div>
     </header>
   );

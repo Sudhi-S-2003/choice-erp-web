@@ -23,6 +23,8 @@ const ORDER_STAGE: Partial<Record<OrderStatus, CrewStage>> = {
   PENDING_INVENTORY: 'WAITING_PICK',
   RECHECK: 'RECHECK',
   VERIFIED: 'STAGING',
+  // D: back at the depot (already invoiced), waiting on the bay for another truck.
+  RETURNED_TO_DEPOT: 'STAGING',
   LOADING: 'LOADING',
   LOAD_CHECKED: 'LOAD_CHECKED',
   ASSIGNED_TO_VEHICLE: 'RELEASED',
@@ -78,6 +80,8 @@ export interface CrewOrder {
   urgent: boolean;
   wantedBy: string;
   counterPickup: boolean;
+  /** D: taken off a trip on the road and back at the depot (already invoiced). */
+  returned: boolean;
   /** Who is on it at this stage: the godown person who claimed the pick, or null. */
   picker: string | null;
   trip: { tripNumber: string; stop: number | null; vehicle: string; driver: string } | null;
@@ -149,6 +153,7 @@ function crewOrder(db: Database, o: SalesOrder, stage: CrewStage): CrewOrder {
     urgent: o.priority === 'URGENT',
     wantedBy: o.wantedBy,
     counterPickup: !o.deliveryRequired,
+    returned: o.status === 'RETURNED_TO_DEPOT',
     picker: short(db, o.pickerId),
     trip: t
       ? { tripNumber: t.tripNumber, stop: o.tripStopPriority, vehicle: db.vehicles.find((v) => v.id === t.vehicleId)?.regNumber ?? '', driver: short(db, t.driverId) ?? '' }

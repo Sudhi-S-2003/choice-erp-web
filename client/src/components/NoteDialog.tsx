@@ -7,7 +7,7 @@ import { Button, Modal } from './ui';
 export function NoteDialog() {
   const { request, close } = useNoteDialog();
   const [note, setNote] = useState('');
-  useEffect(() => setNote(''), [request]);
+  useEffect(() => setNote(request?.initial ?? ''), [request]);
   useEffect(() => {
     if (!request) return;
     // Capture phase, so Escape closes only this dialog and not a modal underneath it.

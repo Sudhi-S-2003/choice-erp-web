@@ -117,7 +117,7 @@ export function ClaimBar({ kind, id, doc, holderId, className }: { kind: 'PICK' 
         </Badge>
       ) : (
         actor.holds(DUTY_ROLE[kind]) && (
-          <Button size="sm" variant="secondary" disabled={claim.isPending} onClick={() => claim.mutate(undefined, { onSuccess: () => toast.success(`${doc} is yours.`) })}>
+          <Button size="sm" variant="secondary" offline="pause" disabled={claim.isPending} onClick={() => claim.mutate(undefined, { onSuccess: () => toast.success(`${doc} is yours.`) })}>
             <Hand className="h-3.5 w-3.5" /> Claim {kind === 'PICK' ? 'pick' : 'load check'}
           </Button>
         )

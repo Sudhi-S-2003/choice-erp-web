@@ -301,6 +301,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
             {po && ['DRAFT', 'AWAITING_APPROVAL', 'APPROVED'].includes(po.status) && (
               <Button
                 variant="ghost"
+                offline="pause"
                 disabled={cancel.isPending}
                 onClick={async () => {
                   const note = await askNote({ title: `Cancel ${po.poNo}?`, label: 'Why is it cancelled?', confirmLabel: 'Cancel PO', tone: 'danger' });
@@ -345,6 +346,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
           {po.status === 'SENT' && po.grns.length === 0 && (
             <Button
               variant="ghost"
+              offline="pause"
               disabled={cancel.isPending}
               onClick={async () => {
                 const note = await askNote({ title: `Cancel ${po.poNo}?`, label: 'Why is it cancelled?', confirmLabel: 'Cancel PO', tone: 'danger' });
@@ -357,6 +359,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
           {po.status === 'PARTLY_RECEIVED' && (
             <Button
               variant="secondary"
+              offline="pause"
               disabled={shortClose.isPending}
               onClick={async () => {
                 const note = await askNote({ title: `Short-close ${po.poNo}?`, message: 'What is still pending will no longer be expected.', label: 'Why will the rest not come?', confirmLabel: 'Short-close', tone: 'warning' });

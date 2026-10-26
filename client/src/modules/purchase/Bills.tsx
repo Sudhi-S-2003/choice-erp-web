@@ -119,6 +119,7 @@ export function BillModal({ bill, onClose }: { bill: BillView | null; onClose: (
           {canCancel && (
             <Button
               variant="ghost"
+              offline="pause"
               disabled={cancel.isPending}
               onClick={async () => {
                 const note = await askNote({ title: `Cancel ${bill.billRef}?`, message: 'Its receiving notes can be billed again.', label: 'Why is it cancelled?', confirmLabel: 'Cancel bill', tone: 'danger' });

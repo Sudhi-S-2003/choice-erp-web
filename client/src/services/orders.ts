@@ -477,7 +477,11 @@ export const LOADING_TRIP: TripStatus[] = ['LOADING', 'LOAD_CHECKED'];
 /** A recheck can be asked for once the godown has verified, until release. */
 export const RECHECKABLE: OrderStatus[] = ['VERIFIED', 'LOADING', 'LOAD_CHECKED'];
 
-export const isEditable = (o: Pick<SalesOrder, 'status'>) => EDITABLE_STATUSES.includes(o.status);
+/** D: an invoiced order is never editable, including one returned to the depot and loading again. */
+export const isEditable = (o: Pick<SalesOrder, 'status' | 'invoiceNo'>) => EDITABLE_STATUSES.includes(o.status) && !o.invoiceNo;
+
+/** D: an order returned to the depot (already invoiced) that is on a truck being loaded again. */
+export const isReloading = (o: Pick<SalesOrder, 'status' | 'invoiceNo'>) => !!o.invoiceNo && (o.status === 'LOADING' || o.status === 'LOAD_CHECKED');
 
 export function findTrip(db: Database, id: string) {
   const t = db.trips.find((x) => x.id === id);
@@ -488,6 +492,9 @@ export function findTrip(db: Database, id: string) {
 /** Refuses any change once the order is invoiced: released on a trip (or started), paid at the counter, or cancelled. */
 export function assertBeforeRelease(db: Database, order: SalesOrder, action: string) {
   if (isEditable(order)) return;
+  if (isReloading(order) || order.status === 'RETURNED_TO_DEPOT') {
+    throw conflict('ORDER_LOCKED', `${order.orderNo} is already invoiced as ${order.invoiceNo} (returned to the depot); it can no longer be ${action}. Take it off the truck instead if it should not go.`);
+  }
   const trip = order.deliveryTripId ? db.trips.find((t) => t.id === order.deliveryTripId) : undefined;
   const where =
     order.status === 'COMPLETED_COUNTER'
@@ -734,12 +741,21 @@ export function revokeFromTrip(orderId: string, input: unknown, actorId: string)
   const { reason } = parse(revokeSchema, input);
   return transact((db) => {
     const order = findOrder(db, orderId);
-    assertBeforeRelease(db, order, 'revoked from its truck');
+    // D: an invoiced order back on a loading truck goes back to the depot, keeping its invoice and freight.
+    const reloading = isReloading(order);
+    if (!reloading) assertBeforeRelease(db, order, 'revoked from its truck');
     if (!order.deliveryTripId) throw conflict('NOT_ON_TRUCK', `${order.orderNo} is not on a truck.`);
     const trip = findTrip(db, order.deliveryTripId);
     const reg = db.vehicles.find((v) => v.id === trip.vehicleId)?.regNumber ?? '';
-    detachFromTrip(order);
-    if (order.status === 'LOADING' || order.status === 'LOAD_CHECKED') order.status = 'VERIFIED';
+    if (reloading) {
+      order.deliveryTripId = null;
+      order.tripStopPriority = null;
+      for (const l of order.items) l.loaded = false;
+      order.status = 'RETURNED_TO_DEPOT';
+    } else {
+      detachFromTrip(order);
+      if (order.status === 'LOADING' || order.status === 'LOAD_CHECKED') order.status = 'VERIFIED';
+    }
     order.updatedAt = nowIso();
     const note = reason?.trim();
     audit(
@@ -747,7 +763,9 @@ export function revokeFromTrip(orderId: string, input: unknown, actorId: string)
       actorId,
       order.id,
       'REVOKED_FROM_TRIP',
-      `Revoked from ${trip.tripNumber} on ${reg}${note ? `: ${note}` : ''}; ${order.status === 'VERIFIED' ? 'back in dispatch staging' : `stays ${order.status}`}`,
+      `Revoked from ${trip.tripNumber} on ${reg}${note ? `: ${note}` : ''}; ${
+        order.status === 'VERIFIED' ? 'back in dispatch staging' : order.status === 'RETURNED_TO_DEPOT' ? `back at the depot, still invoiced as ${order.invoiceNo}` : `stays ${order.status}`
+      }`,
       { tripId: trip.id },
     );
     // The truck's contents changed: security signs the remaining load off again.

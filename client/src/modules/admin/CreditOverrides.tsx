@@ -100,6 +100,7 @@ function HoldCard({ order, customer }: { order: OrderView; customer: CustomerVie
         <div className="flex flex-wrap justify-end gap-2">
           <Button
             variant="secondary"
+            offline="pause"
             disabled={!note.trim() || reject.isPending}
             onClick={() => reject.mutate(undefined, { onSuccess: () => toast.info(`${order.orderNo} returned to billing as a draft; stock released.`) })}
           >

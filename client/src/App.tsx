@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { RoleSwitcherBar } from './components/RoleSwitcherBar';
 import { NoteDialog } from './components/NoteDialog';
+import { OfflineBanner, UpdatePrompt } from './components/Offline';
 import { Toaster } from './components/ui';
 import { useLiveData } from './hooks/useApi';
 import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout, PurchaseLayout, SecurityLayout } from './layouts/Layouts';
@@ -9,6 +10,7 @@ import CreditOverrides from './modules/admin/CreditOverrides';
 import CompanyMaster from './modules/admin/CompanyMaster';
 import StaffRoles from './modules/admin/StaffRoles';
 import DocumentNumbering from './modules/admin/DocumentNumbering';
+import FleetBoard from './modules/admin/FleetBoard';
 import PurchaseApprovals from './modules/admin/PurchaseApprovals';
 import StockTake from './modules/admin/StockTake';
 import SettingsPage from './modules/admin/SettingsPage';
@@ -69,6 +71,7 @@ export default function App() {
   return (
     <div className="min-h-screen">
       <RoleSwitcherBar />
+      <OfflineBanner />
       <Routes>
         <Route path="/" element={<Navigate to={ROLE_HOME[role]} replace />} />
         <Route element={<BillingLayout />}>
@@ -142,11 +145,13 @@ export default function App() {
           <Route path="/admin/settings/company" element={<CompanyMaster />} />
           <Route path="/admin/settings/numbering" element={<DocumentNumbering />} />
           <Route path="/admin/activity" element={<ActivityLog />} />
+          <Route path="/admin/fleet" element={<FleetBoard />} />
         </Route>
         <Route path="*" element={<Navigate to={ROLE_HOME[role]} replace />} />
       </Routes>
       <Toaster />
       <NoteDialog />
+      <UpdatePrompt />
     </div>
   );
 }

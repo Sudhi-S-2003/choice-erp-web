@@ -74,9 +74,9 @@ function runDay() {
   );
   verifyAll(box.id);
   const trip = loadAndRelease({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'Central', stops: [{ orderId: box.id, priority: 1 }] }, BILLING);
-  dispatch.startTrip(trip.tripId, { startOdometer: 62890 }, 'usr-rajesh');
+  dispatch.startTrip(trip.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, 'usr-rajesh');
   dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 890, reference: 'UPI/88213' }] }, 'usr-rajesh');
-  dispatch.completeTrip(trip.tripId, { endOdometer: 62912 }, 'usr-rajesh');
+  dispatch.completeTrip(trip.tripId, { endOdometer: 62912, parkedAtYardId: 'yard-3' }, 'usr-rajesh');
   receiveHandover({ tripId: trip.tripId, amount: 1000 }, BILLING);
   inventory.logDamage({ godownId: 'gdn-chk', batchId: 'batch-exp-batch-09', quantity: 2, category: 'CARTON_CRUSHED', remarks: 'Dropped, "two" packs, split' }, GODOWN);
   updateSettings({ creditWarnPct: 75, overdueGraceDays: 30, ewayThreshold: 0, nearExpiryDays: 30 }, 'usr-arun');
@@ -469,9 +469,9 @@ function replayDemoScript() {
   orders.adjustOrder(s1.id, { resubmitToInventory: true, adjustedItems: [line('item-ctl1001', 'gdn-chk', 10, 620), line('item-ctl1001', 'gdn-ptt', 5, 620)] }, BILLING);
   verifyAll(s1.id);
   const t1 = loadAndRelease({ vehicleId: 'veh-tata-ace', driverId: 'usr-suresh', routeName: 'Route A: Kazhakkoottam / Technopark', stops: [{ orderId: s1.id, priority: 1 }] }, BILLING);
-  dispatch.startTrip(t1.tripId, { startOdometer: 48250 }, 'usr-suresh');
+  dispatch.startTrip(t1.tripId, { startOdometer: 48250, takenFromYardId: 'yard-2' }, 'usr-suresh');
   dispatch.deliverOrder(s1.id, { podPhotoUrl: POD, receiverName: 'Chef Rajesh (Head Kitchen)' }, 'usr-suresh');
-  dispatch.completeTrip(t1.tripId, { endOdometer: 48278 }, 'usr-suresh');
+  dispatch.completeTrip(t1.tripId, { endOdometer: 48278, parkedAtYardId: 'yard-2' }, 'usr-suresh');
   orders.createCounterSale(
     { ...base, deliveryRequired: false, submitToInventory: false, customerId: 'cust-006', priceLevel: 'Cash & Carry', paymentMode: 'CASH', items: [line('item-fruit-88', 'gdn-chk', 2, 28.8), line('item-2m-white', 'gdn-chk', 1, 257.14)] },
     { components: [{ mode: 'CASH', amount: 168 }, { mode: 'UPI', amount: 200, reference: 'UPI/42890123' }], cashTendered: 200 },
@@ -486,7 +486,7 @@ function replayDemoScript() {
   verifyAll(cape.id);
   verifyAll(box.id);
   const t2 = loadAndRelease({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'Route C: Kollam (NH 66)', stops: [{ orderId: box.id, priority: 1 }, { orderId: cape.id, priority: 2 }] }, BILLING);
-  dispatch.startTrip(t2.tripId, { startOdometer: 62890 }, 'usr-rajesh');
+  dispatch.startTrip(t2.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, 'usr-rajesh');
   dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 890, reference: 'UPI/88213' }] }, 'usr-rajesh');
   dispatch.deliverOrder(cape.id, { podPhotoUrl: POD, receiverName: 'Chef' }, 'usr-rajesh');
   updateSettings({ ...settings, overdueGraceDays: 10 }, 'usr-arun');
@@ -495,7 +495,7 @@ function replayDemoScript() {
   const bill = getDb().bills.find((b) => b.ref === 'FW-04987/26-27')!;
   recordCollection({ customerId: 'cust-007', allocation: 'SELECTED', billIds: [bill.id], components: [{ mode: 'CASH', amount: 30000 }, { mode: 'CHEQUE', amount: 50000, reference: '004512' }] }, BILLING);
   orders.createOrder({ ...base, customerId: 'cust-007', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', items: [line('item-mcc-9mm', 'gdn-chk', 10, 141)] }, BILLING);
-  dispatch.completeTrip(t2.tripId, { endOdometer: 62912 }, 'usr-rajesh');
+  dispatch.completeTrip(t2.tripId, { endOdometer: 62912, parkedAtYardId: 'yard-3' }, 'usr-rajesh');
   receiveHandover({ tripId: t2.tripId, amount: 1000 }, BILLING);
   openToday();
   closeCounter(

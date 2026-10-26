@@ -486,7 +486,7 @@ export default function OrderEntry() {
                         <AlertTriangle className="h-3.5 w-3.5" />
                         Requested {formatQty(l.qty, l.item.uomPrecision)} exceeds {shortGodown(godowns.find((g) => g.id === l.godownId)?.name ?? '')} stock by{' '}
                         {formatQty(l.overBy, l.item.uomPrecision)}.
-                        <Button size="sm" variant="warning" onClick={() => splitLine(l)}>
+                        <Button size="sm" variant="warning" offline="ok" onClick={() => splitLine(l)}>
                           <Split className="h-3 w-3" /> Split across godowns
                         </Button>
                       </div>
@@ -614,7 +614,7 @@ export default function OrderEntry() {
             <Button variant="ghost" onClick={draft.reset}>
               Clear
             </Button>
-            <Button variant="secondary" onClick={onSaveDraft} disabled={!customer || validLines.length === 0 || submit.isPending}>
+            <Button variant="secondary" offline="pause" onClick={onSaveDraft} disabled={!customer || validLines.length === 0 || submit.isPending}>
               <Save className="h-4 w-4" /> Save draft
             </Button>
             <Button variant="success" onClick={() => setPayOpen(true)} disabled={!canSubmit}>

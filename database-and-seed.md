@@ -1612,3 +1612,58 @@ model StockCount {
     On the plain seed, payables are ₹1,22,230 and overdue ₹85,980.
   * **Demo history** (`data/purchaseHistory.ts`, after the 30-day sales history): PO-H0001 fries 400 kg (SUP-003, received, billed, ₹25,000 paid by bank); PO-H0002 oil 300 (SUP-002, 4 leaking bottles not accepted, short-closed, billed for 300 with a noted quantity difference); PO-H0003 cream 120 (SUP-005, received, billed, about a week overdue); PO-H0004 sauces, mayo and chips (SUP-004, inter-state IGST, ₹73,379, approved by Arun above the limit, delivered to Pattom 32 days ago, before the sales history starts, and billed 8 days ago with the supplier's monthly statement, ₹30,000 paid by bank, the opening balance first); PO-H0005 chicken (SUP-001, 20 of 50 breast and all 60 nuggets received, so 30 breast are **on order**; billed; a ₹20,000 cheque against the opening balance). Every receipt went into an existing seed batch with the same expiry, at the current rate, so stock and cost estimates are exactly the seed's; payments are bank or cheque only, so past counter closings are unchanged. Payables on the demo seed: **₹2,71,116**, overdue **₹70,464**.
 * **Storage:** the browser store moves to `choice-erp-mvp-db-v9`.
+
+### 3.11 D: trip overrides on the road, yards & vehicle location, offline outbox (26 Oct)
+
+Additive. `OrderStatus` gains `RETURNED_TO_DEPOT`; `Vehicle` gains `currentYardId`; `DeliveryTrip` and `StockTransfer` gain the journey's yards; new `Yard` and `YardCorrection` tables; `AuditRefs` gains `fromTripId`, `vehicleId` and `yardId`.
+
+```prisma
+enum OrderStatus { /* … §3.8 values … */  RETURNED_TO_DEPOT }   // taken off a trip on the road; still invoiced
+
+model Yard {
+  id         String    @id                 // yard-1 … yard-4 in the seed
+  name       String                        // unique among active yards; the supervisor renames
+  active     Boolean   @default(true)      // "removed" = inactive, kept so old journeys keep the name
+  createdAt  DateTime
+}
+
+model Vehicle {
+  // … §1 fields …
+  currentYardId  String?                   // set by each journey's "parked at" or a supervisor correction
+}
+
+model DeliveryTrip {
+  // … §3.9 fields …
+  takenFromYardId  String?                 // chosen by the driver at the start
+  recordedYardId   String?                 // the vehicle's yard on record at that moment (≠ taken from → mismatch)
+  parkedAtYardId   String?                 // chosen by the driver at the close; becomes Vehicle.currentYardId
+}
+
+model StockTransfer {
+  // … §3.6 fields …
+  takenFromYardId  String?                 // chosen by the godown person dispatching it
+  recordedYardId   String?
+  parkedAtYardId   String?                 // chosen by the godown person receiving it
+}
+
+model YardCorrection {
+  id          String    @id
+  vehicleId   String
+  fromYardId  String?
+  toYardId    String
+  reason      String                       // required
+  by          String                       // the supervisor
+  at          DateTime
+}
+```
+
+* **Overrides (supervisor only, a reason each time, trips that are `OUT_FOR_DELIVERY`):**
+  * *Add a stop* — a `VERIFIED` delivery order (or a `RETURNED_TO_DEPOT` one) gets `deliveryTripId` and the next `tripStopPriority`; its lines are marked `loaded` (audited `LOADED_OUTSIDE_GATE`); a verified order is then billed as at release (`finalizeBilling`, IRN, an e-Way Bill whose Part B is the trip's vehicle, `chargeToAccount` for credit) and goes `ASSIGNED_TO_VEHICLE` → `OUT_FOR_DELIVERY`; a returned order only has its Part B updated. Trip-level `STOP_ADDED`.
+  * *Remove* — an undelivered stop: `deliveryTripId` and `tripStopPriority` cleared, `loaded` cleared, status `RETURNED_TO_DEPOT`; `invoiceNo`, `einvoice`, `ewayBill`, totals, freight, receipts, bills and stock (billed) are untouched. `STOP_REMOVED`.
+  * *Move* — an undelivered stop to a trip in `LOADING`, `LOAD_CHECKED`, `STAGED` or `OUT_FOR_DELIVERY` as its next stop. To `LOADING` / `LOAD_CHECKED`: status `LOADING`, `loaded` cleared, the trip back to `LOADING` for a new sign-off, Part B at that trip's release. To `STAGED`: `ASSIGNED_TO_VEHICLE`, loaded outside the gate check, Part B now. To `OUT_FOR_DELIVERY`: stays out for delivery, Part B now. `STOP_MOVED` with `refs.tripId` = to, `refs.fromTripId` = from.
+* **Invoiced orders back on a truck.** An order with an `invoiceNo` is never editable (`isEditable` = editable status **and** no invoice). A `RETURNED_TO_DEPOT` order can be assigned like a verified one (its totals and freight stay as invoiced); security ticks it as usual (flagging or rechecking it is refused); revoking it returns it to `RETURNED_TO_DEPOT`; release skips billing for it and only updates its e-Way Bill: `vehicleNo` = the new vehicle, `partBUpdatedAt` = now (`RERELEASED`, `EWB_PART_B_UPDATED`). No new FW/FR, IRN or EWB number.
+* **Yards.** Start (`takenFromYardId`) and close (`parkedAtYardId`) of a trip and dispatch (`takenFromYardId`) and receipt (`parkedAtYardId`) of a transfer require an active yard. `recordedYardId` = the vehicle's `currentYardId` at the start; a difference is audited `YARD_MISMATCH` with `refs.vehicleId`. Parked at sets `Vehicle.currentYardId`. Yard master changes (`YARD_ADDED`, `YARD_RENAMED`, `YARD_REMOVED`) and `VEHICLE_YARD_SET` corrections are supervisor only; a yard with any vehicle recorded there cannot be removed; at least one yard stays. A vehicle with an `IN_TRANSIT` transfer is busy for trips and other transfers.
+* **Audit.** Dispatch area: `STOP_ADDED`, `STOP_REMOVED`, `STOP_MOVED`, `LOADED_OUTSIDE_GATE`, `RERELEASED`, `EWB_PART_B_UPDATED`, `YARD_ADDED`, `YARD_RENAMED`, `YARD_REMOVED`, `VEHICLE_YARD_SET`, `YARD_MISMATCH`. Order entries carry their status, so the log replays *Out for Delivery → Returned to depot*.
+* **Offline outbox (browser only, not in the database).** `localStorage['choice-erp-outbox-v1']`: an ordered list of `{ id, op, args, label, refs, role, device, createdAt, status: PENDING | FAILED, error, attempts }`, replayed in order by the device (tab) that queued it; a successful item is removed before the next runs; a failed one keeps its error until retried or discarded. Real multi-device sync (a server-side outbox with idempotency keys) is Phase 2.
+* **Seed:** yards `yard-1` … `yard-4` named *Yard 1* … *Yard 4* (placeholders); `currentYardId`: veh-bolero `yard-1`, veh-tata-ace `yard-2`, veh-dost `yard-3`; Yard 4 empty. **Demo history:** every historical trip has `takenFromYardId` = `recordedYardId` = the previous trip's `parkedAtYardId` and the last one parks at the seeded yard (deterministic, no random draws), so no mismatch and no existing figure changes. There are no historical transfers.
+* **Storage:** the browser store moves to `choice-erp-mvp-db-v10`.

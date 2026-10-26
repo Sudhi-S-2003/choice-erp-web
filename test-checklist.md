@@ -1,6 +1,6 @@
 # Choice ERP MVP: Combined Test Run
 
-One pass through every feature, from MVP through Phase A, Phase B, the compliance add-on, C1 (security load check, recheck, edits until release, revoke, driver cheques), C2 (several roles per person, trip collectors, the change float, handovers, the crew board, product codes) and E (purchase: suppliers, POs with approval, two-step receiving, supplier bills, payments; stock-take blind counts). It takes about an hour and a half.
+One pass through every feature, from MVP through Phase A, Phase B, the compliance add-on, C1 (security load check, recheck, edits until release, revoke, driver cheques), C2 (several roles per person, trip collectors, the change float, handovers, the crew board, product codes), E (purchase: suppliers, POs with approval, two-step receiving, supplier bills, payments; stock-take blind counts) and D (supervisor overrides on trips on the road, yards and vehicle location, offline mode). It takes about an hour and three quarters.
 
 The full narrative, with every expected value spelled out, is in `testing-and-demo-script.md` (§ numbers are given in brackets). This checklist runs the same steps once, in one order, and checks each figure in one place.
 
@@ -319,6 +319,27 @@ Run this after **Reset demo** (a separate run: PO-00001, GRN-00001/2, PB-00001, 
 18. **Manoj → Receive:** ✅ *Expected deliveries · 1*: PO-H0005, late, Chicken Breast 30 Pack. **Biju:** ✅ a note assigned to Manoj is greyed, *0 for you*, no Receive badge.
 19. **Arun → Stock ledger → FORTUNE FRYOLA SUN → Movement history:** ✅ receipts, sales, damage and the SC-00001 −3 adjustment, each with document and person; *Physical stock now* = the batches' total; no negative balance anywhere.
 
+## Part 12c: D — trip overrides on the road, yards, offline mode (§15c)
+
+Run this after **Reset demo** (a separate run: ORD-2026-0001…0004, TRIP-2026-0045…0047, FR-03009, FW-05696…05698, RCT-00001). Keep a desktop window and a 375 px phone window; *Simulate offline* is per window.
+
+1. **Anjali:** four COD orders of FORTUNE FRYOLA SUN from Chackai: Chinese Box × 2 (₹378), Hotel Sea Pearl × 3 (₹567), Lulu × 1 (₹189), Oldskool × 2 (₹378); **Manoj** picks them. **Dispatch:** ✅ vehicles show their yard (*KL-01-BR-7567 … · Yard 2*). 0001 + 0002 → KL-01-BR-7567 / Suresh = **TRIP-0045**; 0003 → KL-01-BW-8821 / Rajesh = **TRIP-0046**. **Vinod** signs both off; **Anjali** releases: ✅ FR-03009, FW-05696, FW-05697.
+2. **Suresh (phone):** ✅ *Taken from (yard)* is required; choose **Yard 3** → ✅ the *recorded at Yard 2* warning; start at 48250 → ✅ *from Yard 3*. **Rajesh** starts from **Yard 3** at 62890.
+3. **Arun → Dispatch → On the road** (✅ Anjali sees it read-only):
+   * **Add stop** to TRIP-0045: ORD-0004 with a reason → ✅ stop 3, **FW-05698**, e-Invoice and e-Way Bill with Part B KL01BR7567; on Suresh's run sheet. A blank reason can't be confirmed.
+   * **Move** Hotel Sea Pearl → TRIP-0046 → ✅ stop 2 there, Part B **KL01BW8821**, same EWB number.
+   * **Return to depot** The Chinese Box → ✅ *still invoiced as FR-03009*; back at the bay with the *Returned to depot* badge; ✅ not editable.
+   * ✅ Suresh's run sheet: *Changed by the supervisor* (moved / taken off).
+   * ✅ **Activity log** (Dispatch, `override`): stop added, loaded outside the gate check, stop moved (TRIP-0045 → TRIP-0046), stop returned to depot (*Out for Delivery → Returned to depot*), all *as Supervisor*.
+4. **Arun → Fleet board:** ✅ Yard 1 Bolero *Free*; On the road: 7567 **Mismatch** (*taken from Yard 3 · last parked Yard 2*) and 8821; *1 location mismatch(es)*. 7567's **Location history** ✅ first row highlighted *Recorded at Yard 2, taken from Yard 3*; older rows chain yard to yard. **Rename** Yard 1 → *Chackai front yard* ✅ everywhere. ✅ Yard 2's bin is disabled; Yard 4's works. ✅ **Correct yard** needs a reason and shows as a *Correction* row.
+   * **Mohan → MD dashboard:** ✅ **Fleet & yards** card; Exceptions **Trip overrides 3** (1 added · 1 returned · 1 moved), **Location mismatches 1**.
+5. **Suresh (phone) → Online pill → Simulate offline:** ✅ amber pill and banner. Deliver Oldskool (₹378 cash, sample receipt) → ✅ **Will sync**, pill **Offline 1**. Close trip at **48281**, parked at **Yard 2** → ✅ **Offline 2**; *Trip close saved on this phone*. ✅ Desktop: TRIP-0045 still on the road.
+   * Simulate offline **off** → ✅ *2 change(s) from this phone synced*; TRIP-0045 closed, 31 km; **RCT-00001**; fleet board: 7567 at **Yard 2**, *Free*.
+6. **Rajesh (phone) → Simulate offline** → deliver Lulu (₹189) → ✅ *Will sync*. **Arun (desktop) → Return to depot** on Lulu ✅ works. **Rajesh → online:** ✅ red banner and pill, **Couldn't sync** *…no longer on your trip: the supervisor returned it to the depot*, **Retry** (✅ same error), **Discard** (✅ empty). Rajesh delivers Hotel Sea Pearl (₹567) and closes at 62910, parked at Yard 3.
+7. **Anjali:** The Chinese Box + Lulu (*Returned to depot*) → KL-01-CD-4512 (*Chackai front yard*) / Suresh = **TRIP-0047**; ✅ *2 returned order(s) keep their invoice*. **Vinod** checks both; **Release** ✅ *0 invoice(s)… 2 returned order(s) keep their invoice, e-Way Bill Part B updated*; same EWB numbers, Part B **KL01CD4512**; ✅ sales register has FR-03009 and FW-05697 once each.
+8. **Desktop offline** (dev tools → Network → Offline): ✅ banner *Saving is paused…*; save buttons disabled with the tooltip; print and downloads work.
+9. **Production build** (`npm run build && npm run preview`, or Vercel): ✅ **Install** offered; offline reload opens the app; after a new build, ✅ *New version available · Reload*.
+
 ## Part 13: Access control and optional checks
 
 * **Anjali:**
@@ -366,5 +387,9 @@ Run this after **Reset demo** (a separate run: PO-00001, GRN-00001/2, PB-00001, 
 | E: in-app note dialogs everywhere (no browser prompts) | [ ] |
 | E: reorder from low stock → pre-filled PO; expected deliveries on the godown phone; own-only badges | [ ] |
 | E: item movement history reconciles to physical stock | [ ] |
+| D: supervisor-only overrides on the road with a reason: add (outside the gate check, documents on that vehicle), move, return to depot | [ ] |
+| D: a returned order keeps its invoice, IRN and e-Way Bill; out again with only Part B updated; sales unchanged | [ ] |
+| D: taken-from / parked-at yards on trips and transfers; mismatch flagged on the MD dashboard; fleet board and location history; yards managed by the supervisor only | [ ] |
+| D: installable PWA opens offline; phone outbox "Will sync" → synced in order; "Couldn't sync" with Retry / Discard; desktop saving paused offline; new-version reload | [ ] |
 
-Automated: `cd client && npm test`, 169 tests (§16 of the demo script).
+Automated: `cd client && npm test`, 189 tests (§16 of the demo script).

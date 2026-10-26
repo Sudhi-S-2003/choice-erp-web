@@ -20,6 +20,7 @@ const PIPELINE: OrderStatus[] = [
   'LOAD_CHECKED',
   'ASSIGNED_TO_VEHICLE',
   'OUT_FOR_DELIVERY',
+  'RETURNED_TO_DEPOT',
   'DELIVERED',
   'COMPLETED_COUNTER',
 ];
@@ -55,7 +56,7 @@ export default function Overview() {
         title={`Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 17 ? 'afternoon' : 'evening'}${user ? `, ${shortName(user.fullName).split(' ')[0]}` : ''}`}
         subtitle="Every figure below is computed live from the seed data and today's activity."
         actions={
-          <Button onClick={() => navigate('/billing/new')}>
+          <Button offline="ok" onClick={() => navigate('/billing/new')}>
             <FilePlus2 className="h-4 w-4" /> New order
           </Button>
         }

@@ -1,18 +1,20 @@
 // Screens D.1 & D.2: Daily Trip Overview, Start Odometer, Route Stop Checklist (prd-requirements.md §4)
-import { CheckCircle2, ChevronRight, Flag, Gauge, HandCoins, Hourglass, MapPin, Navigation, Phone, Route, Truck } from 'lucide-react';
+import { CheckCircle2, ChevronRight, CloudUpload, Flag, Gauge, HandCoins, Hourglass, MapPin, Navigation, Phone, Route, Truck, Undo2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
+import { SyncChip } from '../../components/Offline';
+import { YardPicker } from '../../components/YardPicker';
 import { Badge, Button, EmptyState, PriorityBadge, TripBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useDriverTrips } from '../../hooks/useApi';
+import { useDriverTrips, useYards } from '../../hooks/useApi';
 import { formatDateTime, formatINR, formatKm } from '../../lib/format';
 import { unitsSummary } from '../../lib/units';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
-import { api } from '../../services/api';
 import { HandoverButton } from '../staff/Handover';
 import { MyDesk } from '../staff/MyDesk';
 import type { OrderView, TripView } from '../../services/views';
+import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { useSession } from '../../store/session';
 import { toast } from '../../store/toast';
 
@@ -21,6 +23,45 @@ export function useActiveTrip() {
   const { data: trips = [], isLoading } = useDriverTrips(driverId);
   const active = trips.find((t) => t.status !== 'TRIP_CLOSED') ?? null;
   return { trip: active, lastClosed: trips.find((t) => t.status === 'TRIP_CLOSED') ?? null, isLoading };
+}
+
+/**
+ * D (offline mode): what this phone has queued for the trip. The run sheet treats a queued start as
+ * started and a queued delivery as done, so the driver can carry on; each shows "Will sync".
+ */
+export function useTripOutbox(trip: TripView | null) {
+  const items = useOutbox((s) => s.items);
+  if (!trip) return { startQueued: false, queuedStartOdometer: null, closeQueued: false, deliverQueued: () => false, queuedFor: () => [] as typeof items };
+  const has = (ref: string, op: string) => items.some((i) => i.op === op && i.refs.includes(ref));
+  const start = items.find((i) => i.op === 'startTrip' && i.refs.includes(`trip:${trip.id}`));
+  return {
+    startQueued: !!start,
+    queuedStartOdometer: start ? (start.args[1] as number) : null,
+    closeQueued: has(`trip:${trip.id}`, 'completeTrip'),
+    deliverQueued: (orderId: string) => has(`order:${orderId}`, 'deliverOrder'),
+    /** Queued deliveries of this trip's stops. */
+    queuedFor: () => items.filter((i) => i.op === 'deliverOrder' && trip.orders.some((o) => i.refs.includes(`order:${o.id}`))),
+  };
+}
+
+/** D: stops the supervisor took off this trip while it was on the road. */
+function RemovedStops({ trip }: { trip: TripView }) {
+  if (!trip.removedStops.length) return null;
+  return (
+    <section className="card tint-alert p-4">
+      <div className="mb-1 flex items-center gap-2 text-sm font-semibold text-slate-900">
+        <Undo2 className="h-4 w-4 text-rose-600" /> Changed by the supervisor
+      </div>
+      <ul className="space-y-1 text-sm">
+        {trip.removedStops.map((r) => (
+          <li key={`${r.orderId}-${r.at}`}>
+            <b>{r.customer}</b> <span className="font-mono text-xs">{r.invoiceNo ?? r.orderNo}</span>:{' '}
+            {r.movedTo ? `moved to ${r.movedTo}. Hand the goods over as the supervisor says.` : 'taken off this trip. Bring the goods back to the depot.'}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 export const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
@@ -148,7 +189,12 @@ export default function RunSheet() {
   const actor = useActor();
   const navigate = useNavigate();
   const [odo, setOdo] = useState('');
-  const start = useAction(() => api.startTrip(trip!.id, Number(odo), actor.id));
+  const [yardId, setYardId] = useState('');
+  const { data: yards = [] } = useYards();
+  const sync = useTripOutbox(trip);
+  const start = useQueuedAction(() =>
+    queued('startTrip', [trip!.id, Number(odo), yardId, actor.id], `Start ${trip!.tripNumber} at ${odo} km from ${yards.find((y) => y.id === yardId)?.name ?? 'a yard'}`, [`trip:${trip!.id}`]),
+  );
 
   if (isLoading) return null;
 
@@ -178,8 +224,12 @@ export default function RunSheet() {
   const minOdo = trip.vehicle.currentOdometer;
   const odoNum = Number(odo);
   const odoError = odo !== '' && odoNum < minOdo ? `Must be at least ${formatKm(minOdo)} km (last recorded).` : null;
-  const delivered = trip.orders.filter((o) => o.status === 'DELIVERED').length;
+  // D: a queued start counts as started and a queued delivery as done (both show "Will sync").
+  const started = trip.status === 'OUT_FOR_DELIVERY' || sync.startQueued;
+  const isDone = (o: OrderView) => o.status === 'DELIVERED' || sync.deliverQueued(o.id);
+  const delivered = trip.orders.filter(isDone).length;
   const allDone = delivered === trip.orders.length;
+  const recordedYard = yards.find((y) => y.id === trip.vehicle.currentYardId);
 
   return (
     <>
@@ -198,10 +248,31 @@ export default function RunSheet() {
 
           {(trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED') && <WaitingForRelease trip={trip} />}
 
-          {trip.status === 'STAGED' && (
+          {trip.status === 'STAGED' && sync.startQueued && (
+            <section className="card flex items-start gap-3 p-4">
+              <CloudUpload className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+              <div className="text-sm">
+                <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-900">
+                  Trip start saved on this phone <SyncChip refKey={`trip:${trip.id}`} op="startTrip" />
+                </div>
+                <div className="text-xs text-slate-500">You can deliver now; everything syncs in order when you're back online.</div>
+              </div>
+            </section>
+          )}
+
+          {trip.status === 'STAGED' && !sync.startQueued && (
             <section className="card space-y-3 p-4">
               <div className="flex items-center gap-2 font-semibold">
                 <Gauge className="h-5 w-5 text-teal-600" /> Start of day
+              </div>
+              <div>
+                <span className="label">Taken from (yard)</span>
+                <YardPicker value={yardId} onChange={setYardId} recordedId={trip.vehicle.currentYardId} />
+                {yardId && recordedYard && yardId !== recordedYard.id && (
+                  <p className="mt-1.5 text-xs text-amber-700">
+                    {trip.vehicle.regNumber} is recorded at {recordedYard.name}. That's fine if it was moved: the office sees a location mismatch.
+                  </p>
+                )}
               </div>
               <label className="block">
                 <span className="label">Starting odometer (km)</span>
@@ -218,7 +289,7 @@ export default function RunSheet() {
               <Button
                 size="xl"
                 className="w-full bg-teal-600 shadow-teal-600/20 hover:bg-teal-700 disabled:bg-teal-300"
-                disabled={odo === '' || !!odoError || start.isPending}
+                disabled={odo === '' || !!odoError || !yardId || start.isPending}
                 onClick={() => start.mutate(undefined, { onSuccess: () => toast.success('Trip started. Drive safe!') })}
               >
                 <Navigation className="h-5 w-5" /> Begin delivery run
@@ -226,13 +297,15 @@ export default function RunSheet() {
             </section>
           )}
 
-          {trip.status === 'OUT_FOR_DELIVERY' && (
+          <RemovedStops trip={trip} />
+
+          {started && (
             <div className="px-1">
               <div className="flex items-center justify-between text-sm">
                 <span className="font-semibold text-slate-800">
                   {delivered}/{trip.orders.length} stops delivered
                 </span>
-                <span className="text-xs text-slate-500">Started at {formatKm(trip.startOdometer ?? 0)} km</span>
+                <span className="text-xs text-slate-500">{trip.startOdometer != null ? `Started at ${formatKm(trip.startOdometer)} km${trip.takenFromYard ? ` · from ${trip.takenFromYard}` : ''}` : 'Start waiting to sync'}</span>
               </div>
               <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200">
                 <div className="h-full rounded-full bg-teal-500 transition-all" style={{ width: `${(delivered / trip.orders.length) * 100}%` }} />
@@ -242,8 +315,9 @@ export default function RunSheet() {
 
           <ol className="relative space-y-3">
             {trip.orders.map((o) => {
-              const done = o.status === 'DELIVERED';
-              const canOpen = trip.status === 'OUT_FOR_DELIVERY' && !done;
+              const done = isDone(o);
+              const waiting = o.status !== 'DELIVERED' && done; // delivered on this phone, waiting to sync
+              const canOpen = started && !done && !sync.closeQueued;
               const body = (
                 <div className="flex gap-3">
                   <span
@@ -262,7 +336,7 @@ export default function RunSheet() {
                           <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {o.customer.address}
                         </div>
                       </div>
-                      {done ? <Badge tone="emerald">Delivered</Badge> : <Badge tone="amber">Pending</Badge>}
+                      {waiting ? <SyncChip refKey={`order:${o.id}`} op="deliverOrder" /> : done ? <Badge tone="emerald">Delivered</Badge> : <Badge tone="amber">Pending</Badge>}
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
                       <span className="font-mono font-semibold">{o.invoiceNo ?? o.orderNo}</span>
@@ -303,10 +377,21 @@ export default function RunSheet() {
             })}
           </ol>
 
-          {trip.status === 'OUT_FOR_DELIVERY' && allDone && (
+          {started && allDone && !sync.closeQueued && (
             <Button size="xl" variant="success" className="w-full" onClick={() => navigate('/driver/trip-end')}>
               <Flag className="h-5 w-5" /> All stops done — close trip
             </Button>
+          )}
+          {sync.closeQueued && (
+            <section className="card flex items-start gap-3 p-4">
+              <CloudUpload className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+              <div className="text-sm">
+                <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-900">
+                  Trip close saved on this phone <SyncChip refKey={`trip:${trip.id}`} op="completeTrip" />
+                </div>
+                <div className="text-xs text-slate-500">It closes, and the vehicle is recorded at its yard, once the phone is back online.</div>
+              </div>
+            </section>
           )}
         </div>
       </MobileSheet>

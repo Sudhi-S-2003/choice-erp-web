@@ -100,7 +100,7 @@ export default function Reports() {
         title="Reports"
         subtitle="Live from the same books as the desks and the MD dashboard. Every report downloads as a CSV that opens in Excel."
         actions={
-          <Button onClick={download} disabled={!report || !!error}>
+          <Button offline="ok" onClick={download} disabled={!report || !!error}>
             <Download className="h-4 w-4" /> Download CSV
           </Button>
         }

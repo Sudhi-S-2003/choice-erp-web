@@ -119,8 +119,20 @@ export const loadFlagSchema = z
 /** C1 revoke from truck before release. */
 export const revokeSchema = z.object({ reason: z.string().optional() });
 
-export const startTripSchema = z.object({ startOdometer: z.number().finite().nonnegative() });
-export const completeTripSchema = z.object({ endOdometer: z.number().finite().nonnegative() });
+/** D: the driver picks the yard the vehicle is taken from at the start, and where it is parked at the close. */
+const yardId = (what: string) => z.string({ required_error: `Choose the yard the vehicle is ${what}` }).min(1, `Choose the yard the vehicle is ${what}`);
+export const startTripSchema = z.object({ startOdometer: z.number().finite().nonnegative(), takenFromYardId: yardId('taken from') });
+export const completeTripSchema = z.object({ endOdometer: z.number().finite().nonnegative(), parkedAtYardId: yardId('parked at') });
+
+/** D: a supervisor override on a trip on the road always carries a reason. */
+const overrideReason = z.string({ required_error: 'Give a reason for the override' }).trim().min(1, 'Give a reason for the override');
+export const addStopSchema = z.object({ orderId: z.string().min(1, 'Choose an order'), reason: overrideReason, extraCharges: z.number().nonnegative().optional() });
+export const removeStopSchema = z.object({ reason: overrideReason });
+export const moveStopSchema = z.object({ toTripId: z.string().min(1, 'Choose the trip to move it to'), reason: overrideReason });
+
+/** D: the yard master and the supervisor's correction of a vehicle's yard. */
+export const yardNameSchema = z.object({ name: z.string().trim().min(1, 'Enter a yard name').max(40, 'Keep the yard name under 40 characters') });
+export const vehicleYardSchema = z.object({ yardId: z.string().min(1, 'Choose a yard'), reason: z.string().trim().min(1, 'Say why the yard is being corrected') });
 
 const imageUrl = (s: string) => s.startsWith('data:image/') || /^https?:\/\//.test(s);
 
@@ -281,8 +293,12 @@ export const transferSchema = z.object({
   distanceKm: z.number().finite().positive('Enter the road distance').max(4000),
   notes: z.string().optional(),
   lines: z.array(z.object({ batchId: z.string().min(1), qty })).min(1, 'Add at least one batch'),
+  /** D: the yard the dispatching godown person took the vehicle from. */
+  takenFromYardId: yardId('taken from'),
 });
 export type TransferInput = z.input<typeof transferSchema>;
+/** D: the receiving godown says where the vehicle is parked. */
+export const receiveTransferSchema = z.object({ parkedAtYardId: yardId('parked at') });
 
 // ---------------------------------------------------------------------------
 // Company master and document numbering (Rules & settings)

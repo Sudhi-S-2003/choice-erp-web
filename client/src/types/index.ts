@@ -15,6 +15,8 @@ export type CustomerType = 'HORECA' | 'RETAIL' | 'SUPERMARKET' | 'WALKIN';
 // C1 (post-MVP change list): RECHECK = back with the godown to re-verify; LOADING = on a truck
 // waiting for security's load check; LOAD_CHECKED = security signed the load off. Billing's
 // release then invoices the order (ASSIGNED_TO_VEHICLE).
+// D: RETURNED_TO_DEPOT = the supervisor took an undelivered stop off a trip on the road. It keeps its
+// invoice, IRN and e-Way Bill (stock stays billed) and can go out again on another trip.
 export type OrderStatus =
   | 'DRAFT'
   | 'CREDIT_HOLD'
@@ -28,6 +30,7 @@ export type OrderStatus =
   | 'ASSIGNED_TO_VEHICLE'
   | 'OUT_FOR_DELIVERY'
   | 'DELIVERED'
+  | 'RETURNED_TO_DEPOT'
   | 'CANCELLED';
 
 /**
@@ -305,6 +308,27 @@ export interface Vehicle {
   model: string;
   payloadCapacity: number;
   currentOdometer: number;
+  /** D: the yard the vehicle was last parked at (set by each journey's "parked at", or a supervisor correction). */
+  currentYardId: string | null;
+}
+
+/** D: a parking yard. Removed yards stay (inactive) so old journeys keep their names. */
+export interface Yard {
+  id: string;
+  name: string;
+  active: boolean;
+  createdAt: string;
+}
+
+/** D: the supervisor set a vehicle's current yard by hand, as a correction with a reason. */
+export interface YardCorrection {
+  id: string;
+  vehicleId: string;
+  fromYardId: string | null;
+  toYardId: string;
+  reason: string;
+  by: string;
+  at: string;
 }
 
 export interface DeliveryTrip {
@@ -331,6 +355,13 @@ export interface DeliveryTrip {
   closedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * D: where the driver took the vehicle from at the start, the vehicle's recorded yard at that moment
+   * (a different one is a location mismatch for management), and where it was parked at the close.
+   */
+  takenFromYardId: string | null;
+  recordedYardId: string | null;
+  parkedAtYardId: string | null;
 }
 
 /**
@@ -389,6 +420,10 @@ export interface StockTransfer {
   createdAt: string;
   receivedBy: string | null;
   receivedAt: string | null;
+  /** D: yards chosen by the godown person dispatching it (taken from) and receiving it (parked at). */
+  takenFromYardId: string | null;
+  recordedYardId: string | null;
+  parkedAtYardId: string | null;
 }
 
 export interface DamageAuditLog {
@@ -534,6 +569,11 @@ export interface AuditRefs {
   paymentId?: string;
   countId?: string;
   scheduleId?: string;
+  /** D: a trip override that moved a stop names the trip it came from (`tripId` is where it went). */
+  fromTripId?: string;
+  /** D: fleet and yards. */
+  vehicleId?: string;
+  yardId?: string;
 }
 
 /** Blueprint Module M: configurable credit / compliance rules. */
@@ -874,6 +914,9 @@ export interface Database {
   prices: ItemPrice[];
   batches: ItemBatch[];
   vehicles: Vehicle[];
+  /** D: parking yards and the supervisor's manual corrections of a vehicle's yard. */
+  yards: Yard[];
+  yardCorrections: YardCorrection[];
   orders: SalesOrder[];
   receipts: Receipt[];
   trips: DeliveryTrip[];

@@ -348,9 +348,24 @@ function ActivityTableRow({
               <span className="max-w-[11rem] truncate font-sans">{r.customer.name}</span>
             </Chip>
           )}
+          {r.fromTrip && (
+            <Chip onClick={() => onTrip(r.fromTrip!.id)} title="Open the trip it came from">
+              {r.fromTrip.tripNumber} →
+            </Chip>
+          )}
           {r.trip && (
             <Chip onClick={() => onTrip(r.trip!.id)} title="Open trip manifest">
               {r.trip.tripNumber}
+            </Chip>
+          )}
+          {r.vehicle && (
+            <Chip onClick={() => onNavigate(`/admin/fleet?vehicle=${r.vehicle!.id}`)} title="Open the fleet board">
+              {r.vehicle.regNumber}
+            </Chip>
+          )}
+          {(r.action.startsWith('YARD_') || r.action === 'VEHICLE_YARD_SET') && !r.vehicle && (
+            <Chip onClick={() => onNavigate('/admin/fleet')} title="Open the fleet board">
+              <span className="font-sans">Fleet board</span>
             </Chip>
           )}
           {r.receipt && (

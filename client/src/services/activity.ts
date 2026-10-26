@@ -79,6 +79,13 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   EWAY_BILL_GENERATED: { label: 'e-Way Bill generated', area: 'DISPATCH' },
   TRANSFER_DISPATCHED: { label: 'Transfer dispatched (challan)', area: 'DISPATCH' },
   TRANSFER_RECEIVED: { label: 'Transfer received', area: 'DISPATCH' },
+  // D: trip overrides — the supervisor changes a trip that is on the road.
+  STOP_ADDED: { label: 'Trip override: stop added', area: 'DISPATCH' },
+  STOP_REMOVED: { label: 'Trip override: stop returned to depot', area: 'DISPATCH' },
+  STOP_MOVED: { label: 'Trip override: stop moved', area: 'DISPATCH' },
+  LOADED_OUTSIDE_GATE: { label: 'Trip override: loaded outside the gate check', area: 'DISPATCH' },
+  RERELEASED: { label: 'Out again (already invoiced)', area: 'DISPATCH' },
+  EWB_PART_B_UPDATED: { label: 'e-Way Bill Part B updated', area: 'DISPATCH' },
   TRIP_STARTED: { label: 'Trip started', area: 'DELIVERY' },
   OUT_FOR_DELIVERY: { label: 'Out for delivery', area: 'DELIVERY' },
   DELIVERED: { label: 'Delivered with POD', area: 'DELIVERY' },
@@ -121,6 +128,12 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   HANDOVER_ACCEPTED: { label: 'Handover accepted', area: 'STAFF' },
   HANDOVER_DECLINED: { label: 'Handover declined', area: 'STAFF' },
   HANDOVER_FORCED: { label: 'Handover forced by supervisor', area: 'STAFF' },
+  // D: yards and where each vehicle is (vehicle movements, so the Dispatch area).
+  YARD_ADDED: { label: 'Yard added', area: 'DISPATCH' },
+  YARD_RENAMED: { label: 'Yard renamed', area: 'DISPATCH' },
+  YARD_REMOVED: { label: 'Yard removed', area: 'DISPATCH' },
+  VEHICLE_YARD_SET: { label: 'Vehicle yard corrected', area: 'DISPATCH' },
+  YARD_MISMATCH: { label: 'Location mismatch', area: 'DISPATCH' },
   SETTINGS_CHANGED: { label: 'Rules changed', area: 'SETTINGS' },
   SHORTCODE_SET: { label: 'Product shorthand set', area: 'SETTINGS' },
   COMPANY_UPDATED: { label: 'Company master updated', area: 'SETTINGS' },
@@ -153,6 +166,10 @@ export function statusAfter(e: Pick<AuditEvent, 'action' | 'detail' | 'status'>)
     case 'REVOKED_FROM_TRIP':
     case 'RESTAGED':
       return 'VERIFIED';
+    case 'STOP_REMOVED':
+      return 'RETURNED_TO_DEPOT';
+    case 'RERELEASED':
+      return 'ASSIGNED_TO_VEHICLE';
     case 'COUNTER_SALE':
     case 'COUNTER_COMPLETE':
       return 'COMPLETED_COUNTER';
@@ -202,6 +219,9 @@ export interface ActivityRow {
   /** E: the supplier, and the purchase or stock-take document the entry is about. */
   supplier: { id: string; name: string } | null;
   doc: { kind: 'PO' | 'GRN' | 'BILL' | 'PAYMENT' | 'COUNT' | 'SCHEDULE'; id: string; no: string } | null;
+  /** D: the vehicle (fleet board) and, for a moved stop, the trip it came from. */
+  vehicle: { id: string; regNumber: string } | null;
+  fromTrip: { id: string; tripNumber: string } | null;
   statusFrom: OrderStatus | null;
   statusTo: OrderStatus | null;
 }
@@ -225,6 +245,7 @@ export function activityRows(db: Database): ActivityRow[] {
   const payments = new Map(db.supplierPayments.map((p) => [p.id, p.voucherNo]));
   const counts = new Map(db.stockCounts.map((c) => [c.id, c.countNo]));
   const schedules = new Map(db.countSchedules.map((s) => [s.id, s.name]));
+  const vehicles = new Map(db.vehicles.map((v) => [v.id, v]));
   /** The most specific document an entry touched. */
   const docOf = (r: AuditEvent['refs']): ActivityRow['doc'] => {
     if (!r) return null;
@@ -266,6 +287,8 @@ export function activityRows(db: Database): ActivityRow[] {
         closing: closing ? { id: closing.id, date: closing.date } : opening ? { id: opening.id, date: opening.date, opening: true } : null,
         supplier: e.refs?.supplierId && suppliers.has(e.refs.supplierId) ? { id: e.refs.supplierId, name: suppliers.get(e.refs.supplierId)!.name } : null,
         doc: docOf(e.refs),
+        vehicle: e.refs?.vehicleId && vehicles.has(e.refs.vehicleId) ? { id: e.refs.vehicleId, regNumber: vehicles.get(e.refs.vehicleId)!.regNumber } : null,
+        fromTrip: e.refs?.fromTripId && trips.has(e.refs.fromTripId) ? { id: e.refs.fromTripId, tripNumber: trips.get(e.refs.fromTripId)!.tripNumber } : null,
         statusFrom: t?.from ?? null,
         statusTo: t?.to ?? null,
       };
@@ -291,6 +314,8 @@ const haystack = (r: ActivityRow) =>
     r.closing?.date,
     r.supplier?.name,
     r.doc?.no,
+    r.vehicle?.regNumber,
+    r.fromTrip?.tripNumber,
   ]
     .filter(Boolean)
     .join(' ')
