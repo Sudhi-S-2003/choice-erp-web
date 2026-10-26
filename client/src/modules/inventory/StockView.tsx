@@ -1,14 +1,18 @@
 // Live multi-godown stock ledger: physical / reserved / quarantined / available per batch.
 // The desktop view also takes dashboard drill-downs: ?godown=, ?filter=low, ?view=damage&from=.
+// Each item opens its movement history (services/movements.ts): what changed its stock, when and by whom.
+import { History } from 'lucide-react';
 import { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
-import { Badge, PageHeader, Segmented, cx } from '../../components/ui';
+import { Badge, Button, Modal, PageHeader, Segmented, cx } from '../../components/ui';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
-import { useDamageLogs, useGodowns, useStock } from '../../hooks/useApi';
+import { useActor } from '../../hooks/useActor';
+import { useDamageLogs, useGodowns, useItemMovements, useStock } from '../../hooks/useApi';
 import { round2, round3 } from '../../lib/calc';
 import { formatDateTime, formatINR, formatQty, localDay } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
+import { MOVEMENT_LABEL } from '../../services/movements';
 import { DAMAGE_CATEGORIES } from './DamageLogger';
 import { ExpiryBadge } from './PickVerify';
 
@@ -66,6 +70,10 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
   const { data: godowns = [] } = useGodowns();
   const [params, setParams] = useSearchParams();
   const [q, setQ] = useState('');
+  const [historyFor, setHistoryFor] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const actor = useActor();
+  const canRaisePo = actor.holds('PURCHASE') || actor.holds('ADMIN');
   const godown = desktop ? params.get('godown') : null;
   const view: View = !desktop ? 'ALL' : params.get('view') === 'damage' ? 'DAMAGE' : params.get('filter') === 'low' ? 'LOW' : 'ALL';
   const shown = items
@@ -82,6 +90,11 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
             <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
               <span className="font-semibold">
                 {i.name} {desktop && i.totalAvailable <= i.reorderLevel && <Badge tone="rose">Low stock</Badge>}
+                {desktop && canRaisePo && i.totalAvailable <= i.reorderLevel && (
+                  <button type="button" onClick={() => navigate(`/purchase/orders/new?items=${i.id}`)} className="ml-2 text-xs font-semibold text-brand-700 hover:underline">
+                    Raise PO
+                  </button>
+                )}
               </span>
               <span className="font-mono text-xs text-slate-400">
                 {i.sku} · {i.primaryUom}
@@ -121,9 +134,13 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
                 </tbody>
               </table>
             </div>
+            <Button size={desktop ? 'sm' : 'lg'} variant="secondary" className={desktop ? 'mt-2' : 'mt-3 w-full'} onClick={() => setHistoryFor(i.id)}>
+              <History className="h-4 w-4" /> Movement history
+            </Button>
           </li>
         ))}
       </ul>
+      <MovementHistory itemId={historyFor} godownId={godown} onClose={() => setHistoryFor(null)} />
     </>
   );
 
@@ -165,5 +182,60 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
         {body}
       </MobileSheet>
     </>
+  );
+}
+
+const signed = (n: number, precision: number) => `${n > 0 ? '+' : '−'}${formatQty(Math.abs(n), precision)}`;
+
+/** Every change to the item's physical stock, oldest first, with the balance after each. */
+function MovementHistory({ itemId, godownId, onClose }: { itemId: string | null; godownId: string | null; onClose: () => void }) {
+  const { data } = useItemMovements(itemId, godownId);
+  const { data: godowns = [] } = useGodowns();
+  if (!itemId || !data || data.item.id !== itemId) return null;
+  const { item } = data;
+  const qty = (n: number) => formatQty(n, item.precision);
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="lg"
+      title={`${item.name} · movement history`}
+      subtitle={`${item.sku} · ${godownId ? godowns.find((g) => g.id === godownId)?.name : 'both godowns'} · physical stock in ${item.uom}`}
+    >
+      <ul className="divide-y divide-slate-100 text-sm">
+        <li className="flex justify-between gap-3 pb-2 text-slate-500">
+          <span>Opening (before the first movement)</span>
+          <span className="font-semibold tabular-nums text-slate-900">{qty(data.opening)}</span>
+        </li>
+        {data.movements.map((m) => (
+          <li key={m.id} className="flex items-start justify-between gap-3 py-2">
+            <div className="min-w-0">
+              <div className="font-medium text-slate-900">
+                {MOVEMENT_LABEL[m.kind]} <span className="font-mono text-xs text-slate-500">{m.docNo}</span>
+              </div>
+              <div className="text-xs text-slate-500">
+                {formatDateTime(m.at)} · {shortGodown(m.godownName)}
+                {m.batchNumber ? ` · ${m.batchNumber}` : ''}
+                {m.by ? ` · ${m.by}` : ''}
+                {m.note ? ` · ${m.note}` : ''}
+              </div>
+            </div>
+            <div className="shrink-0 text-right tabular-nums">
+              {m.qty !== 0 ? (
+                <div className={cx('font-semibold', m.qty > 0 ? 'text-emerald-700' : 'text-rose-700')}>{signed(m.qty, item.precision)}</div>
+              ) : (
+                <div className="font-semibold text-amber-700">{qty(m.quarantined)} quarantined</div>
+              )}
+              <div className="text-xs text-slate-500">balance {qty(m.balance)}</div>
+            </div>
+          </li>
+        ))}
+        <li className="flex justify-between gap-3 pt-2 font-semibold text-slate-900">
+          <span>Physical stock now</span>
+          <span className="tabular-nums">{qty(data.closing)}</span>
+        </li>
+      </ul>
+      {data.movements.length === 0 && <p className="mt-2 text-sm text-slate-500">No movements yet.</p>}
+    </Modal>
   );
 }

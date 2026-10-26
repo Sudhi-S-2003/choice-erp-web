@@ -12,6 +12,7 @@ export const DESK_DEFAULT: Record<UserRole, string> = {
   DRIVER: 'usr-suresh',
   ADMIN: 'usr-arun',
   MANAGEMENT: 'usr-mohan',
+  PURCHASE: 'usr-divya',
 };
 
 interface SessionState {
@@ -57,4 +58,5 @@ export const ROLE_HOME: Record<UserRole, string> = {
   ADMIN: '/admin/overrides',
   MANAGEMENT: '/management/dashboard',
   SECURITY: '/security/trips',
+  PURCHASE: '/purchase/orders',
 };

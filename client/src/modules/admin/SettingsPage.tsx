@@ -15,6 +15,7 @@ const FIELDS = [
   { key: 'ewayThreshold', label: 'e-Way Bill threshold', unit: '₹ invoice value', hint: 'Dispatched invoices above this value get an e-Way Bill at dispatch. 0 = every dispatched bill (current policy).' },
   { key: 'nearExpiryDays', label: 'Near-expiry alert', unit: 'days', hint: 'Batches expiring within this window are flagged at billing and in the godown.' },
   { key: 'changeFloat', label: 'Counter change float', unit: '₹ in the drawer', hint: 'Counted at opening and set aside at closing; kept out of the books. Takes effect from the next opening.' },
+  { key: 'poApprovalLimit', label: 'Purchase order approval limit', unit: '₹ PO total', hint: 'A purchase order with a total above this needs the supervisor’s approval before it can be sent.' },
 ] as const;
 
 type Key = (typeof FIELDS)[number]['key'];
@@ -73,7 +74,7 @@ export default function SettingsPage() {
 function RulesForm() {
   const { data: settings } = useSettings();
   const actor = useActor();
-  const [form, setForm] = useState<Record<Key, string>>({ creditWarnPct: '', overdueGraceDays: '', ewayThreshold: '', nearExpiryDays: '', changeFloat: '' });
+  const [form, setForm] = useState<Record<Key, string>>({ creditWarnPct: '', overdueGraceDays: '', ewayThreshold: '', nearExpiryDays: '', changeFloat: '', poApprovalLimit: '' });
   useEffect(() => {
     if (settings)
       setForm({
@@ -82,6 +83,7 @@ function RulesForm() {
         ewayThreshold: String(settings.ewayThreshold),
         nearExpiryDays: String(settings.nearExpiryDays),
         changeFloat: String(settings.changeFloat),
+        poApprovalLimit: String(settings.poApprovalLimit),
       });
   }, [settings]);
   const save = useAction(() =>
@@ -92,6 +94,7 @@ function RulesForm() {
         ewayThreshold: Number(form.ewayThreshold),
         nearExpiryDays: Number(form.nearExpiryDays),
         changeFloat: Number(form.changeFloat),
+        poApprovalLimit: Number(form.poApprovalLimit),
       },
       actor.id,
     ),

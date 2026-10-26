@@ -1,8 +1,9 @@
 // Seed dataset transcribed from database-and-seed.md §2 (server/src/prisma/seed.ts), plus the
 // Phase-1 MVP additions from its §3: company print details, place-of-supply state codes, one
-// inter-state demo customer, bill-wise opening balances and credit-rule settings.
+// inter-state demo customer, bill-wise opening balances and credit-rule settings. Batch E adds DEMO
+// suppliers with payables carried in from Tally, product groups and the purchase number series.
 // IDs are deterministic so demo links and tests stay stable across resets.
-import type { Customer, CustomerBill, Database, ItemBatch, ItemPrice, StockItem, User } from '../types';
+import type { Customer, CustomerBill, Database, ItemBatch, ItemPrice, PurchaseBill, StockItem, Supplier, User } from '../types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -44,7 +45,8 @@ export function buildSeed(now: Date = new Date()): Database {
     // Phase A demo staff: the MD persona (Module K dashboard) plus a second counter clerk and
     // godown checker so the staff tables compare people. Names are DEMO placeholders.
     { id: 'usr-mohan', username: 'mohan.md', fullName: 'Mohan Krishnan (MD)', roles: ['MANAGEMENT'], phone: '9847000001' },
-    { id: 'usr-divya', username: 'divya.counter', fullName: 'Divya R (Counter)', roles: ['BILLING'], phone: '9847011002' },
+    // E: Divya also does purchase work (suppliers, POs, bills, payments) — several roles, as Biju.
+    { id: 'usr-divya', username: 'divya.counter', fullName: 'Divya R (Counter & Purchase)', roles: ['BILLING', 'PURCHASE'], phone: '9847011002' },
     // C2: Biju covers the gate as well as the godown (several roles per person); everyone else has one role.
     { id: 'usr-biju', username: 'biju.godown', fullName: 'Biju Thomas (Inventory)', roles: ['INVENTORY', 'SECURITY'], phone: '9847022003' },
     // C1: the gate's load check before billing releases a trip. DEMO placeholder name.
@@ -134,9 +136,10 @@ export function buildSeed(now: Date = new Date()): Database {
   // margin until Tally purchase rates sync; reorderLevel is per item across both godowns.
   // Chicken Breast (17 < 20) and the green peas (8 < 10) start below their reorder level.
   // C2: shortCode is the 3-letter billing shorthand (A–Z, unique) typed in the product search.
+  // E: group is the product group a stock-take schedule can cover.
   const seedItems: SeedItem[] = [
     {
-      sku: 'CTL1001', shortCode: 'CBB', name: 'Chicken Breast Boneless 2kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '0207', gstRate: 5, mrp: 650, lastPurchaseRate: 512, reorderLevel: 20,
+      sku: 'CTL1001', shortCode: 'CBB', group: 'Frozen chicken', name: 'Chicken Breast Boneless 2kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '0207', gstRate: 5, mrp: 650, lastPurchaseRate: 512, reorderLevel: 20,
       prices: [{ level: 'INSTITUTIONAL', price: 580 }, { level: 'Cash & Carry', price: 620 }, { level: 'Retail', price: 640 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'B-2610-CHK', expiryDate: '2027-08-31', qtyPhysical: 12 },
@@ -144,7 +147,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'CTL1002', shortCode: 'CNG', name: 'Chicken Nuggets 1kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '1602', gstRate: 5, mrp: 340, lastPurchaseRate: 252, reorderLevel: 25,
+      sku: 'CTL1002', shortCode: 'CNG', group: 'Frozen chicken', name: 'Chicken Nuggets 1kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '1602', gstRate: 5, mrp: 340, lastPurchaseRate: 252, reorderLevel: 25,
       prices: [{ level: 'INSTITUTIONAL', price: 290 }, { level: 'Cash & Carry', price: 310 }, { level: 'Retail', price: 325 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'NGT-101', expiryDate: '2027-06-30', qtyPhysical: 26 },
@@ -152,7 +155,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'MCC-9MM', shortCode: 'MFF', name: 'MCCAIN FRENCH FRIES 9 MM-KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2004', gstRate: 5, mrp: 155, lastPurchaseRate: 117.5, reorderLevel: 300,
+      sku: 'MCC-9MM', shortCode: 'MFF', group: 'Frozen fries & veg', name: 'MCCAIN FRENCH FRIES 9 MM-KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2004', gstRate: 5, mrp: 155, lastPurchaseRate: 117.5, reorderLevel: 300,
       prices: [{ level: 'INSTITUTIONAL', price: 135 }, { level: 'Cash & Carry', price: 141 }, { level: 'Retail', price: 148 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'MC-881', expiryDate: '2027-10-31', qtyPhysical: 600 },
@@ -160,7 +163,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'MILK-UHT', shortCode: 'MMC', name: 'MILKY MIST UHT CREAM 1LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '0401', gstRate: 5, mrp: 270, lastPurchaseRate: 214, reorderLevel: 60,
+      sku: 'MILK-UHT', shortCode: 'MMC', group: 'Dairy', name: 'MILKY MIST UHT CREAM 1LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '0401', gstRate: 5, mrp: 270, lastPurchaseRate: 214, reorderLevel: 60,
       prices: [{ level: 'INSTITUTIONAL', price: 245 }, { level: 'Cash & Carry', price: 259.2 }, { level: 'Retail', price: 265 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'MM-551', expiryDate: '2027-04-30', qtyPhysical: 80 },
@@ -168,7 +171,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'FORT-SUN', shortCode: 'FFS', name: 'FORTUNE FRYOLA SUN 1 LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '1512', gstRate: 5, mrp: 195, lastPurchaseRate: 151, reorderLevel: 80,
+      sku: 'FORT-SUN', shortCode: 'FFS', group: 'Oils', name: 'FORTUNE FRYOLA SUN 1 LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '1512', gstRate: 5, mrp: 195, lastPurchaseRate: 151, reorderLevel: 80,
       prices: [{ level: 'INSTITUTIONAL', price: 172 }, { level: 'Cash & Carry', price: 180 }, { level: 'Retail', price: 190 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'FT-901', expiryDate: '2027-07-31', qtyPhysical: 120 },
@@ -176,7 +179,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'FRUIT-88', shortCode: 'FSC', name: "FRUITOMAN'S 8X8 SAUCE-200 GM", primaryUom: 'Nos', uomPrecision: 0, hsnCode: '2103', gstRate: 12, mrp: 36, lastPurchaseRate: 22.4, reorderLevel: 100,
+      sku: 'FRUIT-88', shortCode: 'FSC', group: 'Sauces & mayo', name: "FRUITOMAN'S 8X8 SAUCE-200 GM", primaryUom: 'Nos', uomPrecision: 0, hsnCode: '2103', gstRate: 12, mrp: 36, lastPurchaseRate: 22.4, reorderLevel: 100,
       prices: [{ level: 'INSTITUTIONAL', price: 26.5 }, { level: 'Cash & Carry', price: 28.8 }, { level: 'Retail', price: 32 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'FM-110', expiryDate: '2027-05-15', qtyPhysical: 150 },
@@ -184,7 +187,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'CUIS-MAYO', shortCode: 'CVM', name: 'CUISINARY VALUE MAYO REGULAR 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2103', gstRate: 12, mrp: 145, lastPurchaseRate: 103, reorderLevel: 40,
+      sku: 'CUIS-MAYO', shortCode: 'CVM', group: 'Sauces & mayo', name: 'CUISINARY VALUE MAYO REGULAR 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2103', gstRate: 12, mrp: 145, lastPurchaseRate: 103, reorderLevel: 40,
       prices: [{ level: 'INSTITUTIONAL', price: 120 }, { level: 'Cash & Carry', price: 126.68 }, { level: 'Retail', price: 135 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'CS-441', expiryDate: '2027-03-31', qtyPhysical: 45 },
@@ -192,7 +195,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: '2M-WHITE', shortCode: 'WCC', name: '2M WHITE COMPOUND CHIPS 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '1806', gstRate: 18, mrp: 290, lastPurchaseRate: 214, reorderLevel: 40,
+      sku: '2M-WHITE', shortCode: 'WCC', group: 'Bakery & confectionery', name: '2M WHITE COMPOUND CHIPS 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '1806', gstRate: 18, mrp: 290, lastPurchaseRate: 214, reorderLevel: 40,
       prices: [{ level: 'INSTITUTIONAL', price: 245 }, { level: 'Cash & Carry', price: 257.14 }, { level: 'Retail', price: 275 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: '2M-771', expiryDate: '2027-09-30', qtyPhysical: 35 },
@@ -200,7 +203,7 @@ export function buildSeed(now: Date = new Date()): Database {
       ],
     },
     {
-      sku: 'EXP-TEST', shortCode: 'PGP', name: 'PAGRO GREEN PEAS-1KG (Near-Expiry Alert)', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '0710', gstRate: 5, mrp: 120, lastPurchaseRate: 84, reorderLevel: 10,
+      sku: 'EXP-TEST', shortCode: 'PGP', group: 'Frozen fries & veg', name: 'PAGRO GREEN PEAS-1KG (Near-Expiry Alert)', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '0710', gstRate: 5, mrp: 120, lastPurchaseRate: 84, reorderLevel: 10,
       prices: [{ level: 'INSTITUTIONAL', price: 100 }, { level: 'Cash & Carry', price: 107.95 }, { level: 'Retail', price: 115 }],
       batches: [
         // Expiring in 10 days, relative to seed time
@@ -232,6 +235,34 @@ export function buildSeed(now: Date = new Date()): Database {
     }
   }
 
+  // E: DEMO suppliers for the product lines (names, addresses and GSTINs are synthetic; the GSTINs only
+  // carry a valid check digit). Coimbatore Sauces is in Tamil Nadu, so its bills carry input IGST.
+  // Opening balances are payables carried in from Tally, dated so the payables ageing fills every bucket.
+  const at = (daysAgo: number) => `${iso(daysAgo)}T04:30:00.000Z`;
+  const suppliers: Supplier[] = [
+    {
+      id: 'sup-001', code: 'SUP-001', name: 'Kerala Cold Chain Poultry (DEMO)', gstin: '32AAKFK7701Q1ZY', stateCode: '32', address: 'Cold Storage Yard, Kazhakkoottam', city: 'Thiruvananthapuram',
+      phone: '9847300101', email: 'orders@kcc-poultry.demo', paymentTermsDays: 15, openingBalance: 48600, openingAsOf: iso(22), createdBy: 'usr-arun', createdAt: at(30),
+    },
+    {
+      id: 'sup-002', code: 'SUP-002', name: 'Southern Edible Oils Agency (DEMO)', gstin: '32AAGFS7702Q1ZT', stateCode: '32', address: 'Chalai Bazaar Road, Chalai', city: 'Thiruvananthapuram',
+      phone: '9847300202', email: 'sales@southern-oils.demo', paymentTermsDays: 21, openingBalance: 36250, openingAsOf: iso(12), createdBy: 'usr-arun', createdAt: at(30),
+    },
+    {
+      id: 'sup-003', code: 'SUP-003', name: 'Frozen Fries Distributors (DEMO)', gstin: '32AAHFF7703Q1Z4', stateCode: '32', address: 'Industrial Estate, Aakkulam', city: 'Thiruvananthapuram',
+      phone: '9847300303', email: 'dispatch@frozenfries.demo', paymentTermsDays: 30, openingBalance: 0, openingAsOf: iso(30), createdBy: 'usr-arun', createdAt: at(30),
+    },
+    {
+      id: 'sup-004', code: 'SUP-004', name: 'Coimbatore Sauces & Spreads (DEMO, inter-state)', gstin: '33AAEFC7704Q1Z7', stateCode: '33', address: 'SIDCO Industrial Estate, Kurichi', city: 'Coimbatore',
+      phone: '9443300404', email: 'accounts@cbe-sauces.demo', paymentTermsDays: 30, openingBalance: 22480, openingAsOf: iso(48), createdBy: 'usr-arun', createdAt: at(30),
+    },
+    {
+      id: 'sup-005', code: 'SUP-005', name: 'Travancore Dairy Distributors (DEMO)', gstin: '32AAJFT7705Q1ZM', stateCode: '32', address: 'Milk Society Road, Pattom', city: 'Thiruvananthapuram',
+      phone: '9847300505', email: 'billing@travancore-dairy.demo', paymentTermsDays: 7, openingBalance: 14900, openingAsOf: iso(45), createdBy: 'usr-arun', createdAt: at(30),
+    },
+  ];
+  const purchaseBills: PurchaseBill[] = suppliers.filter((s) => s.openingBalance > 0).map(openingBill);
+
   return {
     companies,
     godowns,
@@ -252,20 +283,39 @@ export function buildSeed(now: Date = new Date()): Database {
     counterClosings: [],
     handoverRequests: [],
     transfers: [],
+    suppliers,
+    purchaseOrders: [],
+    goodsReceipts: [],
+    purchaseBills,
+    supplierPayments: [],
+    countSchedules: [],
+    stockCounts: [],
     audit: [],
     // Blueprint Module M rules. 80% matches the UI spec's red-balance threshold; 30 days is the
     // grace shown in frontend-ui-spec.md §4.9. e-Way Bill threshold 0: every dispatched bill gets one
     // (business decision 14 Oct, replacing the ₹50,000 statutory limit).
     // All invoices are issued by Choice Trade Links for now, whichever godown the stock ships from.
     // C2: the counter keeps a ₹4,000 change float outside the books (business decision, 22 Oct).
+    // E: purchase orders above ₹50,000 need the supervisor's approval before they are sent.
     settings: {
       creditWarnPct: 80, overdueGraceDays: 30, ewayThreshold: 0, companyStateCode: '32', invoicingCompanyCode: 'CTL', nearExpiryDays: 30,
-      changeFloat: 4000,
+      changeFloat: 4000, poApprovalLimit: 50000,
     },
     // Next numbers to mint: ORD-2026-0001, TRIP-2026-0045, FW-05696/26-27, FR-03009/26-27, RCT-00001/26-27,
     // DC-00001/26-27; e-Invoice Ack and e-Way Bill numbers are DEMO series. Tally's last vouchers
     // before go-live are FW-05695 and FR-03008 (8 Oct); the supervisor raises FW / FR / RCT / DC
     // under Rules & settings → Document numbering while Tally keeps billing until cut-over.
-    series: { orderNo: 1, tripNo: 45, FW: 5696, FR: 3009, RCT: 1, ACK: 1, EWB: 1, DC: 1 },
+    // E: PO-00001, GRN-00001, PB-00001 and PAY-00001 (/26-27) are minted next; stock counts SC-00001.
+    series: { orderNo: 1, tripNo: 45, FW: 5696, FR: 3009, RCT: 1, ACK: 1, EWB: 1, DC: 1, PO: 1, GRN: 1, PB: 1, PAY: 1, SC: 1 },
+  };
+}
+
+/** A supplier's opening balance as one open bill, due after the supplier's terms (E). */
+export function openingBill(s: Supplier): PurchaseBill {
+  const due = new Date(new Date(s.openingAsOf).getTime() + s.paymentTermsDays * DAY_MS).toISOString().slice(0, 10);
+  return {
+    id: `pb-open-${s.id}`, billRef: `OPENING/${s.code}`, supplierId: s.id, supplierBillNo: 'Opening balance (Tally)', billDate: s.openingAsOf, dueDate: due,
+    grnIds: [], lines: [], isInterState: false, subtotal: 0, cgstAmount: 0, sgstAmount: 0, igstAmount: 0, roundOff: 0, total: s.openingBalance, supplierTotal: null,
+    flags: [], status: 'OPENING', differenceNote: null, acceptedBy: null, acceptedAt: null, acceptedNote: null, pending: s.openingBalance, createdBy: s.createdBy, createdAt: s.createdAt,
   };
 }

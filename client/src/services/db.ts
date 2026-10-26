@@ -15,7 +15,10 @@ import { resetGateRole } from './roles';
 // v8: C2 — several roles per person (`User.roles`), acting role on audit entries, trip collectors and
 //     cash custody, the ₹4,000 change float kept out of the books (counter openings, float counts),
 //     responsibility handovers with claimed picks / load checks, and 3-letter product shorthands.
-const STORAGE_KEY = 'choice-erp-mvp-db-v8';
+// v9: E — the Purchase role (Divya: Billing + Purchase), suppliers with opening payables, purchase orders
+//     with approval, two-step receiving (arrival, godown inspection), supplier bills with the 3-way check,
+//     supplier payments, stock-take schedules and blind counts, product groups and the PO approval limit.
+const STORAGE_KEY = 'choice-erp-mvp-db-v9';
 
 const storage = (): Storage | null => {
   try {

@@ -389,7 +389,8 @@ describe('activity log (Module L)', () => {
     expect(unknown).toEqual([]);
     // History entries that are not about one order still link somewhere.
     const loose = activityRows(getDb() as Database).filter((r) => !r.order && r.action !== 'SETTINGS_CHANGED');
-    expect(loose.every((r) => r.customer || r.trip || r.batch || r.closing)).toBe(true);
+    // E: purchase history links to its supplier and document (PO, receiving note, bill, payment voucher).
+    expect(loose.every((r) => r.customer || r.trip || r.batch || r.closing || r.supplier || r.doc)).toBe(true);
   });
 
   it('lists newest first and replays order status before → after', () => {
@@ -518,7 +519,8 @@ describe('Phase B demo script (testing-and-demo-script.md §11–§13) on the de
     // C1 adds 10 Security & loading entries: per order assigned + load checked (3 orders), per trip assigned + signed off (2 trips).
     // C2 adds the counter opening (the float count) under Cash & counter.
     expect(log.rows).toHaveLength(55);
-    expect(log.byArea).toEqual({ ORDERS: 9, CREDIT: 2, PICKING: 4, DAMAGE: 1, SALES: 1, LOADING: 10, DISPATCH: 11, DELIVERY: 10, COLLECTIONS: 1, CASH: 4, STAFF: 0, SETTINGS: 2, OTHER: 0 });
+    // E adds the Purchase and Stock-take areas (nothing in them today).
+    expect(log.byArea).toEqual({ ORDERS: 9, CREDIT: 2, PICKING: 4, DAMAGE: 1, SALES: 1, LOADING: 10, DISPATCH: 11, DELIVERY: 10, COLLECTIONS: 1, CASH: 4, PURCHASE: 0, STOCKTAKE: 0, STAFF: 0, SETTINGS: 2, OTHER: 0 });
     const trail = filterActivity(activityRows(db()), { q: 'FW-05696' }).reverse();
     expect(trail.map((r) => [r.action, r.statusFrom, r.statusTo, r.user?.name])).toEqual([
       ['SUBMITTED', null, 'CREDIT_HOLD', 'Anjali M'],

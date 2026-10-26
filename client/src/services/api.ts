@@ -1,6 +1,6 @@
 // Async facade over the in-memory services, shaped like the REST client the app will use
 // once the Express backend lands. Swap these bodies for fetch() calls; hooks stay unchanged.
-import type { OrderStatus } from '../types';
+import type { OrderStatus, PoStatus } from '../types';
 import * as activity from './activity';
 import * as alerts from './alerts';
 import * as collections from './collections';
@@ -12,14 +12,19 @@ import * as dispatch from './dispatch';
 import * as duties from './duties';
 import * as inventory from './inventory';
 import * as lookups from './lookups';
+import * as movements from './movements';
 import * as orders from './orders';
 import * as overviewSvc from './overview';
+import * as payables from './payables';
+import * as purchase from './purchase';
+import * as reorder from './reorder';
 import * as reports from './reports';
 import * as security from './security';
 import type { ActivityQuery, CounterPaymentInput, DeliverInput, ReportQuery } from './schemas';
 import * as settings from './settings';
 import * as shortcodes from './shortcodes';
 import * as staff from './staff';
+import * as stocktake from './stocktake';
 import * as transfers from './transfers';
 
 const call = <T>(fn: () => T): Promise<T> => Promise.resolve().then(fn);
@@ -102,4 +107,49 @@ export const api = {
   dashboard: (period: dashboard.DashboardPeriod) => call(() => dashboard.managementDashboard(period)),
   report: (query: ReportQuery) => call(() => reports.runReport(query)),
   activity: (query: ActivityQuery) => call(() => activity.activityLog(query)),
+
+  // E: purchase — suppliers, POs, two-step receiving, supplier bills, payments.
+  suppliers: () => call(payables.listSupplierViews),
+  createSupplier: (body: unknown, actorId: string) => call(() => purchase.createSupplier(body, actorId)),
+  updateSupplier: (id: string, body: unknown, actorId: string) => call(() => purchase.updateSupplier(id, body, actorId)),
+  supplierLedger: (id: string) => call(() => payables.supplierLedger(id)),
+  purchaseOrders: (statuses?: PoStatus[]) => call(() => purchase.listPos(statuses)),
+  purchaseOrder: (id: string) => call(() => purchase.getPo(id)),
+  savePo: (body: unknown, actorId: string) => call(() => purchase.savePo(body, actorId)),
+  submitPo: (id: string, actorId: string) => call(() => purchase.submitPoForApproval(id, actorId)),
+  approvePo: (id: string, note: string, actorId: string) => call(() => purchase.approvePo(id, { note }, actorId)),
+  rejectPo: (id: string, note: string, actorId: string) => call(() => purchase.rejectPo(id, { note }, actorId)),
+  sendPo: (id: string, actorId: string) => call(() => purchase.sendPo(id, actorId)),
+  cancelPo: (id: string, note: string, actorId: string) => call(() => purchase.cancelPo(id, { note }, actorId)),
+  shortClosePo: (id: string, note: string, actorId: string) => call(() => purchase.shortClosePo(id, { note }, actorId)),
+  itemMovements: (itemId: string, godownId: string | null) => call(() => movements.itemMovements(itemId, godownId)),
+  reorderList: () => call(() => reorder.reorderList()),
+  reorderFor: (itemIds: string[]) => call(() => reorder.reorderFor(itemIds)),
+  receivingNotes: () => call(purchase.listGrns),
+  receivingNote: (id: string) => call(() => purchase.getGrn(id)),
+  inspectionQueue: () => call(purchase.inspectionQueue),
+  recordArrival: (body: unknown, actorId: string) => call(() => purchase.recordArrival(body, actorId)),
+  reassignGrn: (id: string, assignedTo: string, actorId: string) => call(() => purchase.reassignGrn(id, { assignedTo }, actorId)),
+  inspectGrn: (id: string, body: unknown, actorId: string) => call(() => purchase.inspectGrn(id, body, actorId)),
+  supplierBills: () => call(payables.listBills),
+  supplierBill: (id: string) => call(() => payables.getBill(id)),
+  unbilledGrns: (supplierId: string) => call(() => payables.unbilledGrns(supplierId)),
+  expectedBillLines: (supplierId: string, grnIds: string[]) => call(() => payables.expectedLines(supplierId, grnIds)),
+  previewBill: (body: unknown) => call(() => payables.previewBill(body)),
+  enterBill: (body: unknown, actorId: string) => call(() => payables.enterBill(body, actorId)),
+  acceptBill: (id: string, note: string, actorId: string) => call(() => payables.acceptBillDifference(id, { note }, actorId)),
+  cancelBill: (id: string, note: string, actorId: string) => call(() => payables.cancelBill(id, { note }, actorId)),
+  supplierPayments: () => call(payables.listPayments),
+  paySupplier: (body: unknown, actorId: string) => call(() => payables.recordSupplierPayment(body, actorId)),
+
+  // E: stock-take reminders and blind counts.
+  stockTake: () => call(stocktake.stockTakeOverview),
+  godownCounts: () => call(stocktake.listGodownCounts),
+  countSheet: (id: string) => call(() => stocktake.countSheet(id)),
+  createCountSchedule: (body: unknown, actorId: string) => call(() => stocktake.createSchedule(body, actorId)),
+  setCountScheduleActive: (id: string, active: boolean, actorId: string) => call(() => stocktake.setScheduleActive(id, active, actorId)),
+  startCount: (scheduleId: string, actorId: string) => call(() => stocktake.startCount(scheduleId, actorId)),
+  submitCount: (id: string, body: unknown, actorId: string) => call(() => stocktake.submitCount(id, body, actorId)),
+  approveCount: (id: string, note: string, actorId: string) => call(() => stocktake.approveCount(id, { note }, actorId)),
+  rejectCount: (id: string, note: string, actorId: string) => call(() => stocktake.rejectCount(id, { note }, actorId)),
 };

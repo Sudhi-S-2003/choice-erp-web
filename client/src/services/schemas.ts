@@ -161,6 +161,8 @@ export const settingsSchema = z.object({
   nearExpiryDays: z.number().int().min(1).max(365),
   /** C2: the counter's change float, kept out of the books. Optional so older callers keep working. */
   changeFloat: z.number().int('The float is a whole number of rupees').min(0).max(100000).optional(),
+  /** E: POs above this total need supervisor approval before they are sent. Optional for older callers. */
+  poApprovalLimit: z.number().min(0).max(100000000).optional(),
 });
 
 /** Payment against bill-wise outstanding (blueprint Module H collections). Amount = Σ components. */
@@ -208,7 +210,7 @@ export const creditDecisionSchema = z.object({ note: z.string().trim().min(1, 'A
 
 /** C2: Staff & roles — the roles one person holds (at least one). */
 export const userRolesSchema = z.object({
-  roles: z.array(z.enum(['BILLING', 'INVENTORY', 'DRIVER', 'ADMIN', 'MANAGEMENT', 'SECURITY'])).min(1, 'Give every person at least one role'),
+  roles: z.array(z.enum(['BILLING', 'INVENTORY', 'DRIVER', 'ADMIN', 'MANAGEMENT', 'SECURITY', 'PURCHASE'])).min(1, 'Give every person at least one role'),
 });
 
 /** C2: a responsibility handover request to a named colleague. */
@@ -243,7 +245,7 @@ const fromBeforeTo = (r: { from?: string; to?: string }) => !r.from || !r.to || 
 /** GET /api/reports/:id?from=&to= (blueprint Module K). Snapshot reports ignore the range. */
 export const reportQuerySchema = z
   .object({
-    report: z.enum(['SALES', 'HSN', 'COLLECTIONS', 'AGEING', 'STOCK', 'DAMAGE']),
+    report: z.enum(['SALES', 'HSN', 'COLLECTIONS', 'AGEING', 'STOCK', 'DAMAGE', 'PO_LEDGER', 'PURCHASES', 'PAYABLES', 'SUPPLIER_PAYMENTS', 'STOCK_VARIANCE']),
     from: isoDate,
     to: isoDate,
   })
@@ -350,13 +352,147 @@ export function companyInputSchema(current: { gstin: string; pan: string; bankAc
 }
 export type CompanyInput = z.input<ReturnType<typeof companyInputSchema>>;
 
-/** The editable invoice / receipt / challan series (Tally keeps billing until cut-over). */
-export const EDITABLE_SERIES = ['FW', 'FR', 'RCT', 'DC'] as const;
+/** The editable invoice / receipt / challan series (Tally keeps billing until cut-over), plus the E purchase series. */
+export const EDITABLE_SERIES = ['FW', 'FR', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY'] as const;
 export type EditableSeries = (typeof EDITABLE_SERIES)[number];
 
 const nextNumber = z.number().int('Use a whole number').min(1, 'Numbers start at 1').max(99999, 'Numbers are at most 5 digits');
 export const numberingSchema = z
-  .object({ FW: nextNumber, FR: nextNumber, RCT: nextNumber, DC: nextNumber })
+  .object({ FW: nextNumber, FR: nextNumber, RCT: nextNumber, DC: nextNumber, PO: nextNumber, GRN: nextNumber, PB: nextNumber, PAY: nextNumber })
   .partial()
   .refine((b) => Object.keys(b).length > 0, 'Change at least one series');
 export type NumberingInput = z.input<typeof numberingSchema>;
+
+// ---------------------------------------------------------------------------
+// E: purchase (suppliers, POs, receiving, supplier bills, payments) and stock-take
+// ---------------------------------------------------------------------------
+
+const money = z.number().finite().nonnegative();
+
+/** Supplier master: GSTIN with a valid check digit that starts with the state code. */
+export const supplierSchema = z
+  .object({
+    name: required('supplier name'),
+    gstin: upper.length(15, 'GSTIN must be 15 characters'),
+    address: required('address'),
+    city: required('city'),
+    phone: z.string().trim().regex(/^[0-9 +-]{6,20}$/, 'Enter a phone number'),
+    email: z.string().trim().email('Enter a valid e-mail address'),
+    paymentTermsDays: z.number().int('Payment terms are whole days').min(0).max(365),
+    openingBalance: money.default(0),
+    openingAsOf: isoDate.optional(),
+  })
+  .superRefine((s, ctx) => {
+    if (!/^\d{2}/.test(s.gstin)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['gstin'], message: 'GSTIN starts with the two-digit state code' });
+    else if (!isValidGstin(s.gstin)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['gstin'], message: 'GSTIN check digit does not match — check for a typo' });
+  });
+export type SupplierInput = z.input<typeof supplierSchema>;
+
+export const GST_RATES = [0, 5, 12, 18, 28] as const;
+const gstRate = z.number().refine((r) => (GST_RATES as readonly number[]).includes(r), 'GST rate is 0, 5, 12, 18 or 28%');
+
+/** Create or edit a purchase order (DRAFT, or back to DRAFT from awaiting approval / approved). */
+export const poSchema = z.object({
+  poId: z.string().optional(),
+  supplierId: z.string().min(1, 'Select a supplier'),
+  godownId: z.string().min(1, 'Select the godown to receive into'),
+  expectedDate: isoDate,
+  notes: z.string().optional(),
+  lines: z
+    .array(z.object({ itemId: z.string().min(1), qty, rate: z.number().finite().positive('Enter the purchase rate'), gstRate: gstRate.optional() }))
+    .min(1, 'Add at least one item'),
+});
+export type PoInput = z.input<typeof poSchema>;
+
+/** A note is needed to reject, short-close or cancel; approval notes are optional. */
+export const noteSchema = z.object({ note: z.string().trim().min(1, 'Add a note') });
+export const optionalNoteSchema = z.object({ note: z.string().optional() });
+
+/** Step 1 of receiving: goods arrive against a sent PO; the note is assigned to a godown person. */
+export const grnArrivalSchema = z.object({
+  poId: z.string().min(1),
+  supplierDocNo: z.string().trim().min(1, "Enter the supplier's delivery note or invoice number"),
+  supplierDocDate: isoDate,
+  vehicleNo: z.string().optional(),
+  notes: z.string().optional(),
+  assignedTo: z.string().min(1, 'Assign the inspection to a godown person'),
+  lines: z.array(z.object({ poLineId: z.string().min(1), qty: z.number().finite().nonnegative() })).min(1, 'Enter what arrived'),
+});
+export type GrnArrivalInput = z.input<typeof grnArrivalSchema>;
+
+/** Step 2: the assigned godown person inspects every line. Only the accepted quantity enters stock. */
+export const grnInspectSchema = z.object({
+  lines: z
+    .array(
+      z.object({
+        grnLineId: z.string().min(1),
+        receivedQty: z.number().finite().nonnegative(),
+        batchNumber: z.string().trim().default(''),
+        expiryDate: z.string().default(''),
+        condition: z.enum(['GOOD', 'PACKAGING_DAMAGED', 'DAMAGED']),
+        acceptedQty: z.number().finite().nonnegative(),
+        /** Reason for the not-accepted quantity that is not excess (excess is flagged automatically). */
+        reason: z.enum(['DAMAGED', 'WRONG_ITEM', 'SHORT_EXPIRY']).optional(),
+        note: z.string().optional(),
+      }),
+    )
+    .min(1),
+});
+export type GrnInspectInput = z.input<typeof grnInspectSchema>;
+
+/** Supplier bill against one or more inspected receiving notes, checked 3 ways (PO, receipt, bill). */
+export const purchaseBillSchema = z.object({
+  supplierId: z.string().min(1, 'Select a supplier'),
+  supplierBillNo: z.string().trim().min(1, "Enter the supplier's bill number"),
+  billDate: isoDate,
+  grnIds: z.array(z.string()).min(1, 'Choose the receiving notes this bill covers'),
+  lines: z.array(z.object({ poLineId: z.string().min(1), qty: z.number().finite().nonnegative(), rate: money, gstRate })).min(1, 'Enter the billed lines'),
+  /** Total printed on the supplier's bill (optional; compared with the computed total). */
+  supplierTotal: money.optional(),
+  /** Explains the differences the 3-way check flags; without it they wait for the supervisor. */
+  note: z.string().optional(),
+});
+export type PurchaseBillInput = z.input<typeof purchaseBillSchema>;
+
+/** Payment to a supplier: full or part, oldest-first or against chosen bills (as customer collections). */
+export const supplierPaymentSchema = z
+  .object({
+    supplierId: z.string().min(1, 'Select a supplier'),
+    mode: z.enum(['CASH', 'BANK', 'CHEQUE']),
+    amount: z.number().finite().positive('Enter the amount to pay'),
+    reference: z.string().optional(),
+    bankName: z.string().optional(),
+    chequeDate: isoDate.optional(),
+    allocation: z.enum(['OLDEST_FIRST', 'SELECTED']),
+    billIds: z.array(z.string()).default([]),
+    note: z.string().optional(),
+  })
+  .superRefine((p, ctx) => {
+    const issue = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+    if (p.mode === 'CHEQUE' && !/^\d{6}$/.test(p.reference?.trim() ?? '')) issue('Enter the 6-digit cheque number');
+    if (p.mode === 'BANK' && !p.reference?.trim()) issue('Enter the bank transfer reference (UTR)');
+  });
+export type SupplierPaymentInput = z.input<typeof supplierPaymentSchema>;
+
+/** Stock-take schedule (point 11): scope, frequency, start date and the godown person who counts. */
+export const countScheduleSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Name the count'),
+    godownId: z.string().min(1, 'Select a godown'),
+    scope: z.enum(['ITEMS', 'GROUP', 'GODOWN']),
+    itemIds: z.array(z.string()).default([]),
+    group: z.string().optional(),
+    frequency: z.enum(['WEEKLY', 'BIWEEKLY', 'FOURWEEKLY']),
+    startDate: isoDate,
+    assignedTo: z.string().min(1, 'Choose who counts'),
+  })
+  .superRefine((s, ctx) => {
+    if (s.scope === 'ITEMS' && s.itemIds.length === 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Choose at least one item' });
+    if (s.scope === 'GROUP' && !s.group) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Choose a product group' });
+  });
+export type CountScheduleInput = z.input<typeof countScheduleSchema>;
+
+/** The blind count: a counted quantity for every batch line. */
+export const countSubmitSchema = z.object({
+  lines: z.array(z.object({ lineId: z.string().min(1), countedQty: z.number().finite().nonnegative('Counts cannot be negative') })).min(1),
+});

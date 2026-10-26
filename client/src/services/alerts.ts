@@ -18,6 +18,8 @@ export interface LowStockAlert {
   available: number;
   /** Reorder level − available (0 when exactly at the level). */
   shortfall: number;
+  /** E: still pending on sent / partly received purchase orders ("on order"). */
+  onOrder: number;
   byGodown: { godownId: string; godown: string; available: number }[];
 }
 
@@ -55,6 +57,7 @@ export function inventoryAlerts(db: Database, now = new Date()) {
     reorderLevel: l.reorderLevel,
     available: l.available,
     shortfall: round3(Math.max(0, l.reorderLevel - l.available)),
+    onOrder: l.onOrder,
     byGodown: db.godowns.map((g) => ({
       godownId: g.id,
       godown: g.name,

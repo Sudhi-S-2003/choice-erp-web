@@ -5,7 +5,7 @@ import type { DashboardPeriod } from '../services/dashboard';
 import { subscribe } from '../services/db';
 import type { ActivityQuery, ReportQuery } from '../services/schemas';
 import { toast } from '../store/toast';
-import type { OrderStatus } from '../types';
+import type { OrderStatus, PoStatus } from '../types';
 
 /** Any committed write (this tab or another) refreshes every query. */
 export function useLiveData() {
@@ -61,6 +61,25 @@ export const useReport = (query: ReportQuery) =>
   useQuery({ queryKey: ['report', query], queryFn: () => api.report(query), placeholderData: (prev) => prev, retry: false });
 export const useActivity = (query: ActivityQuery) =>
   useQuery({ queryKey: ['activity', query], queryFn: () => api.activity(query), placeholderData: (prev) => prev, retry: false });
+
+// E: purchase and stock-take.
+export const useSuppliers = () => useQuery({ queryKey: ['suppliers'], queryFn: api.suppliers });
+export const useSupplierLedger = (id: string | undefined) => useQuery({ queryKey: ['supplier-ledger', id], queryFn: () => api.supplierLedger(id!), enabled: !!id });
+export const usePurchaseOrders = (statuses?: PoStatus[]) => useQuery({ queryKey: ['purchase-orders', statuses?.join(',') ?? 'all'], queryFn: () => api.purchaseOrders(statuses) });
+export const usePurchaseOrder = (id: string | undefined) => useQuery({ queryKey: ['purchase-order', id], queryFn: () => api.purchaseOrder(id!), enabled: !!id });
+export const useReceivingNotes = () => useQuery({ queryKey: ['receiving-notes'], queryFn: api.receivingNotes });
+export const useReceivingNote = (id: string | undefined) => useQuery({ queryKey: ['receiving-note', id], queryFn: () => api.receivingNote(id!), enabled: !!id });
+export const useItemMovements = (itemId: string | null, godownId: string | null) =>
+  useQuery({ queryKey: ['item-movements', itemId, godownId], queryFn: () => api.itemMovements(itemId!, godownId), enabled: !!itemId });
+export const useReorderList = () => useQuery({ queryKey: ['reorder-list'], queryFn: api.reorderList });
+export const useReorderFor = (itemIds: string[]) => useQuery({ queryKey: ['reorder-for', itemIds], queryFn: () => api.reorderFor(itemIds), enabled: itemIds.length > 0 });
+export const useInspectionQueue = () => useQuery({ queryKey: ['inspection-queue'], queryFn: api.inspectionQueue });
+export const useSupplierBills = () => useQuery({ queryKey: ['supplier-bills'], queryFn: api.supplierBills });
+export const useUnbilledGrns = (supplierId: string) => useQuery({ queryKey: ['unbilled-grns', supplierId], queryFn: () => api.unbilledGrns(supplierId), enabled: !!supplierId });
+export const useSupplierPayments = () => useQuery({ queryKey: ['supplier-payments'], queryFn: api.supplierPayments });
+export const useStockTake = () => useQuery({ queryKey: ['stock-take'], queryFn: api.stockTake });
+export const useGodownCounts = () => useQuery({ queryKey: ['godown-counts'], queryFn: api.godownCounts });
+export const useCountSheet = (id: string | undefined) => useQuery({ queryKey: ['count-sheet', id], queryFn: () => api.countSheet(id!), enabled: !!id });
 
 /** Mutation with error toasts; success handling stays with the caller. */
 export function useAction<TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>) {

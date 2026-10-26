@@ -16,6 +16,8 @@
 //    opening-bill numbers) and TRIP-0001…0044 (next is 0045). Orders and receipts have no spare
 //    lower numbers, so history carries an H marker: ORD-2026-H001, RCT-H0001/26-27.
 // The generator is seeded, so every reset produces the same history relative to the seed date.
+// E: purchase history (POs, receiving notes, supplier bills, payments) is layered on afterwards by
+// addPurchaseHistory() in purchaseHistory.ts, which keeps stock, rates and every figure above unchanged.
 import { lineAmounts, orderTotals, round2 } from '../lib/calc';
 import type {
   AuditEvent,
@@ -37,6 +39,7 @@ import type {
 } from '../types';
 import { dispatchGodownFor, issueEInvoice, issueEwayBill, needsEInvoice, needsEwayBill, shortIrn } from '../services/compliance';
 import { floatBreakdown } from '../lib/denominations';
+import { addPurchaseHistory } from './purchaseHistory';
 import { buildSeed } from './seed';
 
 const DAYS = 30;
@@ -531,5 +534,5 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
   return db;
 }
 
-/** The seed the app runs on: buildSeed() plus 30 days of DEMO history. */
-export const buildDemoSeed = (now: Date = new Date()) => addDemoHistory(buildSeed(now), now);
+/** The seed the app runs on: buildSeed() plus 30 days of DEMO history (sales, then E purchasing). */
+export const buildDemoSeed = (now: Date = new Date()) => addPurchaseHistory(addDemoHistory(buildSeed(now), now), now);

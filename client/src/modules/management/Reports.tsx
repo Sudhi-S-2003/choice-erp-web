@@ -1,7 +1,8 @@
 // Targeted reports (blueprint Module K): pick a report and a business-day range, read it on screen,
-// download the same figures as CSV. The supervisor and the MD get all six; billing gets the sales
-// register, HSN summary and collections. URL: /reports?report=SALES&from=YYYY-MM-DD&to=YYYY-MM-DD.
-import { AlertTriangle, Boxes, CalendarRange, Download, FileSpreadsheet, Hourglass, Landmark, PackageX, ReceiptIndianRupee, Wallet } from 'lucide-react';
+// download the same figures as CSV. The supervisor and the MD get them all; billing gets the sales
+// register, HSN summary and collections; purchase (E) the PO ledger, purchase register, payables ageing
+// and supplier payments. URL: /reports?report=SALES&from=YYYY-MM-DD&to=YYYY-MM-DD (/purchase/reports for purchase).
+import { AlertTriangle, Boxes, CalendarRange, ClipboardList, Download, FileCheck2, FileSpreadsheet, Hourglass, Landmark, PackageX, ReceiptIndianRupee, Scale, Truck, Wallet } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Badge, Button, PageHeader, Segmented, cx } from '../../components/ui';
@@ -23,6 +24,11 @@ const ICONS: Record<ReportId, ReactNode> = {
   AGEING: <Hourglass className="h-4 w-4" />,
   STOCK: <Boxes className="h-4 w-4" />,
   DAMAGE: <PackageX className="h-4 w-4" />,
+  PO_LEDGER: <ClipboardList className="h-4 w-4" />,
+  PURCHASES: <FileCheck2 className="h-4 w-4" />,
+  PAYABLES: <Truck className="h-4 w-4" />,
+  SUPPLIER_PAYMENTS: <Wallet className="h-4 w-4" />,
+  STOCK_VARIANCE: <Scale className="h-4 w-4" />,
 };
 
 type Preset = DashboardPeriod | 'CUSTOM';
@@ -54,7 +60,7 @@ const numeric = (k?: ColumnKind) => k === 'money' || k === 'qty' || k === 'int' 
 const EXPIRY_TONE = { Expired: 'rose', 'Near expiry': 'amber', OK: 'emerald' } as const;
 
 /** Free-text columns may wrap; numbers, dates and document numbers stay on one line. */
-const WRAPS = new Set(['customer', 'item', 'description', 'reference', 'against', 'godown']);
+const WRAPS = new Set(['customer', 'item', 'description', 'reference', 'against', 'godown', 'supplier']);
 
 export default function Reports() {
   const { role } = useActor();
@@ -203,6 +209,17 @@ function ReportTable({ report }: { report: Report }) {
         return key === 'item' ? () => navigate(`/admin/stock?godown=${r.godownId}`) : null;
       case 'DAMAGE':
         return key === 'reference' && r.orderId ? () => setOrderId(String(r.orderId)) : null;
+      // E: purchase reports open the supplier ledger and the document behind a row.
+      case 'PO_LEDGER':
+        return key === 'poNo' ? () => navigate(`/purchase/orders/${r.poId}`) : key === 'supplier' ? () => navigate(`/purchase/suppliers/${r.supplierId}`) : null;
+      case 'PURCHASES':
+        return key === 'billRef' ? () => navigate(`/purchase/bills?bill=${r.billId}`) : key === 'supplier' ? () => navigate(`/purchase/suppliers/${r.supplierId}`) : null;
+      case 'PAYABLES':
+        return key === 'supplier' ? () => navigate(`/purchase/suppliers/${r.supplierId}`) : null;
+      case 'SUPPLIER_PAYMENTS':
+        return key === 'voucherNo' ? () => navigate(`/purchase/payments?pay=${r.paymentId}`) : key === 'supplier' ? () => navigate(`/purchase/suppliers/${r.supplierId}`) : null;
+      case 'STOCK_VARIANCE':
+        return key === 'countNo' ? () => navigate('/admin/stocktake') : null;
       default:
         return null;
     }

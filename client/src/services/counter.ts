@@ -9,9 +9,11 @@
 // who is not billing receives the cash from the driver, holds it (custody), and hands it to billing,
 // who confirms receipt. Only then does it count in the counter closing. Cheques (C1) travel with the
 // cash for checking but are never cash.
+// E: cash paid to suppliers from the counter (supplier payments in CASH) is a cash expense line of the
+// day, labelled with its PAY voucher, so expected collected cash stays right. The float is untouched.
 import { round2 } from '../lib/calc';
 import { DENOMINATIONS, countCash, denominationText } from '../lib/denominations';
-import type { CashHandover, CounterClosing, CounterOpening, Database, Receipt } from '../types';
+import type { CashExpense, CashHandover, CounterClosing, CounterOpening, Database, Receipt } from '../types';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, forbidden, notFound } from './errors';
 import { audit, inr, localDate } from './orders';
@@ -47,6 +49,7 @@ function dayFigures(db: Database, date: string) {
   const receipts = db.receipts.filter((r) => r.context !== 'DELIVERY' && onDay(r.createdAt, date) && cashIn(r) > 0);
   const handovers = db.cashHandovers.filter((h) => h.billingAt && onDay(h.billingAt, date));
   const sum = (rs: Receipt[]) => round2(rs.reduce((s, r) => s + cashIn(r), 0));
+  const supplierPayments = supplierCashLines(db, date);
   return {
     opening,
     changeFloat: opening?.changeFloat ?? db.settings.changeFloat,
@@ -55,7 +58,17 @@ function dayFigures(db: Database, date: string) {
     driverCash: round2(handovers.reduce((s, h) => s + (h.billingAmount ?? 0), 0)),
     receipts,
     handovers,
+    /** E: cash paid to suppliers from the drawer — expense lines the closing adds by itself. */
+    supplierPayments,
+    supplierCash: round2(supplierPayments.reduce((s, e) => s + e.amount, 0)),
   };
+}
+
+/** E: the day's cash supplier payments as counter expense lines, labelled with the PAY voucher. */
+export function supplierCashLines(db: Readonly<Database>, date: string): CashExpense[] {
+  return db.supplierPayments
+    .filter((p) => p.fromCounter && onDay(p.createdAt, date))
+    .map((p) => ({ note: `Supplier payment ${p.voucherNo} · ${db.suppliers.find((s) => s.id === p.supplierId)?.name ?? ''}`, amount: p.amount, paymentId: p.id }));
 }
 
 /** Collected cash the books expect. The change float is excluded by design (C2). */
@@ -265,7 +278,8 @@ export function closeCounter(input: unknown, actorId: string) {
     if (!f.opening) throw conflict('NOT_OPENED', `Count the ${inr(db.settings.changeFloat)} change float to open the counter for ${date} first.`);
     const floatCounted = countCash(body.floatDenominations);
     if (floatCounted !== f.changeFloat) throw badRequest('FLOAT_MISMATCH', `Set aside exactly the ${inr(f.changeFloat)} change float; ${inr(floatCounted)} is counted as float.`);
-    const expenses = body.expenses.map((e) => ({ note: e.note.trim(), amount: round2(e.amount) }));
+    // E: the day's cash supplier payments are added as expense lines, labelled with their vouchers.
+    const expenses: CashExpense[] = [...body.expenses.map((e) => ({ note: e.note.trim(), amount: round2(e.amount) })), ...f.supplierPayments];
     const expected = expectedCash(f, expenses.reduce((s, e) => s + e.amount, 0));
     const { counted, variance } = cashVariance(body.denominations, expected);
     const notes = body.notes?.trim() || null;

@@ -13,10 +13,11 @@ export const ROLE_LABEL: Record<UserRole, string> = {
   DRIVER: 'Driver',
   ADMIN: 'Supervisor',
   MANAGEMENT: 'MD',
+  PURCHASE: 'Purchase',
 };
 
 /** Display order everywhere roles are listed. */
-export const ROLE_ORDER: UserRole[] = ['BILLING', 'INVENTORY', 'SECURITY', 'DRIVER', 'ADMIN', 'MANAGEMENT'];
+export const ROLE_ORDER: UserRole[] = ['BILLING', 'PURCHASE', 'INVENTORY', 'SECURITY', 'DRIVER', 'ADMIN', 'MANAGEMENT'];
 
 export const holds = (user: Pick<User, 'roles'> | null | undefined, role: UserRole) => !!user && user.roles.includes(role);
 export const primaryRole = (user: Pick<User, 'roles'>): UserRole => user.roles[0];

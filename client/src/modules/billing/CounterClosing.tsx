@@ -1,10 +1,12 @@
 // Counter closing & driver cash handover (blueprint Module H). C2: the change float (₹4,000 by
 // default) is counted at opening and set aside at closing, by denomination, and kept out of the books.
 //   Expected = counter cash sales + old-bill collection cash + driver cash billing received − cash expenses
+//   E: cash paid to suppliers from the counter is an expense line of its own, labelled with the PAY voucher.
 //   Counted  = Σ(count × denomination) of everything except the float;  Variance = Counted − Expected
 //   Handed to MD = counted cash; the float stays in the drawer at the same amount every day.
 import { Banknote, CheckCircle2, Coins, HandCoins, Lock, Plus, Trash2, Truck, Vault } from 'lucide-react';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
 import { Badge, Button, PageHeader, SectionTitle, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
@@ -185,7 +187,7 @@ export default function CounterClosing() {
   if (!day) return null;
 
   const name = (id: string) => shortName(users.find((u) => u.id === id)?.fullName ?? id);
-  const expenseTotal = round2(expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0));
+  const expenseTotal = round2(expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0) + day.supplierCash);
   const expected = expectedCash(day, expenseTotal);
   const counted = countCash(toCounts(counts));
   const variance = round2(counted - expected);
@@ -307,6 +309,14 @@ export default function CounterClosing() {
                   <span className="font-semibold tabular-nums">{formatINR(expenseTotal)}</span>
                 </div>
                 <div className="mt-2 space-y-1.5">
+                  {day.supplierPayments.map((e) => (
+                    <div key={e.paymentId} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs">
+                      <Link to={`/purchase/payments?pay=${e.paymentId}`} className="text-slate-700 hover:text-brand-700 hover:underline">
+                        {e.note}
+                      </Link>
+                      <span className="font-semibold tabular-nums">{formatINR(e.amount)}</span>
+                    </div>
+                  ))}
                   {expenses.map((e, i) => (
                     <div key={i} className="flex gap-2">
                       <input className="input flex-1" placeholder="What for (e.g. loading charges)" value={e.note} onChange={(ev) => setExpenses((xs) => xs.map((x, j) => (j === i ? { ...x, note: ev.target.value } : x)))} />

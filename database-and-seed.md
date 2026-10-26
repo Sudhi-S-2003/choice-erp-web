@@ -1378,3 +1378,237 @@ model Settings {
   * `settings.changeFloat = 4000`.
   * The 30-day demo history opens every day with the ₹4,000 float (₹100 × 20, ₹50 × 20, ₹20 × 25, ₹10 × 50), closes it on the new model (expenses only out of takings, all collected cash to the MD), sends every trip's cash straight to the counter (`collectorId` null) and records each trip's load check as claimed by Vinod S.
 * **Storage:** the browser store moves to `choice-erp-mvp-db-v8`; the session store to `choice-erp-session-v2` (a person plus an acting role).
+
+### 3.10 E: purchase (suppliers, POs, two-step receiving, supplier bills, payments) and stock-take (23 Oct)
+
+Additive. `UserRole` gains `PURCHASE`; `StockItem` gains `group`; `Settings` gains `poApprovalLimit`; `CashExpense` gains an optional `paymentId`; `NumberSeries` gains `PO`, `GRN`, `PB`, `PAY` and `SC`.
+
+```prisma
+enum UserRole { BILLING  INVENTORY  DRIVER  ADMIN  MANAGEMENT  SECURITY  PURCHASE }
+
+model StockItem {
+  // … §1 / §3.3 / §3.9 fields …
+  group  String              // product group a stock-take can cover ("Frozen chicken", "Oils", …)
+}
+
+model Settings {
+  // … §3.9 fields …
+  poApprovalLimit  Decimal  @default(50000)   // a PO above this needs supervisor approval before it is sent
+}
+
+model Supplier {
+  id                String   @id
+  code              String   @unique          // SUP-001
+  name              String
+  gstin             String   @unique          // GST check digit verified; first two digits = stateCode
+  stateCode         String                    // ≠ company state → input IGST
+  address           String
+  city              String
+  phone             String
+  email             String
+  paymentTermsDays  Int                       // bill due date = bill date + terms
+  openingBalance    Decimal  @default(0)      // payable carried from Tally → an OPENING bill
+  openingAsOf       String                    // YYYY-MM-DD
+  createdBy         String
+  createdAt         DateTime
+}
+
+enum PoStatus { DRAFT  AWAITING_APPROVAL  APPROVED  SENT  PARTLY_RECEIVED  RECEIVED  CLOSED  CANCELLED }
+
+model PurchaseOrder {
+  id            String    @id
+  poNo          String    @unique             // PO-00001/26-27
+  supplierId    String
+  godownId      String                        // receive into
+  expectedDate  String
+  notes         String?
+  isInterState  Boolean
+  subtotal      Decimal                       // lib/calc.ts totals, as sales
+  cgstAmount    Decimal
+  sgstAmount    Decimal
+  igstAmount    Decimal
+  roundOff      Decimal
+  grandTotal    Decimal
+  status        PoStatus
+  approvalBy    String?   // supervisor decision (latest)
+  approvalAt    DateTime?
+  approvalNote  String?
+  rejectedBy    String?
+  rejectedAt    DateTime?
+  rejectedNote  String?
+  sentBy        String?
+  sentAt        DateTime?
+  closedReason  String?   // short-close or cancel reason
+  closedBy      String?
+  closedAt      DateTime?
+  createdBy     String
+  createdAt     DateTime
+  updatedAt     DateTime
+  lines         PoLine[]
+}
+
+model PoLine {           // one line per item
+  id             String  @id
+  poId           String
+  itemId         String
+  qty            Decimal
+  rate           Decimal  // before GST; defaults to StockItem.lastPurchaseRate
+  gstRate        Decimal
+  taxableAmount  Decimal
+  cgstAmount     Decimal
+  sgstAmount     Decimal
+  igstAmount     Decimal
+  lineTotal      Decimal
+}
+
+enum GrnStatus { AWAITING_INSPECTION  INSPECTED }
+enum GoodsCondition { GOOD  PACKAGING_DAMAGED  DAMAGED }
+enum RejectReason { DAMAGED  WRONG_ITEM  SHORT_EXPIRY  EXCESS }
+
+model GoodsReceipt {     // receiving note: step 1 arrival, step 2 inspection
+  id               String    @id
+  grnNo            String    @unique   // GRN-00001/26-27
+  poId             String
+  supplierId       String
+  godownId         String
+  supplierDocNo    String              // supplier's delivery note / invoice no. (unique per supplier)
+  supplierDocDate  String
+  vehicleNo        String?
+  notes            String?
+  assignedTo       String              // godown person who inspects
+  status           GrnStatus
+  createdBy        String
+  createdAt        DateTime
+  inspectedBy      String?
+  inspectedAt      DateTime?
+  billId           String?             // billed once
+  lines            GrnLine[]
+}
+
+model GrnLine {
+  id            String          @id
+  grnId         String
+  poLineId      String
+  itemId        String
+  deliveredQty  Decimal                 // as per the supplier's note
+  receivedQty   Decimal?                // inspection
+  batchNumber   String?                 // required when anything was received
+  expiryDate    String?
+  condition     GoodsCondition?
+  acceptedQty   Decimal?                // only this enters stock
+  notAccepted   Json                    // [{ reason: RejectReason, qty, note }]; EXCESS is added automatically
+  batchId       String?                 // batch credited (new, or existing with the same number and expiry)
+}
+
+enum PurchaseBillStatus { OPENING  MATCHED  NOTED  AWAITING_ACCEPTANCE  ACCEPTED  CANCELLED }
+
+model PurchaseBill {
+  id              String   @id
+  billRef         String   @unique   // PB-00001/26-27 (OPENING/<supplier code> for an opening balance)
+  supplierId      String
+  supplierBillNo  String             // unique per supplier among live bills
+  billDate        String
+  dueDate         String             // billDate + supplier.paymentTermsDays
+  grnIds          String[]
+  lines           Json               // [{ poLineId, itemId, qty, rate, gstRate, taxable…, expectedQty, expectedRate, expectedGstRate }]
+  isInterState    Boolean
+  subtotal        Decimal
+  cgstAmount      Decimal            // input tax
+  sgstAmount      Decimal
+  igstAmount      Decimal
+  roundOff        Decimal
+  total           Decimal
+  supplierTotal   Decimal?           // printed total, when entered
+  flags           Json               // 3-way check: [{ kind: QTY|RATE|TAX|TOTAL, itemId, expected, billed, amount }]
+  status          PurchaseBillStatus
+  differenceNote  String?            // purchase's note → NOTED (payable)
+  acceptedBy      String?            // supervisor → ACCEPTED (payable)
+  acceptedAt      DateTime?
+  acceptedNote    String?
+  pending         Decimal
+  createdBy       String
+  createdAt       DateTime
+}
+
+enum SupplierPayMode { CASH  BANK  CHEQUE }
+
+model SupplierPayment {
+  id           String           @id
+  voucherNo    String           @unique   // PAY-00001/26-27
+  supplierId   String
+  mode         SupplierPayMode
+  amount       Decimal
+  reference    String?          // cheque no. (6 digits) or UTR
+  bankName     String?
+  chequeDate   String?
+  fromCounter  Boolean          // cash = from the billing counter drawer
+  allocations  Json             // [{ billId, ref, amount }]: oldest-first or chosen bills
+  note         String?
+  createdBy    String
+  createdAt    DateTime
+}
+
+enum CountScope { ITEMS  GROUP  GODOWN }
+enum CountFrequency { WEEKLY  BIWEEKLY  FOURWEEKLY }
+enum CountStatus { OPEN  AWAITING_APPROVAL  APPROVED  REJECTED  MATCHED }
+
+model CountSchedule {
+  id          String          @id
+  name        String
+  godownId    String
+  scope       CountScope
+  itemIds     String[]        // ITEMS
+  group       String?         // GROUP
+  frequency   CountFrequency  // 7 / 14 / 28 days
+  startDate   String
+  nextDue     String          // rolls forward when a count is submitted
+  assignedTo  String          // godown person
+  active      Boolean
+  createdBy   String
+  createdAt   DateTime
+}
+
+model StockCount {
+  id            String       @id
+  countNo       String       @unique   // SC-00001/26-27
+  scheduleId    String
+  godownId      String
+  dueDate       String
+  assignedTo    String
+  status        CountStatus
+  lines         Json         // [{ batchId, itemId, countedQty, systemQty (snapshot at submit), variance }]
+  startedAt     DateTime
+  submittedBy   String?
+  submittedAt   DateTime?
+  decidedBy     String?
+  decidedAt     DateTime?
+  decisionNote  String?
+}
+```
+
+* **Roles.** Purchase work (suppliers, POs, arrivals, bills, payments) needs `PURCHASE` or `ADMIN`; approvals (POs, bill differences, stock adjustments) and count schedules need `ADMIN`; inspection and counting need `INVENTORY` and the assignment. Arrivals can also be recorded by the godown.
+* **PO rules.** Totals as sales (`lineAmounts` / `orderTotals`; IGST when the supplier's state differs). Above `poApprovalLimit` a PO goes Draft → Awaiting approval → Approved (or back to Draft with the rejection note) before it can be Sent; at or under the limit, Draft → Sent. An edit before sending returns it to Draft and clears the approval. Cancel only before anything arrived; short-close only when partly received with no note waiting for inspection.
+* **Receiving rules.** Accepted ≤ received and ≤ what the PO still has open (ordered − accepted on earlier notes); anything received above that is `EXCESS` and never accepted. Any other quantity not accepted needs a reason. Expired goods are not accepted. Accepted stock adds to `qtyPhysical` of the batch with the same number and expiry at the PO's godown (or a new batch) and sets `StockItem.lastPurchaseRate` to the PO rate. After an inspection the PO is Received when every line's pending (ordered − accepted) is zero, otherwise Partly received. Goods not accepted never enter stock; **purchase returns and debit notes are a later phase**.
+* **3-way check.** Per PO line on the chosen notes: expected = accepted quantity × PO rate at the PO's GST. Quantity, rate and GST differences are flagged with their value (quantity at the PO rate, then rate on the billed quantity, then GST on the billed value, so the parts add up to billed − expected); a printed total more than ₹1 off is flagged too. A flagged bill is payable once purchase notes it or the supervisor accepts it.
+* **Payments.** Oldest-first or chosen bills (`allocatePayment`, as customer collections); advances are refused. A cash payment is a cash-expense line in that day's counter closing (`CashExpense { note: "Supplier payment PAY-…/26-27 · <supplier>", amount, paymentId }`), lowering expected collected cash; it is refused once the day's counter is closed. The float is untouched.
+* **Supplier ledger and ageing.** Bills (opening balances included) on the Cr side, payments on the Dr side, closing = Σ pending of the open bills. Ageing buckets as receivables: not due / 0–7 / 8–15 / 16–30 / 30+ days past due.
+* **Stock-take.** Blind count: the counter's read model never carries the system quantity. On submit `systemQty` = `qtyPhysical` and `variance = counted − system`; no variance → MATCHED, otherwise AWAITING_APPROVAL. Approval applies each variance to today's `qtyPhysical` and refuses to go below reserved + quarantined; reserved and quarantined stock are never touched. The schedule's `nextDue` steps forward by its period until it is after today.
+* **Audit.** New areas *Purchase* (`SUPPLIER_CREATED`, `SUPPLIER_UPDATED`, `PO_SAVED`, `PO_SUBMITTED`, `PO_APPROVED`, `PO_REJECTED`, `PO_SENT`, `PO_CANCELLED`, `PO_SHORT_CLOSED`, `GRN_RECORDED`, `GRN_REASSIGNED`, `STOCK_RECEIVED`, `GRN_INSPECTED`, `BILL_ENTERED`, `BILL_DIFFERENCE_ACCEPTED`, `BILL_CANCELLED`, `SUPPLIER_PAYMENT`) and *Stock-take* (`COUNT_SCHEDULED`, `COUNT_SCHEDULE_CHANGED`, `COUNT_STARTED`, `COUNT_SUBMITTED`, `STOCK_ADJUSTED`, `STOCK_ADJUSTMENT_APPROVED`, `STOCK_ADJUSTMENT_REJECTED`). `AuditRefs` gains `supplierId`, `poId`, `grnId`, `billId`, `paymentId`, `countId`, `scheduleId`.
+* **Numbering.** PO, GRN, PB and PAY join FW / FR / RCT / DC under *Document numbering*, with the same guard: a series can only move above the highest number used this financial year. SC is internal.
+* **Seed:**
+  * **Divya R** (`usr-divya`) holds `['BILLING', 'PURCHASE']` (full name *Divya R (Counter & Purchase)*); the persona bar's Purchase desk opens as her.
+  * `settings.poApprovalLimit = 50000`; `series`: PO 1, GRN 1, PB 1, PAY 1, SC 1.
+  * Product groups: CTL1001 / CTL1002 *Frozen chicken*; MCC-9MM / EXP-TEST *Frozen fries & veg*; MILK-UHT *Dairy*; FORT-SUN *Oils*; FRUIT-88 / CUIS-MAYO *Sauces & mayo*; 2M-WHITE *Bakery & confectionery*.
+  * DEMO suppliers (synthetic names, and GSTINs that only carry a valid check digit; dates relative to seed time):
+
+    | Code | Name | GSTIN | Terms | Opening payable |
+    | :--- | :--- | :--- | ---: | :--- |
+    | SUP-001 | Kerala Cold Chain Poultry (DEMO) | 32AAKFK7701Q1ZY | 15 days | ₹48,600 as of 22 days ago (7 days overdue) |
+    | SUP-002 | Southern Edible Oils Agency (DEMO) | 32AAGFS7702Q1ZT | 21 days | ₹36,250 as of 12 days ago (not due) |
+    | SUP-003 | Frozen Fries Distributors (DEMO) | 32AAHFF7703Q1Z4 | 30 days | none |
+    | SUP-004 | Coimbatore Sauces & Spreads (DEMO, inter-state) | 33AAEFC7704Q1Z7 | 30 days | ₹22,480 as of 48 days ago (18 days overdue) |
+    | SUP-005 | Travancore Dairy Distributors (DEMO) | 32AAJFT7705Q1ZM | 7 days | ₹14,900 as of 45 days ago (38 days overdue) |
+
+    On the plain seed, payables are ₹1,22,230 and overdue ₹85,980.
+  * **Demo history** (`data/purchaseHistory.ts`, after the 30-day sales history): PO-H0001 fries 400 kg (SUP-003, received, billed, ₹25,000 paid by bank); PO-H0002 oil 300 (SUP-002, 4 leaking bottles not accepted, short-closed, billed for 300 with a noted quantity difference); PO-H0003 cream 120 (SUP-005, received, billed, about a week overdue); PO-H0004 sauces, mayo and chips (SUP-004, inter-state IGST, ₹73,379, approved by Arun above the limit, delivered to Pattom 32 days ago, before the sales history starts, and billed 8 days ago with the supplier's monthly statement, ₹30,000 paid by bank, the opening balance first); PO-H0005 chicken (SUP-001, 20 of 50 breast and all 60 nuggets received, so 30 breast are **on order**; billed; a ₹20,000 cheque against the opening balance). Every receipt went into an existing seed batch with the same expiry, at the current rate, so stock and cost estimates are exactly the seed's; payments are bank or cheque only, so past counter closings are unchanged. Payables on the demo seed: **₹2,71,116**, overdue **₹70,464**.
+* **Storage:** the browser store moves to `choice-erp-mvp-db-v9`.

@@ -48,7 +48,13 @@ export function ageingBuckets(bills: AgedBill[]): BucketTotal[] {
  * settled (still oldest first, the last one possibly in part). Advances are not modelled yet, so a
  * payment above what the target bills owe is refused.
  */
-export function allocatePayment(bills: CustomerBill[], amount: number, billIds?: string[]): BillAllocation[] {
+export function allocatePayment(
+  bills: Pick<CustomerBill, 'id' | 'ref' | 'billDate' | 'pending'>[],
+  amount: number,
+  billIds?: string[],
+  /** E: supplier payments reuse the same rule ("Advance payments to suppliers are not supported yet."). */
+  advance = 'Advance receipts are not supported yet.',
+): BillAllocation[] {
   const pay = round2(amount);
   if (pay <= 0) throw badRequest('NO_AMOUNT', 'Enter the amount received.');
   const targets = bills
@@ -57,7 +63,7 @@ export function allocatePayment(bills: CustomerBill[], amount: number, billIds?:
   if (billIds && targets.length !== billIds.length) throw badRequest('BILL_NOT_OPEN', 'One of the selected bills is not open any more.');
   const owed = round2(targets.reduce((s, b) => s + b.pending, 0));
   if (pay > owed + 0.004) {
-    throw badRequest('OVERPAYMENT', `${inr(pay)} is more than the ${inr(owed)} due on ${billIds ? 'the selected bills' : 'open bills'}. Advance receipts are not supported yet.`);
+    throw badRequest('OVERPAYMENT', `${inr(pay)} is more than the ${inr(owed)} due on ${billIds ? 'the selected bills' : 'open bills'}. ${advance}`);
   }
   const out: BillAllocation[] = [];
   let left = pay;

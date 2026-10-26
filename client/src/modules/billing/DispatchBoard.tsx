@@ -13,6 +13,7 @@ import type { OrderView, TripView } from '../../services/views';
 import { toast } from '../../store/toast';
 import { TripDocuments } from '../documents/Downloads';
 import { ManifestSheet } from '../documents/Sheets';
+import { askNote } from '../../store/noteDialog';
 
 interface Selection {
   priority: string;
@@ -330,8 +331,8 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
   const revoke = useAction((v: { orderId: string; reason: string }) => api.revokeFromTrip(v.orderId, v.reason, actor.id));
   if (trips.length === 0) return null;
 
-  const onRevoke = (o: OrderView) => {
-    const reason = window.prompt(`Revoke ${o.orderNo} (${o.customer.name}) from the truck? It goes back to dispatch staging. Reason (optional):`, '');
+  const onRevoke = async (o: OrderView) => {
+    const reason = await askNote({ title: `Revoke ${o.orderNo} from the truck?`, message: `${o.customer.name}. It goes back to dispatch staging.`, label: 'Reason', required: false, confirmLabel: 'Revoke', tone: 'warning' });
     if (reason === null) return;
     revoke.mutate({ orderId: o.id, reason }, { onSuccess: () => toast.info(`${o.orderNo} revoked from the truck; back in dispatch staging.`) });
   };

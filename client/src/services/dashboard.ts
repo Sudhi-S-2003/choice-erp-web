@@ -8,6 +8,8 @@ import { cashCustody } from './counter';
 import { ageBills } from './credit';
 import { getDb } from './db';
 import { localDate } from './orders';
+import { payablesSummary } from './payables';
+import { onOrderByItem } from './purchase';
 import { holds } from './roles';
 import { availableQty } from './stock';
 import { tripCash } from './views';
@@ -101,15 +103,23 @@ export function expiryState(expiry: string, nearExpiryDays: number, now = new Da
   return isNearExpiry(expiry, nearExpiryDays, now) ? 'Near expiry' : 'OK';
 }
 
-/** Items whose available stock across both godowns is at or below their reorder level, most critical first. */
-export function lowStockItems(db: Pick<Database, 'items' | 'batches'>) {
-  return db.items
-    .map((i) => {
-      const available = round3(db.batches.filter((b) => b.itemId === i.id).reduce((s, b) => s + availableQty(b), 0));
-      return { id: i.id, sku: i.sku, name: i.name, uom: i.primaryUom, precision: i.uomPrecision, available, reorderLevel: i.reorderLevel };
-    })
+/**
+ * Items whose available stock across both godowns is at or below their reorder level, most critical
+ * first. E: `onOrder` is what sent / partly received POs still have pending for the item.
+ */
+export function lowStockItems(db: Readonly<Database>) {
+  return itemStockLevels(db)
     .filter((i) => i.available <= i.reorderLevel)
     .sort((a, b) => a.available / (a.reorderLevel || 1) - b.available / (b.reorderLevel || 1));
+}
+
+/** Every item's available stock across both godowns, its reorder level and what is on order. */
+export function itemStockLevels(db: Readonly<Database>) {
+  const onOrder = onOrderByItem(db);
+  return db.items.map((i) => {
+    const available = round3(db.batches.filter((b) => b.itemId === i.id).reduce((s, b) => s + availableQty(b), 0));
+    return { id: i.id, sku: i.sku, name: i.name, uom: i.primaryUom, precision: i.uomPrecision, available, reorderLevel: i.reorderLevel, onOrder: onOrder.get(i.id) ?? 0 };
+  });
 }
 
 export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', now = new Date()) {
@@ -259,7 +269,21 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
     },
   };
 
-  return { today, from, period, kpis, trend, typeSplit, ageing, topRisk, flow, godowns, lowStock, fleet, staff, exceptions };
+  // --- E: purchase & stock-take (live; existing tiles above are unchanged) -------------------
+  const payable = payablesSummary(db, now);
+  const purchase = {
+    payables: payable.total,
+    payablesOverdue: payable.overdue,
+    overdueSuppliers: payable.overdueSuppliers,
+    payablesAgeing: payable.buckets,
+    posAwaitingApproval: db.purchaseOrders.filter((p) => p.status === 'AWAITING_APPROVAL').length,
+    posAwaitingApprovalValue: sumBy(db.purchaseOrders.filter((p) => p.status === 'AWAITING_APPROVAL'), (p) => p.grandTotal),
+    grnsAwaitingInspection: db.goodsReceipts.filter((g) => g.status === 'AWAITING_INSPECTION').length,
+    billsAwaitingAcceptance: db.purchaseBills.filter((b) => b.status === 'AWAITING_ACCEPTANCE').length,
+    countsAwaitingApproval: db.stockCounts.filter((c) => c.status === 'AWAITING_APPROVAL').length,
+  };
+
+  return { today, from, period, kpis, trend, typeSplit, ageing, topRisk, flow, godowns, lowStock, fleet, staff, exceptions, purchase };
 }
 
 export type Dashboard = ReturnType<typeof buildDashboard>;

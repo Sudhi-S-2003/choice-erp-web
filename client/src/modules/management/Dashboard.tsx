@@ -5,7 +5,9 @@ import {
   ArrowRight,
   Banknote,
   BarChart3,
+  CalendarCheck,
   ChevronRight,
+  ClipboardList,
   Clock,
   FileSpreadsheet,
   History,
@@ -13,6 +15,7 @@ import {
   HandCoins,
   IndianRupee,
   PackageX,
+  PackageSearch,
   Percent,
   ShieldAlert,
   Truck,
@@ -78,7 +81,9 @@ export default function Dashboard() {
   const period = useSession((s) => s.dashboardPeriod) ?? 'MTD';
   const setPeriod = useSession((s) => s.setDashboardPeriod);
   const { data: d } = useDashboard(period);
-  const { user } = useActor();
+  const actor = useActor();
+  const { user } = actor;
+  const canRaisePo = actor.holds('PURCHASE') || actor.holds('ADMIN');
   const navigate = useNavigate();
   if (!d) return null;
 
@@ -336,6 +341,12 @@ export default function Dashboard() {
                     </span>
                     <span className="shrink-0 tabular-nums">
                       <b className="text-rose-700">{formatQty(i.available, i.precision)}</b> / {formatQty(i.reorderLevel, i.precision)} {i.uom}
+                      {i.onOrder > 0 && <span className="text-sky-700"> · {formatQty(i.onOrder, i.precision)} on order</span>}
+                      {canRaisePo && (
+                        <button type="button" onClick={() => navigate(`/purchase/orders/new?items=${i.id}`)} className="ml-2 font-semibold text-brand-700 hover:underline">
+                          Raise PO
+                        </button>
+                      )}
                     </span>
                   </div>
                   <div className="mt-1 h-2 rounded-full bg-rose-100">
@@ -347,6 +358,52 @@ export default function Dashboard() {
           )}
         </Card>
       </div>
+
+      {/* E: purchase & payables (live). The tiles above are unchanged. */}
+      <Card title="Purchase & payables" action={<DrillLink onClick={() => navigate('/purchase/suppliers')}>Suppliers</DrillLink>}>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <KpiTile
+            icon={<Wallet className="h-5 w-5" />}
+            accent="violet"
+            label="Payables"
+            value={formatINR(d.purchase.payables)}
+            sub="Open supplier bills, opening balances included"
+            onClick={() => navigate('/purchase/reports?report=PAYABLES')}
+          />
+          <KpiTile
+            icon={<ShieldAlert className="h-5 w-5" />}
+            accent="rose"
+            label="Payables overdue"
+            value={formatINR(d.purchase.payablesOverdue)}
+            sub={`${d.purchase.overdueSuppliers} supplier(s) past due date`}
+            onClick={() => navigate('/purchase/reports?report=PAYABLES')}
+          />
+          <KpiTile
+            icon={<ClipboardList className="h-5 w-5" />}
+            accent="amber"
+            label="POs awaiting approval"
+            value={d.purchase.posAwaitingApproval}
+            sub={d.purchase.posAwaitingApproval ? `${formatINR(d.purchase.posAwaitingApprovalValue)} above the limit` : 'Nothing waiting for the supervisor'}
+            onClick={() => navigate('/admin/purchase-approvals')}
+          />
+          <KpiTile
+            icon={<PackageSearch className="h-5 w-5" />}
+            accent="teal"
+            label="Receiving notes to inspect"
+            value={d.purchase.grnsAwaitingInspection}
+            sub={`${d.purchase.billsAwaitingAcceptance} bill difference(s) · ${d.purchase.countsAwaitingApproval} stock count(s) to approve`}
+            onClick={() => navigate('/purchase/receiving')}
+          />
+        </div>
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+          <CalendarCheck className="h-3.5 w-3.5" /> Payables by days past due:
+          {d.purchase.payablesAgeing.map((b) => (
+            <span key={b.key} className="inline-flex items-center gap-1 rounded-lg bg-slate-50 px-2 py-1 ring-1 ring-inset ring-slate-200">
+              <span className={cx('h-2 w-2 rounded-full', BUCKET_STYLE[b.key].bar)} /> {b.label} <b className="tabular-nums text-slate-800">{formatINR(b.amount)}</b>
+            </span>
+          ))}
+        </div>
+      </Card>
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
         <Card title="Fleet today" action={<DrillLink onClick={() => navigate('/billing/dispatch')}>Dispatch</DrillLink>}>

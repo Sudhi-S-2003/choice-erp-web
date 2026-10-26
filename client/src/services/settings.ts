@@ -22,7 +22,8 @@ export function updateSettings(input: unknown, actorId: string) {
 // ---------------------------------------------------------------------------
 // Document numbering. Tally keeps billing until cut-over, so the go-live numbers move up
 // with it. A series may only be set above every number it has already used this financial
-// year — invoices, bill-wise refs (opening balances included), receipts and challans.
+// year — invoices, bill-wise refs (opening balances included), receipts and challans, and (E) purchase
+// orders, receiving notes, supplier bill refs and payment vouchers.
 // ---------------------------------------------------------------------------
 
 const SERIES_LABEL: Record<EditableSeries, string> = {
@@ -30,6 +31,10 @@ const SERIES_LABEL: Record<EditableSeries, string> = {
   FR: 'Retail invoices (Sales R)',
   RCT: 'Receipts',
   DC: 'Delivery challans (G2G)',
+  PO: 'Purchase orders',
+  GRN: 'Receiving notes (GRN)',
+  PB: 'Supplier bills (internal ref)',
+  PAY: 'Supplier payment vouchers',
 };
 
 export const formatDocNo = (series: EditableSeries, n: number, fy = fiscalYear()) => `${series}-${String(n).padStart(5, '0')}/${fy}`;
@@ -42,6 +47,10 @@ export function highestUsed(db: Readonly<Database>, series: EditableSeries, fy =
     ...db.bills.map((b) => b.ref),
     ...db.receipts.map((r) => r.receiptNo),
     ...db.transfers.map((t) => t.challanNo),
+    ...db.purchaseOrders.map((p) => p.poNo),
+    ...db.goodsReceipts.map((g) => g.grnNo),
+    ...db.purchaseBills.map((b) => b.billRef),
+    ...db.supplierPayments.map((p) => p.voucherNo),
   ];
   return refs.reduce((max, ref) => {
     const m = ref ? pattern.exec(ref) : null;

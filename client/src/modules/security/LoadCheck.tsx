@@ -17,6 +17,7 @@ import type { OrderLineView, OrderView } from '../../services/views';
 import { toast } from '../../store/toast';
 import { ExpiryBadge } from '../inventory/PickVerify';
 import { loadProgress } from './LoadingTrips';
+import { askNote } from '../../store/noteDialog';
 
 /** Why an order on the truck cannot be ticked right now. */
 function awayNote(o: OrderView) {
@@ -62,10 +63,10 @@ export default function LoadCheck() {
   const ready = checkable && trip.orders.length > 0 && p.away === 0 && p.ticked === p.lines;
   const blockers = [p.away > 0 && `${p.away} order(s) are with the godown`, p.ticked < p.lines && `${p.lines - p.ticked} line(s) not ticked`].filter(Boolean);
 
-  const askRecheck = (o: OrderView) => {
-    const reason = window.prompt(`Why should the godown recheck ${o.orderNo}?`);
-    if (!reason?.trim()) return;
-    recheck.mutate({ orderId: o.id, reason: reason.trim() }, { onSuccess: () => toast.warning(`${o.orderNo} sent back to the godown for a recheck.`) });
+  const askRecheck = async (o: OrderView) => {
+    const reason = await askNote({ title: `Send ${o.orderNo} for a recheck?`, message: 'The godown checks the pick again.', label: 'Why should the godown recheck it?', confirmLabel: 'Request recheck', tone: 'warning' });
+    if (!reason) return;
+    recheck.mutate({ orderId: o.id, reason }, { onSuccess: () => toast.warning(`${o.orderNo} sent back to the godown for a recheck.`) });
   };
 
   const flagValid = (l: OrderLineView, f: Flag) => f.reason.trim().length > 0 && (f.issue === 'MISSING' || (f.found !== '' && Number(f.found) >= 0 && Number(f.found) < l.requestedQty));

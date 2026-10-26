@@ -16,6 +16,7 @@ import { useDraftOrder } from '../../store/draftOrder';
 import { toast } from '../../store/toast';
 import type { OrderStatus } from '../../types';
 import { InvoiceModal, PaymentModal, TotalsBlock, tenderLabel, tenderRef, type CounterPayment } from './shared';
+import { askNote } from '../../store/noteDialog';
 
 const CANCELLABLE: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED'];
 /** C1: a recheck can be asked for from the godown's verification until release. */
@@ -65,20 +66,20 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
   if (!orderId) return null;
   const customerView = customers.find((c) => c.id === order?.customerId) ?? null;
 
-  const onRecheck = () => {
-    const reason = window.prompt('Why should the godown recheck this order?');
-    if (!reason?.trim()) return;
-    recheck.mutate(reason.trim(), { onSuccess: () => toast.warning('Sent to the godown for a recheck.') });
+  const onRecheck = async () => {
+    const reason = await askNote({ title: 'Send for a recheck?', message: 'The godown checks the pick again.', label: 'Why should the godown recheck it?', confirmLabel: 'Request recheck', tone: 'warning' });
+    if (!reason) return;
+    recheck.mutate(reason, { onSuccess: () => toast.warning('Sent to the godown for a recheck.') });
   };
 
-  const onRevoke = () => {
-    const reason = window.prompt('Revoke this order from its truck? It goes back to dispatch staging. Reason (optional):', '');
+  const onRevoke = async () => {
+    const reason = await askNote({ title: 'Revoke this order from its truck?', message: 'It goes back to dispatch staging.', label: 'Reason', required: false, confirmLabel: 'Revoke', tone: 'warning' });
     if (reason === null) return;
     revoke.mutate(reason, { onSuccess: () => toast.info('Revoked from the truck; back in dispatch staging.') });
   };
 
-  const onCancel = () => {
-    const reason = window.prompt('Reason for cancelling this order?');
+  const onCancel = async () => {
+    const reason = await askNote({ title: 'Cancel this order?', message: 'Its reserved stock is released.', label: 'Reason for cancelling', required: false, confirmLabel: 'Cancel order', tone: 'danger' });
     if (reason === null) return;
     cancel.mutate(reason, { onSuccess: () => toast.success('Order cancelled; reserved stock released.') });
   };

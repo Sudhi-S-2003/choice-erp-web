@@ -14,6 +14,7 @@ import { DISCREPANCY_LABELS } from '../../services/inventory';
 import type { OrderLineView } from '../../services/views';
 import { toast } from '../../store/toast';
 import type { DiscrepancyReason } from '../../types';
+import { askNote } from '../../store/noteDialog';
 
 type LineCheck = { mode: 'ok' } | { mode: 'flag'; qty: string; reason: DiscrepancyReason | null; notes: string };
 
@@ -73,9 +74,9 @@ export default function PickVerify() {
               variant="secondary"
               className="mt-4 w-full text-rose-700"
               disabled={recheck.isPending}
-              onClick={() => {
-                const reason = window.prompt('Why does this order need a recheck?');
-                if (reason?.trim()) recheck.mutate(reason.trim(), { onSuccess: () => toast.warning(`${order.orderNo} is back in the queue for a recheck.`) });
+              onClick={async () => {
+                const reason = await askNote({ title: `Recheck ${order.orderNo}?`, message: 'It goes back to the queue to pick again.', label: 'Why does it need a recheck?', confirmLabel: 'Request recheck', tone: 'warning' });
+                if (reason) recheck.mutate(reason, { onSuccess: () => toast.warning(`${order.orderNo} is back in the queue for a recheck.`) });
               }}
             >
               <RotateCcw className="h-5 w-5" /> Request recheck

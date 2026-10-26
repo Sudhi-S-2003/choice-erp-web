@@ -14,6 +14,7 @@ import { assessCredit } from '../../services/credit';
 import { DISCREPANCY_LABELS } from '../../services/inventory';
 import type { ItemView, OrderLineView, OrderView } from '../../services/views';
 import { toast } from '../../store/toast';
+import { askNote } from '../../store/noteDialog';
 
 interface EditLine {
   key: string;
@@ -261,8 +262,8 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
           <Button
             variant="ghost"
             className="text-rose-600"
-            onClick={() => {
-              const reason = window.prompt('Reason for cancelling this order?');
+            onClick={async () => {
+              const reason = await askNote({ title: `Cancel ${order.orderNo}?`, message: 'Its reserved stock is released.', label: 'Reason for cancelling', required: false, confirmLabel: 'Cancel order', tone: 'danger' });
               if (reason !== null) cancel.mutate(reason, { onSuccess: () => toast.success(`${order.orderNo} cancelled; stock released.`) });
             }}
           >

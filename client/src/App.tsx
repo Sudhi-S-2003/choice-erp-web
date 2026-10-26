@@ -1,13 +1,16 @@
 import { useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { RoleSwitcherBar } from './components/RoleSwitcherBar';
+import { NoteDialog } from './components/NoteDialog';
 import { Toaster } from './components/ui';
 import { useLiveData } from './hooks/useApi';
-import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout, SecurityLayout } from './layouts/Layouts';
+import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout, PurchaseLayout, SecurityLayout } from './layouts/Layouts';
 import CreditOverrides from './modules/admin/CreditOverrides';
 import CompanyMaster from './modules/admin/CompanyMaster';
 import StaffRoles from './modules/admin/StaffRoles';
 import DocumentNumbering from './modules/admin/DocumentNumbering';
+import PurchaseApprovals from './modules/admin/PurchaseApprovals';
+import StockTake from './modules/admin/StockTake';
 import SettingsPage from './modules/admin/SettingsPage';
 import CounterClosing from './modules/billing/CounterClosing';
 import CustomerLedger from './modules/billing/CustomerLedger';
@@ -24,6 +27,16 @@ import RunSheet from './modules/driver/RunSheet';
 import StopDelivery from './modules/driver/StopDelivery';
 import TripEnd from './modules/driver/TripEnd';
 import Alerts from './modules/inventory/Alerts';
+import Counts, { CountSheetPage } from './modules/inventory/Counts';
+import InspectGrn from './modules/inventory/InspectGrn';
+import Inspections from './modules/inventory/Inspections';
+import Bills from './modules/purchase/Bills';
+import Payments from './modules/purchase/Payments';
+import PoPage from './modules/purchase/PoPage';
+import PurchaseOrders from './modules/purchase/PurchaseOrders';
+import Receiving from './modules/purchase/Receiving';
+import SupplierLedger from './modules/purchase/SupplierLedger';
+import Suppliers from './modules/purchase/Suppliers';
 import DamageLogger from './modules/inventory/DamageLogger';
 import Transfers from './modules/inventory/Transfers';
 import ActivityLog from './modules/management/ActivityLog';
@@ -74,6 +87,19 @@ export default function App() {
           {/* Billing, the supervisor and the MD; the page offers each role its own reports. */}
           <Route path="/reports" element={<Reports />} />
         </Route>
+        {/* E: the Purchase desk. */}
+        <Route element={<PurchaseLayout />}>
+          <Route path="/purchase" element={<Navigate to="/purchase/orders" replace />} />
+          <Route path="/purchase/orders" element={<PurchaseOrders />} />
+          <Route path="/purchase/orders/new" element={<PoPage />} />
+          <Route path="/purchase/orders/:id" element={<PoPage />} />
+          <Route path="/purchase/receiving" element={<Receiving />} />
+          <Route path="/purchase/bills" element={<Bills />} />
+          <Route path="/purchase/payments" element={<Payments />} />
+          <Route path="/purchase/suppliers" element={<Suppliers />} />
+          <Route path="/purchase/suppliers/:id" element={<SupplierLedger />} />
+          <Route path="/purchase/reports" element={<Reports />} />
+        </Route>
         <Route element={<ManagementLayout />}>
           <Route path="/management" element={<Navigate to="/management/dashboard" replace />} />
           <Route path="/management/dashboard" element={<Dashboard />} />
@@ -82,6 +108,10 @@ export default function App() {
           <Route path="/inventory" element={<Navigate to="/inventory/queue" replace />} />
           <Route path="/inventory/queue" element={<PickingQueue />} />
           <Route path="/inventory/verify/:id" element={<PickVerify />} />
+          <Route path="/inventory/receiving" element={<Inspections />} />
+          <Route path="/inventory/receiving/:id" element={<InspectGrn />} />
+          <Route path="/inventory/counts" element={<Counts />} />
+          <Route path="/inventory/counts/:id" element={<CountSheetPage />} />
           <Route path="/inventory/alerts" element={<Alerts />} />
           <Route path="/inventory/damaged" element={<DamageLogger />} />
           <Route path="/inventory/transfers" element={<Transfers />} />
@@ -105,6 +135,8 @@ export default function App() {
           <Route path="/admin" element={<Navigate to="/admin/overrides" replace />} />
           <Route path="/admin/overrides" element={<CreditOverrides />} />
           <Route path="/admin/staff" element={<StaffRoles />} />
+          <Route path="/admin/purchase-approvals" element={<PurchaseApprovals />} />
+          <Route path="/admin/stocktake" element={<StockTake />} />
           <Route path="/admin/stock" element={<StockView desktop />} />
           <Route path="/admin/settings" element={<SettingsPage />} />
           <Route path="/admin/settings/company" element={<CompanyMaster />} />
@@ -114,6 +146,7 @@ export default function App() {
         <Route path="*" element={<Navigate to={ROLE_HOME[role]} replace />} />
       </Routes>
       <Toaster />
+      <NoteDialog />
     </div>
   );
 }

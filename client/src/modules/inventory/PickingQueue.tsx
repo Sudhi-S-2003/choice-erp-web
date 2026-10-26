@@ -14,6 +14,7 @@ import { formatDate } from '../../lib/format';
 import { unitsSummary } from '../../lib/units';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { MyDesk } from '../staff/MyDesk';
+import { askNote } from '../../store/noteDialog';
 
 const waited = (iso: string) => {
   const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
@@ -27,10 +28,10 @@ function PickedOrders() {
   const [open, setOpen] = useState(false);
   const recheck = useAction((v: { id: string; reason: string }) => api.requestRecheck(v.id, v.reason, actor.id));
   if (picked.length === 0) return null;
-  const ask = (o: OrderView) => {
-    const reason = window.prompt(`Why does ${o.orderNo} need a recheck?`);
-    if (!reason?.trim()) return;
-    recheck.mutate({ id: o.id, reason: reason.trim() }, { onSuccess: () => toast.warning(`${o.orderNo} is back in your queue for a recheck.`) });
+  const ask = async (o: OrderView) => {
+    const reason = await askNote({ title: `Recheck ${o.orderNo}?`, message: 'It comes back to your queue to pick again.', label: 'Why does it need a recheck?', confirmLabel: 'Request recheck', tone: 'warning' });
+    if (!reason) return;
+    recheck.mutate({ id: o.id, reason }, { onSuccess: () => toast.warning(`${o.orderNo} is back in your queue for a recheck.`) });
   };
   return (
     <section className="mt-5">

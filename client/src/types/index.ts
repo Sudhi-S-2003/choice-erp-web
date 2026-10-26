@@ -2,8 +2,11 @@
 // additions listed in its §3 (bill-wise ageing, settings, receipts, priority, IGST).
 // Prisma `Decimal` columns are plain `number` here; ISO strings stand in for DateTime.
 
-/** MANAGEMENT = the MD persona (blueprint Module K dashboard). SECURITY = the gate's load check (C1). */
-export type UserRole = 'BILLING' | 'INVENTORY' | 'DRIVER' | 'ADMIN' | 'MANAGEMENT' | 'SECURITY';
+/**
+ * MANAGEMENT = the MD persona (blueprint Module K dashboard). SECURITY = the gate's load check (C1).
+ * PURCHASE = suppliers, purchase orders, supplier bills and payments (E).
+ */
+export type UserRole = 'BILLING' | 'INVENTORY' | 'DRIVER' | 'ADMIN' | 'MANAGEMENT' | 'SECURITY' | 'PURCHASE';
 
 export type CustomerType = 'HORECA' | 'RETAIL' | 'SUPERMARKET' | 'WALKIN';
 
@@ -141,6 +144,8 @@ export interface StockItem {
   reorderLevel: number;
   /** C2: 3-letter billing shorthand (A–Z, uppercase, unique), typed in the product search. */
   shortCode: string | null;
+  /** E: product group, one of the scopes a stock-take count schedule can cover. */
+  group: string;
 }
 
 export interface ItemPrice {
@@ -440,6 +445,8 @@ export interface CashHandover {
 export interface CashExpense {
   note: string;
   amount: number;
+  /** E: cash paid to a supplier from the counter (its PAY voucher). Added by the closing, never typed. */
+  paymentId?: string;
 }
 
 /**
@@ -519,6 +526,14 @@ export interface AuditRefs {
   /** C2: the counter opening (float count) an entry belongs to. */
   openingId?: string;
   transferId?: string;
+  /** E: purchase records (supplier, PO, receiving note, supplier bill, payment voucher) and stock-take. */
+  supplierId?: string;
+  poId?: string;
+  grnId?: string;
+  billId?: string;
+  paymentId?: string;
+  countId?: string;
+  scheduleId?: string;
 }
 
 /** Blueprint Module M: configurable credit / compliance rules. */
@@ -537,6 +552,8 @@ export interface Settings {
   nearExpiryDays: number;
   /** C2: change float kept in the counter drawer, outside the books (₹4,000; rarely changes). */
   changeFloat: number;
+  /** E: a purchase order with a total above this needs supervisor approval before it is sent (₹50,000). */
+  poApprovalLimit: number;
 }
 
 export interface NumberSeries {
@@ -549,6 +566,12 @@ export interface NumberSeries {
   ACK: number;
   EWB: number;
   DC: number;
+  /** E: purchase orders, receiving notes, supplier bills (internal ref), payment vouchers, stock counts. */
+  PO: number;
+  GRN: number;
+  PB: number;
+  PAY: number;
+  SC: number;
 }
 
 /** C2: the responsibility a handover moves — one per stage, each needing its own role. */
@@ -575,6 +598,272 @@ export interface HandoverRequest {
   decisionNote: string | null;
 }
 
+// ---------------------------------------------------------------------------
+// E: purchase (suppliers, POs, two-step receiving, supplier bills, payments) and stock-take
+// ---------------------------------------------------------------------------
+
+export interface Supplier {
+  id: string;
+  code: string;
+  name: string;
+  /** Validated with the GST check digit; starts with the state code. */
+  gstin: string;
+  /** Differs from the company's → input IGST instead of CGST + SGST. */
+  stateCode: string;
+  address: string;
+  city: string;
+  phone: string;
+  email: string;
+  /** Credit days the supplier gives: a bill is due this many days after its date. */
+  paymentTermsDays: number;
+  /** Payable carried in from Tally (an OPENING entry among the supplier's bills). */
+  openingBalance: number;
+  /** Date the opening balance is as of (YYYY-MM-DD). */
+  openingAsOf: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+/**
+ * DRAFT → (AWAITING_APPROVAL → APPROVED when above settings.poApprovalLimit) → SENT → PARTLY_RECEIVED
+ * → RECEIVED, or CLOSED (short-closed with a reason) / CANCELLED.
+ */
+export type PoStatus = 'DRAFT' | 'AWAITING_APPROVAL' | 'APPROVED' | 'SENT' | 'PARTLY_RECEIVED' | 'RECEIVED' | 'CLOSED' | 'CANCELLED';
+
+export interface PoLine {
+  id: string;
+  itemId: string;
+  qty: number;
+  /** Purchase rate before GST; defaults to the item's lastPurchaseRate. */
+  rate: number;
+  gstRate: number;
+  taxableAmount: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  lineTotal: number;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  poNo: string;
+  supplierId: string;
+  /** Godown the goods are received into. */
+  godownId: string;
+  expectedDate: string;
+  notes: string | null;
+  isInterState: boolean;
+  lines: PoLine[];
+  subtotal: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  roundOff: number;
+  grandTotal: number;
+  status: PoStatus;
+  /** Supervisor decision on a PO above the approval limit (the latest one). */
+  approvalBy: string | null;
+  approvalAt: string | null;
+  approvalNote: string | null;
+  rejectedBy: string | null;
+  rejectedAt: string | null;
+  rejectedNote: string | null;
+  sentBy: string | null;
+  sentAt: string | null;
+  /** Short-close or cancel reason. */
+  closedReason: string | null;
+  closedBy: string | null;
+  closedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Why goods were not accepted at inspection. EXCESS = more than the PO still has open (flagged automatically). */
+export type RejectReason = 'DAMAGED' | 'WRONG_ITEM' | 'SHORT_EXPIRY' | 'EXCESS';
+
+export type GoodsCondition = 'GOOD' | 'PACKAGING_DAMAGED' | 'DAMAGED';
+
+export interface GrnLine {
+  id: string;
+  poLineId: string;
+  itemId: string;
+  /** As per the supplier's delivery note / invoice (step 1, arrival). */
+  deliveredQty: number;
+  /** Step 2, the assigned godown person's inspection. */
+  receivedQty: number | null;
+  batchNumber: string | null;
+  expiryDate: string | null;
+  condition: GoodsCondition | null;
+  /** Only this enters stock, as a new or existing batch at the PO's godown. */
+  acceptedQty: number | null;
+  notAccepted: { reason: RejectReason; qty: number; note: string | null }[];
+  /** Batch credited with the accepted quantity. */
+  batchId: string | null;
+}
+
+export type GrnStatus = 'AWAITING_INSPECTION' | 'INSPECTED';
+
+/** Receiving note (GRN): arrival against a sent PO, then the godown's line-by-line inspection. */
+export interface GoodsReceipt {
+  id: string;
+  grnNo: string;
+  poId: string;
+  supplierId: string;
+  godownId: string;
+  /** Supplier's delivery note / invoice number and date. */
+  supplierDocNo: string;
+  supplierDocDate: string;
+  vehicleNo: string | null;
+  notes: string | null;
+  /** Godown person who inspects every line. */
+  assignedTo: string;
+  status: GrnStatus;
+  lines: GrnLine[];
+  createdBy: string;
+  createdAt: string;
+  inspectedBy: string | null;
+  inspectedAt: string | null;
+  /** Supplier bill this note was billed on (each note is billed once). */
+  billId: string | null;
+}
+
+/** A 3-way check difference on a supplier bill: PO rate × accepted quantity vs what was billed. */
+export interface BillFlag {
+  kind: 'QTY' | 'RATE' | 'TAX' | 'TOTAL';
+  itemId: string | null;
+  expected: number;
+  billed: number;
+  /** Value effect (billed − expected), GST included. */
+  amount: number;
+}
+
+export interface PurchaseBillLine {
+  poLineId: string;
+  itemId: string;
+  qty: number;
+  rate: number;
+  gstRate: number;
+  taxableAmount: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  lineTotal: number;
+  /** What the PO and the receiving notes say: accepted quantity at the PO rate and GST. */
+  expectedQty: number;
+  expectedRate: number;
+  expectedGstRate: number;
+}
+
+/**
+ * MATCHED = no differences; NOTED = differences explained by purchase; AWAITING_ACCEPTANCE = differences
+ * left for the supervisor; ACCEPTED = the supervisor accepted them. OPENING = carried in from Tally.
+ */
+export type PurchaseBillStatus = 'OPENING' | 'MATCHED' | 'NOTED' | 'AWAITING_ACCEPTANCE' | 'ACCEPTED' | 'CANCELLED';
+
+export interface PurchaseBill {
+  id: string;
+  /** Internal reference PB-00001/26-27 (OPENING/<supplier code> for an opening balance). */
+  billRef: string;
+  supplierId: string;
+  supplierBillNo: string;
+  billDate: string;
+  dueDate: string;
+  grnIds: string[];
+  lines: PurchaseBillLine[];
+  isInterState: boolean;
+  subtotal: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  roundOff: number;
+  total: number;
+  /** Total printed on the supplier's bill, when entered (checked against the computed total). */
+  supplierTotal: number | null;
+  flags: BillFlag[];
+  status: PurchaseBillStatus;
+  differenceNote: string | null;
+  acceptedBy: string | null;
+  acceptedAt: string | null;
+  acceptedNote: string | null;
+  /** Still to pay. */
+  pending: number;
+  createdBy: string;
+  createdAt: string;
+}
+
+export type SupplierPayMode = 'CASH' | 'BANK' | 'CHEQUE';
+
+export interface SupplierPayment {
+  id: string;
+  voucherNo: string;
+  supplierId: string;
+  mode: SupplierPayMode;
+  amount: number;
+  /** Cheque number or bank transfer reference. */
+  reference: string | null;
+  bankName: string | null;
+  chequeDate: string | null;
+  /** Cash is paid from the billing counter drawer and lowers that day's expected collected cash. */
+  fromCounter: boolean;
+  allocations: { billId: string; ref: string; amount: number }[];
+  note: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export type CountScope = 'ITEMS' | 'GROUP' | 'GODOWN';
+export type CountFrequency = 'WEEKLY' | 'BIWEEKLY' | 'FOURWEEKLY';
+
+/** A recurring stock-take (point 11): what to count, where, how often and who counts it. */
+export interface CountSchedule {
+  id: string;
+  name: string;
+  godownId: string;
+  scope: CountScope;
+  itemIds: string[];
+  group: string | null;
+  frequency: CountFrequency;
+  startDate: string;
+  /** Next date the count is due; rolls forward when a count is completed. */
+  nextDue: string;
+  assignedTo: string;
+  active: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+/** OPEN = being counted (blind); AWAITING_APPROVAL = variances wait for the supervisor; MATCHED = no variance. */
+export type CountStatus = 'OPEN' | 'AWAITING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'MATCHED';
+
+export interface StockCountLine {
+  id: string;
+  batchId: string;
+  itemId: string;
+  countedQty: number | null;
+  /** qtyPhysical when the count was submitted (never shown to the counter). */
+  systemQty: number | null;
+  /** counted − system. */
+  variance: number | null;
+}
+
+export interface StockCount {
+  id: string;
+  countNo: string;
+  scheduleId: string;
+  godownId: string;
+  dueDate: string;
+  assignedTo: string;
+  status: CountStatus;
+  lines: StockCountLine[];
+  startedAt: string;
+  submittedBy: string | null;
+  submittedAt: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+}
+
 export interface Database {
   companies: Company[];
   godowns: Godown[];
@@ -595,6 +884,13 @@ export interface Database {
   counterClosings: CounterClosing[];
   handoverRequests: HandoverRequest[];
   transfers: StockTransfer[];
+  suppliers: Supplier[];
+  purchaseOrders: PurchaseOrder[];
+  goodsReceipts: GoodsReceipt[];
+  purchaseBills: PurchaseBill[];
+  supplierPayments: SupplierPayment[];
+  countSchedules: CountSchedule[];
+  stockCounts: StockCount[];
   audit: AuditEvent[];
   settings: Settings;
   series: NumberSeries;

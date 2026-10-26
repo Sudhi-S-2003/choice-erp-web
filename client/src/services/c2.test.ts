@@ -64,10 +64,11 @@ beforeEach(() => resetDb(buildSeed()));
 afterEach(() => setActingRole(null));
 
 describe('several roles per person (C2 A)', () => {
-  it('seeds Biju with Godown + Security and everyone else with one role', () => {
+  it('seeds Biju with Godown + Security, (E) Divya with Billing + Purchase, and everyone else with one role', () => {
     const users = buildSeed().users;
     expect(users.find((u) => u.id === BIJU)!.roles).toEqual(['INVENTORY', 'SECURITY']);
-    expect(users.filter((u) => u.id !== BIJU).every((u) => u.roles.length === 1)).toBe(true);
+    expect(users.find((u) => u.id === DIVYA)!.roles).toEqual(['BILLING', 'PURCHASE']);
+    expect(users.filter((u) => u.id !== BIJU && u.id !== DIVYA).every((u) => u.roles.length === 1)).toBe(true);
   });
 
   it('lets a person through every gate of every role they hold', () => {

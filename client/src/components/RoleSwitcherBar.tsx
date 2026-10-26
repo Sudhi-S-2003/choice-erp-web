@@ -4,7 +4,7 @@
 import { RotateCcw } from 'lucide-react';
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useLoadingTrips, useOrders, usePickingQueue, useUsers } from '../hooks/useApi';
+import { useGodownCounts, useInspectionQueue, useLoadingTrips, useOrders, usePickingQueue, usePurchaseOrders, useStockTake, useSupplierBills, useUsers } from '../hooks/useApi';
 import { resetDb } from '../services/db';
 import { ROLE_LABEL, holds } from '../services/roles';
 import { useDraftOrder } from '../store/draftOrder';
@@ -15,6 +15,7 @@ import { cx } from './ui';
 
 const PERSONAS: { role: UserRole; emoji: string; desk: string }[] = [
   { role: 'BILLING', emoji: '👩‍💼', desk: 'Billing' },
+  { role: 'PURCHASE', emoji: '🧾', desk: 'Purchase' },
   { role: 'INVENTORY', emoji: '📦', desk: 'Godown' },
   { role: 'SECURITY', emoji: '🔐', desk: 'Security' },
   { role: 'DRIVER', emoji: '🚚', desk: 'Driver' },
@@ -38,13 +39,18 @@ export function RoleSwitcherBar() {
   const { data: creditHolds = [] } = useOrders(['CREDIT_HOLD']);
   const { data: queue = [] } = usePickingQueue();
   const { data: loading = [] } = useLoadingTrips();
+  const { data: inspections = [] } = useInspectionQueue();
+  const { data: countsDue } = useGodownCounts();
+  const { data: poApprovals = [] } = usePurchaseOrders(['AWAITING_APPROVAL']);
+  const { data: bills = [] } = useSupplierBills();
+  const { data: stockTake } = useStockTake();
   const me = users.find((u) => u.id === userId);
   const deskPeople = users.filter((u) => holds(u, role));
 
   const counts: Partial<Record<UserRole, number>> = {
     BILLING: discrepancies.length,
-    INVENTORY: queue.length,
-    ADMIN: creditHolds.length,
+    INVENTORY: queue.length + inspections.length + (countsDue?.count ?? 0),
+    ADMIN: creditHolds.length + poApprovals.length + bills.filter((b) => b.status === 'AWAITING_ACCEPTANCE').length + (stockTake?.counts.filter((c) => c.status === 'AWAITING_APPROVAL').length ?? 0),
     SECURITY: loading.filter((t) => t.status === 'LOADING').length,
   };
 

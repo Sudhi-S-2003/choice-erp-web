@@ -1,5 +1,6 @@
 // Targeted reports with CSV export (blueprint Module K): sales register, HSN-wise tax summary,
-// collections register, receivables ageing, stock position and damage / quarantine register.
+// collections register, receivables ageing, stock position and damage / quarantine register. E adds
+// the PO ledger, purchase register, payables ageing, supplier payments register and stock variance.
 // Each report is a pure function of the store and a business-day range, so its totals are the same
 // numbers the MD dashboard shows for the same dates. Columns are plain data (key, label, kind),
 // shared by the on-screen table and the CSV, so both always show the same figures.
@@ -8,13 +9,16 @@ import { toCsv, type CsvCell } from '../lib/csv';
 import { placeOfSupplyLabel } from '../lib/gstStates';
 import type { CustomerType, Database, DamageCategory, DiscrepancyReason, PaymentMode, Receipt, TenderMode, UserRole } from '../types';
 import { AGE_BUCKETS, receivables } from './collections';
+import { BILL_STATUS_LABEL, PAY_MODE_LABEL, payables } from './payables';
+import { PO_STATUS_LABEL, poProgress } from './purchase';
+import { COUNT_STATUS_LABEL } from './stocktake';
 import { daysToExpiry, expiryState, isInvoiced, type ExpiryState } from './dashboard';
 import { getDb } from './db';
 import { inr, localDate } from './orders';
 import { parse, reportQuerySchema, type ReportQuery } from './schemas';
 import { availableQty } from './stock';
 
-export type ReportId = 'SALES' | 'HSN' | 'COLLECTIONS' | 'AGEING' | 'STOCK' | 'DAMAGE';
+export type ReportId = 'SALES' | 'HSN' | 'COLLECTIONS' | 'AGEING' | 'STOCK' | 'DAMAGE' | 'PO_LEDGER' | 'PURCHASES' | 'PAYABLES' | 'SUPPLIER_PAYMENTS' | 'STOCK_VARIANCE';
 
 export const REPORTS: { id: ReportId; title: string; description: string; snapshot: boolean; roles: UserRole[] }[] = [
   { id: 'SALES', title: 'Sales register', description: 'Invoice-wise: taxable value, CGST / SGST / IGST, round-off, total and payment mode.', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
@@ -23,6 +27,12 @@ export const REPORTS: { id: ReportId; title: string; description: string; snapsh
   { id: 'AGEING', title: 'Receivables ageing', description: 'Open bills per customer by days past due: 0–7, 8–15, 16–30, 30+.', snapshot: true, roles: ['ADMIN', 'MANAGEMENT'] },
   { id: 'STOCK', title: 'Stock position', description: 'Godown × batch: physical, reserved, quarantined, available, expiry and value at cost.', snapshot: true, roles: ['ADMIN', 'MANAGEMENT'] },
   { id: 'DAMAGE', title: 'Damage & quarantine register', description: 'Stock quarantined from the damage logger and from damaged / expired picks, at cost.', snapshot: false, roles: ['ADMIN', 'MANAGEMENT'] },
+  // E: purchase and stock-take.
+  { id: 'PO_LEDGER', title: 'PO ledger', description: 'Per PO and line: ordered, received, not accepted, accepted and pending (POs sent in the range).', snapshot: false, roles: ['PURCHASE', 'ADMIN', 'MANAGEMENT'] },
+  { id: 'PURCHASES', title: 'Purchase register', description: 'Supplier bills by bill date: taxable value, input CGST / SGST / IGST and total.', snapshot: false, roles: ['PURCHASE', 'ADMIN', 'MANAGEMENT'] },
+  { id: 'PAYABLES', title: 'Payables ageing', description: 'Open supplier bills by days past due: not due, 0–7, 8–15, 16–30, 30+.', snapshot: true, roles: ['PURCHASE', 'ADMIN', 'MANAGEMENT'] },
+  { id: 'SUPPLIER_PAYMENTS', title: 'Supplier payments register', description: 'Every payment voucher by mode: cash from the counter, bank and cheque.', snapshot: false, roles: ['PURCHASE', 'ADMIN', 'MANAGEMENT'] },
+  { id: 'STOCK_VARIANCE', title: 'Stock variance register', description: 'Blind-count variances against physical stock, at cost, with the supervisor decision.', snapshot: false, roles: ['ADMIN', 'MANAGEMENT'] },
 ];
 
 export const reportsFor = (role: UserRole) => REPORTS.filter((r) => r.roles.includes(role));
@@ -553,6 +563,353 @@ export function damageRegister(db: Database, from: string, to: string): DamageRo
 }
 
 // ---------------------------------------------------------------------------
+// E: PO ledger
+// ---------------------------------------------------------------------------
+
+export interface PoLedgerRow {
+  date: string;
+  poNo: string;
+  supplier: string;
+  godown: string;
+  status: string;
+  item: string;
+  uom: string;
+  rate: number;
+  ordered: number;
+  received: number;
+  notAccepted: number;
+  accepted: number;
+  pending: number;
+  shortClosed: number;
+  orderedValue: number;
+  acceptedValue: number;
+  pendingValue: number;
+  precision: number;
+  poId: string;
+  supplierId: string;
+}
+
+export const PO_LEDGER_COLUMNS: ReportColumn<PoLedgerRow>[] = [
+  { key: 'date', label: 'Sent', kind: 'date' },
+  { key: 'poNo', label: 'PO no' },
+  { key: 'supplier', label: 'Supplier' },
+  { key: 'godown', label: 'Godown', csvOnly: true },
+  { key: 'status', label: 'Status' },
+  { key: 'item', label: 'Item' },
+  { key: 'uom', label: 'Unit' },
+  { key: 'rate', label: 'PO rate', kind: 'money', csvOnly: true },
+  { key: 'ordered', label: 'Ordered', kind: 'qty' },
+  { key: 'received', label: 'Received', kind: 'qty' },
+  { key: 'notAccepted', label: 'Not accepted', kind: 'qty' },
+  { key: 'accepted', label: 'Accepted', kind: 'qty' },
+  { key: 'pending', label: 'Pending', kind: 'qty' },
+  { key: 'shortClosed', label: 'Short-closed', kind: 'qty', csvOnly: true },
+  { key: 'orderedValue', label: 'Ordered value', kind: 'money', total: true },
+  { key: 'acceptedValue', label: 'Accepted value', kind: 'money', total: true },
+  { key: 'pendingValue', label: 'Pending value', kind: 'money', total: true },
+];
+
+/** One row per line of every PO sent in the range (values before GST, at the PO rate). */
+export function poLedger(db: Database, from: string, to: string): PoLedgerRow[] {
+  return db.purchaseOrders
+    .filter((p) => inRange(p.sentAt, from, to))
+    .sort((a, b) => a.sentAt!.localeCompare(b.sentAt!) || a.poNo.localeCompare(b.poNo))
+    .flatMap((po) => {
+      const supplier = db.suppliers.find((s) => s.id === po.supplierId)!;
+      return poProgress(db, po).map((p) => {
+        const item = db.items.find((i) => i.id === p.itemId)!;
+        return {
+          date: dayOf(po.sentAt!),
+          poNo: po.poNo,
+          supplier: supplier.name,
+          godown: godownName(db, po.godownId),
+          status: PO_STATUS_LABEL[po.status],
+          item: item.name,
+          uom: item.primaryUom,
+          rate: p.rate,
+          ordered: p.ordered,
+          received: p.received,
+          notAccepted: p.notAccepted,
+          accepted: p.accepted,
+          pending: p.pending,
+          shortClosed: p.shortClosed,
+          orderedValue: round2(p.ordered * p.rate),
+          acceptedValue: round2(p.accepted * p.rate),
+          pendingValue: round2(p.pending * p.rate),
+          precision: item.uomPrecision,
+          poId: po.id,
+          supplierId: supplier.id,
+        };
+      });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// E: Purchase register
+// ---------------------------------------------------------------------------
+
+export interface PurchaseRow {
+  date: string;
+  billRef: string;
+  supplierBillNo: string;
+  supplier: string;
+  gstin: string;
+  supplyFrom: string;
+  receivingNotes: string;
+  taxable: number;
+  cgst: number;
+  sgst: number;
+  igst: number;
+  roundOff: number;
+  total: number;
+  dueDate: string;
+  status: string;
+  pending: number;
+  billId: string;
+  supplierId: string;
+}
+
+export const PURCHASE_COLUMNS: ReportColumn<PurchaseRow>[] = [
+  { key: 'date', label: 'Bill date', kind: 'date' },
+  { key: 'billRef', label: 'Ref' },
+  { key: 'supplierBillNo', label: 'Supplier bill no' },
+  { key: 'supplier', label: 'Supplier' },
+  { key: 'gstin', label: 'GSTIN' },
+  { key: 'supplyFrom', label: 'Supplier state', csvOnly: true },
+  { key: 'receivingNotes', label: 'Receiving notes', csvOnly: true },
+  { key: 'taxable', label: 'Taxable value', kind: 'money', total: true },
+  { key: 'cgst', label: 'Input CGST', kind: 'money', total: true },
+  { key: 'sgst', label: 'Input SGST', kind: 'money', total: true },
+  { key: 'igst', label: 'Input IGST', kind: 'money', total: true },
+  { key: 'roundOff', label: 'Round-off', kind: 'money', total: true, csvOnly: true },
+  { key: 'total', label: 'Bill total', kind: 'money', total: true },
+  { key: 'dueDate', label: 'Due', kind: 'date', csvOnly: true },
+  { key: 'status', label: '3-way check' },
+  { key: 'pending', label: 'Still to pay', kind: 'money', total: true, csvOnly: true },
+];
+
+/** Supplier bills dated in the range (opening balances and cancelled bills are not purchases in the range). */
+export function purchaseRegister(db: Database, from: string, to: string): PurchaseRow[] {
+  return db.purchaseBills
+    .filter((b) => b.status !== 'OPENING' && b.status !== 'CANCELLED' && b.billDate >= from && b.billDate <= to)
+    .sort((a, b) => a.billDate.localeCompare(b.billDate) || a.billRef.localeCompare(b.billRef))
+    .map((b) => {
+      const s = db.suppliers.find((x) => x.id === b.supplierId)!;
+      return {
+        date: b.billDate,
+        billRef: b.billRef,
+        supplierBillNo: b.supplierBillNo,
+        supplier: s.name,
+        gstin: s.gstin,
+        supplyFrom: placeOfSupplyLabel(s.stateCode),
+        receivingNotes: b.grnIds.map((id) => db.goodsReceipts.find((g) => g.id === id)?.grnNo ?? '').join(', '),
+        taxable: b.subtotal,
+        cgst: b.cgstAmount,
+        sgst: b.sgstAmount,
+        igst: b.igstAmount,
+        roundOff: b.roundOff,
+        total: b.total,
+        dueDate: b.dueDate,
+        status: BILL_STATUS_LABEL[b.status],
+        pending: b.pending,
+        billId: b.id,
+        supplierId: s.id,
+      };
+    });
+}
+
+// ---------------------------------------------------------------------------
+// E: Payables ageing (as of now)
+// ---------------------------------------------------------------------------
+
+export interface PayablesRow {
+  supplier: string;
+  terms: number;
+  openBills: number;
+  notDue: number;
+  d0_7: number;
+  d8_15: number;
+  d16_30: number;
+  d30plus: number;
+  outstanding: number;
+  overdue: number;
+  oldestDays: number;
+  nextDue: string;
+  lastPayment: string;
+  supplierId: string;
+}
+
+export const PAYABLES_COLUMNS: ReportColumn<PayablesRow>[] = [
+  { key: 'supplier', label: 'Supplier' },
+  { key: 'terms', label: 'Terms (days)', kind: 'int', csvOnly: true },
+  { key: 'openBills', label: 'Open bills', kind: 'int', total: true },
+  { key: 'notDue', label: 'Not yet due', kind: 'money', total: true },
+  { key: 'd0_7', label: '0–7 days', kind: 'money', total: true },
+  { key: 'd8_15', label: '8–15 days', kind: 'money', total: true },
+  { key: 'd16_30', label: '16–30 days', kind: 'money', total: true },
+  { key: 'd30plus', label: '30+ days', kind: 'money', total: true },
+  { key: 'outstanding', label: 'Payable', kind: 'money', total: true },
+  { key: 'overdue', label: 'Overdue', kind: 'money', total: true },
+  { key: 'oldestDays', label: 'Oldest (days past due)', kind: 'int' },
+  { key: 'nextDue', label: 'Next due', kind: 'date', csvOnly: true },
+  { key: 'lastPayment', label: 'Last payment', kind: 'date', csvOnly: true },
+];
+
+export function payablesAgeing(db: Database, now = new Date()): PayablesRow[] {
+  return payables(db, now)
+    .filter((p) => p.supplier.openBills > 0)
+    .map(({ supplier: s, buckets }) => {
+      const b = Object.fromEntries(buckets.map((x) => [x.key, x.amount])) as Record<(typeof AGE_BUCKETS)[number]['key'], number>;
+      return {
+        supplier: s.name,
+        terms: s.paymentTermsDays,
+        openBills: s.openBills,
+        notDue: b.CURRENT,
+        d0_7: b.D0_7,
+        d8_15: b.D8_15,
+        d16_30: b.D16_30,
+        d30plus: b.D30_PLUS,
+        outstanding: s.outstanding,
+        overdue: s.overdue,
+        oldestDays: s.oldestOverdueDays,
+        nextDue: s.nextDue ?? '',
+        lastPayment: s.lastPaymentAt ? dayOf(s.lastPaymentAt) : '',
+        supplierId: s.id,
+      };
+    });
+}
+
+// ---------------------------------------------------------------------------
+// E: Supplier payments register
+// ---------------------------------------------------------------------------
+
+export interface SupplierPaymentRow {
+  date: string;
+  voucherNo: string;
+  supplier: string;
+  mode: string;
+  against: string;
+  cash: number;
+  bank: number;
+  cheque: number;
+  total: number;
+  reference: string;
+  fromCounter: string;
+  paidBy: string;
+  paymentId: string;
+  supplierId: string;
+}
+
+export const SUPPLIER_PAYMENT_COLUMNS: ReportColumn<SupplierPaymentRow>[] = [
+  { key: 'date', label: 'Date', kind: 'date' },
+  { key: 'voucherNo', label: 'Voucher no' },
+  { key: 'supplier', label: 'Supplier' },
+  { key: 'mode', label: 'Mode' },
+  { key: 'against', label: 'Against' },
+  { key: 'cash', label: 'Cash', kind: 'money', total: true },
+  { key: 'bank', label: 'Bank', kind: 'money', total: true },
+  { key: 'cheque', label: 'Cheque', kind: 'money', total: true },
+  { key: 'total', label: 'Total', kind: 'money', total: true },
+  { key: 'reference', label: 'Cheque no / UTR' },
+  { key: 'fromCounter', label: 'From the counter', csvOnly: true },
+  { key: 'paidBy', label: 'Paid by' },
+];
+
+export function supplierPaymentsRegister(db: Database, from: string, to: string): SupplierPaymentRow[] {
+  return db.supplierPayments
+    .filter((p) => inRange(p.createdAt, from, to))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.voucherNo.localeCompare(b.voucherNo))
+    .map((p) => ({
+      date: dayOf(p.createdAt),
+      voucherNo: p.voucherNo,
+      supplier: db.suppliers.find((s) => s.id === p.supplierId)?.name ?? '',
+      mode: PAY_MODE_LABEL[p.mode],
+      against: p.allocations.map((a) => a.ref).join(', '),
+      cash: p.mode === 'CASH' ? p.amount : 0,
+      bank: p.mode === 'BANK' ? p.amount : 0,
+      cheque: p.mode === 'CHEQUE' ? p.amount : 0,
+      total: p.amount,
+      reference: [p.reference, p.bankName, p.chequeDate].filter(Boolean).join(' · '),
+      fromCounter: p.fromCounter ? 'Yes' : 'No',
+      paidBy: userName(db, p.createdBy),
+      paymentId: p.id,
+      supplierId: p.supplierId,
+    }));
+}
+
+// ---------------------------------------------------------------------------
+// E: Stock variance register (stock-take)
+// ---------------------------------------------------------------------------
+
+export interface VarianceRow {
+  date: string;
+  countNo: string;
+  godown: string;
+  item: string;
+  batchNumber: string;
+  uom: string;
+  system: number;
+  counted: number;
+  variance: number;
+  costRate: number;
+  value: number;
+  status: string;
+  decidedBy: string;
+  precision: number;
+  countId: string;
+  godownId: string;
+}
+
+export const VARIANCE_COLUMNS: ReportColumn<VarianceRow>[] = [
+  { key: 'date', label: 'Counted', kind: 'date' },
+  { key: 'countNo', label: 'Count no' },
+  { key: 'godown', label: 'Godown' },
+  { key: 'item', label: 'Item' },
+  { key: 'batchNumber', label: 'Batch' },
+  { key: 'uom', label: 'Unit' },
+  { key: 'system', label: 'System', kind: 'qty' },
+  { key: 'counted', label: 'Counted', kind: 'qty' },
+  { key: 'variance', label: 'Variance', kind: 'qty' },
+  { key: 'costRate', label: 'Cost rate (est.)', kind: 'money', csvOnly: true },
+  { key: 'value', label: 'Value at cost (est.)', kind: 'money', total: true },
+  { key: 'status', label: 'Decision' },
+  { key: 'decidedBy', label: 'By' },
+];
+
+/** Every counted batch whose count differed from physical stock, for counts submitted in the range. */
+export function varianceRegister(db: Database, from: string, to: string): VarianceRow[] {
+  return db.stockCounts
+    .filter((c) => c.submittedAt && inRange(c.submittedAt, from, to))
+    .sort((a, b) => a.submittedAt!.localeCompare(b.submittedAt!))
+    .flatMap((c) =>
+      c.lines
+        .filter((l) => l.variance)
+        .map((l) => {
+          const b = db.batches.find((x) => x.id === l.batchId)!;
+          const item = db.items.find((i) => i.id === l.itemId)!;
+          return {
+            date: dayOf(c.submittedAt!),
+            countNo: c.countNo,
+            godown: godownName(db, c.godownId),
+            item: item.name,
+            batchNumber: b.batchNumber,
+            uom: item.primaryUom,
+            system: l.systemQty!,
+            counted: l.countedQty!,
+            variance: l.variance!,
+            costRate: item.lastPurchaseRate,
+            value: round2(l.variance! * item.lastPurchaseRate),
+            status: COUNT_STATUS_LABEL[c.status],
+            decidedBy: userName(db, c.decidedBy),
+            precision: item.uomPrecision,
+            countId: c.id,
+            godownId: c.godownId,
+          };
+        }),
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
 
@@ -657,6 +1014,76 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
           { label: 'Total at cost', value: sum(rows, (r) => r.value), kind: 'money' },
         ],
         ['Values at estimated cost. Shortages and wrong-brand picks do not go to quarantine, so they are not listed.'],
+      );
+    }
+    case 'PO_LEDGER': {
+      const rows = poLedger(db, from, to);
+      return make(
+        PO_LEDGER_COLUMNS,
+        rows,
+        [
+          { label: 'Purchase orders', value: new Set(rows.map((r) => r.poId)).size, kind: 'int', hint: `${rows.length} line(s)` },
+          { label: 'Ordered value', value: sum(rows, (r) => r.orderedValue), kind: 'money', hint: 'Before GST, at PO rates' },
+          { label: 'Accepted value', value: sum(rows, (r) => r.acceptedValue), kind: 'money' },
+          { label: 'Pending value', value: sum(rows, (r) => r.pendingValue), kind: 'money', hint: `${rows.filter((r) => r.notAccepted > 0).length} line(s) with goods not accepted` },
+        ],
+        ['POs sent in the range. Pending = ordered − accepted; it drops to zero when a PO is short-closed. Goods not accepted never enter stock and stay pending until replaced.'],
+      );
+    }
+    case 'PURCHASES': {
+      const rows = purchaseRegister(db, from, to);
+      return make(
+        PURCHASE_COLUMNS,
+        rows,
+        [
+          { label: 'Supplier bills', value: rows.length, kind: 'int', hint: `${rows.filter((r) => r.igst > 0).length} inter-state (IGST)` },
+          { label: 'Taxable value', value: sum(rows, (r) => r.taxable), kind: 'money' },
+          { label: 'Input tax', value: sum(rows, (r) => r.cgst + r.sgst + r.igst), kind: 'money', hint: `incl. IGST ${inr(sum(rows, (r) => r.igst))}` },
+          { label: 'Purchases incl. GST', value: sum(rows, (r) => r.total), kind: 'money' },
+        ],
+        ['By the date on the supplier’s bill. Opening balances carried from Tally are not purchases in the range and are left out.'],
+      );
+    }
+    case 'PAYABLES': {
+      const rows = payablesAgeing(db, now);
+      return make(
+        PAYABLES_COLUMNS,
+        rows,
+        [
+          { label: 'Payables', value: sum(rows, (r) => r.outstanding), kind: 'money', hint: `${rows.length} supplier(s) with open bills · matches the MD dashboard` },
+          { label: 'Overdue', value: sum(rows, (r) => r.overdue), kind: 'money', hint: `${rows.filter((r) => r.overdue > 0).length} supplier(s) past due` },
+          { label: '30+ days', value: sum(rows, (r) => r.d30plus), kind: 'money' },
+        ],
+        ['As of now: open supplier bills (opening balances included) aged by days past their due date (bill date + the supplier’s terms). The date range does not apply.'],
+      );
+    }
+    case 'SUPPLIER_PAYMENTS': {
+      const rows = supplierPaymentsRegister(db, from, to);
+      return make(
+        SUPPLIER_PAYMENT_COLUMNS,
+        rows,
+        [
+          { label: 'Paid', value: sum(rows, (r) => r.total), kind: 'money', hint: `${rows.length} voucher(s)` },
+          { label: 'Cash from the counter', value: sum(rows, (r) => r.cash), kind: 'money', hint: 'Counter closing expense lines' },
+          { label: 'Bank', value: sum(rows, (r) => r.bank), kind: 'money' },
+          { label: 'Cheque', value: sum(rows, (r) => r.cheque), kind: 'money' },
+        ],
+        ['Cash payments come out of the billing counter drawer and appear as expense lines, with their voucher, in that day’s counter closing.'],
+      );
+    }
+    case 'STOCK_VARIANCE': {
+      const rows = varianceRegister(db, from, to);
+      const decided = (s: string) => rows.filter((r) => r.status === s);
+      return make(
+        VARIANCE_COLUMNS,
+        rows,
+        [
+          { label: 'Counts with variances', value: new Set(rows.map((r) => r.countNo)).size, kind: 'int', hint: `${rows.length} batch line(s)` },
+          { label: 'Net variance at cost', value: sum(rows, (r) => r.value), kind: 'money' },
+          { label: 'Adjusted (approved)', value: sum(decided(COUNT_STATUS_LABEL.APPROVED), (r) => r.value), kind: 'money' },
+          { label: 'Waiting for approval', value: sum(decided(COUNT_STATUS_LABEL.AWAITING_APPROVAL), (r) => r.value), kind: 'money' },
+        ],
+        ['Blind counts: the counter never sees the system quantity. Only an approved adjustment changes physical stock; reserved and quarantined stock are never touched.'],
       );
     }
   }

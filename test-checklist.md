@@ -1,6 +1,6 @@
 # Choice ERP MVP: Combined Test Run
 
-One pass through every feature, from MVP through Phase A, Phase B, the compliance add-on, C1 (security load check, recheck, edits until release, revoke, driver cheques) and C2 (several roles per person, trip collectors, the change float, handovers, the crew board, product codes). It takes about an hour and a quarter.
+One pass through every feature, from MVP through Phase A, Phase B, the compliance add-on, C1 (security load check, recheck, edits until release, revoke, driver cheques), C2 (several roles per person, trip collectors, the change float, handovers, the crew board, product codes) and E (purchase: suppliers, POs with approval, two-step receiving, supplier bills, payments; stock-take blind counts). It takes about an hour and a half.
 
 The full narrative, with every expected value spelled out, is in `testing-and-demo-script.md` (§ numbers are given in brackets). This checklist runs the same steps once, in one order, and checks each figure in one place.
 
@@ -9,7 +9,7 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
 > * Run the parts **in order**: invoice, receipt, trip and challan numbers depend on it.
 > * Godown (Manoj), Security (Vinod) and Driver (Suresh / Rajesh) are phone apps, so use a 375 px window for them. Billing, Supervisor (Arun) and MD (Mohan) use a desktop window. The two windows stay in sync.
 > * Every customer defaults to the **Cash & Carry** price level (C1), so the amounts below are at Cash & Carry rates.
-> * The persona bar picks a **person** (dropdown beside the desk buttons when a desk has several people) and, for someone with several roles, the role they **act as** (C2: Biju Thomas, Godown + Security).
+> * The persona bar picks a **person** (dropdown beside the desk buttons when a desk has several people) and, for someone with several roles, the role they **act as** (C2: Biju Thomas, Godown + Security; E: Divya R, Billing + Purchase).
 > * The counter's **₹4,000 change float** is kept out of the books (C2): counted at opening, set aside at closing, never in expected cash.
 > * e-Invoice Ack and e-Way Bill numbers are DEMO series that continue after the 30-day demo history. Check their format, not the exact digits.
 
@@ -285,11 +285,47 @@ Run this after **Reset demo** (a separate run: ORD-2026-0001, TRIP-2026-0045, FR
 11. **Rajesh → Crew (375 px):** ✅ Delivered: TRIP-2026-0045 (1/1) and FR-03009 THE CHINESE BOX with phone 9744556677. ✅ **Items · 1** opens `FFS` FORTUNE FRYOLA SUN 1 LTR · Godown 1 (Chackai) · 10 Nos; the trip's **Load list** shows the same 10 Nos. No ₹ amounts; no sideways scroll. ✅ Godown and Security have a **Crew** tab too; billing has **Crew board** in the sidebar.
 12. **Arun → Activity log → Staff & handovers:** ✅ 4 entries (requested / accepted / requested / forced), each with *as Godown*, *as Billing* or *as Supervisor*.
 
+## Part 12b: E — purchase order to payment, and a blind stock count (§15b)
+
+Run this after **Reset demo** (a separate run: PO-00001, GRN-00001/2, PB-00001, PAY-00001, SC-00001). Approve / reject / accept notes come up in the app's note dialog.
+
+1. **Persona bar:** ✅ a 🧾 **Purchase** desk (Divya R). Billing → person **Divya R** → ✅ *Acting as Billing | Purchase*. Act as **Purchase**: ✅ the sidebar shows only the **Purchase** group (Purchase orders, Receiving, Supplier bills, Supplier payments, Suppliers, Reports).
+   * **Suppliers:** ✅ 5 DEMO suppliers; SUP-004 Coimbatore has the **IGST** badge. **Add supplier** with GSTIN `32AAKFK7701Q1ZZ` → ✅ *check digit does not match*. (Close without saving.)
+   * ✅ **MD dashboard → Purchase & payables:** payables **₹2,71,116**, overdue **₹70,464**.
+2. **New purchase order:** SUP-001 Kerala Cold Chain Poultry, Chackai; Breast × 60 (✅ rate ₹512 fills in), Nuggets × 80 (✅ ₹252). ✅ Total **₹53,424** with the *above the ₹50,000 approval limit* banner → **Save draft** → ✅ **PO-00001/26-27**; only **Send for approval** is offered → send.
+3. **Arun → Purchase approvals** (✅ sidebar badge 1, persona badge too) → **Approve**. **Divya:** ✅ *Approved by Arun Varma* → **Mark as sent** ✅ **Sent**. **PO PDF** ✅ downloads.
+4. **Divya → Record goods arrived:** DN-4471, Manoj, Breast 40, Nuggets 80 → ✅ **GRN-00001**, *Awaiting inspection*; ✅ stock unchanged (Manoj's alerts still show Breast at 17).
+5. **Manoj (375 px) → Receive** (✅ badge 1; the bottom bar scrolls sideways: Pick queue, Receive, Counts, Alerts, Transfers, Damage, Stock, Crew):
+   * Breast: received 40, batch `KCC-B-2611`, expiry 31-10-2027, Good, accepted 40.
+   * Nuggets: received 80, batch `KCC-N-2611`, same expiry, accepted 74 → ✅ *Not accepted: 6 Pack — why?* → **Damaged**, *Packs torn*.
+   * ✅ Without a reason, or with a blank batch, *Complete inspection* stays disabled. **Complete inspection.**
+   * ✅ Alerts: Breast gone from the low-stock list (available 57). ✅ PO-00001 **Partly received**: pending Breast 20, Nuggets 6; Nuggets *not accepted 6*.
+6. **Divya → Record goods arrived** (✅ 20 and 6 pre-filled) → DN-4502 → ✅ GRN-00002. **Manoj:** tap the **KCC-B-2611** / **KCC-N-2611** chips → complete. ✅ PO **Received**; stock Breast 77, Nuggets 120.
+7. **Divya → Supplier bills → Enter supplier bill:** SUP-001, `KCC/26-27/0918`, tick both GRNs, breast rate **515**. ✅ *Rate … expected ₹512.00, billed ₹515.00 (+₹189.00)*; total **₹53,613**. **Enter bill** ✅ **PB-00001 · Awaiting supervisor**.
+   * **Pay** dialog: ✅ PB-00001 is listed as waiting for the supervisor and cannot be ticked.
+8. **Arun → Purchase approvals → Accept difference** ✅ *Difference accepted*.
+9. **Divya → Suppliers → Kerala Cold Chain Poultry → Pay:** Bills I tick → PB-00001, ₹30,000, Cheque `004512` → ✅ **PAY-00001**, **Voucher PDF**.
+   * ✅ Payable **₹78,841**, overdue **₹28,600**; ledger closes at **₹78,841** = open bills.
+   * ✅ **Reports → Payables ageing:** payables **₹2,94,729**, overdue **₹70,464** = MD dashboard. **PO ledger** (Month to date): PO-00001 lines ordered 60 / 80, not accepted 0 / 6, accepted 60 / 80, pending 0. **Purchase register:** PB-00001 taxable ₹51,060, input CGST / SGST ₹1,276.50 each. **Supplier payments register:** PAY-00001 cheque ₹30,000. Each **Download CSV** opens in Excel.
+10. **Arun → Stock-take:** schedule *Oils weekly* (Chackai, group Oils, weekly, today, Manoj) ✅ *Due*.
+11. **Manoj → Counts** (✅ badge 1) → **Start blind count** → ✅ SC-00001, FT-901, **no system quantity** → `117` → **Submit count**.
+12. **Arun → Stock-take:** ✅ FT-901 system 120, counted 117, **−3 Nos, −₹453.00** → **Approve adjustment** ✅ FT-901 physical 117 (Stock ledger). ✅ **Reports → Stock variance register** lists the line, *Adjusted*.
+13. **Arun → Activity log:** ✅ **Purchase** and **Stock-take** areas with every step above, *as Purchase / as Godown / as Supervisor*, with supplier and document chips that open the PO, receiving note, bill, voucher or stock-take.
+14. *(Optional)* **Counter cash to a supplier:** Anjali opens the counter; Divya pays Southern Edible Oils ₹300 **Cash from counter** → ✅ Counter closing lists *Supplier payment PAY-00002/26-27 · Southern Edible Oils Agency (DEMO)* and expected cash falls by ₹300.
+15. **Arun → Rules & settings:** ✅ *Purchase order approval limit* ₹50,000. **Document numbering:** ✅ PO, GRN, PB and PAY rows; setting PO back to 1 is refused.
+
+16. **Note dialog:** ✅ every approve / reject / accept / cancel / recheck note (also billing's cancel and revoke, the godown's and security's recheck) opens an in-app dialog, a bottom sheet on the phone; a required note can't be confirmed blank; **Esc** closes only the dialog, not the window under it.
+17. **Reorder** (fresh **Reset demo**): **Divya → Purchase orders** ✅ *Low stock to reorder · 2*: Chicken Breast *covered by open POs* (30 on order); PAGRO GREEN PEAS suggested **12.000 Kg at ₹84.00** → **Raise PO** ✅ new PO with that line. ✅ **Arun** has **Raise PO** on the MD dashboard low-stock card and Stock ledger → Low stock; **Mohan** doesn't.
+18. **Manoj → Receive:** ✅ *Expected deliveries · 1*: PO-H0005, late, Chicken Breast 30 Pack. **Biju:** ✅ a note assigned to Manoj is greyed, *0 for you*, no Receive badge.
+19. **Arun → Stock ledger → FORTUNE FRYOLA SUN → Movement history:** ✅ receipts, sales, damage and the SC-00001 −3 adjustment, each with document and person; *Physical stock now* = the batches' total; no negative balance anywhere.
+
 ## Part 13: Access control and optional checks
 
 * **Anjali:**
   * ✅ **Reports** lists only Sales register, HSN summary and Collections.
   * ✅ `/admin/activity` says *"This screen belongs to the supervisor"*.
+  * ✅ `/purchase/orders` says *"This screen belongs to the purchase desk"* (Anjali does not hold Purchase).
+* **Mohan (MD):** ✅ sees the Purchase pages but no buttons to raise, approve or pay.
 * **Old trips:** Dispatch → Trips → **Documents** on any demo-history trip. ✅ e-Invoices and e-Way Bills download there too.
 * *(Optional)* **Arun:**
   * Set Near-expiry days to `180`. ✅ The mayo batches CS-441 / CS-442 join Manoj's alerts. Set it back to `30`.
@@ -322,5 +358,13 @@ Run this after **Reset demo** (a separate run: ORD-2026-0001, TRIP-2026-0045, FR
 | C2: ₹4,000 change float counted at opening and closing, kept out of expected cash | [ ] |
 | C2: handover request → accept / decline; supervisor force; MD excluded; role required | [ ] |
 | C2: crew board at 375 px with item lists and trip load lists, no money; 3-letter product codes in billing search | [ ] |
+| E: PO above ₹50,000 → supervisor approval → sent; PO PDF | [ ] |
+| E: arrival → godown inspection at 375 px; only accepted goods into stock; part-delivery pending; damaged line not accepted | [ ] |
+| E: supplier bill 3-way check (rate difference) → supervisor acceptance; cheque part payment with voucher | [ ] |
+| E: supplier ledger and payables ageing agree with the reports and the MD dashboard | [ ] |
+| E: stock-take schedule → blind count (no system quantity) → variance → supervisor approval | [ ] |
+| E: in-app note dialogs everywhere (no browser prompts) | [ ] |
+| E: reorder from low stock → pre-filled PO; expected deliveries on the godown phone; own-only badges | [ ] |
+| E: item movement history reconciles to physical stock | [ ] |
 
-Automated: `cd client && npm test`, 131 tests (§16 of the demo script).
+Automated: `cd client && npm test`, 169 tests (§16 of the demo script).

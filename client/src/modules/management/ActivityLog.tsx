@@ -30,6 +30,8 @@ export const AREA_TONE: Record<ActivityArea, Tone> = {
   DELIVERY: 'teal',
   COLLECTIONS: 'emerald',
   CASH: 'amber',
+  PURCHASE: 'indigo',
+  STOCKTAKE: 'blue',
   STAFF: 'violet',
   SETTINGS: 'slate',
   OTHER: 'slate',
@@ -47,9 +49,20 @@ const AREA_TINT: Partial<Record<ActivityArea, string>> = {
   DAMAGE: 'bg-alert-50',
   COLLECTIONS: 'bg-cash-100',
   CASH: 'bg-cash-100',
+  PURCHASE: 'bg-order-50',
 };
 
-const ROLE_SHORT: Record<UserRole, string> = { BILLING: 'Billing', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'MD', SECURITY: 'Security' };
+const ROLE_SHORT: Record<UserRole, string> = { BILLING: 'Billing', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'MD', SECURITY: 'Security', PURCHASE: 'Purchase' };
+
+/** E: where a purchase / stock-take document opens. */
+const DOC_LINK: Record<NonNullable<ActivityRow['doc']>['kind'], (id: string) => string> = {
+  PO: (id) => `/purchase/orders/${id}`,
+  GRN: (id) => `/purchase/receiving?grn=${id}`,
+  BILL: (id) => `/purchase/bills?bill=${id}`,
+  PAYMENT: (id) => `/purchase/payments?pay=${id}`,
+  COUNT: () => '/admin/stocktake',
+  SCHEDULE: () => '/admin/stocktake',
+};
 
 const PAGE = 100;
 
@@ -353,6 +366,16 @@ function ActivityTableRow({
           {r.closing && (
             <Chip onClick={() => onNavigate('/billing/counter')} title="Open counter closing">
               {r.closing.opening ? 'Opening' : 'Closing'} {r.closing.date}
+            </Chip>
+          )}
+          {r.supplier && (
+            <Chip onClick={() => onNavigate(`/purchase/suppliers/${r.supplier!.id}`)} title="Open supplier ledger">
+              <span className="max-w-[11rem] truncate font-sans">{r.supplier.name}</span>
+            </Chip>
+          )}
+          {r.doc && (
+            <Chip onClick={() => onNavigate(DOC_LINK[r.doc!.kind](r.doc!.id))} title="Open document">
+              {r.doc.kind === 'SCHEDULE' ? <span className="font-sans">{r.doc.no}</span> : r.doc.no}
             </Chip>
           )}
           {r.action === 'SETTINGS_CHANGED' && (

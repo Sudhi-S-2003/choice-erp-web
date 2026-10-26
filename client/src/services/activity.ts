@@ -1,7 +1,8 @@
 // Activity log (blueprint Module L): the immutable audit trail as one searchable list. It is
 // read-only: services only ever append to db.audit (see `audit` in orders.ts), and nothing here or
 // in the UI edits or removes an entry. Each row carries who, when, what it touched (order, customer,
-// trip, receipt, batch, counter closing) and, for orders, the status before and after.
+// trip, receipt, batch, counter closing) and, for orders, the status before and after. E adds the
+// Purchase area (suppliers, POs, receiving, supplier bills, payments) and Stock-take (counts, adjustments).
 import { toCsv } from '../lib/csv';
 import type { AuditEvent, Database, OrderStatus, Receipt, UserRole } from '../types';
 import { getDb } from './db';
@@ -9,7 +10,22 @@ import { primaryRole } from './roles';
 import { localDate } from './orders';
 import { activityQuerySchema, parse, type ActivityQuery } from './schemas';
 
-export type ActivityArea = 'ORDERS' | 'CREDIT' | 'PICKING' | 'DAMAGE' | 'SALES' | 'LOADING' | 'DISPATCH' | 'DELIVERY' | 'COLLECTIONS' | 'CASH' | 'STAFF' | 'SETTINGS' | 'OTHER';
+export type ActivityArea =
+  | 'ORDERS'
+  | 'CREDIT'
+  | 'PICKING'
+  | 'DAMAGE'
+  | 'SALES'
+  | 'LOADING'
+  | 'DISPATCH'
+  | 'DELIVERY'
+  | 'COLLECTIONS'
+  | 'CASH'
+  | 'PURCHASE'
+  | 'STOCKTAKE'
+  | 'STAFF'
+  | 'SETTINGS'
+  | 'OTHER';
 
 export const AREAS: { key: ActivityArea; label: string }[] = [
   { key: 'ORDERS', label: 'Orders' },
@@ -22,6 +38,8 @@ export const AREAS: { key: ActivityArea; label: string }[] = [
   { key: 'DELIVERY', label: 'Driver & delivery' },
   { key: 'COLLECTIONS', label: 'Collections' },
   { key: 'CASH', label: 'Cash & counter' },
+  { key: 'PURCHASE', label: 'Purchase' },
+  { key: 'STOCKTAKE', label: 'Stock-take' },
   { key: 'STAFF', label: 'Staff & handovers' },
   { key: 'SETTINGS', label: 'Rules & settings' },
   { key: 'OTHER', label: 'Other' },
@@ -71,6 +89,32 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   COUNTER_OPENED: { label: 'Counter opened (float counted)', area: 'CASH' },
   COUNTER_CLOSED: { label: 'Counter closed', area: 'CASH' },
   CASH_VARIANCE: { label: 'Cash variance', area: 'CASH' },
+  // E: purchase — suppliers, purchase orders, two-step receiving, supplier bills and payments.
+  SUPPLIER_CREATED: { label: 'Supplier added', area: 'PURCHASE' },
+  SUPPLIER_UPDATED: { label: 'Supplier updated', area: 'PURCHASE' },
+  PO_SAVED: { label: 'Purchase order saved', area: 'PURCHASE' },
+  PO_SUBMITTED: { label: 'PO sent for approval', area: 'PURCHASE' },
+  PO_APPROVED: { label: 'PO approved', area: 'PURCHASE' },
+  PO_REJECTED: { label: 'PO rejected', area: 'PURCHASE' },
+  PO_SENT: { label: 'PO sent to supplier', area: 'PURCHASE' },
+  PO_CANCELLED: { label: 'PO cancelled', area: 'PURCHASE' },
+  PO_SHORT_CLOSED: { label: 'PO short-closed', area: 'PURCHASE' },
+  GRN_RECORDED: { label: 'Goods arrived (receiving note)', area: 'PURCHASE' },
+  GRN_REASSIGNED: { label: 'Inspection reassigned', area: 'PURCHASE' },
+  GRN_INSPECTED: { label: 'Goods inspected', area: 'PURCHASE' },
+  STOCK_RECEIVED: { label: 'Stock received', area: 'PURCHASE' },
+  BILL_ENTERED: { label: 'Supplier bill entered', area: 'PURCHASE' },
+  BILL_DIFFERENCE_ACCEPTED: { label: 'Bill difference accepted', area: 'PURCHASE' },
+  BILL_CANCELLED: { label: 'Supplier bill cancelled', area: 'PURCHASE' },
+  SUPPLIER_PAYMENT: { label: 'Supplier paid', area: 'PURCHASE' },
+  // E: stock-take reminders, blind counts and approved adjustments.
+  COUNT_SCHEDULED: { label: 'Stock count scheduled', area: 'STOCKTAKE' },
+  COUNT_SCHEDULE_CHANGED: { label: 'Count schedule paused / resumed', area: 'STOCKTAKE' },
+  COUNT_STARTED: { label: 'Stock count started', area: 'STOCKTAKE' },
+  COUNT_SUBMITTED: { label: 'Stock count submitted', area: 'STOCKTAKE' },
+  STOCK_ADJUSTED: { label: 'Stock adjusted (count)', area: 'STOCKTAKE' },
+  STOCK_ADJUSTMENT_APPROVED: { label: 'Stock adjustment approved', area: 'STOCKTAKE' },
+  STOCK_ADJUSTMENT_REJECTED: { label: 'Stock adjustment rejected', area: 'STOCKTAKE' },
   // C2: roles per person and responsibility handovers.
   ROLES_CHANGED: { label: 'Roles changed', area: 'STAFF' },
   HANDOVER_REQUESTED: { label: 'Handover requested', area: 'STAFF' },
@@ -155,6 +199,9 @@ export interface ActivityRow {
   batch: { id: string; batchNumber: string; itemName: string; godownId: string; godown: string } | null;
   /** The counter day the entry belongs to: its closing, or (C2) its opening float count. */
   closing: { id: string; date: string; opening?: true } | null;
+  /** E: the supplier, and the purchase or stock-take document the entry is about. */
+  supplier: { id: string; name: string } | null;
+  doc: { kind: 'PO' | 'GRN' | 'BILL' | 'PAYMENT' | 'COUNT' | 'SCHEDULE'; id: string; no: string } | null;
   statusFrom: OrderStatus | null;
   statusTo: OrderStatus | null;
 }
@@ -171,6 +218,24 @@ export function activityRows(db: Database): ActivityRow[] {
   const closings = new Map(db.counterClosings.map((c) => [c.id, c]));
   const openings = new Map(db.counterOpenings.map((o) => [o.id, o]));
   const godowns = new Map(db.godowns.map((g) => [g.id, g.name]));
+  const suppliers = new Map(db.suppliers.map((s) => [s.id, s]));
+  const pos = new Map(db.purchaseOrders.map((p) => [p.id, p.poNo]));
+  const grns = new Map(db.goodsReceipts.map((g) => [g.id, g.grnNo]));
+  const bills = new Map(db.purchaseBills.map((b) => [b.id, b.billRef]));
+  const payments = new Map(db.supplierPayments.map((p) => [p.id, p.voucherNo]));
+  const counts = new Map(db.stockCounts.map((c) => [c.id, c.countNo]));
+  const schedules = new Map(db.countSchedules.map((s) => [s.id, s.name]));
+  /** The most specific document an entry touched. */
+  const docOf = (r: AuditEvent['refs']): ActivityRow['doc'] => {
+    if (!r) return null;
+    if (r.paymentId && payments.has(r.paymentId)) return { kind: 'PAYMENT', id: r.paymentId, no: payments.get(r.paymentId)! };
+    if (r.billId && bills.has(r.billId)) return { kind: 'BILL', id: r.billId, no: bills.get(r.billId)! };
+    if (r.grnId && grns.has(r.grnId)) return { kind: 'GRN', id: r.grnId, no: grns.get(r.grnId)! };
+    if (r.poId && pos.has(r.poId)) return { kind: 'PO', id: r.poId, no: pos.get(r.poId)! };
+    if (r.countId && counts.has(r.countId)) return { kind: 'COUNT', id: r.countId, no: counts.get(r.countId)! };
+    if (r.scheduleId && schedules.has(r.scheduleId)) return { kind: 'SCHEDULE', id: r.scheduleId, no: schedules.get(r.scheduleId)! };
+    return null;
+  };
   const transitions = orderTransitions(db.audit);
 
   return db.audit
@@ -199,6 +264,8 @@ export function activityRows(db: Database): ActivityRow[] {
         receipt: receipt ? { id: receipt.id, receiptNo: receipt.receiptNo, context: receipt.context } : null,
         batch: batch ? { id: batch.id, batchNumber: batch.batchNumber, itemName: items.get(batch.itemId)?.name ?? '', godownId: batch.godownId, godown: godowns.get(batch.godownId) ?? '' } : null,
         closing: closing ? { id: closing.id, date: closing.date } : opening ? { id: opening.id, date: opening.date, opening: true } : null,
+        supplier: e.refs?.supplierId && suppliers.has(e.refs.supplierId) ? { id: e.refs.supplierId, name: suppliers.get(e.refs.supplierId)!.name } : null,
+        doc: docOf(e.refs),
         statusFrom: t?.from ?? null,
         statusTo: t?.to ?? null,
       };
@@ -222,6 +289,8 @@ const haystack = (r: ActivityRow) =>
     r.batch?.batchNumber,
     r.batch?.itemName,
     r.closing?.date,
+    r.supplier?.name,
+    r.doc?.no,
   ]
     .filter(Boolean)
     .join(' ')
@@ -265,7 +334,7 @@ const stamp = (iso: string) => {
 /** The filtered log as CSV (Module K lists activity logs among the targeted reports). */
 export function activityCsv(rows: ActivityRow[]) {
   return toCsv(
-    ['Date & time', 'User', 'Role', 'Area', 'Action', 'Detail', 'Status before', 'Status after', 'Order', 'Invoice', 'Customer', 'Trip', 'Receipt', 'Batch', 'Item', 'Counter closing', 'Entry id'],
+    ['Date & time', 'User', 'Role', 'Area', 'Action', 'Detail', 'Status before', 'Status after', 'Order', 'Invoice', 'Customer', 'Trip', 'Receipt', 'Batch', 'Item', 'Counter closing', 'Supplier', 'Document', 'Entry id'],
     rows.map((r) => [
       stamp(r.at),
       r.user?.name,
@@ -283,6 +352,8 @@ export function activityCsv(rows: ActivityRow[]) {
       r.batch?.batchNumber,
       r.batch?.itemName,
       r.closing?.date,
+      r.supplier?.name,
+      r.doc?.no,
       r.id,
     ]),
   );

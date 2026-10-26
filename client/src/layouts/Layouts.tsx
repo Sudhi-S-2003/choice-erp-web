@@ -5,14 +5,17 @@ import {
   BellRing,
   BookUser,
   Building2,
+  CalendarCheck,
   ClipboardCheck,
   ClipboardList,
+  FileCheck2,
   FilePlus2,
   FileSpreadsheet,
   History,
   Keyboard,
   LayoutDashboard,
   Package,
+  PackageSearch,
   PackageX,
   ReceiptText,
   Settings2,
@@ -21,6 +24,7 @@ import {
   Users,
   UsersRound,
   Vault,
+  Wallet,
   Warehouse,
 } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
@@ -28,7 +32,19 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { shortName } from '../components/RoleSwitcherBar';
 import { Avatar, Button, cx } from '../components/ui';
 import { useActor } from '../hooks/useActor';
-import { useInventoryAlerts, useLoadingTrips, useOrders, usePickingQueue, useTransfers, useUsers } from '../hooks/useApi';
+import {
+  useGodownCounts,
+  useInspectionQueue,
+  useInventoryAlerts,
+  useLoadingTrips,
+  useOrders,
+  usePickingQueue,
+  usePurchaseOrders,
+  useStockTake,
+  useSupplierBills,
+  useTransfers,
+  useUsers,
+} from '../hooks/useApi';
 import { MyDesk } from '../modules/staff/MyDesk';
 import { holds } from '../services/roles';
 import { DESK_DEFAULT, ROLE_HOME, useSession } from '../store/session';
@@ -42,7 +58,7 @@ interface NavItem {
   tone?: 'rose' | 'amber';
 }
 
-const ROLE_LABEL: Record<UserRole, string> = { BILLING: 'Billing desk', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'Management', SECURITY: 'Security' };
+const ROLE_LABEL: Record<UserRole, string> = { BILLING: 'Billing desk', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'Management', SECURITY: 'Security', PURCHASE: 'Purchase desk' };
 
 /**
  * PRD §1: each role sees its own module; the Supervisor and the MD can view every screen. C2: the gate
@@ -113,6 +129,12 @@ function DesktopShell() {
   const { role, user } = useActor();
   const { data: flagged = [] } = useOrders(['DISCREPANCY_FLAGGED']);
   const { data: holds = [] } = useOrders(['CREDIT_HOLD']);
+  // E: the supervisor's purchase approvals and stock-take adjustments waiting.
+  const { data: poApprovals = [] } = usePurchaseOrders(['AWAITING_APPROVAL']);
+  const { data: bills = [] } = useSupplierBills();
+  const { data: stockTake } = useStockTake();
+  const billApprovals = bills.filter((b) => b.status === 'AWAITING_ACCEPTANCE').length;
+  const countApprovals = stockTake?.counts.filter((c) => c.status === 'AWAITING_APPROVAL').length ?? 0;
 
   const management: { title: string; items: NavItem[] } = {
     title: 'Management',
@@ -122,7 +144,19 @@ function DesktopShell() {
       { to: '/admin/activity', label: 'Activity log', icon: <History className={icon} /> },
     ],
   };
-  const groups: { title: string; items: NavItem[] }[] = [
+  // E: the Purchase desk (Purchase role; the supervisor and the MD see it too).
+  const purchase: { title: string; items: NavItem[] } = {
+    title: 'Purchase',
+    items: [
+      { to: '/purchase/orders', label: 'Purchase orders', icon: <ClipboardList className={icon} />, count: role === 'PURCHASE' ? poApprovals.length : undefined, tone: 'amber' },
+      { to: '/purchase/receiving', label: 'Receiving', icon: <PackageSearch className={icon} /> },
+      { to: '/purchase/bills', label: 'Supplier bills', icon: <FileCheck2 className={icon} /> },
+      { to: '/purchase/payments', label: 'Supplier payments', icon: <Wallet className={icon} /> },
+      { to: '/purchase/suppliers', label: 'Suppliers', icon: <Truck className={icon} /> },
+      ...(role === 'PURCHASE' ? [{ to: '/purchase/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} /> }] : []),
+    ],
+  };
+  const groups: { title: string; items: NavItem[] }[] = role === 'PURCHASE' ? [purchase] : [
     ...(role === 'MANAGEMENT' ? [management] : []),
     {
       title: 'Sales desk',
@@ -146,6 +180,8 @@ function DesktopShell() {
         { to: '/admin/overrides', label: 'Credit approvals', icon: <ShieldCheck className={icon} />, count: holds.length },
         ...(role === 'ADMIN'
           ? [
+              { to: '/admin/purchase-approvals', label: 'Purchase approvals', icon: <ShieldCheck className={icon} />, count: poApprovals.length + billApprovals, tone: 'amber' as const },
+              { to: '/admin/stocktake', label: 'Stock-take', icon: <CalendarCheck className={icon} />, count: countApprovals, tone: 'amber' as const },
               { to: '/admin/staff', label: 'Staff & roles', icon: <Users className={icon} /> },
               { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} /> },
               { to: '/admin/settings', label: 'Rules & settings', icon: <Settings2 className={icon} /> },
@@ -159,6 +195,7 @@ function DesktopShell() {
           : []),
       ],
     },
+    ...(role === 'ADMIN' || role === 'MANAGEMENT' ? [purchase] : []),
     ...(role === 'ADMIN' ? [management] : []),
   ];
   const all = groups.flatMap((g) => g.items);
@@ -230,6 +267,15 @@ export function ManagementLayout() {
   );
 }
 
+/** E: the Purchase desk (suppliers, POs, receiving, supplier bills, payments). */
+export function PurchaseLayout() {
+  return (
+    <RoleGate role="PURCHASE">
+      <DesktopShell />
+    </RoleGate>
+  );
+}
+
 export function AdminLayout() {
   return (
     <RoleGate role="ADMIN">
@@ -238,16 +284,18 @@ export function AdminLayout() {
   );
 }
 
+/** Bottom tab bar. E: more than six tabs (the godown app) scroll sideways at phone width, each keeping a 64 px target. */
 function MobileNav({ items }: { items: NavItem[] }) {
+  const many = items.length > 6;
   return (
     <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/80 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur no-print">
-      <div className="mx-auto flex max-w-3xl px-2">
+      <div className={cx('mx-auto flex max-w-3xl px-2', many && 'overflow-x-auto scrollbar-none')}>
         {items.map((i) => (
           <NavLink
             key={i.to}
             to={i.to}
             className={({ isActive }) =>
-              cx('relative flex min-h-[60px] flex-1 flex-col items-center justify-center gap-1 text-[11px] font-semibold', isActive ? 'text-brand-700' : 'text-slate-500')
+              cx('relative flex min-h-[60px] flex-1 flex-col items-center justify-center gap-1 text-[11px] font-semibold', many && 'min-w-[64px] shrink-0', isActive ? 'text-brand-700' : 'text-slate-500')
             }
           >
             {({ isActive }) => (
@@ -288,6 +336,12 @@ export function InventoryLayout() {
   const { data: alerts } = useInventoryAlerts();
   const { data: transfers = [] } = useTransfers();
   const transfersInTransit = transfers.filter((t) => t.status === 'IN_TRANSIT').length;
+  // E: receiving inspections and stock counts for this person (badges match the "for you" on each page).
+  const { id: me } = useActor();
+  const { data: inspections = [] } = useInspectionQueue();
+  const { data: counts } = useGodownCounts();
+  const myInspections = inspections.filter((g) => g.assignedTo === me).length;
+  const myCounts = counts ? [...counts.due, ...counts.open].filter((c) => c.assignedTo === me).length : 0;
   return (
     <RoleGate role="INVENTORY">
       <div className="pb-24">
@@ -296,6 +350,8 @@ export function InventoryLayout() {
       <MobileNav
         items={[
           { to: '/inventory/queue', label: 'Pick queue', icon: <ClipboardCheck className={mIcon} />, count: queue.length },
+          { to: '/inventory/receiving', label: 'Receive', icon: <PackageSearch className={mIcon} />, count: myInspections },
+          { to: '/inventory/counts', label: 'Counts', icon: <CalendarCheck className={mIcon} />, count: myCounts },
           { to: '/inventory/alerts', label: 'Alerts', icon: <BellRing className={mIcon} />, count: alerts?.count },
           { to: '/inventory/transfers', label: 'Transfers', icon: <ArrowRightLeft className={mIcon} />, count: transfersInTransit },
           { to: '/inventory/damaged', label: 'Damage', icon: <PackageX className={mIcon} /> },

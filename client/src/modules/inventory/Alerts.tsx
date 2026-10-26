@@ -1,7 +1,7 @@
 // Godown alerts (phone): batches near or past expiry and items at or below their reorder level.
 // Same rules as the MD dashboard (services/alerts.ts reuses them). Tapping a batch opens the damage
 // logger pre-filled with that batch and the EXPIRED category.
-import { BellRing, CalendarX2, ChevronRight, PackageMinus, TrendingDown } from 'lucide-react';
+import { BellRing, CalendarX2, ChevronRight, PackageMinus, TrendingDown, Truck } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Badge, EmptyState, Segmented, cx } from '../../components/ui';
@@ -146,6 +146,11 @@ export default function Alerts() {
                             </div>
                           ))}
                         </div>
+                        {l.onOrder > 0 && (
+                          <p className="mt-2 flex items-center gap-1.5 text-sm font-medium text-sky-800">
+                            <Truck className="h-4 w-4" /> On order: {formatQty(l.onOrder, l.precision)} {l.uom} pending on sent purchase orders
+                          </p>
+                        )}
                       </li>
                     );
                   })}
