@@ -23,6 +23,8 @@ export type ActivityArea =
   | 'CASH'
   | 'PURCHASE'
   | 'STOCKTAKE'
+  | 'SCAN'
+  | 'EMAIL'
   | 'STAFF'
   | 'SETTINGS'
   | 'OTHER';
@@ -40,6 +42,8 @@ export const AREAS: { key: ActivityArea; label: string }[] = [
   { key: 'CASH', label: 'Cash & counter' },
   { key: 'PURCHASE', label: 'Purchase' },
   { key: 'STOCKTAKE', label: 'Stock-take' },
+  { key: 'SCAN', label: 'Scanned documents' },
+  { key: 'EMAIL', label: 'Customer e-mail' },
   { key: 'STAFF', label: 'Staff & handovers' },
   { key: 'SETTINGS', label: 'Rules & settings' },
   { key: 'OTHER', label: 'Other' },
@@ -122,6 +126,21 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   STOCK_ADJUSTED: { label: 'Stock adjusted (count)', area: 'STOCKTAKE' },
   STOCK_ADJUSTMENT_APPROVED: { label: 'Stock adjustment approved', area: 'STOCKTAKE' },
   STOCK_ADJUSTMENT_REJECTED: { label: 'Stock adjustment rejected', area: 'STOCKTAKE' },
+  // F: scan & identify — documents read, confirmed or discarded; new products asked for and decided.
+  SCAN_READ: { label: 'Document scanned', area: 'SCAN' },
+  SCAN_CONVERTED: { label: 'Scanned document confirmed', area: 'SCAN' },
+  SCAN_DISCARDED: { label: 'Scanned document discarded', area: 'SCAN' },
+  PRODUCT_REQUESTED: { label: 'New product asked for', area: 'SCAN' },
+  PRODUCT_APPROVED: { label: 'New product approved', area: 'SCAN' },
+  PRODUCT_REJECTED: { label: 'New product rejected', area: 'SCAN' },
+  // F: customer e-mail — what people change; each e-mail itself is recorded in the outbox.
+  CUSTOMER_EMAIL_CHANGED: { label: 'Customer e-mail changed', area: 'EMAIL' },
+  EMAIL_SETTINGS_CHANGED: { label: 'E-mail settings changed', area: 'EMAIL' },
+  EMAIL_TEMPLATE_SAVED: { label: 'E-mail template saved', area: 'EMAIL' },
+  EMAIL_TEMPLATE_RESET: { label: 'E-mail template reset', area: 'EMAIL' },
+  NOTICE_SENT: { label: 'Notice sent to customers', area: 'EMAIL' },
+  EMAIL_REQUEUED: { label: 'E-mails queued again', area: 'EMAIL' },
+  EMAIL_SCHEDULE_RUN: { label: 'Scheduled e-mails queued', area: 'EMAIL' },
   // C2: roles per person and responsibility handovers.
   ROLES_CHANGED: { label: 'Roles changed', area: 'STAFF' },
   HANDOVER_REQUESTED: { label: 'Handover requested', area: 'STAFF' },
@@ -218,7 +237,7 @@ export interface ActivityRow {
   closing: { id: string; date: string; opening?: true } | null;
   /** E: the supplier, and the purchase or stock-take document the entry is about. */
   supplier: { id: string; name: string } | null;
-  doc: { kind: 'PO' | 'GRN' | 'BILL' | 'PAYMENT' | 'COUNT' | 'SCHEDULE'; id: string; no: string } | null;
+  doc: { kind: 'PO' | 'GRN' | 'BILL' | 'PAYMENT' | 'COUNT' | 'SCHEDULE' | 'SCAN_ORDER' | 'SCAN_BILL' | 'PRODUCT' | 'NOTICE'; id: string; no: string } | null;
   /** D: the vehicle (fleet board) and, for a moved stop, the trip it came from. */
   vehicle: { id: string; regNumber: string } | null;
   fromTrip: { id: string; tripNumber: string } | null;
@@ -246,9 +265,19 @@ export function activityRows(db: Database): ActivityRow[] {
   const counts = new Map(db.stockCounts.map((c) => [c.id, c.countNo]));
   const schedules = new Map(db.countSchedules.map((s) => [s.id, s.name]));
   const vehicles = new Map(db.vehicles.map((v) => [v.id, v]));
+  const scans = new Map(db.scannedDocuments.map((s) => [s.id, s]));
+  const requests = new Map(db.productRequests.map((r) => [r.id, r.requestNo]));
+  const notices = new Map(db.notices.map((n) => [n.id, n.noticeNo]));
   /** The most specific document an entry touched. */
   const docOf = (r: AuditEvent['refs']): ActivityRow['doc'] => {
     if (!r) return null;
+    // F: a new-product request, a notice, or the scanned document an entry is about.
+    if (r.productRequestId && requests.has(r.productRequestId)) return { kind: 'PRODUCT', id: r.productRequestId, no: requests.get(r.productRequestId)! };
+    if (r.noticeId && notices.has(r.noticeId)) return { kind: 'NOTICE', id: r.noticeId, no: notices.get(r.noticeId)! };
+    if (r.scanId && scans.has(r.scanId)) {
+      const s = scans.get(r.scanId)!;
+      return { kind: s.kind === 'CUSTOMER_ORDER' ? 'SCAN_ORDER' : 'SCAN_BILL', id: s.id, no: s.scanNo };
+    }
     if (r.paymentId && payments.has(r.paymentId)) return { kind: 'PAYMENT', id: r.paymentId, no: payments.get(r.paymentId)! };
     if (r.billId && bills.has(r.billId)) return { kind: 'BILL', id: r.billId, no: bills.get(r.billId)! };
     if (r.grnId && grns.has(r.grnId)) return { kind: 'GRN', id: r.grnId, no: grns.get(r.grnId)! };

@@ -32,6 +32,8 @@ export const AREA_TONE: Record<ActivityArea, Tone> = {
   CASH: 'amber',
   PURCHASE: 'indigo',
   STOCKTAKE: 'blue',
+  SCAN: 'indigo',
+  EMAIL: 'teal',
   STAFF: 'violet',
   SETTINGS: 'slate',
   OTHER: 'slate',
@@ -62,6 +64,11 @@ const DOC_LINK: Record<NonNullable<ActivityRow['doc']>['kind'], (id: string) => 
   PAYMENT: (id) => `/purchase/payments?pay=${id}`,
   COUNT: () => '/admin/stocktake',
   SCHEDULE: () => '/admin/stocktake',
+  // F: scanned documents, new products, notices.
+  SCAN_ORDER: (id) => `/billing/scan/${id}`,
+  SCAN_BILL: (id) => `/purchase/scan/${id}`,
+  PRODUCT: () => '/purchase/new-products',
+  NOTICE: () => '/admin/email/notices',
 };
 
 const PAGE = 100;

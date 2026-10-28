@@ -1,6 +1,6 @@
 // Async facade over the in-memory services, shaped like the REST client the app will use
 // once the Express backend lands. Swap these bodies for fetch() calls; hooks stay unchanged.
-import type { OrderStatus, PoStatus } from '../types';
+import type { EmailEvent, OrderStatus, PoStatus, ScanKind } from '../types';
 import * as activity from './activity';
 import * as alerts from './alerts';
 import * as collections from './collections';
@@ -10,6 +10,7 @@ import * as crew from './crew';
 import * as dashboard from './dashboard';
 import * as dispatch from './dispatch';
 import * as duties from './duties';
+import * as email from './email';
 import * as inventory from './inventory';
 import * as lookups from './lookups';
 import * as movements from './movements';
@@ -20,6 +21,7 @@ import * as payables from './payables';
 import * as purchase from './purchase';
 import * as reorder from './reorder';
 import * as reports from './reports';
+import * as scan from './scan';
 import * as security from './security';
 import type { ActivityQuery, CounterPaymentInput, DeliverInput, ReportQuery } from './schemas';
 import * as settings from './settings';
@@ -167,4 +169,34 @@ export const api = {
   submitCount: (id: string, body: unknown, actorId: string) => call(() => stocktake.submitCount(id, body, actorId)),
   approveCount: (id: string, note: string, actorId: string) => call(() => stocktake.approveCount(id, { note }, actorId)),
   rejectCount: (id: string, note: string, actorId: string) => call(() => stocktake.rejectCount(id, { note }, actorId)),
+
+  // F: scan & identify — scanned documents, conversions, new-product requests.
+  scans: (kind: ScanKind) => call(() => scan.listScans(kind)),
+  scan: (id: string, overrides: scan.ScanOverrides = {}) => call(() => scan.getScan(id, overrides)),
+  registerScan: (body: unknown, actorId: string) => call(() => scan.registerScan(body, actorId)),
+  scanToOrder: (id: string, body: unknown, actorId: string) => call(() => scan.convertToOrder(id, body, actorId)),
+  scanToBill: (id: string, body: unknown, actorId: string) => call(() => scan.convertToBill(id, body, actorId)),
+  discardScan: (id: string, note: string, actorId: string) => call(() => scan.discardScan(id, { note }, actorId)),
+  productRequests: () => call(scan.listProductRequests),
+  productGroups: () => call(scan.productGroups),
+  requestProduct: (body: unknown, actorId: string) => call(() => scan.requestProduct(body, actorId)),
+  approveProduct: (id: string, body: unknown, actorId: string) => call(() => scan.approveProduct(id, body, actorId)),
+  rejectProduct: (id: string, note: string, actorId: string) => call(() => scan.rejectProduct(id, { note }, actorId)),
+
+  // F: customer e-mail — addresses, settings, templates, notices, the outbox.
+  updateCustomerEmail: (customerId: string, email_: string | null, actorId: string) => call(() => email.updateCustomerEmail(customerId, { email: email_ }, actorId)),
+  emailSettings: () => call(email.getEmailSettings),
+  updateEmailSettings: (body: unknown, actorId: string) => call(() => email.updateEmailSettings(body, actorId)),
+  emailTemplates: () => call(email.listTemplates),
+  saveEmailTemplate: (event: EmailEvent, body: unknown, actorId: string) => call(() => email.saveTemplate(event, body, actorId)),
+  resetEmailTemplate: (event: EmailEvent, actorId: string) => call(() => email.resetTemplate(event, actorId)),
+  previewEmailTemplate: (event: EmailEvent, draft: { subject: string; body: string }) => call(() => email.previewTemplate(event, draft)),
+  emailOutbox: (query: email.OutboxQuery) => call(() => email.emailOutbox(query)),
+  emailMessage: (id: string) => call(() => email.emailMessage(id)),
+  customersWithoutEmail: () => call(email.customersWithoutEmail),
+  requeueEmails: (ids: string[], actorId: string) => call(() => email.requeueEmails({ ids }, actorId)),
+  runScheduledEmails: () => call(() => email.runScheduledEmails()),
+  notices: () => call(email.listNotices),
+  previewNotice: (body: unknown) => call(() => email.previewNotice(body)),
+  sendNotice: (body: unknown, actorId: string) => call(() => email.sendNotice(body, actorId)),
 };

@@ -3,6 +3,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App';
+import { startEmailDispatcher } from './services/email';
 import { registerServiceWorker } from './store/appUpdate';
 // D (offline mode): connection state and the phone apps' outbox start with the app.
 import './store/network';
@@ -18,6 +19,9 @@ const queryClient = new QueryClient({
 });
 
 registerServiceWorker();
+// F: hand queued customer e-mail to the sender (delivery not configured yet) and run the scheduled
+// reminders and statements (a server cron in Phase 2).
+startEmailDispatcher();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

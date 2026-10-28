@@ -40,6 +40,7 @@ npm run dev      # http://localhost:3000
 * Billing and Supervisor use a desktop sidebar. Godown, Security and Driver are phone apps, so show them at phone width (dev tools → device toolbar, 375 px).
 * Data syncs across browser tabs: keep Billing on a desktop tab and the Godown/Security/Driver views on a phone-width tab.
 * D: the phone apps' header has a connection pill (**Online / Offline** and the outbox count); its sheet has the **Simulate offline** switch for the demo (per tab). See Scenario 17.
+* F: **Scan order** (billing) and **Scan bill** (purchase) read a document and match it; reading is simulated, and three sample documents are built in. Every customer e-mail lands in the **E-mail outbox** as *Not sent: delivery not configured*. See Scenario 18.
 * **Optional opener:** Billing → **Overview** shows live receivables of `₹24,84,458.00` and overdue of `₹7,16,249.00` across 4 customers, all computed from the bill-wise seed. The MD dashboard (Scenario 7) shows the same two figures on a fresh seed.
 * Billing, Supervisor and MD use desktop screens; the MD can open every screen, so dashboard tiles click straight through to orders, receipts, customers and the stock ledger.
 
@@ -565,7 +566,7 @@ Run it right after Scenario 9.
 
 > Run this on its own: click **Reset demo** first. It mints PO-00001, GRN-00001/2, PB-00001, PAY-00001 and SC-00001 (all /26-27). Supplier names and GSTINs are DEMO; the demo history already holds a few weeks of purchasing (PO-H…, GRN-H…, PB-H…, PAY-H…). Notes asked for by **Approve / Reject / Accept** come up in the app's note dialog (Enter confirms, Esc cancels; a required note can't be left blank).
 
-**Before:** **Divya → Purchase** (the 🧾 **Purchase** desk, or Divya's **Acting as Billing | Purchase** switch). **Suppliers** shows five DEMO suppliers; Coimbatore Sauces & Spreads is in Tamil Nadu (**IGST** badge). The MD dashboard's new **Purchase & payables** card reads payables **`₹2,71,116.00`**, overdue **`₹70,464.00`**.
+**Before:** **Divya → Purchase** (the 🧾 **Purchase** desk, or Divya's **Acting as Billing | Purchase** switch). **Suppliers** shows five DEMO suppliers; Coimbatore Sauces & Spreads is in Tamil Nadu (**IGST** badge). The MD dashboard's new **Purchase & payables** card reads payables **`₹2,56,063.00`**, overdue **`₹70,464.00`**.
 
 1. **Raise the PO (Divya → Purchase orders → New purchase order):** supplier **SUP-001 Kerala Cold Chain Poultry (DEMO)**, receive into **Godown 1 (Chackai)**. Lines: **Chicken Breast Boneless 2kg × `60`** (rate fills in at the last purchase rate **₹512.00**, 5%) and **Chicken Nuggets 1kg × `80`** (**₹252.00**). ✅ Taxable **`₹50,880.00`**, CGST **`₹1,272.00`**, SGST **`₹1,272.00`**, total **`₹53,424.00`**, and the banner *Above the ₹50,000.00 approval limit*. **Save draft** → ✅ **PO-00001/26-27**. *Mark as sent* is not offered; **Send for approval**.
 2. **Arun → Supervisor → Purchase approvals** (badge **1**): the PO with its lines and the limit. **Approve** (note *Festive stock*). ✅ Divya's PO page: *Approved by Arun Varma*. **Mark as sent** → ✅ status **Sent**. **PO PDF** downloads the printable purchase order (supplier, deliver-to godown, lines, GST, totals, *Approved by Arun Varma*).
@@ -581,7 +582,7 @@ Run it right after Scenario 9.
 6. **Supplier bill with a rate difference (Divya → Supplier bills → Enter supplier bill):** supplier SUP-001, bill no. **`KCC/26-27/0918`**, tick **GRN-00001** and **GRN-00002**. Lines fill in from the accepted quantities at PO rates (60 × ₹512, 80 × ₹252). Change the breast rate to **`515`**. ✅ Live 3-way check: *1 difference(s), ₹189.00 vs PO × accepted — Rate · Chicken Breast Boneless 2kg: expected ₹512.00, billed ₹515.00 (+₹189.00)*; taxable **`₹51,060.00`**, CGST / SGST **`₹1,276.50`** each, bill total **`₹53,613.00`** (PO × accepted ₹53,424.00). Leave the note empty → **Enter bill** → ✅ **PB-00001/26-27 · Awaiting supervisor**, due in 15 days.
 7. **Arun → Purchase approvals:** ✅ *Supplier bills with differences · 1*. **Accept difference** (note *Price rise agreed on phone*). ✅ *Difference accepted*. (Before that, the bill could not be paid. A note from purchase when entering the bill makes it payable without the supervisor: *Difference noted*.)
 8. **Part payment by cheque (Divya → Suppliers → Kerala Cold Chain Poultry → Pay):** **Bills I tick** → tick **PB-00001**, amount **`30000`**, **Cheque** **`004512`**, South Indian Bank → **Pay ₹30,000.00**. ✅ **PAY-00001/26-27** with **Voucher PDF**.
-9. **Ledger and ageing (same page):** ✅ Payable **`₹78,841.00`** (opening ₹28,600 + PB-H0005 ₹26,628 + PB-00001 ₹23,613 still to pay), overdue **`₹28,600.00`** (the opening balance, 7 days past due). The ledger runs OPENING/SUP-001 ₹48,600 Cr → PB-H0005 ₹26,628 Cr → PAY-H0003 ₹20,000 Dr → **PB-00001 ₹53,613 Cr** → **PAY-00001 ₹30,000 Dr**, closing **`₹78,841.00`** = open bills. ✅ **Reports → Payables ageing**: payables **`₹2,94,729.00`**, overdue **`₹70,464.00`** — the same as the MD dashboard's Purchase & payables card.
+9. **Ledger and ageing (same page):** ✅ Payable **`₹78,841.00`** (opening ₹28,600 + PB-H0005 ₹26,628 + PB-00001 ₹23,613 still to pay), overdue **`₹28,600.00`** (the opening balance, 7 days past due). The ledger runs OPENING/SUP-001 ₹48,600 Cr → PB-H0005 ₹26,628 Cr → PAY-H0003 ₹20,000 Dr → **PB-00001 ₹53,613 Cr** → **PAY-00001 ₹30,000 Dr**, closing **`₹78,841.00`** = open bills. ✅ **Reports → Payables ageing**: payables **`₹2,79,676.00`**, overdue **`₹70,464.00`** — the same as the MD dashboard's Purchase & payables card.
 10. **Stock-take (Arun → Supervisor → Stock-take):** new count schedule **Oils weekly**, Godown 1 (Chackai), **Product group → Oils**, every week, first count today, counted by **Manoj K** → **Schedule**. ✅ *Due* today, 1 batch.
 11. **Manoj → Counts** (badge **1**) → **Start blind count**. ✅ **SC-00001/26-27**: FORTUNE FRYOLA SUN 1 LTR, batch FT-901, Exp 07/2027 — **no system quantity anywhere**. Enter **`117`** → **Submit count**. ✅ The badge clears; the schedule's next due date moves a week on. Nothing in stock has changed yet.
 12. **Arun → Stock-take:** ✅ *Variances to approve · 1*: SC-00001, FT-901 system **120**, counted **117**, variance **−3 Nos**, **−₹453.00** at cost. **Approve adjustment** (note *Leaking bottles thrown out*). ✅ FT-901 physical **117**; reserved and quarantined unchanged. (Reject leaves stock as it was.)
@@ -658,6 +659,65 @@ Run it right after Scenario 9.
 
 ---
 
+## 15d. Scenario 18: Scan & Identify, and Customer E-mail (F)
+
+**Goal:** Show batch F. Billing scans a handwritten order and a WhatsApp screenshot; the engine matches the customer and each line by code or name with a confidence and a reason, converts units and prices at Cash & Carry, and a person settles what it isn't sure of. An unknown product is asked for, approved by someone else and then exists. Confirming makes a draft that goes through order entry's usual stock and credit rules. Purchase scans a supplier's tax invoice; it is matched to its receiving note and entered through the normal supplier-bill 3-way check. Every e-mail the system raises is rendered and recorded in the outbox, and marked honestly as not sent because delivery is not configured yet.
+
+> Run this on its own: click **Reset demo** first. It mints SCN-00001…00004, NPR-0001 (product CTL1003), ORD-2026-0001…0002, PB-00001, RCT-00001 and NTC-0001. **Reading is simulated in this build:** the three samples return what is written on them; matching, review and everything saved after it are real.
+
+**Before:** on start the app runs the scheduled e-mails. ✅ **Anjali → Sales desk → E-mail outbox** shows **12** e-mails: 5 overdue reminders (e.g. *Reminder: bill FW-05391/26-27 is 12 days overdue* to OLDSKOOL, *FW-04987/26-27 is 47 days overdue* to Saatvik, its 30-day stage) and 7 statements for last month. A banner says *E-mail delivery is not configured*. ✅ **8 Not sent** (*Not sent: delivery not configured*) and **4 Skipped** (*No e-mail address on file*: Saatvik ×3, The Chinese Box ×1).
+
+### Step 1: The handwritten order (Anjali, desktop)
+1. **Sales desk → Scan order:** ✅ the *Reading is simulated* banner; **Upload photo or PDF** (on a phone also **Take a photo**); two samples. Click **Handwritten order on a notepad**. ✅ *Reading…*, then **SCN-00001/26-27**, status **Needs review**, the notepad beside what was read.
+2. ✅ Customer **Hotel Sea Pearl** at **97%** (*Name “Hotel Sea Pearl, Kovalam” ≈ Hotel Sea Pearl*). Price level **Cash & Carry**.
+3. ✅ Lines:
+   * 1 *MFF - 25 kg* → **MFF · MCCAIN FRENCH FRIES**, 95%, *Code MFF*, 25 Kg @ ₹141.
+   * 2 *Fortune sunflower oil 1L - 24 nos* → **FFS**, 83% by name, 24 Nos @ ₹180.
+   * 3 *CVM - 6 kg* → **CVM** mayo, 6 Kg @ ₹126.68.
+   * 4 *Milky Mist cream 1 ltr - 12* → **MMC**, 12 Nos, *No unit written: taken as Nos*.
+   * 5 *Chkn br.. ?? - 5 pkt* (smudged) → best guess **Chicken Breast Boneless 2kg** pre-selected, **51%**, *writing unclear (40% legible)*, **Choose the product** with **Confirm**.
+   * 6 *Amul butter 500g - 10 nos* → **Not on the item master**.
+   * ✅ *Before you confirm* lists lines 5 and 6, and the confirm button is disabled.
+4. Line 5 → **Confirm** (or type `cbb` in the picker and Enter). Line 6 → **New product**: ✅ pre-filled *Amul Butter 500g*, Nos, Dairy, **GST 12%, HSN 0405** (*suggested from the product name — check before asking*), code **ABU**. **Ask for approval** → ✅ **NPR-0001** *waiting for purchase or the supervisor*; line 6 shows *New product waiting for approval*.
+5. ✅ Anjali can't approve it (she doesn't hold Purchase); **Divya** can't approve a request she made herself.
+
+### Step 2: Approve the new product (Divya → Purchase)
+1. **Purchase → New products** (badge **1**): NPR-0001, *Asked by Anjali M … from SCN-00001/26-27 line 6*. **Approve…** → purchase rate `240`, Cash & Carry price `285` → **Approve and create**. ✅ *Amul Butter 500g created as CTL1003* (code ABU). A selling price below the purchase rate is refused.
+
+### Step 3: Confirm the draft (Anjali)
+1. Back on **SCN-00001** (confirm line 5 again: choices are kept only until you leave the page). ✅ Line 6 is now **Amul Butter 500g**, *new product*, 10 Nos @ ₹285. **F4** → ✅ *SCN-00001/26-27 confirmed: draft ORD-2026-0001 is open in order entry.* Order entry shows **Edit draft order** for Hotel Sea Pearl, 6 lines, **₹18,801.00**.
+2. **F4** (submit) → ✅ blocked by the stock guard: *Requested 10 exceeds Chackai stock by 10* on Amul Butter (nothing in stock). Remove that line → **F4** → ✅ **ORD-2026-0001**, Pending Inventory, **₹15,609.00**, stock reserved.
+3. **Scan order → Converted** tab: ✅ SCN-00001 → **ORD-2026-0001**, scanned and confirmed by Anjali. Opening it shows *#1–#4 as read, #5 chosen on review, #6 as read (the new product)*.
+
+### Step 4: The WhatsApp order (Anjali)
+1. **Scan order → WhatsApp order (screenshot)** → ✅ **SCN-00002**, status **Read** (nothing for a person to settle): customer **OLDSKOOL CAFE - UD** at **98%** (*Phone +91 94471 02938 matches*); *MFF 20 kg @ 135* shows *Written ₹135.00; Cash & Carry price is ₹141.00*; *FSC 2 dozen* → **24 Nos** (*2 dozen = 24 Nos*); *Mayo 5 kg* → CVM; *Chicken nuggets 8 pkt* → CNG; *2M white chips 2.5 kg* → WCC.
+2. **F4** → draft **ORD-2026-0002** → **F4** in order entry → ✅ released to the godown with a **credit warning** (OLDSKOOL's bill overdue and 98% of the limit used), **₹7,807.00**.
+
+### Step 5: The supplier's tax invoice (Divya → Purchase)
+1. **Purchase → Scan bill → Printed supplier tax invoice** → ✅ **SCN-00003**: supplier **Kerala Cold Chain Poultry** at **100%** (*GSTIN 32AAKFK7701Q1ZY matches*); bill **KCC/26-27/0457** dated 24-10-2026; receiving note **GRN-H0006** ticked (*Delivery note / invoice KCC/26-27/0457 is on GRN-H0006/26-27 · PO-H0006/26-27*).
+2. ✅ Line 1 nuggets 12 @ ₹252 (accepted 12, PO ₹252). Line 2 breast 4 @ **₹525**: *Billed ₹525.00; PO rate ₹512.00: the 3-way check will flag it*. Line 3 *Chicken Drumstick (Skin-on) 1kg* is **not on the item master** (New product would pre-fill it with GST 5% and HSN 0207 *as printed on the document*; it would still not be on the receiving note).
+3. Line 3 → **Leave off** → `Not ordered; drumsticks returned with the driver`. ✅ **Check against the printed total ₹7,879.00** is ticked; the 3-way check shows **2 differences**: *Rate · Chicken Breast Boneless 2kg: expected ₹512.00, billed ₹525.00 (+₹54.60)* and *Bill total (printed): expected ₹5,380.00, billed ₹7,879.00 (+₹2,499.00)*; bill total **₹7,879.00**.
+4. **F4** → ✅ *SCN-00003/26-27 confirmed: PB-00001/26-27 entered — differences wait for the supervisor.* **Supplier bills** shows PB-00001 *Awaiting supervisor*; **Arun → Purchase approvals** accepts it with a note, exactly as a typed bill.
+5. Scan the same invoice again → ✅ **SCN-00004** says *This bill number is already entered as PB-00001/26-27*; confirming is refused. **Discard** it with a reason → ✅ *Discarded*.
+
+### Step 6: E-mail (Anjali, Arun, Mohan)
+1. **Anjali → Customers & dues → Hotel Sea Pearl → Record payment** `10000` by cheque `123456` → **RCT-00001**. ✅ The outbox gains *Payment received: receipt RCT-00001/26-27* to `stores@hotelseapearl.demo`, then **Not sent: delivery not configured**. Open it: ✅ from *Choice Trade Links <no-reply@choicetradelinks.demo>*, reply-to, the full message with the footer, the attachment name, and its history (*Queued → Not sent*).
+2. **Outbox → Customers without e-mail (3):** **Add e-mail** for The Chinese Box `orders@thechinesebox.demo` → ✅ 2 left. **Arun** opens the Chinese Box statement (*Skipped*) → **Queue again** → ✅ queued to the new address, then *Not sent*.
+3. **Arun → Supervisor → Customer e-mail:**
+   * **Settings:** sender, no-reply address, reply-to, footer, one switch per event, *Credit warning at 80%*, *Overdue reminders at 7 / 15 / 30 days*. ✅ *Mail provider: none (delivery not configured)*.
+   * **Templates → Invoice copy:** add ` {receiptNo} {custmer}` to the subject → ✅ *{receiptNo} isn’t available in invoice copy e-mails* and *Unknown merge field {custmer}*; **Save template** is disabled. **Undo changes**. Click a merge-field chip to insert it; ✅ the **Preview with real data** uses the latest invoice (e.g. *Using invoice FR-0…*).
+   * **Notices:** title `Holiday on 2 November`, a short text, **Customer types → HoReCa** → ✅ preview and *skipped (no address): Saatvik Foods* → **Send to 5 customer(s)** → ✅ *NTC-0001: 4 e-mail(s) queued, 1 skipped (no address)*.
+4. **Mohan → `/billing/email`:** ✅ the same outbox, read-only (no *Queue again*, no *Check reminders now*).
+5. **Activity log:** ✅ area **Scanned documents** (*Document scanned*, *New product asked for / approved*, *Scanned document confirmed / discarded*, chips to the scan or NPR-0001) and **Customer e-mail** (*Scheduled e-mails queued* by the system, *Customer e-mail changed*, *E-mails queued again*, *Notice sent to customers*).
+6. *(Optional)* When ORD-2026-0001 is picked, load-checked and released, ✅ its invoice copy (*Invoice FW-05696/26-27 from Choice Trade Links*, the invoice PDF's name attached) appears in the outbox; delivering it adds the receipt (if collected) and *Delivered: FW-05696/26-27* with the POD photo.
+
+### Step 7: Phone width
+1. At 375 px: ✅ **Scan bill** / **Scan order** fit the screen with **Take a photo** and 48 px buttons; the review screen stacks the original above the lines, and the lines table scrolls inside its card.
+
+> **Not in this phase:** the reading itself (a provider plugs in behind `DocumentReader`), and sending e-mail (a provider plugs in behind `MailSender`). Choices made on a review screen are not saved until confirmed.
+
+---
+
 ## 16. Automated Verification
 
 ```bash
@@ -665,7 +725,7 @@ cd client
 npm test
 ```
 
-| Area | What the 189 tests assert |
+| Area | What the 242 tests assert |
 | :--- | :--- |
 | Calculation engine | The API spec's `17 × ₹580 @ 5%` = `₹10,353.00`; counter sale `₹368.00`; IGST `10 × ₹135 @ 5%` = `₹67.50`; amount in Indian words |
 | Seed integrity | For every customer, the bill-wise balances add up to `currentOutstanding` |
@@ -720,6 +780,11 @@ npm test
 | Note dialog | Resolves to the trimmed note or null on cancel; a new question cancels an open one |
 | D trip overrides | Supervisor only (billing, MD, driver and security refused), a reason every time, trips on the road only; an added stop is released as billing would (FW/FR invoice, IRN for B2B, e-Way Bill with the trip's vehicle, credit charged), audited as loaded outside the gate check, next stop number, on the run sheet; a removed stop is Returned to depot with its invoice, IRN and e-Way Bill, stock billed and sales unchanged, not editable; on a later trip the gate checks it and release mints no new number and only updates Part B; a returned order revoked from a loading truck goes back to the depot; moves to a trip on the road (Part B now) or still loading (into its load check, Part B at release); cash on delivery follows the delivering driver |
 | D yards | Start and close need a yard; the close sets the vehicle's yard; a taken-from yard other than the record is accepted and flagged (`KL-01-BR-7567 recorded at Yard 2, taken from Yard 3`) on the MD dashboard and the fleet board; only the supervisor adds, renames, removes yards and corrects a vehicle (with a reason); a yard with a vehicle recorded there cannot be removed; transfers record both yards and keep the vehicle busy; the demo history ends at the seeded yards with no mismatch |
+| F matching engine | Words without sizes, units and filler; prefixes, shorthand (*chkn*) and spelling slips; a written 3-letter code (upper case, or a short line) or SKU first, a lower-case word inside a sentence never; names with the group as a weaker hint; unclear writing lowers confidence and leaves the choice to a person; ambiguous candidates; a code contradicted by the name; unknown products unmatched. Units: kg ↔ g, litres, packs ↔ Nos, dozens, pack sizes from the item name; box / case, unknown units, part packs and too many decimals go to a person. Customers and suppliers by GSTIN, phone (any format) or name |
+| F scans | Registering saves only the scan (nothing else) and is for the document's desk; the handwritten sample's lines, prices, godowns and states; a person's picks and price level re-run the engine; every line converted or left off with a reason, once; the draft goes through order entry's rules and, submitted, through the stock and credit checks; the supplier bill finds GRN-H0006 by the invoice number, maps PO lines, and goes through the bill service (rate and printed-total flags, supervisor acceptance, duplicate bill number refused, a line not on the receiving note refused); converted / discarded scans are closed; the conversion records as read / chosen / left off; the simulated reader is deterministic |
+| F new products | GST slab, HSN digits, unique code and name, desk roles; pending until purchase or the supervisor approves (never the requester); approval creates the next CTL SKU with its prices and resolves the scanned line; rejection needs a note and the line can be asked for again; an approved product not on the PO still can't be billed against the receiving note |
+| F e-mail | Invoice copies at release / counter with the PDF name, receipts, delivery with the POD photo, credit hold, the credit warning once between payments; skipped with a reason for no address or a switched-off event; dedupe; scheduled overdue stages and statements, once each, nothing written when nothing is due; the sender: Not sent (delivery not configured), retries with backoff then Failed, Sent with the provider id, claimed so two runs send once; re-queue by the supervisor (a skipped one once there is an address); merge fields checked per event, save / reset audited, the preview uses real data; settings validated and audited; customer addresses validated; notices to a group with skips; outbox filters |
+| Scenario 18 | Replays §15d on the demo seed with the numbers it quotes |
 | D outbox | Offline writes queue in order and replay in order once online; the queue survives a reload; a failed item keeps its error, blocks what follows, and Retry / Discard carry on; overlapping replays run each item once; a tab replays only its own items (and those of a tab that has gone); writes are refused while offline with nothing half-saved; a replayed delivery for a stop the supervisor returned fails visibly |
 
 > The REST endpoints in `API_SPECIFICATION.md` arrive with the Phase 2 backend. The mock API in `client/src/services/` uses the same request and response shapes.

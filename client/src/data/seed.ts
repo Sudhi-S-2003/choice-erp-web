@@ -3,7 +3,7 @@
 // inter-state demo customer, bill-wise opening balances and credit-rule settings. Batch E adds DEMO
 // suppliers with payables carried in from Tally, product groups and the purchase number series.
 // IDs are deterministic so demo links and tests stay stable across resets.
-import type { Customer, CustomerBill, Database, ItemBatch, ItemPrice, PurchaseBill, StockItem, Supplier, User } from '../types';
+import type { Customer, CustomerBill, Database, EmailSettings, ItemBatch, ItemPrice, PurchaseBill, StockItem, Supplier, User } from '../types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -61,55 +61,58 @@ export function buildSeed(now: Date = new Date()): Database {
 
   // C1 (22 Oct): Cash & Carry is every customer's default price level; billing can still pick
   // another level on the order.
+  // F: DEMO e-mail addresses (.demo domains, never real) for most customers. The Chinese Box, the
+  // counter's cash account and Saatvik have none on purpose, so the outbox shows "no address" skips.
   const customers: Customer[] = [
     {
       id: 'cust-001', code: 'CUST-001', name: 'OLDSKOOL CAFE - UD', customerType: 'HORECA', gstin: '32AAJFO9812K1Z4',
       address: 'Near Cafe Coffee Day, Kuravankonam', area: 'Kuravankonam', pincode: '695003', distanceKm: 7, phone: '9447102938', stateCode: '32',
-      creditLimit: 300000, currentOutstanding: 286223, creditDays: 15, defaultPriceLevel: 'Cash & Carry',
+      creditLimit: 300000, currentOutstanding: 286223, creditDays: 15, defaultPriceLevel: 'Cash & Carry', email: 'accounts@oldskoolcafe.demo',
     },
     {
       id: 'cust-002', code: 'CUST-002', name: 'ABC Food Services', customerType: 'HORECA', gstin: '32AAJFA4521K1Z8',
       address: 'Technopark Phase 1, Kazhakkoottam', area: 'Kazhakkoottam', pincode: '695581', distanceKm: 11, phone: '9847123456', stateCode: '32',
-      creditLimit: 500000, currentOutstanding: 492000, creditDays: 30, defaultPriceLevel: 'Cash & Carry',
+      creditLimit: 500000, currentOutstanding: 492000, creditDays: 30, defaultPriceLevel: 'Cash & Carry', email: 'purchase@abcfoodservices.demo',
     },
     {
       id: 'cust-003', code: 'CUST-003', name: 'THE CHINESE BOX', customerType: 'RETAIL', gstin: '32BBBPK8821L1Z2',
       address: 'MG Road, Statue Junction', area: 'Trivandrum Central', pincode: '695001', distanceKm: 5, phone: '9744556677', stateCode: '32',
-      creditLimit: 50000, currentOutstanding: 5835, creditDays: 7, defaultPriceLevel: 'Cash & Carry',
+      creditLimit: 50000, currentOutstanding: 5835, creditDays: 7, defaultPriceLevel: 'Cash & Carry', email: null,
     },
     {
       id: 'cust-004', code: 'CUST-004', name: 'Lulu Hypermarket (Kottiyam)', customerType: 'SUPERMARKET', gstin: '32AACCL2341M1Z1',
       address: 'National Highway 66, Kottiyam', area: 'Kollam / Kottiyam', pincode: '691571', distanceKm: 62, phone: '9995123123', stateCode: '32',
-      creditLimit: 2500000, currentOutstanding: 1420000, creditDays: 45, defaultPriceLevel: 'Cash & Carry',
+      creditLimit: 2500000, currentOutstanding: 1420000, creditDays: 45, defaultPriceLevel: 'Cash & Carry', email: 'kottiyam.receiving@lulu-hyper.demo',
     },
     {
       id: 'cust-005', code: 'CUST-005', name: 'Hotel Sea Pearl', customerType: 'HORECA', gstin: '32AAEFH6612M1Z3',
       address: 'Lighthouse Beach Road, Kovalam', area: 'Kovalam', pincode: '695527', distanceKm: 14, phone: '9895001122', stateCode: '32',
-      creditLimit: 300000, currentOutstanding: 120000, creditDays: 21, defaultPriceLevel: 'Cash & Carry',
+      creditLimit: 300000, currentOutstanding: 120000, creditDays: 21, defaultPriceLevel: 'Cash & Carry', email: 'stores@hotelseapearl.demo',
     },
     {
       id: 'cust-006', code: 'CUST-006', name: 'CASH SALES (Counter)', customerType: 'WALKIN', gstin: null,
       address: 'Retail Billing Counter', area: 'Local', pincode: '695024', distanceKm: 3, phone: '9000000000', stateCode: '32',
-      creditLimit: 0, currentOutstanding: 0, creditDays: 0, defaultPriceLevel: 'Cash & Carry',
+      creditLimit: 0, currentOutstanding: 0, creditDays: 0, defaultPriceLevel: 'Cash & Carry', email: null,
     },
     {
       id: 'cust-007', code: 'CUST-007', name: 'Saatvik Foods (Blocked Overdue Demo)', customerType: 'HORECA', gstin: '32AADFS1122K1Z9',
       address: 'Pettah Junction', area: 'Pettah', pincode: '695024', distanceKm: 3, phone: '9846098765', stateCode: '32',
-      creditLimit: 100000, currentOutstanding: 115400, creditDays: 15, defaultPriceLevel: 'Cash & Carry',
+      creditLimit: 100000, currentOutstanding: 115400, creditDays: 15, defaultPriceLevel: 'Cash & Carry', email: null,
     },
     {
       // MVP addition: an out-of-state buyer so the IGST / place-of-supply path can be demonstrated.
       id: 'cust-008', code: 'CUST-008', name: 'Cape Comorin Caterers (Inter-State IGST Demo)', customerType: 'HORECA', gstin: '33AAKFC4471M1Z6',
       address: 'Court Road, Nagercoil, Kanyakumari District', area: 'Nagercoil (Tamil Nadu)', pincode: '629001', distanceKm: 86, phone: '9443065512', stateCode: '33',
-      creditLimit: 200000, currentOutstanding: 45000, creditDays: 21, defaultPriceLevel: 'Cash & Carry',
+      creditLimit: 200000, currentOutstanding: 45000, creditDays: 21, defaultPriceLevel: 'Cash & Carry', email: 'accounts@capecomorincaterers.demo',
     },
   ];
 
   // Bill-wise opening balances (Tally "Bill-wise Details"): each customer's bills sum to their
   // currentOutstanding. Dates are relative to seed time so ageing behaves the same on any demo day.
   // OLDSKOOL's FW-05695 is the real 16,924.00 bill from the Tally extract.
-  const iso = (daysAgo: number) => new Date(now.getTime() - daysAgo * DAY_MS).toISOString().slice(0, 10);
-  const due = (daysAgo: number, creditDays: number) => new Date(now.getTime() - (daysAgo - creditDays) * DAY_MS).toISOString().slice(0, 10);
+  // Local calendar dates (the business day), so ageing reads the same just after midnight IST as at noon.
+  const iso = (daysAgo: number) => new Date(now.getTime() - daysAgo * DAY_MS).toLocaleDateString('en-CA');
+  const due = (daysAgo: number, creditDays: number) => new Date(now.getTime() - (daysAgo - creditDays) * DAY_MS).toLocaleDateString('en-CA');
   const openingBills: [string, number, [number, number, string][]][] = [
     ['cust-001', 15, [[3, 16924, 'FW-05695/26-27'], [9, 98450, 'FW-05612/26-27'], [20, 110849, 'FW-05488/26-27'], [27, 60000, 'FW-05391/26-27']]],
     ['cust-002', 30, [[6, 142000, 'FW-05640/26-27'], [18, 210000, 'FW-05502/26-27'], [38, 140000, 'FW-05233/26-27']]],
@@ -293,6 +296,12 @@ export function buildSeed(now: Date = new Date()): Database {
     supplierPayments: [],
     countSchedules: [],
     stockCounts: [],
+    scannedDocuments: [],
+    productRequests: [],
+    emailSettings: defaultEmailSettings(),
+    emailTemplates: [],
+    notices: [],
+    emailOutbox: [],
     audit: [],
     // Blueprint Module M rules. 80% matches the UI spec's red-balance threshold; 30 days is the
     // grace shown in frontend-ui-spec.md §4.9. e-Way Bill threshold 0: every dispatched bill gets one
@@ -309,7 +318,25 @@ export function buildSeed(now: Date = new Date()): Database {
     // before go-live are FW-05695 and FR-03008 (8 Oct); the supervisor raises FW / FR / RCT / DC
     // under Rules & settings → Document numbering while Tally keeps billing until cut-over.
     // E: PO-00001, GRN-00001, PB-00001 and PAY-00001 (/26-27) are minted next; stock counts SC-00001.
-    series: { orderNo: 1, tripNo: 45, FW: 5696, FR: 3009, RCT: 1, ACK: 1, EWB: 1, DC: 1, PO: 1, GRN: 1, PB: 1, PAY: 1, SC: 1 },
+    // F: scanned documents SCN-00001/26-27, new-product requests NPR-0001, customer notices NTC-0001.
+    series: { orderNo: 1, tripNo: 45, FW: 5696, FR: 3009, RCT: 1, ACK: 1, EWB: 1, DC: 1, PO: 1, GRN: 1, PB: 1, PAY: 1, SC: 1, SCN: 1, NPR: 1, NTC: 1 },
+  };
+}
+
+/**
+ * F: customer e-mail settings. Every event is on; delivery itself is not configured yet (the outbox
+ * records each e-mail as Not sent). The sender and reply-to are DEMO addresses until the client's
+ * domain is set up with a mail provider in Phase 2.
+ */
+export function defaultEmailSettings(): EmailSettings {
+  return {
+    senderName: 'Choice Trade Links',
+    senderAddress: 'no-reply@choicetradelinks.demo',
+    replyTo: 'accounts@choicetradelinks.demo',
+    footer: 'This is an automated message from Choice Trade Links, Chackai, Thiruvananthapuram. Please do not reply to this address: write to the reply-to address or call 0471-2474799.',
+    events: { INVOICE: true, RECEIPT: true, CREDIT_WARNING: true, CREDIT_HOLD: true, OVERDUE: true, STATEMENT: true, DELIVERY: true, NOTICE: true },
+    creditWarnPct: 80,
+    overdueDays: [7, 15, 30],
   };
 }
 

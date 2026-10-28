@@ -5,6 +5,7 @@ import { round2 } from '../lib/calc';
 import type { BillAllocation, CustomerBill, Database, Receipt } from '../types';
 import { ageBills, type AgedBill } from './credit';
 import { getDb, nowIso, transact, uid } from './db';
+import { emailReceipt } from './email';
 import { badRequest } from './errors';
 import { audit, findCustomer, inr, nextReceiptNo, normalizeTenders } from './orders';
 import { collectionSchema, parse } from './schemas';
@@ -121,6 +122,7 @@ export function recordCollection(input: unknown, actorId: string) {
       }`,
       { customerId: customer.id, receiptId: receipt.id },
     );
+    emailReceipt(db, receipt, actorId);
     return { receipt: toReceiptView(db, receipt), standing, change: receipt.change };
   });
 }

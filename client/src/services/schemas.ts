@@ -512,3 +512,152 @@ export type CountScheduleInput = z.input<typeof countScheduleSchema>;
 export const countSubmitSchema = z.object({
   lines: z.array(z.object({ lineId: z.string().min(1), countedQty: z.number().finite().nonnegative('Counts cannot be negative') })).min(1),
 });
+
+// ---------------------------------------------------------------------------
+// F: customer e-mail (point 12) and scan & identify (point 13)
+// ---------------------------------------------------------------------------
+
+const emailAddress = (what: string) => z.string().trim().toLowerCase().max(120, 'Keep the e-mail address under 120 characters').email(`Enter a valid ${what} e-mail address`);
+
+/** A customer's e-mail address; blank clears it. */
+export const customerEmailSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(120, 'Keep the e-mail address under 120 characters')
+    .nullable()
+    .transform((e) => e || null)
+    .refine((e) => e === null || z.string().email().safeParse(e).success, 'Enter a valid e-mail address, or leave it blank'),
+});
+
+export const EMAIL_EVENT_KEYS = ['INVOICE', 'RECEIPT', 'CREDIT_WARNING', 'CREDIT_HOLD', 'OVERDUE', 'STATEMENT', 'DELIVERY', 'NOTICE'] as const;
+export const emailEventSchema = z.enum(EMAIL_EVENT_KEYS);
+
+/** Supervisor: sender, footer, one switch per event, and the thresholds. */
+export const emailSettingsSchema = z.object({
+  senderName: z.string().trim().min(1, 'Enter the sender name').max(60, 'Keep the sender name under 60 characters'),
+  senderAddress: emailAddress('sender'),
+  replyTo: emailAddress('reply-to'),
+  footer: z.string().trim().max(500, 'Keep the footer under 500 characters'),
+  events: z.object(Object.fromEntries(EMAIL_EVENT_KEYS.map((k) => [k, z.boolean()])) as Record<(typeof EMAIL_EVENT_KEYS)[number], z.ZodBoolean>),
+  creditWarnPct: z.number().int('Use a whole percentage').min(1, 'The warning is between 1 and 100%').max(100, 'The warning is between 1 and 100%'),
+  overdueDays: z
+    .array(z.number().int('Reminder days are whole days').min(1, 'Reminders start at 1 day past due').max(365, 'Reminders stop at 365 days'))
+    .min(1, 'Keep at least one reminder stage')
+    .max(3, 'At most three reminder stages')
+    .refine((d) => d.every((x, i) => i === 0 || x > d[i - 1]), 'Reminder days must go up: e.g. 7, 15, 30'),
+});
+export type EmailSettingsInput = z.input<typeof emailSettingsSchema>;
+
+/** A template's subject and body; merge fields are checked against the event by the e-mail service. */
+export const emailTemplateSchema = z.object({
+  subject: z.string().trim().min(1, 'Enter a subject').max(150, 'Keep the subject under 150 characters'),
+  body: z.string().trim().min(1, 'Enter the message').max(5000, 'Keep the message under 5,000 characters'),
+});
+
+export const noticeSchema = z.object({
+  title: z.string().trim().min(3, 'Give the notice a title').max(120, 'Keep the title under 120 characters'),
+  body: z.string().trim().min(1, 'Write the notice').max(3000, 'Keep the notice under 3,000 characters'),
+  audience: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('ALL') }),
+    z.object({ kind: z.literal('TYPES'), types: z.array(z.enum(['HORECA', 'RETAIL', 'SUPERMARKET', 'WALKIN'])).min(1, 'Choose at least one customer type') }),
+    z.object({ kind: z.literal('CUSTOMERS'), customerIds: z.array(z.string()).min(1, 'Choose at least one customer') }),
+  ]),
+});
+export type NoticeInput = z.input<typeof noticeSchema>;
+
+export const requeueSchema = z.object({ ids: z.array(z.string()).min(1, 'Choose the e-mails to queue again') });
+
+/** Units a new product can be kept in, and the decimals each allows. */
+export const PRODUCT_UOMS = { Kg: 3, Ltr: 3, Nos: 0, Pack: 0 } as const;
+
+/** A new product asked for from an unmatched scanned line. */
+export const productRequestSchema = z.object({
+  name: z.string().trim().min(3, 'Enter the product name').max(80, 'Keep the name under 80 characters'),
+  primaryUom: z.enum(['Kg', 'Ltr', 'Nos', 'Pack'], { errorMap: () => ({ message: 'Choose the unit: Kg, Ltr, Nos or Pack' }) }),
+  gstRate,
+  hsnCode: z.string().trim().regex(/^(\d{4}|\d{6}|\d{8})$/, 'HSN is 4, 6 or 8 digits'),
+  /** Optional; blank = no shorthand. */
+  shortCode: z.preprocess(
+    (v) => (v == null || (typeof v === 'string' && !v.trim()) ? null : v),
+    z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, 'A shorthand is exactly 3 letters A–Z').nullable(),
+  ),
+  group: z.string().trim().min(1, 'Choose or type a product group').max(40, 'Keep the group under 40 characters'),
+  purchaseRate: z.number().finite().positive('Rates must be above zero').nullable().optional(),
+  sellingPrice: z.number().finite().positive('Rates must be above zero').nullable().optional(),
+  mrp: z.number().finite().positive('MRP must be above zero').nullable().optional(),
+  source: z.object({ scanId: z.string().min(1), lineNo: z.number().int().positive() }),
+});
+export type ProductRequestInput = z.input<typeof productRequestSchema>;
+
+/** The approver settles the cost and the Cash & Carry selling price before the product exists. */
+export const productApprovalSchema = z
+  .object({
+    purchaseRate: z.number({ required_error: 'Enter the purchase rate', invalid_type_error: 'Enter the purchase rate' }).finite().positive('Enter the purchase rate'),
+    sellingPrice: z.number({ required_error: 'Enter the Cash & Carry selling price', invalid_type_error: 'Enter the Cash & Carry selling price' }).finite().positive('Enter the Cash & Carry selling price'),
+    mrp: z.number().finite().positive('MRP must be above zero').nullable().optional(),
+    note: z.string().optional(),
+  })
+  .refine((a) => a.mrp == null || a.mrp >= a.sellingPrice, { message: 'The MRP cannot be below the selling price' })
+  .refine((a) => a.sellingPrice >= a.purchaseRate, { message: 'The selling price is below the purchase rate — check both' });
+export type ProductApprovalInput = z.input<typeof productApprovalSchema>;
+
+const extractedLine = z.object({
+  lineNo: z.number().int().positive(),
+  raw: z.string().max(300),
+  description: z.string().max(200),
+  code: z.string().nullable(),
+  qty: z.number().finite().nullable(),
+  unit: z.string().nullable(),
+  rate: z.number().finite().nullable(),
+  gstRate: z.number().nullable(),
+  hsn: z.string().nullable(),
+  amount: z.number().finite().nullable(),
+  legibility: z.number().min(0).max(1),
+});
+
+/** What a reader produced, registered as a scanned document (nothing else is saved yet). */
+export const scanRegisterSchema = z.object({
+  file: z.object({
+    name: z.string().trim().min(1, 'The file has no name').max(160),
+    mimeType: z.string().regex(/^(image\/(png|jpeg|webp)|application\/pdf)$/, 'Scan a photo (JPEG, PNG or WebP) or a PDF'),
+    url: z.string().refine((u) => u.startsWith('data:image/') || u.startsWith('data:application/pdf') || /^\/samples\/[\w-]+\.png$/.test(u), 'The scanned file is missing'),
+    sampleId: z.string().nullable(),
+  }),
+  extraction: z.object({
+    kind: z.enum(['CUSTOMER_ORDER', 'SUPPLIER_BILL']),
+    reader: z.object({ name: z.string(), simulated: z.boolean() }),
+    sampleId: z.string().nullable(),
+    party: z.object({ name: z.string().nullable(), phone: z.string().nullable(), gstin: z.string().nullable(), address: z.string().nullable() }),
+    docNo: z.string().nullable(),
+    docDate: isoDate.nullable(),
+    lines: z.array(extractedLine).min(1, 'Nothing readable was found on the document').max(60, 'A scanned document can carry at most 60 lines'),
+    totals: z.object({ taxable: z.number().nullable(), tax: z.number().nullable(), total: z.number().nullable() }).nullable(),
+    notes: z.array(z.string()),
+  }),
+});
+export type ScanRegisterInput = z.input<typeof scanRegisterSchema>;
+
+const scanSkip = z.object({ lineNo: z.number().int().positive(), reason: z.string().trim().min(1, 'Say why a line is left off') });
+
+/** Confirm a scanned customer order as a DRAFT sales order: order entry's own contract plus the line mapping. */
+export const scanToOrderSchema = z.object({
+  customerId: z.string().min(1, 'Choose the customer'),
+  priceLevel: priceLevelSchema,
+  deliveryRequired: z.boolean(),
+  paymentMode: paymentModeSchema,
+  priority: z.enum(['URGENT', 'STANDARD']).default('STANDARD'),
+  wantedBy: isoDate.optional(),
+  lines: z.array(orderLineInput.omit({ lineId: true }).extend({ lineNo: z.number().int().positive() })).min(1, 'Keep at least one line on the order'),
+  skipped: z.array(scanSkip).default([]),
+});
+export type ScanToOrderInput = z.input<typeof scanToOrderSchema>;
+
+/** Confirm a scanned supplier bill: the supplier-bill contract plus which scanned line is which PO line. */
+export const scanToBillSchema = z.object({
+  bill: purchaseBillSchema,
+  lineMap: z.array(z.object({ lineNo: z.number().int().positive(), poLineId: z.string().min(1) })).min(1, 'Match at least one line to the purchase order'),
+  skipped: z.array(scanSkip).default([]),
+});
+export type ScanToBillInput = z.input<typeof scanToBillSchema>;

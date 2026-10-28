@@ -14,6 +14,7 @@ import { round2 } from '../lib/calc';
 import type { Database, DeliveryTrip, SalesOrder } from '../types';
 import { dispatchGodownFor, issueEwayBill, needsEwayBill } from './compliance';
 import { getDb, nowIso, transact } from './db';
+import { emailInvoiced } from './email';
 import { conflict } from './errors';
 import { updatePartB } from './dispatch';
 import { applyTotals, audit, auditEInvoice, chargeToAccount, finalizeBilling, findCustomer, findOrder, findTrip, syncTripStatus } from './orders';
@@ -91,6 +92,7 @@ export function addStop(tripId: string, input: unknown, actorId: string) {
         );
         audit(db, actorId, order.id, 'EWAY_BILL_GENERATED', `EWB ${order.ewayBill.ewbNo} for ${invoiceNo}; Part B ${order.ewayBill.vehicleNo} (DEMO)`, { tripId: trip.id });
       }
+      emailInvoiced(db, order, actorId);
     }
     order.status = 'OUT_FOR_DELIVERY';
     order.updatedAt = nowIso();

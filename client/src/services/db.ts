@@ -22,7 +22,10 @@ import { resetGateRole } from './roles';
 // v10: D — trip overrides on the road (added / removed / moved stops, RETURNED_TO_DEPOT orders that keep
 //      their invoice and e-Way Bill), parking yards with each vehicle's current yard, taken-from /
 //      parked-at yards on every trip and transfer, and the supervisor's yard corrections.
-const STORAGE_KEY = 'choice-erp-mvp-db-v10';
+// v11: F — customer e-mail addresses, e-mail settings / templates / notices and the outbox; scanned
+//      documents (customer orders, supplier bills) and new-product requests; the SCN / NPR / NTC series;
+//      and DEMO receiving note GRN-H0006 (Kerala Cold Chain, unbilled) for the sample supplier invoice.
+const STORAGE_KEY = 'choice-erp-mvp-db-v11';
 
 const storage = (): Storage | null => {
   try {

@@ -34,7 +34,8 @@ export interface CreditAssessment {
 const inr = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export function ageBills(bills: CustomerBill[], now = new Date()): AgedBill[] {
-  const today = new Date(now.toISOString().slice(0, 10)).getTime();
+  // The business day is the local (IST) date, not the UTC one: between 00:00 and 05:30 IST they differ.
+  const today = new Date(now.toLocaleDateString('en-CA')).getTime();
   return bills
     .filter((b) => b.pending > 0)
     .map((b) => ({ ...b, overdueDays: Math.max(0, Math.floor((today - new Date(b.dueDate).getTime()) / DAY_MS)) }))

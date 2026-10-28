@@ -125,60 +125,66 @@ export const flagText = (db: Readonly<Database>, f: BillFlag) => {
 /** POST /api/supplier-bills — the supplier's bill against one or more inspected receiving notes. */
 export function enterBill(input: unknown, actorId: string) {
   const body = parse(purchaseBillSchema, input);
-  return transact((db) => {
-    requirePurchase(db, actorId, 'enter supplier bills');
-    const supplier = findSupplier(db, body.supplierId);
-    const no = body.supplierBillNo.trim();
-    const dup = db.purchaseBills.find((b) => b.supplierId === supplier.id && live(b) && b.supplierBillNo.toLowerCase() === no.toLowerCase());
-    if (dup) throw conflict('DUPLICATE_BILL', `${supplier.name}'s bill ${no} is already entered as ${dup.billRef}.`);
-    if (body.billDate > localDate()) throw badRequest('FUTURE_DATE', 'A supplier bill cannot be dated in the future.');
-    const check = checkBill(db, supplier, billExpectation(db, supplier.id, body.grnIds), body.lines, body.supplierTotal);
-    if (!check.lines.some((l) => l.qty > 0)) throw badRequest('EMPTY_BILL', 'Enter the billed quantity for at least one line.');
-    const note = body.note?.trim() || null;
-    const status: PurchaseBillStatus = check.flags.length ? (note ? 'NOTED' : 'AWAITING_ACCEPTANCE') : 'MATCHED';
-    const grnIds = [...new Set(body.grnIds)];
-    const bill: PurchaseBill = {
-      id: uid('pb'),
-      billRef: formatDocNo('PB', db.series.PB++),
-      supplierId: supplier.id,
-      supplierBillNo: no,
-      billDate: body.billDate,
-      dueDate: addDays(body.billDate, supplier.paymentTermsDays),
-      grnIds,
-      lines: check.lines,
-      isInterState: check.isInterState,
-      subtotal: check.subtotal,
-      cgstAmount: check.cgstAmount,
-      sgstAmount: check.sgstAmount,
-      igstAmount: check.igstAmount,
-      roundOff: check.roundOff,
-      total: check.total,
-      supplierTotal: body.supplierTotal != null ? round2(body.supplierTotal) : null,
-      flags: check.flags,
-      status,
-      differenceNote: check.flags.length ? note : null,
-      acceptedBy: null,
-      acceptedAt: null,
-      acceptedNote: null,
-      pending: check.total,
-      createdBy: actorId,
-      createdAt: nowIso(),
-    };
-    db.purchaseBills.push(bill);
-    for (const id of grnIds) findGrn(db, id).billId = bill.id;
-    const tax = round2(bill.cgstAmount + bill.sgstAmount + bill.igstAmount);
-    audit(
-      db,
-      actorId,
-      null,
-      'BILL_ENTERED',
-      `${bill.billRef}: ${supplier.name} bill ${no} of ${bill.billDate}, ${inr(bill.total)} (input ${bill.isInterState ? 'IGST' : 'CGST + SGST'} ${inr(tax)}) against ${grnIds.map((id) => findGrn(db, id).grnNo).join(', ')}; due ${bill.dueDate}; ${
-        check.flags.length ? `3-way check: ${check.flags.map((f) => flagText(db, f)).join('; ')}${note ? ` — noted: ${note}` : ' — waiting for supervisor acceptance'}` : 'matches the PO and receipts'
-      }`,
-      { supplierId: supplier.id, billId: bill.id },
-    );
-    return bill;
-  });
+  return transact((db) => enterBillInTx(db, body, actorId));
+}
+
+/**
+ * The bill service itself, inside the caller's transaction (F: a scanned supplier bill goes through it
+ * unchanged): duplicate bill numbers refused, the 3-way check, supervisor acceptance of differences.
+ */
+export function enterBillInTx(db: Database, body: PurchaseBillInput, actorId: string, scanNo?: string) {
+  requirePurchase(db, actorId, 'enter supplier bills');
+  const supplier = findSupplier(db, body.supplierId);
+  const no = body.supplierBillNo.trim();
+  const dup = db.purchaseBills.find((b) => b.supplierId === supplier.id && live(b) && b.supplierBillNo.toLowerCase() === no.toLowerCase());
+  if (dup) throw conflict('DUPLICATE_BILL', `${supplier.name}'s bill ${no} is already entered as ${dup.billRef}.`);
+  if (body.billDate > localDate()) throw badRequest('FUTURE_DATE', 'A supplier bill cannot be dated in the future.');
+  const check = checkBill(db, supplier, billExpectation(db, supplier.id, body.grnIds), body.lines, body.supplierTotal);
+  if (!check.lines.some((l) => l.qty > 0)) throw badRequest('EMPTY_BILL', 'Enter the billed quantity for at least one line.');
+  const note = body.note?.trim() || null;
+  const status: PurchaseBillStatus = check.flags.length ? (note ? 'NOTED' : 'AWAITING_ACCEPTANCE') : 'MATCHED';
+  const grnIds = [...new Set(body.grnIds)];
+  const bill: PurchaseBill = {
+    id: uid('pb'),
+    billRef: formatDocNo('PB', db.series.PB++),
+    supplierId: supplier.id,
+    supplierBillNo: no,
+    billDate: body.billDate,
+    dueDate: addDays(body.billDate, supplier.paymentTermsDays),
+    grnIds,
+    lines: check.lines,
+    isInterState: check.isInterState,
+    subtotal: check.subtotal,
+    cgstAmount: check.cgstAmount,
+    sgstAmount: check.sgstAmount,
+    igstAmount: check.igstAmount,
+    roundOff: check.roundOff,
+    total: check.total,
+    supplierTotal: body.supplierTotal != null ? round2(body.supplierTotal) : null,
+    flags: check.flags,
+    status,
+    differenceNote: check.flags.length ? note : null,
+    acceptedBy: null,
+    acceptedAt: null,
+    acceptedNote: null,
+    pending: check.total,
+    createdBy: actorId,
+    createdAt: nowIso(),
+  };
+  db.purchaseBills.push(bill);
+  for (const id of grnIds) findGrn(db, id).billId = bill.id;
+  const tax = round2(bill.cgstAmount + bill.sgstAmount + bill.igstAmount);
+  audit(
+    db,
+    actorId,
+    null,
+    'BILL_ENTERED',
+    `${bill.billRef}: ${supplier.name} bill ${no} of ${bill.billDate}, ${inr(bill.total)} (input ${bill.isInterState ? 'IGST' : 'CGST + SGST'} ${inr(tax)}) against ${grnIds.map((id) => findGrn(db, id).grnNo).join(', ')}; due ${bill.dueDate}; ${
+      check.flags.length ? `3-way check: ${check.flags.map((f) => flagText(db, f)).join('; ')}${note ? ` — noted: ${note}` : ' — waiting for supervisor acceptance'}` : 'matches the PO and receipts'
+    }${scanNo ? `; read from scanned document ${scanNo}` : ''}`,
+    { supplierId: supplier.id, billId: bill.id },
+  );
+  return bill;
 }
 
 /** POST /api/supplier-bills/:id/accept — the supervisor accepts the flagged differences (with a note). */
@@ -277,7 +283,7 @@ export interface AgedPayable extends PurchaseBill {
 
 /** Open bills with days past their due date (0 when not yet due), oldest first. */
 export function agePayables(bills: PurchaseBill[], now = new Date()): AgedPayable[] {
-  const today = new Date(now.toISOString().slice(0, 10)).getTime();
+  const today = new Date(now.toLocaleDateString('en-CA')).getTime(); // the local business day, as for customer bills
   return bills
     .filter((b) => live(b) && b.pending > 0)
     .map((b) => {

@@ -15,10 +15,14 @@ import {
   History,
   Keyboard,
   LayoutDashboard,
+  Mail,
+  MailPlus,
+  PackagePlus,
   Package,
   PackageSearch,
   PackageX,
   ReceiptText,
+  ScanLine,
   Settings2,
   ShieldCheck,
   Truck,
@@ -40,7 +44,9 @@ import {
   useLoadingTrips,
   useOrders,
   usePickingQueue,
+  useProductRequests,
   usePurchaseOrders,
+  useScans,
   useStockTake,
   useSupplierBills,
   useTransfers,
@@ -137,6 +143,12 @@ function DesktopShell() {
   const { data: stockTake } = useStockTake();
   const billApprovals = bills.filter((b) => b.status === 'AWAITING_ACCEPTANCE').length;
   const countApprovals = stockTake?.counts.filter((c) => c.status === 'AWAITING_APPROVAL').length ?? 0;
+  // F: scanned documents waiting to be confirmed, and new products waiting for approval.
+  const { data: orderScans = [] } = useScans('CUSTOMER_ORDER');
+  const { data: billScans = [] } = useScans('SUPPLIER_BILL');
+  const { data: productRequests = [] } = useProductRequests();
+  const openScans = (rows: typeof orderScans) => rows.filter((r) => r.status === 'READ' || r.status === 'NEEDS_REVIEW').length;
+  const pendingProducts = productRequests.filter((r) => r.status === 'PENDING').length;
 
   const management: { title: string; items: NavItem[] } = {
     title: 'Management',
@@ -154,6 +166,8 @@ function DesktopShell() {
       { to: '/purchase/orders', label: 'Purchase orders', icon: <ClipboardList className={icon} />, count: role === 'PURCHASE' ? poApprovals.length : undefined, tone: 'amber' },
       { to: '/purchase/receiving', label: 'Receiving', icon: <PackageSearch className={icon} /> },
       { to: '/purchase/bills', label: 'Supplier bills', icon: <FileCheck2 className={icon} /> },
+      { to: '/purchase/scan', label: 'Scan bill', icon: <ScanLine className={icon} />, count: openScans(billScans), tone: 'amber' },
+      { to: '/purchase/new-products', label: 'New products', icon: <PackagePlus className={icon} />, count: pendingProducts, tone: 'amber' },
       { to: '/purchase/payments', label: 'Supplier payments', icon: <Wallet className={icon} /> },
       { to: '/purchase/suppliers', label: 'Suppliers', icon: <Truck className={icon} /> },
       ...(role === 'PURCHASE' ? [{ to: '/purchase/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} /> }] : []),
@@ -166,6 +180,7 @@ function DesktopShell() {
       items: [
         { to: '/billing/overview', label: 'Overview', icon: <LayoutDashboard className={icon} /> },
         { to: '/billing/new', label: 'New order', icon: <FilePlus2 className={icon} /> },
+        { to: '/billing/scan', label: 'Scan order', icon: <ScanLine className={icon} />, count: openScans(orderScans), tone: 'amber' },
         { to: '/billing/orders', label: 'Orders', icon: <ClipboardList className={icon} /> },
         { to: '/billing/discrepancies', label: 'Discrepancies', icon: <AlertTriangle className={icon} />, count: flagged.length, tone: 'amber' },
         { to: '/billing/dispatch', label: 'Dispatch', icon: <Truck className={icon} /> },
@@ -174,6 +189,7 @@ function DesktopShell() {
         { to: '/billing/counter', label: 'Counter closing', icon: <Vault className={icon} /> },
         { to: '/billing/codes', label: 'Product codes', icon: <Keyboard className={icon} /> },
         { to: '/billing/crew', label: 'Crew board', icon: <UsersRound className={icon} /> },
+        { to: '/billing/email', label: 'E-mail outbox', icon: <Mail className={icon} /> },
         ...(role === 'BILLING' ? [{ to: '/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} /> }] : []),
       ],
     },
@@ -188,6 +204,7 @@ function DesktopShell() {
               { to: '/admin/staff', label: 'Staff & roles', icon: <Users className={icon} /> },
               { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} /> },
               { to: '/admin/settings', label: 'Rules & settings', icon: <Settings2 className={icon} /> },
+              { to: '/admin/email', label: 'Customer e-mail', icon: <MailPlus className={icon} /> },
             ]
           : []),
         ...(role === 'MANAGEMENT'

@@ -1610,7 +1610,7 @@ model StockCount {
     | SUP-005 | Travancore Dairy Distributors (DEMO) | 32AAJFT7705Q1ZM | 7 days | ₹14,900 as of 45 days ago (38 days overdue) |
 
     On the plain seed, payables are ₹1,22,230 and overdue ₹85,980.
-  * **Demo history** (`data/purchaseHistory.ts`, after the 30-day sales history): PO-H0001 fries 400 kg (SUP-003, received, billed, ₹25,000 paid by bank); PO-H0002 oil 300 (SUP-002, 4 leaking bottles not accepted, short-closed, billed for 300 with a noted quantity difference); PO-H0003 cream 120 (SUP-005, received, billed, about a week overdue); PO-H0004 sauces, mayo and chips (SUP-004, inter-state IGST, ₹73,379, approved by Arun above the limit, delivered to Pattom 32 days ago, before the sales history starts, and billed 8 days ago with the supplier's monthly statement, ₹30,000 paid by bank, the opening balance first); PO-H0005 chicken (SUP-001, 20 of 50 breast and all 60 nuggets received, so 30 breast are **on order**; billed; a ₹20,000 cheque against the opening balance). Every receipt went into an existing seed batch with the same expiry, at the current rate, so stock and cost estimates are exactly the seed's; payments are bank or cheque only, so past counter closings are unchanged. Payables on the demo seed: **₹2,71,116**, overdue **₹70,464**.
+  * **Demo history** (`data/purchaseHistory.ts`, after the 30-day sales history): PO-H0001 fries 400 kg (SUP-003, received, billed, ₹25,000 paid by bank); PO-H0002 oil 300 (SUP-002, 4 leaking bottles not accepted, short-closed, billed for 300 with a noted quantity difference); PO-H0003 cream 120 (SUP-005, received, billed, about a week overdue); PO-H0004 sauces (600), mayo and chips (SUP-004, inter-state IGST, ₹58,326, approved by Arun above the limit, delivered to Pattom 32 days ago, before the sales history starts, and billed 8 days ago with the supplier's monthly statement, ₹30,000 paid by bank, the opening balance first); PO-H0005 chicken (SUP-001, 20 of 50 breast and all 60 nuggets received, so 30 breast are **on order**; billed; a ₹20,000 cheque against the opening balance). Every receipt went into an existing seed batch with the same expiry, at the current rate, so stock and cost estimates are exactly the seed's; payments are bank or cheque only, so past counter closings are unchanged. Payables on the demo seed: **₹2,56,063**, overdue **₹70,464**. (F, 27 Oct: the sauce delivery is 600, not 1,200: Pattom holds 90 and the 30-day history sells 716–1,110 depending on the weekday, so 1,200 made the stock before the delivery negative on some days.)
 * **Storage:** the browser store moves to `choice-erp-mvp-db-v9`.
 
 ### 3.11 D: trip overrides on the road, yards & vehicle location, offline outbox (26 Oct)
@@ -1667,3 +1667,133 @@ model YardCorrection {
 * **Offline outbox (browser only, not in the database).** `localStorage['choice-erp-outbox-v1']`: an ordered list of `{ id, op, args, label, refs, role, device, createdAt, status: PENDING | FAILED, error, attempts }`, replayed in order by the device (tab) that queued it; a successful item is removed before the next runs; a failed one keeps its error until retried or discarded. Real multi-device sync (a server-side outbox with idempotency keys) is Phase 2.
 * **Seed:** yards `yard-1` … `yard-4` named *Yard 1* … *Yard 4* (placeholders); `currentYardId`: veh-bolero `yard-1`, veh-tata-ace `yard-2`, veh-dost `yard-3`; Yard 4 empty. **Demo history:** every historical trip has `takenFromYardId` = `recordedYardId` = the previous trip's `parkedAtYardId` and the last one parks at the seeded yard (deterministic, no random draws), so no mismatch and no existing figure changes. There are no historical transfers.
 * **Storage:** the browser store moves to `choice-erp-mvp-db-v10`.
+
+### 3.12 F: scan & identify, customer e-mail (27 Oct)
+
+Additive. `Customer` gains `email`; new tables `ScannedDocument`, `ProductRequest`, `EmailMessage` (the outbox), `EmailTemplate` (edited templates only; defaults live in code), `CustomerNotice` and one `EmailSettings` row; `NumberSeries` gains `SCN`, `NPR`, `NTC`; `AuditRefs` gains `scanId`, `productRequestId`, `noticeId`, `emailId`.
+
+```prisma
+model Customer {
+  // … §3.8 fields …
+  email  String?                             // validated, lower case; null = none on file (e-mails are skipped)
+}
+
+enum ScanKind   { CUSTOMER_ORDER  SUPPLIER_BILL }
+enum ScanStatus { READ  NEEDS_REVIEW  CONVERTED  DISCARDED }   // READ / NEEDS_REVIEW are recomputed while open
+
+model ScannedDocument {
+  id              String     @id
+  scanNo          String     @unique         // SCN-00001/26-27 (not editable)
+  kind            ScanKind
+  fileName        String
+  fileMimeType    String                     // image/jpeg | image/png | image/webp | application/pdf
+  fileUrl         String                     // data URL of the downscaled upload, or /samples/<file>.png (Phase 2: object storage URL)
+  sampleId        String?
+  extraction      Json                       // what the reader returned: reader {name, simulated}, party, docNo, docDate, lines[], totals, notes
+  status          ScanStatus
+  createdOrderId  String?                    // the DRAFT sales order made from it
+  createdBillId   String?                    // the supplier bill made from it
+  partyId         String?                    // customer or supplier confirmed
+  conversion      Json                       // per line: lineNo, itemId, qty, rate, how (AUTO | PERSON | SKIPPED), confidence, note (the reason a line was left off)
+  scannedBy       String
+  scannedAt       DateTime
+  confirmedBy     String?
+  confirmedAt     DateTime?
+  discardedBy     String?
+  discardedAt     DateTime?
+  discardReason   String?
+}
+
+enum ProductRequestStatus { PENDING  APPROVED  REJECTED }
+
+model ProductRequest {
+  id            String   @id
+  requestNo     String   @unique             // NPR-0001
+  status        ProductRequestStatus
+  name          String                       // unique (normalised) among items and pending requests
+  primaryUom    String                       // Kg | Ltr (3 decimals) | Nos | Pack (whole)
+  uomPrecision  Int
+  gstRate       Decimal                      // 0 | 5 | 12 | 18 | 28
+  hsnCode       String                       // 4, 6 or 8 digits
+  shortCode     String?                      // 3 letters, unique among items and pending requests
+  group         String
+  purchaseRate  Decimal?                     // settled by the approver
+  sellingPrice  Decimal?                     // Cash & Carry price, settled by the approver
+  mrp           Decimal?
+  sourceScanId  String?
+  sourceLineNo  Int?
+  sourceRaw     String?
+  requestedBy   String
+  requestedAt   DateTime
+  decidedBy     String?                      // purchase or the supervisor, never requestedBy
+  decidedAt     DateTime?
+  decisionNote  String?                      // required to reject
+  itemId        String?                      // the StockItem created on approval (next CTL SKU)
+}
+
+enum EmailEvent  { INVOICE  RECEIPT  CREDIT_WARNING  CREDIT_HOLD  OVERDUE  STATEMENT  DELIVERY  NOTICE }
+enum EmailStatus { QUEUED  SENDING  SENT  NOT_SENT  FAILED  SKIPPED }
+
+model EmailSettings {                         // one row
+  senderName      String
+  senderAddress   String                      // the no-reply address
+  replyTo         String
+  footer          String
+  events          Json                        // { INVOICE: true, … } one switch per event
+  creditWarnPct   Int                         // 80
+  overdueDays     Int[]                       // [7, 15, 30], ascending, 1–3 stages
+}
+
+model EmailTemplate {                         // only edited templates; the built-in default otherwise
+  event      EmailEvent  @id
+  subject    String                           // merge fields {customer} … checked against the event on save
+  body       String
+  updatedBy  String
+  updatedAt  DateTime
+}
+
+model EmailMessage {                          // the outbox; also the record of every automatic e-mail
+  id                 String       @id
+  messageNo          String       @unique      // EM-000001
+  event              EmailEvent
+  dedupeKey          String       @unique      // INVOICE:<order>, RECEIPT:<receipt>, OVERDUE:<bill>:<stage>, STATEMENT:<customer>:<YYYY-MM>, CREDIT_WARNING:<customer>:<last collection>, CREDIT_HOLD:<order>, DELIVERY:<order>, NOTICE:<notice>:<customer>
+  customerId         String?
+  to                 String?                   // null when skipped for no address
+  fromName           String
+  fromAddress        String
+  replyTo            String
+  subject            String                    // rendered
+  body               String                    // rendered, footer included
+  attachments        Json                      // [{ name, kind: INVOICE_PDF | RECEIPT_PDF | STATEMENT_PDF | POD_PHOTO, refId }]
+  status             EmailStatus
+  reason             String?                   // why skipped / not sent / failed / retrying
+  attempts           Int
+  maxAttempts        Int                       // 5
+  nextAttemptAt      DateTime?
+  lastAttemptAt      DateTime?
+  providerMessageId  String?
+  history            Json                      // [{ at, status, note }]
+  refs               Json                      // { orderId?, receiptId?, billId?, noticeId?, tripId? }
+  triggeredBy        String                    // user id, or 'system' for scheduled e-mails
+  createdAt          DateTime
+}
+
+model CustomerNotice {
+  id          String   @id
+  noticeNo    String   @unique                 // NTC-0001
+  title       String
+  body        String
+  audience    Json                             // { kind: ALL } | { kind: TYPES, types } | { kind: CUSTOMERS, customerIds }
+  recipients  Int
+  createdBy   String                           // the supervisor
+  createdAt   DateTime
+}
+```
+
+* **Scans.** Registering stores the document and the reader's `extraction` only (`SCAN_READ`). The analysis (party, each line's product with confidence and reason, normalised quantity, rate, PO line, state) is recomputed from the live masters while the scan is open, so an approved new product resolves its line. Converting is one transaction: a customer order saves a `DRAFT` through order entry's rules (`DRAFT_SAVED` with `refs.scanId`, then `SCAN_CONVERTED`); a supplier bill goes through the supplier-bill service (duplicate refusal, 3-way check, acceptance; `BILL_ENTERED` names the scan, then `SCAN_CONVERTED`). Every extracted line must be converted or left off with a reason, once. Discarding needs a reason (`SCAN_DISCARDED`). A converted or discarded scan cannot change.
+* **New products.** `PRODUCT_REQUESTED` (billing for customer orders, purchase for supplier bills, or the supervisor); `PRODUCT_APPROVED` by purchase or the supervisor (not the requester) creates the `StockItem` (next `CTL` SKU, `reorderLevel` 0, `lastPurchaseRate` = purchase rate, `mrp` = MRP or the selling price) with an `ItemPrice` at the selling price for INSTITUTIONAL, Cash & Carry and Retail; `PRODUCT_REJECTED` needs a note.
+* **E-mail.** Live events are queued in the same transaction as the invoice, receipt, delivery or credit hold; a message is `QUEUED`, or `SKIPPED` with a reason (no address; event switched off). `EMAIL_SCHEDULE_RUN` (user `system`) queues overdue reminders (the highest stage a bill has reached) and last month's statements for customers with a credit limit. The dispatcher claims due messages (`SENDING`, `attempts + 1`), sends them through `MailSender`, and sets `SENT`, `NOT_SENT` (refused for good: *delivery not configured* today), `QUEUED` again with `nextAttemptAt` after a temporary failure (backoff 1 min, 5 min, 15 min, 1 h, 6 h), or `FAILED` after 5 attempts. A `SENDING` message older than 2 minutes is picked up again. The supervisor re-queues `NOT_SENT` / `FAILED` mail, or `SKIPPED` mail once the customer has an address and the event is on (`EMAIL_REQUEUED`). Other audit actions: `CUSTOMER_EMAIL_CHANGED`, `EMAIL_SETTINGS_CHANGED`, `EMAIL_TEMPLATE_SAVED`, `EMAIL_TEMPLATE_RESET`, `NOTICE_SENT`. Automatic e-mails are not repeated in the activity log: the outbox is their record.
+* **Seed:** customer e-mails (`.demo` domains): CUST-001 `accounts@oldskoolcafe.demo`, CUST-002 `purchase@abcfoodservices.demo`, CUST-004 `kottiyam.receiving@lulu-hyper.demo`, CUST-005 `stores@hotelseapearl.demo`, CUST-008 `accounts@capecomorincaterers.demo`; CUST-003, CUST-006 and CUST-007 have none on purpose. E-mail settings: sender *Choice Trade Links* `no-reply@choicetradelinks.demo`, reply-to `accounts@choicetradelinks.demo` (DEMO addresses until the domain is set up), every event on, warning 80%, reminders 7 / 15 / 30 days. Series `SCN: 1, NPR: 1, NTC: 1`. Empty scans, requests, templates, notices and outbox.
+* **Demo history:** `PO-H0006` (Kerala Cold Chain Poultry → Godown 2 (Pettah): Chicken Nuggets 1kg × 12 @ ₹252, Chicken Breast Boneless 2kg × 4 @ ₹512) sent 4 days ago and received 2 days ago on `GRN-H0006`, delivery note `KCC/26-27/0457`, inspected by Biju, all accepted into NGT-102 / B-2610-PTT, **not billed**: the sample tax invoice is billed against it. The goods are already in the seed's stock (no batch changes) and nothing is on order, so every existing figure is unchanged.
+* **Sample documents** (`client/public/samples/`, DEMO, generated): the handwritten order and the chat screenshot from seed customers, and the tax invoice from SUP-001 with its synthetic GSTIN and Choice Trade Links' **masked** GSTIN. Their fixtures are in `client/src/data/scanSamples.ts`.
+* **Storage:** the browser store moves to `choice-erp-mvp-db-v11`.

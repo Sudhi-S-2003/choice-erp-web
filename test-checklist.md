@@ -291,7 +291,7 @@ Run this after **Reset demo** (a separate run: PO-00001, GRN-00001/2, PB-00001, 
 
 1. **Persona bar:** ✅ a 🧾 **Purchase** desk (Divya R). Billing → person **Divya R** → ✅ *Acting as Billing | Purchase*. Act as **Purchase**: ✅ the sidebar shows only the **Purchase** group (Purchase orders, Receiving, Supplier bills, Supplier payments, Suppliers, Reports).
    * **Suppliers:** ✅ 5 DEMO suppliers; SUP-004 Coimbatore has the **IGST** badge. **Add supplier** with GSTIN `32AAKFK7701Q1ZZ` → ✅ *check digit does not match*. (Close without saving.)
-   * ✅ **MD dashboard → Purchase & payables:** payables **₹2,71,116**, overdue **₹70,464**.
+   * ✅ **MD dashboard → Purchase & payables:** payables **₹2,56,063**, overdue **₹70,464**.
 2. **New purchase order:** SUP-001 Kerala Cold Chain Poultry, Chackai; Breast × 60 (✅ rate ₹512 fills in), Nuggets × 80 (✅ ₹252). ✅ Total **₹53,424** with the *above the ₹50,000 approval limit* banner → **Save draft** → ✅ **PO-00001/26-27**; only **Send for approval** is offered → send.
 3. **Arun → Purchase approvals** (✅ sidebar badge 1, persona badge too) → **Approve**. **Divya:** ✅ *Approved by Arun Varma* → **Mark as sent** ✅ **Sent**. **PO PDF** ✅ downloads.
 4. **Divya → Record goods arrived:** DN-4471, Manoj, Breast 40, Nuggets 80 → ✅ **GRN-00001**, *Awaiting inspection*; ✅ stock unchanged (Manoj's alerts still show Breast at 17).
@@ -306,7 +306,7 @@ Run this after **Reset demo** (a separate run: PO-00001, GRN-00001/2, PB-00001, 
 8. **Arun → Purchase approvals → Accept difference** ✅ *Difference accepted*.
 9. **Divya → Suppliers → Kerala Cold Chain Poultry → Pay:** Bills I tick → PB-00001, ₹30,000, Cheque `004512` → ✅ **PAY-00001**, **Voucher PDF**.
    * ✅ Payable **₹78,841**, overdue **₹28,600**; ledger closes at **₹78,841** = open bills.
-   * ✅ **Reports → Payables ageing:** payables **₹2,94,729**, overdue **₹70,464** = MD dashboard. **PO ledger** (Month to date): PO-00001 lines ordered 60 / 80, not accepted 0 / 6, accepted 60 / 80, pending 0. **Purchase register:** PB-00001 taxable ₹51,060, input CGST / SGST ₹1,276.50 each. **Supplier payments register:** PAY-00001 cheque ₹30,000. Each **Download CSV** opens in Excel.
+   * ✅ **Reports → Payables ageing:** payables **₹2,79,676**, overdue **₹70,464** = MD dashboard. **PO ledger** (Month to date): PO-00001 lines ordered 60 / 80, not accepted 0 / 6, accepted 60 / 80, pending 0. **Purchase register:** PB-00001 taxable ₹51,060, input CGST / SGST ₹1,276.50 each. **Supplier payments register:** PAY-00001 cheque ₹30,000. Each **Download CSV** opens in Excel.
 10. **Arun → Stock-take:** schedule *Oils weekly* (Chackai, group Oils, weekly, today, Manoj) ✅ *Due*.
 11. **Manoj → Counts** (✅ badge 1) → **Start blind count** → ✅ SC-00001, FT-901, **no system quantity** → `117` → **Submit count**.
 12. **Arun → Stock-take:** ✅ FT-901 system 120, counted 117, **−3 Nos, −₹453.00** → **Approve adjustment** ✅ FT-901 physical 117 (Stock ledger). ✅ **Reports → Stock variance register** lists the line, *Adjusted*.
@@ -339,6 +339,23 @@ Run this after **Reset demo** (a separate run: ORD-2026-0001…0004, TRIP-2026-0
 7. **Anjali:** The Chinese Box + Lulu (*Returned to depot*) → KL-01-CD-4512 (*Chackai front yard*) / Suresh = **TRIP-0047**; ✅ *2 returned order(s) keep their invoice*. **Vinod** checks both; **Release** ✅ *0 invoice(s)… 2 returned order(s) keep their invoice, e-Way Bill Part B updated*; same EWB numbers, Part B **KL01CD4512**; ✅ sales register has FR-03009 and FW-05697 once each.
 8. **Desktop offline** (dev tools → Network → Offline): ✅ banner *Saving is paused…*; save buttons disabled with the tooltip; print and downloads work.
 9. **Production build** (`npm run build && npm run preview`, or Vercel): ✅ **Install** offered; offline reload opens the app; after a new build, ✅ *New version available · Reload*.
+
+## Part 12d: F — scan & identify, customer e-mail (§15d)
+
+Run this after **Reset demo** (a separate run: SCN-00001…00004, NPR-0001 → CTL1003, ORD-2026-0001…0002, PB-00001, RCT-00001, NTC-0001). Reading is simulated; everything after it is real.
+
+1. **Anjali → E-mail outbox:** ✅ 12 e-mails from the start-up run (5 overdue reminders, 7 statements), banner *delivery is not configured*; ✅ 8 **Not sent: delivery not configured**, 4 **Skipped** (no address).
+2. **Anjali → Scan order → Handwritten order:** ✅ *Reading…* → **SCN-00001**, *Needs review*; Hotel Sea Pearl 97%; lines 1–4 matched (MFF 25 Kg @ ₹141, FFS 24 @ ₹180, CVM 6 Kg, MMC 12 *No unit written*); line 5 best guess Chicken Breast **51%**, *writing unclear*; line 6 *Not on the item master*; the confirm button is disabled with a *Before you confirm* list.
+3. Line 5 **Confirm**; line 6 **New product** → ✅ pre-filled Amul Butter 500g, Nos, Dairy, GST 12%, HSN 0405, code ABU → **NPR-0001**. ✅ A wrong HSN (`04A5`), GST 7% or a taken code (`MFF`) is refused.
+4. **Divya → Purchase → New products:** **Approve…** 240 / 285 → ✅ **CTL1003** created. (✅ Approving your own request is refused.)
+5. **Anjali → SCN-00001:** line 5 Confirm again; ✅ line 6 is Amul Butter (new product). **F4** → ✅ draft **ORD-2026-0001** ₹18,801.00 open in order entry; **F4** → ✅ stock guard on Amul Butter; remove it → ✅ submitted, **₹15,609.00**.
+6. **WhatsApp order:** ✅ **SCN-00002** *Read*; OLDSKOOL by phone (98%); *Written ₹135.00; Cash & Carry price is ₹141.00*; *2 dozen = 24 Nos*. **F4**, then **F4** in order entry → ✅ **ORD-2026-0002** ₹7,807.00 with a credit warning.
+7. **Divya → Scan bill → tax invoice:** ✅ Kerala Cold Chain 100% by GSTIN; **GRN-H0006** by the invoice number; line 2 *Billed ₹525.00; PO rate ₹512.00*; line 3 not on the item master. Leave line 3 off (reason) → ✅ 3-way check **+₹54.60** rate and **+₹2,499.00** printed total, total **₹7,879.00** → **F4** → ✅ **PB-00001** *Awaiting supervisor*; **Arun** accepts it in Purchase approvals.
+8. Scan the invoice again → ✅ *already entered as PB-00001/26-27*, confirm disabled → **Discard** with a reason ✅.
+9. **Anjali:** Hotel Sea Pearl payment ₹10,000 cheque 123456 → ✅ *Payment received: receipt RCT-00001/26-27* → *Not sent*; the preview shows from / reply-to / to / body with footer / history. **Customers without e-mail (3)** → add The Chinese Box's → ✅ 2 left.
+10. **Arun:** Chinese Box statement → **Queue again** ✅. **Customer e-mail → Templates:** `{receiptNo}` / `{custmer}` in the invoice subject → ✅ refused, Save disabled; preview with real data. **Notices** → HoReCa → ✅ *NTC-0001: 4 queued, 1 skipped*.
+11. **Mohan → `/billing/email`:** ✅ read-only. **Activity log:** ✅ *Scanned documents* and *Customer e-mail* areas with the steps above.
+12. **375 px:** ✅ the scan desks fit with **Take a photo**; the review stacks the original above the lines.
 
 ## Part 13: Access control and optional checks
 
@@ -391,5 +408,11 @@ Run this after **Reset demo** (a separate run: ORD-2026-0001…0004, TRIP-2026-0
 | D: a returned order keeps its invoice, IRN and e-Way Bill; out again with only Part B updated; sales unchanged | [ ] |
 | D: taken-from / parked-at yards on trips and transfers; mismatch flagged on the MD dashboard; fleet board and location history; yards managed by the supervisor only | [ ] |
 | D: installable PWA opens offline; phone outbox "Will sync" → synced in order; "Couldn't sync" with Retry / Discard; desktop saving paused offline; new-version reload | [ ] |
+| F: scan (upload, photo or sample) → review: customer / supplier and every line matched with confidence and reason; unclear lines and unknown products left to a person; units converted; nothing saved before confirming | [ ] |
+| F: scanned order → draft at Cash & Carry → order entry's stock guard and credit check on submit | [ ] |
+| F: scanned supplier bill → receiving note by invoice number → existing 3-way check (rate, printed total), supervisor acceptance, duplicate refused | [ ] |
+| F: new product from an unmatched line, approved by someone else (purchase / supervisor), then resolves the line | [ ] |
+| F: e-mail events and scheduled reminders / statements in the outbox, rendered from templates, "Not sent: delivery not configured", skips with reasons, no duplicates | [ ] |
+| F: supervisor e-mail settings, templates (merge fields refused when unknown, live preview, reset), notices; customer e-mail addresses; MD read-only | [ ] |
 
-Automated: `cd client && npm test`, 189 tests (§16 of the demo script).
+Automated: `cd client && npm test`, 242 tests (§16 of the demo script).

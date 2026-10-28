@@ -5,7 +5,9 @@ import type { DashboardPeriod } from '../services/dashboard';
 import { subscribe } from '../services/db';
 import type { ActivityQuery, ReportQuery } from '../services/schemas';
 import { toast } from '../store/toast';
-import type { OrderStatus, PoStatus } from '../types';
+import type { OutboxQuery } from '../services/email';
+import type { ScanOverrides } from '../services/scan';
+import type { OrderStatus, PoStatus, ScanKind } from '../types';
 
 /** Any committed write (this tab or another) refreshes every query. */
 export function useLiveData() {
@@ -87,6 +89,20 @@ export const useYards = () => useQuery({ queryKey: ['yards'], queryFn: api.yards
 export const useFleetBoard = () => useQuery({ queryKey: ['fleet-board'], queryFn: api.fleetBoard });
 export const useVehicleHistory = (vehicleId: string | null) =>
   useQuery({ queryKey: ['vehicle-history', vehicleId], queryFn: () => api.vehicleHistory(vehicleId!), enabled: !!vehicleId });
+
+// F: scan & identify, customer e-mail.
+export const useScans = (kind: ScanKind) => useQuery({ queryKey: ['scans', kind], queryFn: () => api.scans(kind) });
+/** Keeps the last analysis on screen while a changed choice re-runs the engine. */
+export const useScan = (id: string | undefined, overrides: ScanOverrides = {}) =>
+  useQuery({ queryKey: ['scan', id, overrides], queryFn: () => api.scan(id!, overrides), enabled: !!id, placeholderData: (prev) => prev, retry: false });
+export const useProductRequests = () => useQuery({ queryKey: ['product-requests'], queryFn: api.productRequests });
+export const useProductGroups = () => useQuery({ queryKey: ['product-groups'], queryFn: api.productGroups });
+export const useEmailSettings = () => useQuery({ queryKey: ['email-settings'], queryFn: api.emailSettings });
+export const useEmailTemplates = () => useQuery({ queryKey: ['email-templates'], queryFn: api.emailTemplates });
+export const useEmailOutbox = (query: OutboxQuery) => useQuery({ queryKey: ['email-outbox', query], queryFn: () => api.emailOutbox(query), placeholderData: (prev) => prev });
+export const useEmailMessage = (id: string | null) => useQuery({ queryKey: ['email-message', id], queryFn: () => api.emailMessage(id!), enabled: !!id });
+export const useCustomersWithoutEmail = () => useQuery({ queryKey: ['customers-without-email'], queryFn: api.customersWithoutEmail });
+export const useNotices = () => useQuery({ queryKey: ['notices'], queryFn: api.notices });
 
 /** Mutation with error toasts; success handling stays with the caller. */
 export function useAction<TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>) {

@@ -5,6 +5,7 @@
 import { round2 } from '../lib/calc';
 import type { Database, DeliveryTrip, PaymentComponent, SalesOrder, Vehicle } from '../types';
 import { getDb, nowIso, transact, uid } from './db';
+import { emailDelivered, emailInvoiced, emailReceipt } from './email';
 import { badRequest, conflict, notFound } from './errors';
 import { dispatchGodownFor, issueEwayBill, needsEwayBill, vehicleNoFor } from './compliance';
 import { applyTotals, assertStatus, audit, auditEInvoice, chargeToAccount, finalizeBilling, findCustomer, findOrder, findTrip, issueReceipt } from './orders';
@@ -213,6 +214,7 @@ export function releaseTrip(tripId: string, actorId: string) {
         );
         audit(db, actorId, order.id, 'EWAY_BILL_GENERATED', `EWB ${order.ewayBill.ewbNo} for ${invoiceNo}; Part B ${order.ewayBill.vehicleNo} (DEMO)`, { tripId: trip.id });
       }
+      emailInvoiced(db, order, actorId); // F: invoice copy (and a credit warning, if the limit is near)
       const minted: GeneratedInvoice = { orderId: order.id, invoiceNo, irn: order.einvoice?.irn ?? null, ewbNo: order.ewayBill?.ewbNo ?? null };
       return minted;
     });
@@ -343,6 +345,8 @@ export function deliverOrder(orderId: string, input: unknown, driverId: string) 
       `Received by ${order.podReceiverName}; POD photo captured${receipt ? `; ${receipt.receiptNo} for ₹${receipt.total}` : ''}${cheques.length ? ` (${cheques.join('; ')}; cheque photo captured)` : ''}`,
       { tripId: order.deliveryTripId ?? undefined, receiptId: receipt?.id },
     );
+    emailReceipt(db, receipt, driverId);
+    emailDelivered(db, order, driverId);
     return { orderId: order.id, status: order.status, deliveredAt: order.deliveredAt, receiptNo: receipt?.receiptNo ?? null };
   });
 }

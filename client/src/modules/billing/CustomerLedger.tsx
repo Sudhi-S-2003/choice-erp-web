@@ -1,6 +1,6 @@
 // Customer ledger & collections (blueprint Module H; Tally "Bill-wise Details"): open bills with
 // ageing, the running Dr/Cr ledger, and payments against old bills through the split-payment dialog.
-import { ArrowLeft, HandCoins, Truck } from 'lucide-react';
+import { ArrowLeft, HandCoins, Mail, Truck } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Badge, Button, EmptyState, KpiTile, PageHeader, Segmented, SectionTitle, cx } from '../../components/ui';
@@ -13,6 +13,7 @@ import { AGE_BUCKETS, allocatePayment, type LedgerEntry } from '../../services/c
 import type { ReceiptView } from '../../services/views';
 import { toast } from '../../store/toast';
 import { BUCKET_STYLE, CUSTOMER_TYPE_LABEL } from './Customers';
+import { CustomerEmailButton } from '../email/CustomerEmail';
 import { OrderDetailModal } from './OrderDetail';
 import { CollectionReceiptModal, CreditPanel, PaymentModal, type CounterPayment } from './shared';
 
@@ -82,6 +83,14 @@ export default function CustomerLedger() {
           <Link to="/billing/customers" className="inline-flex items-center gap-1 text-brand-700 hover:text-brand-800">
             <ArrowLeft className="h-3.5 w-3.5" /> Customers & dues
           </Link>
+        }
+        actions={
+          // F: where this customer's e-mail goes (invoice copies, receipts, reminders, statements).
+          <span className="flex items-center gap-2 text-sm text-slate-600">
+            <Mail className="h-4 w-4 text-slate-400" />
+            {c.email ?? <span className="text-slate-400">No e-mail address</span>}
+            <CustomerEmailButton customerId={c.id} name={c.name} email={c.email} />
+          </span>
         }
       />
 

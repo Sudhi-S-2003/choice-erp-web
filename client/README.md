@@ -10,7 +10,7 @@ for real `fetch` calls without touching screens or hooks.
 ```bash
 npm install
 npm run dev      # http://localhost:3000
-npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, C2 roles / collectors / float / handovers / crew board / codes, E purchase / receiving / supplier bills / payments / stock-take, D trip overrides / yards / outbox, demo scenarios)
+npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, C2 roles / collectors / float / handovers / crew board / codes, E purchase / receiving / supplier bills / payments / stock-take, D trip overrides / yards / outbox, F scan matching / scanned orders and bills / new products / customer e-mail, demo scenarios)
 npm run build    # also writes dist/sw.js, the offline service worker (D)
 npm run preview  # the production build, where the service worker and "Install" work
 ```
@@ -19,7 +19,7 @@ Use the persona bar at the top to switch between Anjali (Billing), Divya (Purcha
 Suresh/Rajesh (Driver), Arun (Supervisor) and Mohan (MD). A desk with several people gets a person
 dropdown, and someone with several roles (Biju Thomas: Godown + Security; Divya R: Billing + Purchase) an **Acting as** switch.
 Data persists in `localStorage` (key
-`choice-erp-mvp-db-v10`) and syncs across tabs, so you can keep billing on a desktop tab and the
+`choice-erp-mvp-db-v11`) and syncs across tabs, so you can keep billing on a desktop tab and the
 godown/security/driver views on a phone-sized tab. **Reset demo** restores the seed and rebuilds the demo history.
 
 ### Demo history (not real data)
@@ -61,6 +61,9 @@ otherwise.
 | `src/services/yards.ts`, `src/modules/admin/FleetBoard.tsx`, `src/components/YardPicker.tsx` | D: yards, taken-from / parked-at checks, mismatches, the fleet board and location history |
 | `src/lib/outbox.ts`, `src/store/outbox.ts`, `src/store/network.ts`, `src/components/Offline.tsx` | D: the phone apps' outbox, connection state and "Simulate offline", the offline banner, the outbox sheet and sync chips |
 | `pwa/service-worker.js`, `pwa/plugin.ts`, `public/manifest.webmanifest`, `public/icons/`, `src/store/appUpdate.ts` | D: the installable app — service worker template, the build plugin that writes `sw.js`, manifest and icons, the "New version available" prompt |
+| `src/services/reader.ts`, `matching.ts`, `scan.ts`, `src/data/scanSamples.ts`, `public/samples/` | F: the `DocumentReader` interface and its simulated reader, the matching engine, scanned documents (analysis, conversions, new-product requests), the three sample documents and their fixtures |
+| `src/modules/scan` | F: the scan desk (billing and purchase share it), the review screen, new-product approvals |
+| `src/services/email.ts`, `mailSender.ts`, `src/modules/email` | F: customer e-mail — events, templates, the outbox and its dispatcher, the `MailSender` (delivery not configured); the outbox, settings / templates / notices screens, the customer e-mail field |
 
 ## Features beyond the base specs (from the blueprint)
 
@@ -284,6 +287,71 @@ Batch D of the post-MVP change list. Automatic route grouping is not part of it.
   - **Single device.** The outbox lives in this browser; each tab counts as one device (a phone tab beside a desktop tab), so a tab replays only its own items (a closed tab's items are taken over by another online tab after 45 s). **Real multi-device sync needs the Phase 2 backend.**
 - **Also:** the MD dashboard's grids no longer widen past a 375 px screen (the *Top 5 overdue risk* table made the receivables row 566 px wide).
 - **Storage key** moves to `choice-erp-mvp-db-v10`; the outbox uses `choice-erp-outbox-v1`.
+
+## F: scan & identify, customer e-mail (27 Oct)
+
+Batch F of the post-MVP change list: point 13 (scan & identify) and point 12 (e-mail to customers). Confirmed 26 Oct with two decisions: the **reading** of a document is simulated ("fake it") and everything after it is real; e-mail is built production-ready with **delivery off**.
+
+**Scan & identify.** One engine and one screen serve both desks:
+* **Sales desk → Scan order** (`/billing/scan`, billing and the supervisor) turns a customer's handwritten order, chat screenshot or typed list into a **draft sales order**.
+* **Purchase → Scan bill** (`/purchase/scan`, purchase and the supervisor) turns a supplier's tax invoice into a **supplier bill**.
+
+How it works:
+- **Reading (simulated)** sits behind `DocumentReader.read(input) → Extraction` (`services/reader.ts`).
+  - Inputs: upload a photo (JPEG / PNG / WebP, downscaled to a 1400 px JPEG and kept as a data URL), take one on a phone, upload a PDF (up to 1.5 MB), or pick one of the **three built-in samples** in `public/samples/`: a handwritten notepad order from Hotel Sea Pearl, a WhatsApp order from OLDSKOOL CAFE, and Kerala Cold Chain Poultry's tax invoice `KCC/26-27/0457`.
+  - A sample returns its fixture (`data/scanSamples.ts`), which is exactly what is written on it. Any other file gets a plausible, deterministic reading made from the masters.
+  - Every scan screen says **Reading is simulated in this build**. A real OCR / vision provider replaces `documentReader`; nothing downstream changes.
+- **Registering a scan saves nothing else.** The document, what was read, who scanned it and its status are kept as `SCN-00001/26-27`. Statuses: **Read** (everything matched with confidence, waiting for a person to confirm), **Needs review**, **Converted**, **Discarded**. The order or bill exists only once a person confirms the review.
+- **Matching engine** (`services/matching.ts`, pure functions, unit-tested). Each line gets a **confidence** (0–1) and the **reason**, both shown on screen.
+  - First a written **3-letter code** (upper case, or a short line such as *mff 20 kg*) or a **SKU**.
+  - Otherwise the **name**, word by word: prefixes, shorthand such as *chkn*, small spelling slips; the product group counts as a weaker hint.
+  - Unclear handwriting lowers the confidence (the reader's legibility). Two close candidates, or a code whose line clearly names another product, count as ambiguous.
+  - At or above **80%** a line is taken as read. Below it a person chooses: the best guess is pre-selected and needs **Confirm**; the picker is keyboard-first, with the engine's candidates first, then code / name / SKU search.
+  - **Units** are converted into the item's own unit: kg ↔ g, litres, packs ↔ Nos, dozens, and pack sizes read from the item name (*2 kg* of a 200 g sauce = 10 Nos; *6 nos* of a 1 kg mayo = 6 Kg). A box / case size, an unknown unit or a part pack is left for a person.
+  - The customer is matched by **GSTIN, phone (last 10 digits) or name** (area as a weaker hint); the supplier by GSTIN, phone or name.
+- **Rates.** A customer order is priced at the customer's price level (**Cash & Carry** by default; changing the level re-prices), with any rate the customer wrote shown beside it (*Written ₹135.00; Cash & Carry price is ₹141.00*). A supplier bill keeps the billed rate and shows the PO rate (*the 3-way check will flag it*).
+- **Customer order → draft.** Confirming (**F4**) saves a **DRAFT** through order entry's own rules (`saveDraftInTx`: customer, item-master GST, units, wanted-by, place of supply), each line from the godown with the most free stock, and opens it in **order entry**. Billing reviews it and submits as usual: the **stock guard and the two-stage credit check** apply there. Nothing is reserved before that.
+- **Supplier bill → bill.**
+  - The engine finds the supplier's inspected, unbilled **receiving notes**: by the invoice / delivery-note number on the GRN first, else by items. It maps each line to its PO line.
+  - Confirming runs the **existing bill service** (`enterBillInTx`): the duplicate bill-number refusal, the **3-way check** (quantity, rate, GST and, if *Check against the printed total* is ticked, the printed total) and supervisor acceptance apply exactly as for a typed bill.
+  - A line not on the receiving note must be left off; its value then shows in the total difference. A bill number already entered is flagged on the review screen.
+- **Every line is accounted for:** converted, or **left off with a reason** (kept with the scan). The scan records how each line ended up: *as read*, *chosen or changed on review*, or *left off*.
+- **Unmatched lines → New product** (`NPR-0001`):
+  - Name, unit, GST rate, HSN and an optional 3-letter code are pre-filled and editable. GST / HSN come from the document when printed; otherwise they are suggested from the name and labelled *check before asking*.
+  - Validation: GST slab 0 / 5 / 12 / 18 / 28; HSN 4, 6 or 8 digits; the code 3 letters and unused (items and pending requests); the name not already on the item master or already asked for.
+  - The request waits on **Purchase → New products** (badge) for **purchase or the supervisor, never the person who asked**. The approver sets the purchase rate and the Cash & Carry price (every level starts at it; MRP optional) and approves, which creates the product as the next `CTL` SKU, or rejects with a reason. An approved product resolves the scanned line by itself.
+- **Choices on the review screen are not saved** until you confirm: leaving the page starts the review again from what was read. New-product requests are saved.
+- **Activity log:** a new area, **Scanned documents**: *Document scanned*, *Scanned document confirmed* (how many lines were as read / chosen / left off), *Scanned document discarded*, *New product asked for / approved / rejected*, with links to the scan or the request. The order's own trail records *Draft saved from scanned document SCN-…*, and the bill's *Supplier bill entered* names the scan.
+
+**Customer e-mail (production-ready, delivery off).**
+- **Customers** have an **e-mail** address (optional, validated, stored lower case). Billing or the supervisor sets it on the customer ledger or the *Customers without e-mail* list (`CUSTOMER_EMAIL_CHANGED`). The seed gives five customers `.demo` addresses and leaves The Chinese Box, the counter's cash account and Saatvik without one on purpose.
+- **Events** are queued **inside the same save** as the business action:
+  - **Invoice copy:** at release, a stop added on the road, a counter sale or pickup; the invoice PDF's name attached.
+  - **Payment receipt:** counter, delivery and collection receipts.
+  - **Credit-limit warning:** outstanding at or above the warning % (80 by default); once until the customer pays again. **Credit hold:** a credit order held for the supervisor.
+  - **Delivery confirmation:** with the POD photo attached.
+  - **Notices** from the supervisor: to all customers, customer types, or chosen customers, previewed first.
+  - **Scheduled:** **overdue reminders** at 7 / 15 / 30 days past due, once per bill per stage (a bill first seen at 47 days gets the 30-day reminder only), and **last month's statement** for every credit customer. They run when the app starts and every 15 minutes (a server cron in Phase 2); the supervisor also has *Check reminders now*.
+  - Dedupe keys (`INVOICE:<order>`, `OVERDUE:<bill>:<stage>`, `STATEMENT:<customer>:<month>`…) make sure an event never queues twice.
+- **Templates and settings** (supervisor only, **Supervisor → Customer e-mail**, `/admin/email`):
+  - One template per event: editable subject and body with **merge fields** (`{customer}`, `{amount}`, `{invoiceNo}`, `{dueDate}`, `{company}`…; each event offers its own, inserted at the cursor), a **live preview with real data** (the latest invoice, receipt, the most overdue bill…), and **reset to default**. Unknown fields, fields another event uses and broken braces are **refused on save**.
+  - Settings: sender name, no-reply address, reply-to, footer, one **switch per event**, the credit warning % and the reminder days.
+  - A switched-off live event is recorded as *Skipped: switched off*. Switched-off scheduled e-mails are not evaluated, so switching one on picks up what is due.
+- **Outbox** (`/billing/email`; billing and the supervisor, the MD read-only):
+  - Filter by event, customer and status. Each e-mail opens in full: from, reply-to, to, subject, the body with its footer, attachments (and the POD photo), who raised it, and every status change.
+  - Statuses: **Queued** → **Not sent: delivery not configured** (shown honestly), **Skipped** with the reason (no address, or switched off), and, once a provider is connected, **Sent** or **Failed**.
+  - The supervisor can **Queue again**: not-sent or failed mail, or a skipped one once the customer has an address.
+- **Sender** (`services/mailSender.ts`): `MailSender.send(mail) → { ok, providerMessageId } | { ok: false, retryable, code, message }`.
+  - Today's sender returns *Delivery not configured*, which is permanent.
+  - The dispatcher claims each message (**Sending**) before sending, so two runs never send it twice; retries temporary failures with **backoff** (1 min, 5 min, 15 min, 1 h, 6 h; **5 attempts**, then Failed); and passes the outbox id as the idempotency key.
+  - **Connecting Resend or SES in Phase 2 is a one-file change** to `mailSender.ts`.
+- **Audit:** the outbox is the record of every automatic e-mail (who raised it, when, each status change). People's actions (settings, templates, notices, addresses, re-queues) and each scheduled run are in the activity log's new **Customer e-mail** area.
+
+**Also:**
+- **Demo history** adds **GRN-H0006** (PO-H0006: Kerala Cold Chain → Pettah, 12 nuggets and 4 breast packs, 2 days ago, inspected, not billed) for the sample tax invoice. Its goods were already in the seed's stock, so every existing figure is unchanged.
+- **Demo history: PO-H0004's sauces are 600, not 1,200.** Pattom holds 90 and the 30-day sales history sells 716–1,110 of them depending on the weekday, so a 1,200 delivery made the stock before it negative on four days of the week (the item movement history showed a negative opening). PO-H0004 is now ₹58,326 (still above the approval limit) and the demo seed's payables ₹2,56,063 (₹2,79,676 after Scenario 16); overdue is unchanged at ₹70,464.
+- **Ageing counts from the local business day.** Customer and supplier ageing (and so the credit grace check and the overdue reminders) measured days from the UTC date, so between 00:00 and 05:30 IST every bill looked a day younger; they now use the local (IST) date, as the seed's bill dates do.
+- **Storage key** moves to `choice-erp-mvp-db-v11`.
 
 ## Where the specs disagreed, and what the MVP does
 

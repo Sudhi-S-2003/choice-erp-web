@@ -118,6 +118,8 @@ export interface Customer {
   currentOutstanding: number;
   creditDays: number;
   defaultPriceLevel: PriceLevel;
+  /** F: where customer e-mails go (invoice copies, receipts, reminders…); null = none on file. */
+  email: string | null;
 }
 
 /** Bill-wise outstanding, as Tally's "Bill-wise Details" (New Ref + credit days). */
@@ -574,6 +576,11 @@ export interface AuditRefs {
   /** D: fleet and yards. */
   vehicleId?: string;
   yardId?: string;
+  /** F: a scanned document, a new-product request, a customer notice, an outbox e-mail. */
+  scanId?: string;
+  productRequestId?: string;
+  noticeId?: string;
+  emailId?: string;
 }
 
 /** Blueprint Module M: configurable credit / compliance rules. */
@@ -612,6 +619,10 @@ export interface NumberSeries {
   PB: number;
   PAY: number;
   SC: number;
+  /** F: scanned documents, new-product requests and customer notices (not editable). */
+  SCN: number;
+  NPR: number;
+  NTC: number;
 }
 
 /** C2: the responsibility a handover moves — one per stage, each needing its own role. */
@@ -934,7 +945,213 @@ export interface Database {
   supplierPayments: SupplierPayment[];
   countSchedules: CountSchedule[];
   stockCounts: StockCount[];
+  /** F: scanned customer orders and supplier bills, and products waiting to be approved. */
+  scannedDocuments: ScannedDocument[];
+  productRequests: ProductRequest[];
+  /** F: customer e-mail — settings, edited templates (defaults live in code), notices and the outbox. */
+  emailSettings: EmailSettings;
+  emailTemplates: EmailTemplate[];
+  notices: CustomerNotice[];
+  emailOutbox: EmailMessage[];
   audit: AuditEvent[];
   settings: Settings;
   series: NumberSeries;
+}
+
+// ---------------------------------------------------------------------------
+// F: scan & identify (point 13)
+// ---------------------------------------------------------------------------
+
+/** Which desk a document belongs to: a customer's order (billing) or a supplier's bill (purchase). */
+export type ScanKind = 'CUSTOMER_ORDER' | 'SUPPLIER_BILL';
+
+/** One line as the reader saw it. Everything is optional: handwriting and chats leave gaps. */
+export interface ExtractedLine {
+  lineNo: number;
+  /** The line exactly as written. */
+  raw: string;
+  /** The product part of the line (name, code or both). */
+  description: string;
+  /** A 3-letter code the reader picked out, when one was written. */
+  code: string | null;
+  qty: number | null;
+  /** The unit as written (kg, ltr, pkt, doz, box…), normalised by the matching engine. */
+  unit: string | null;
+  /** Rate per unit as written (before GST on a supplier bill). */
+  rate: number | null;
+  gstRate: number | null;
+  hsn: string | null;
+  /** Line amount as printed (before GST). */
+  amount: number | null;
+  /** How sure the reader is it read the line right, 0–1 (unclear handwriting is low). */
+  legibility: number;
+}
+
+/** What a DocumentReader returns. The matching engine works on this alone. */
+export interface Extraction {
+  kind: ScanKind;
+  reader: { name: string; simulated: boolean };
+  /** Built-in sample this was read from, if any. */
+  sampleId: string | null;
+  party: { name: string | null; phone: string | null; gstin: string | null; address: string | null };
+  /** Supplier bill number / customer's own order reference. */
+  docNo: string | null;
+  /** Date on the document (YYYY-MM-DD). */
+  docDate: string | null;
+  lines: ExtractedLine[];
+  /** Printed totals (supplier bills). */
+  totals: { taxable: number | null; tax: number | null; total: number | null } | null;
+  /** Anything else worth showing (e.g. "Needed tomorrow"). */
+  notes: string[];
+}
+
+/** READ = everything matched with confidence, waiting for someone to confirm; NEEDS_REVIEW = a person must choose. */
+export type ScanStatus = 'READ' | 'NEEDS_REVIEW' | 'CONVERTED' | 'DISCARDED';
+
+/** How each line ended up on what was created: the engine's match, or a person's choice. */
+export interface ScanConversionLine {
+  lineNo: number;
+  itemId: string | null;
+  qty: number | null;
+  rate: number | null;
+  /** AUTO = the engine's match was kept; PERSON = someone chose or changed it; SKIPPED = left off. */
+  how: 'AUTO' | 'PERSON' | 'SKIPPED';
+  confidence: number | null;
+  note: string | null;
+}
+
+export interface ScannedDocument {
+  id: string;
+  scanNo: string;
+  kind: ScanKind;
+  /** The original: a compressed data URL for uploads, or the built-in sample's path. */
+  file: { name: string; mimeType: string; url: string; sampleId: string | null };
+  extraction: Extraction;
+  /** Stored when read; while open, views recompute it from the live catalogue (newly approved products resolve). */
+  status: ScanStatus;
+  /** What was created from it. */
+  createdOrderId: string | null;
+  createdBillId: string | null;
+  partyId: string | null;
+  conversion: ScanConversionLine[];
+  scannedBy: string;
+  scannedAt: string;
+  confirmedBy: string | null;
+  confirmedAt: string | null;
+  discardedBy: string | null;
+  discardedAt: string | null;
+  discardReason: string | null;
+}
+
+export type ProductRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+/** An unmatched scanned line asked to become a product. Nothing exists until purchase or the supervisor approves it. */
+export interface ProductRequest {
+  id: string;
+  requestNo: string;
+  status: ProductRequestStatus;
+  name: string;
+  primaryUom: string;
+  uomPrecision: number;
+  gstRate: number;
+  hsnCode: string;
+  shortCode: string | null;
+  group: string;
+  /** Cost and selling price when known; the approver must settle both. */
+  purchaseRate: number | null;
+  sellingPrice: number | null;
+  mrp: number | null;
+  /** The scanned line it came from. */
+  source: { scanId: string; lineNo: number; raw: string } | null;
+  requestedBy: string;
+  requestedAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+  /** The product created on approval. */
+  itemId: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// F: customer e-mail (point 12). Production-shaped, delivery not configured yet.
+// ---------------------------------------------------------------------------
+
+export type EmailEvent = 'INVOICE' | 'RECEIPT' | 'CREDIT_WARNING' | 'CREDIT_HOLD' | 'OVERDUE' | 'STATEMENT' | 'DELIVERY' | 'NOTICE';
+
+export interface EmailSettings {
+  senderName: string;
+  /** The no-reply address mail goes out from. */
+  senderAddress: string;
+  /** Where customer replies go. */
+  replyTo: string;
+  /** Appended to every e-mail. */
+  footer: string;
+  /** One switch per event. */
+  events: Record<EmailEvent, boolean>;
+  /** Credit warning once a customer's outstanding reaches this % of the limit. */
+  creditWarnPct: number;
+  /** Overdue reminder stages, days past the due date (ascending; each sent once per bill). */
+  overdueDays: number[];
+}
+
+/** An edited template. Events without one use the built-in default. */
+export interface EmailTemplate {
+  event: EmailEvent;
+  subject: string;
+  body: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+/** QUEUED → SENDING → SENT; NOT_SENT = refused for good (delivery not configured); FAILED = gave up after retries. */
+export type EmailStatus = 'QUEUED' | 'SENDING' | 'SENT' | 'NOT_SENT' | 'FAILED' | 'SKIPPED';
+
+export interface EmailAttachment {
+  name: string;
+  kind: 'INVOICE_PDF' | 'RECEIPT_PDF' | 'STATEMENT_PDF' | 'POD_PHOTO';
+  /** The record the attachment is rendered from (order, receipt, customer). */
+  refId: string;
+}
+
+export interface EmailMessage {
+  id: string;
+  messageNo: string;
+  event: EmailEvent;
+  /** The same event never queues twice (e.g. OVERDUE:<bill>:15). */
+  dedupeKey: string;
+  customerId: string | null;
+  to: string | null;
+  fromName: string;
+  fromAddress: string;
+  replyTo: string;
+  subject: string;
+  body: string;
+  attachments: EmailAttachment[];
+  status: EmailStatus;
+  /** Why it was skipped / not sent / failed. */
+  reason: string | null;
+  attempts: number;
+  maxAttempts: number;
+  nextAttemptAt: string | null;
+  lastAttemptAt: string | null;
+  providerMessageId: string | null;
+  history: { at: string; status: EmailStatus; note: string | null }[];
+  refs: { orderId?: string; receiptId?: string; billId?: string; noticeId?: string; tripId?: string };
+  /** The person whose action raised it, or 'system' for scheduled e-mails. */
+  triggeredBy: string;
+  createdAt: string;
+}
+
+export type NoticeAudience = { kind: 'ALL' } | { kind: 'TYPES'; types: CustomerType[] } | { kind: 'CUSTOMERS'; customerIds: string[] };
+
+/** A notice from management (price changes, holidays) to all customers or a group. */
+export interface CustomerNotice {
+  id: string;
+  noticeNo: string;
+  title: string;
+  body: string;
+  audience: NoticeAudience;
+  recipients: number;
+  createdBy: string;
+  createdAt: string;
 }

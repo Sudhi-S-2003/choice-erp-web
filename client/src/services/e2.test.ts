@@ -132,7 +132,7 @@ describe('item movement history', () => {
     }
     expect([...kinds].sort()).toEqual(expect.arrayContaining(['DAMAGED', 'RECEIVED', 'SOLD']));
     const fruit = itemMovements('item-fruit-88', 'gdn-ptt');
-    expect(fruit.movements[0]).toMatchObject({ kind: 'RECEIVED', docNo: expect.stringMatching(/^GRN-H0004\//), qty: 1200 });
+    expect(fruit.movements[0]).toMatchObject({ kind: 'RECEIVED', docNo: expect.stringMatching(/^GRN-H0004\//), qty: 600 });
     expect(fruit.movements.filter((m) => m.kind === 'SOLD').every((m) => m.qty < 0 && /^F[WR]-/.test(m.docNo))).toBe(true);
   });
 });

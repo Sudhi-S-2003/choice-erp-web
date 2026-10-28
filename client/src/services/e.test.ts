@@ -610,7 +610,7 @@ describe('demo history (E housekeeping)', () => {
 describe('Scenario 16 (testing-and-demo-script.md §15b) on the demo seed', () => {
   it('replays the purchase and stock-take scenario with the numbers it quotes', () => {
     resetDb(buildDemoSeed());
-    expect(payables.payablesSummary(db())).toMatchObject({ total: 271116, overdue: 70464 });
+    expect(payables.payablesSummary(db())).toMatchObject({ total: 256063, overdue: 70464 });
     // PO above ₹50,000 → approval → sent
     const po = sentBigPo();
     expect(po).toMatchObject({ poNo: `PO-00001/${fy()}`, grandTotal: 53424, status: 'SENT' });
@@ -633,7 +633,7 @@ describe('Scenario 16 (testing-and-demo-script.md §15b) on the demo seed', () =
     expect(pay.voucherNo).toBe(`PAY-00001/${fy()}`);
     const ledger = payables.supplierLedger('sup-001');
     expect(ledger).toMatchObject({ closingBalance: 78841, supplier: { overdue: 28600 } });
-    expect(payables.payablesSummary(db())).toMatchObject({ total: 294729, overdue: 70464 });
+    expect(payables.payablesSummary(db())).toMatchObject({ total: 279676, overdue: 70464 });
     // Stock-take: schedule → blind count → variance → approval
     const s = stocktake.createSchedule({ name: 'Oils weekly', godownId: 'gdn-chk', scope: 'GROUP', group: 'Oils', frequency: 'WEEKLY', startDate: localDate(), assignedTo: MANOJ }, ARUN);
     const c = stocktake.startCount(s.id, MANOJ);

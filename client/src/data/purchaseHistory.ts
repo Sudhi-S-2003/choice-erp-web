@@ -71,7 +71,7 @@ const PLANS: Plan[] = [
     supplierId: 'sup-004', godownId: 'gdn-ptt', raised: 35, approval: true,
     arrivals: [{ daysAgo: 32, doc: 'CSS/DN/3310', by: 'usr-manoj' }],
     lines: [
-      { sku: 'FRUIT-88', qty: 1200, deliveries: [[1200, 1200, 0]], batch: 'FM-111' },
+      { sku: 'FRUIT-88', qty: 600, deliveries: [[600, 600, 0]], batch: 'FM-111' },
       { sku: 'CUIS-MAYO', qty: 200, deliveries: [[200, 200, 0]], batch: 'CS-442' },
       { sku: '2M-WHITE', qty: 80, deliveries: [[80, 80, 0]], batch: '2M-772' },
     ],
@@ -85,6 +85,18 @@ const PLANS: Plan[] = [
       { sku: 'CTL1002', qty: 60, deliveries: [[60, 60, 0]], batch: 'NGT-101' },
     ],
     bill: { no: 'KCC/26-27/2290', daysAgo: 5 },
+  },
+  {
+    // F: a top-up delivered with the supplier's tax invoice KCC/26-27/0457 and not billed yet, for the
+    // sample supplier invoice on the Scan bill screen (public/samples/bill-kcc-0457.png).
+    // Pettah has no other receipts of these batches, so no running balance goes below zero.
+    supplierId: 'sup-001', godownId: 'gdn-ptt', raised: 4, approval: false,
+    arrivals: [{ daysAgo: 2, doc: 'KCC/26-27/0457', by: 'usr-biju' }],
+    lines: [
+      { sku: 'CTL1002', qty: 12, deliveries: [[12, 12, 0]], batch: 'NGT-102' },
+      { sku: 'CTL1001', qty: 4, deliveries: [[4, 4, 0]], batch: 'B-2610-PTT' },
+    ],
+    bill: null,
   },
 ];
 

@@ -4,6 +4,7 @@ import type { AuditRefs, Customer, Database, OrderItem, OrderStatus, PaymentComp
 import { issueEInvoice, needsEInvoice, shortIrn } from './compliance';
 import { assessCredit, type CreditAssessment } from './credit';
 import { getDb, nowIso, transact, uid } from './db';
+import { emailCreditHold, emailInvoiced, emailReceipt } from './email';
 import { badRequest, conflict, notFound } from './errors';
 import {
   adjustOrderSchema,
@@ -176,6 +177,7 @@ function submit(db: Database, order: SalesOrder, actorId: string): CreditCheck {
   for (const line of order.items) line.reservedQty = line.requestedQty;
   const check = runCreditCheck(db, order);
   order.status = check.overrideRequired ? 'CREDIT_HOLD' : 'PENDING_INVENTORY';
+  if (check.overrideRequired) emailCreditHold(db, order, check.reasons, actorId); // F: the customer hears it is on hold
   order.discrepancyNote = null;
   order.discrepancyFlaggedAt = null;
   audit(
@@ -412,6 +414,18 @@ function upsertDraft(db: Database, body: CreateOrderInput, actorId: string) {
 // Endpoints
 // ---------------------------------------------------------------------------
 
+/**
+ * F: saves a DRAFT inside the caller's transaction, through the same rules as order entry (customer,
+ * item master GST, units, wanted-by date, place of supply). Used by scanned customer orders: stock and
+ * credit are checked when billing submits the draft, exactly as for a typed one.
+ */
+export function saveDraftInTx(db: Database, input: CreateOrderInput, actorId: string, detail: string, refs?: AuditRefs) {
+  const body = parse(createOrderSchema, { ...input, submitToInventory: false });
+  const order = upsertDraft(db, body, actorId);
+  audit(db, actorId, order.id, 'DRAFT_SAVED', detail, refs);
+  return order;
+}
+
 /** POST /api/orders */
 export function createOrder(input: unknown, actorId: string) {
   const body = parse(createOrderSchema, input);
@@ -440,6 +454,8 @@ export function createCounterSale(input: unknown, paymentInput: CounterPaymentIn
     order.creditStatus = order.creditAmount > 0 ? 'APPROVED' : null;
     audit(db, actorId, order.id, 'COUNTER_SALE', `Invoice ${order.invoiceNo}${receipt ? `, receipt ${receipt.receiptNo}` : ''} (${order.paymentMode})`, receipt ? { receiptId: receipt.id } : undefined);
     auditEInvoice(db, actorId, order);
+    emailInvoiced(db, order, actorId);
+    emailReceipt(db, receipt, actorId);
     return { ...toOrderView(db, order), paymentStatus: order.creditAmount > 0 ? ('PART_CREDIT' as const) : ('PAID' as const), changeDue: change };
   });
 }
@@ -456,6 +472,8 @@ export function counterComplete(orderId: string, paymentInput: CounterPaymentInp
     order.updatedAt = nowIso();
     audit(db, actorId, order.id, 'COUNTER_COMPLETE', `Invoice ${order.invoiceNo}${receipt ? `, receipt ${receipt.receiptNo}` : ''} (${order.paymentMode})`, receipt ? { receiptId: receipt.id } : undefined);
     auditEInvoice(db, actorId, order);
+    emailInvoiced(db, order, actorId);
+    emailReceipt(db, receipt, actorId);
     return {
       id: order.id,
       invoiceNo: order.invoiceNo,
@@ -617,6 +635,7 @@ function routeAfterEdit(db: Database, order: SalesOrder, prev: OrderStatus, opts
     if (check.overrideRequired) {
       order.status = 'CREDIT_HOLD';
       order.updatedAt = nowIso();
+      emailCreditHold(db, order, check.reasons, actorId);
       audit(db, actorId, order.id, 'SUBMITTED', creditBlockedDetail(check), tripRef);
       syncTripStatus(db, order.deliveryTripId, actorId, opts.contentChanged);
       return check;

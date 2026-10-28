@@ -40,6 +40,11 @@ import Receiving from './modules/purchase/Receiving';
 import SupplierLedger from './modules/purchase/SupplierLedger';
 import Suppliers from './modules/purchase/Suppliers';
 import DamageLogger from './modules/inventory/DamageLogger';
+import EmailAdmin from './modules/email/EmailAdmin';
+import Outbox from './modules/email/Outbox';
+import NewProducts from './modules/scan/NewProducts';
+import ScanDesk from './modules/scan/ScanDesk';
+import ScanReviewPage from './modules/scan/ScanReview';
 import Transfers from './modules/inventory/Transfers';
 import ActivityLog from './modules/management/ActivityLog';
 import Dashboard from './modules/management/Dashboard';
@@ -87,6 +92,10 @@ export default function App() {
           <Route path="/billing/counter" element={<CounterClosing />} />
           <Route path="/billing/codes" element={<ProductCodes />} />
           <Route path="/billing/crew" element={<CrewBoard desktop />} />
+          {/* F: scan customer orders; the customer e-mail outbox (billing, the supervisor, the MD read-only). */}
+          <Route path="/billing/scan" element={<ScanDesk kind="CUSTOMER_ORDER" />} />
+          <Route path="/billing/scan/:id" element={<ScanReviewPage kind="CUSTOMER_ORDER" />} />
+          <Route path="/billing/email" element={<Outbox />} />
           {/* Billing, the supervisor and the MD; the page offers each role its own reports. */}
           <Route path="/reports" element={<Reports />} />
         </Route>
@@ -102,6 +111,10 @@ export default function App() {
           <Route path="/purchase/suppliers" element={<Suppliers />} />
           <Route path="/purchase/suppliers/:id" element={<SupplierLedger />} />
           <Route path="/purchase/reports" element={<Reports />} />
+          {/* F: scan supplier bills; new products asked for from scanned lines. */}
+          <Route path="/purchase/scan" element={<ScanDesk kind="SUPPLIER_BILL" />} />
+          <Route path="/purchase/scan/:id" element={<ScanReviewPage kind="SUPPLIER_BILL" />} />
+          <Route path="/purchase/new-products" element={<NewProducts />} />
         </Route>
         <Route element={<ManagementLayout />}>
           <Route path="/management" element={<Navigate to="/management/dashboard" replace />} />
@@ -146,6 +159,8 @@ export default function App() {
           <Route path="/admin/settings/numbering" element={<DocumentNumbering />} />
           <Route path="/admin/activity" element={<ActivityLog />} />
           <Route path="/admin/fleet" element={<FleetBoard />} />
+          <Route path="/admin/email" element={<EmailAdmin />} />
+          <Route path="/admin/email/:tab" element={<EmailAdmin />} />
         </Route>
         <Route path="*" element={<Navigate to={ROLE_HOME[role]} replace />} />
       </Routes>

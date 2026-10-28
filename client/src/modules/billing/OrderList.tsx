@@ -60,7 +60,8 @@ export default function OrderList() {
   const [params, setParams] = useSearchParams();
   const filter = (params.get('status') as OrderStatus | null) ?? 'ALL';
   const [q, setQ] = useState('');
-  const [openId, setOpenId] = useState<string | null>(null);
+  // F: ?open=<order id> opens one order (links from scanned documents).
+  const [openId, setOpenId] = useState<string | null>(params.get('open'));
   const { data: everything = [] } = useOrders();
   const { data: pickups = [] } = useCounterPickups();
   const { data: users = [] } = useUsers();
