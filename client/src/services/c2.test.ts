@@ -42,7 +42,7 @@ const lastEvent = (action?: string): AuditEvent => [...db().audit].reverse().fin
 const pick = (id: string, by = GODOWN) =>
   inventory.verifyOrder(id, { verificationResults: order(id).items.filter((l) => l.verifiedQty == null).map((l) => ({ orderItemId: l.id, verifiedQty: l.requestedQty, isDiscrepancy: false })) }, by);
 
-/** The Chinese Box: 10 × FORTUNE oil at ₹180 + 5% = ₹1,890, cash on delivery. */
+/** The Jade Wok: 10 × FORTUNE oil at ₹180 + 5% = ₹1,890, cash on delivery. */
 const boxOrder = () =>
   orders.createOrder(
     { customerId: 'cust-003', priceLevel: 'Cash & Carry', deliveryRequired: true, paymentMode: 'CASH', submitToInventory: true, items: [{ itemId: 'item-fort-sun', godownId: 'gdn-chk', quantity: 10, unitPrice: 180 }] },
@@ -82,9 +82,9 @@ describe('several roles per person (C2 A)', () => {
   });
 
   it('honours roles granted on Staff & roles: supervisor masters, driver lists', () => {
-    expect(() => updateNumbering({ FR: 3150 }, DIVYA)).toThrow(/Only the supervisor/);
+    expect(() => updateNumbering({ RET: 3150 }, DIVYA)).toThrow(/Only the supervisor/);
     setUserRoles(DIVYA, { roles: ['BILLING', 'ADMIN'] }, ADMIN);
-    expect(updateNumbering({ FR: 3150 }, DIVYA)).toMatchObject({ FR: 3150 });
+    expect(updateNumbering({ RET: 3150 }, DIVYA)).toMatchObject({ RET: 3150 });
     expect(dispatch.fleet().drivers.map((d) => d.id)).not.toContain(GODOWN);
     setUserRoles(GODOWN, { roles: ['INVENTORY', 'DRIVER'] }, ADMIN);
     expect(dispatch.fleet().drivers.map((d) => d.id)).toContain(GODOWN);
@@ -307,7 +307,7 @@ describe('crew board (C2 D, point 15)', () => {
     const board = crewBoard();
     const stage = (key: string) => board.stages.find((s) => s.key === key)!;
     expect(board.stages.map((s) => s.label)).toEqual(['Waiting for pick', 'Recheck', 'Verified · staging', 'Loading', 'Load checked', 'Released', 'On the road', 'Delivered']);
-    expect(stage('WAITING_PICK').orders).toEqual([expect.objectContaining({ id: waiting.id, customer: 'THE CHINESE BOX', area: 'Trivandrum Central', phone: '9744556677', itemCount: 1 })]);
+    expect(stage('WAITING_PICK').orders).toEqual([expect.objectContaining({ id: waiting.id, customer: 'THE JADE WOK', area: 'Trivandrum Central', phone: '9744556677', itemCount: 1 })]);
     expect(stage('STAGING').orders).toEqual([expect.objectContaining({ id: staged.id, urgent: true, phone: '9447102938' })]);
     expect(stage('DELIVERED').trips).toEqual([expect.objectContaining({ id: tripId, vehicle: 'KL-01-BW-8821', driver: 'Rajesh Nair', stops: 1, delivered: 1 })]);
     expect(stage('DELIVERED').orders[0].trip).toMatchObject({ tripNumber: 'TRIP-2026-0045', stop: 1, vehicle: 'KL-01-BW-8821', driver: 'Rajesh Nair' });
@@ -321,7 +321,7 @@ describe('crew board (C2 D, point 15)', () => {
   it('lists each order’s items (code, name, quantity, godown) and a summed load list per trip', () => {
     const box = boxOrder();
     expect(crewBoard().stages[0].orders[0].lines).toEqual([
-      { id: box.items[0].id, code: 'FFS', name: 'FORTUNE FRYOLA SUN 1 LTR', qty: 10, orderedQty: null, uom: 'Nos', precision: 0, godown: 'Godown 1 (Chackai)' },
+      { id: box.items[0].id, code: 'FFS', name: 'FORTUNE FRYOLA SUN 1 LTR', qty: 10, orderedQty: null, uom: 'Nos', precision: 0, godown: 'Main (Chackai)' },
     ]);
     const two = orders.createOrder(
       { customerId: 'cust-001', priceLevel: 'Cash & Carry', deliveryRequired: true, paymentMode: 'CREDIT', submitToInventory: true, items: [{ itemId: 'item-fort-sun', godownId: 'gdn-chk', quantity: 4, unitPrice: 180 }, { itemId: 'item-mcc-9mm', godownId: 'gdn-chk', quantity: 2.5, unitPrice: 141 }] },
@@ -511,7 +511,7 @@ describe('Scenario 15 (testing-and-demo-script.md): C2 on a fresh seed', () => {
     expect(t.tripNumber).toBe('TRIP-2026-0045');
     tickAll(t.tripId);
     security.signOffLoad(t.tripId, SECURITY);
-    expect(dispatch.releaseTrip(t.tripId, BILLING).generatedInvoices[0].invoiceNo).toBe('FR-03009/26-27');
+    expect(dispatch.releaseTrip(t.tripId, BILLING).generatedInvoices[0].invoiceNo).toBe('CR-03009/26-27');
     dispatch.startTrip(t.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, RAJESH);
     expect(dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 890, reference: 'UPI/88213' }] }, RAJESH).receiptNo).toBe('RCT-00001/26-27');
     dispatch.completeTrip(t.tripId, { endOdometer: 62912, parkedAtYardId: 'yard-3' }, RAJESH);
@@ -534,7 +534,7 @@ describe('Scenario 15 (testing-and-demo-script.md): C2 on a fresh seed', () => {
     expect(c).toMatchObject({ expectedCash: 1000, countedCash: 1000, variance: 0, cashHandedToMd: 1000 });
     // Crew board and the activity log.
     const delivered = crewBoard().stages.find((s) => s.key === 'DELIVERED')!;
-    expect(delivered.orders[0]).toMatchObject({ invoiceNo: 'FR-03009/26-27', customer: 'THE CHINESE BOX', phone: '9744556677' });
+    expect(delivered.orders[0]).toMatchObject({ invoiceNo: 'CR-03009/26-27', customer: 'THE JADE WOK', phone: '9744556677' });
     const staff = activityRows(db()).filter((r) => r.area === 'STAFF').reverse().map((r) => [r.action, r.user?.name, r.user?.role]);
     expect(staff).toEqual([
       ['HANDOVER_REQUESTED', 'Manoj K', 'INVENTORY'],

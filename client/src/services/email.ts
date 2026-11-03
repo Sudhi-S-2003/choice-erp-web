@@ -24,7 +24,7 @@ import { formatDate, formatDateTime } from '../lib/format';
 import type { Customer, CustomerBill, Database, EmailAttachment, EmailEvent, EmailMessage, EmailStatus, EmailTemplate, Receipt, SalesOrder } from '../types';
 import { buildLedger } from './collections';
 import { ageBills } from './credit';
-import { getDb, isOffline, nowIso, subscribe, transact, uid } from './db';
+import { bookReady, getDb, isOffline, nowIso, subscribe, transact, uid } from './db';
 import { badRequest, conflict, notFound } from './errors';
 import { MAX_ATTEMPTS, NOT_CONFIGURED, backoffMs, mailSender, type MailSender, type OutgoingMail, type SendResult } from './mailSender';
 import { audit, findCustomer, inr } from './orders';
@@ -404,7 +404,8 @@ export function planScheduled(db: Readonly<Database>, now = new Date()): Planned
   }
   if (s.events.STATEMENT) {
     const month = previousMonth(now);
-    for (const c of db.customers.filter((x) => x.creditLimit > 0)) {
+    // A1: not the sister company's ledger — it keeps its own books and gets no statements.
+    for (const c of db.customers.filter((x) => x.creditLimit > 0 && !x.sisterCompany)) {
       const key = `STATEMENT:${c.id}:${month}`;
       if (!have.has(key)) out.push({ event: 'STATEMENT', dedupeKey: key, customerId: c.id, month });
     }
@@ -537,14 +538,15 @@ export function startEmailDispatcher() {
         dispatching = false;
       });
   };
+  // A1: only once a company's book is open (the sign-in tiles may still be showing); each book has its own outbox.
   const soon = () => {
-    if (!timer && getDb().emailOutbox.some((m) => isDue(m, Date.now()))) timer = setTimeout(run, 400);
+    if (bookReady() && !timer && getDb().emailOutbox.some((m) => isDue(m, Date.now()))) timer = setTimeout(run, 400);
   };
   const off = subscribe(soon);
   const every = setInterval(soon, 60_000);
   const scheduled = () => {
     try {
-      if (!isOffline()) runScheduledEmails();
+      if (bookReady() && !isOffline()) runScheduledEmails();
     } catch {
       // Offline or another tab saving: the next run catches up.
     }
@@ -631,8 +633,10 @@ export function resetTemplate(event: EmailEvent, actorId: string) {
 }
 
 function recipientsFor(db: Readonly<Database>, a: NoticeInput['audience']) {
-  if (a.kind === 'ALL') return db.customers;
-  if (a.kind === 'TYPES') return db.customers.filter((c) => a.types.includes(c.customerType));
+  // A1: notices to "all" or a type never go to the sister company's ledger.
+  const customers = db.customers.filter((c) => !c.sisterCompany);
+  if (a.kind === 'ALL') return customers;
+  if (a.kind === 'TYPES') return customers.filter((c) => a.types.includes(c.customerType));
   return a.customerIds.map((id) => {
     const c = db.customers.find((x) => x.id === id);
     if (!c) throw notFound(`Customer ${id}`);
@@ -765,7 +769,7 @@ export function emailMessage(id: string) {
 export function customersWithoutEmail() {
   const db = getDb();
   return db.customers
-    .filter((c) => !c.email)
+    .filter((c) => !c.email && !c.sisterCompany)
     .map((c) => ({
       id: c.id,
       code: c.code,

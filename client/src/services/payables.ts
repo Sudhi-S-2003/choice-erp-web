@@ -14,7 +14,7 @@ import { addDays, audit, inr, localDate } from './orders';
 import { findGrn, findPo, findSupplier, isInterStateSupplier, requirePurchase } from './purchase';
 import { requireRole } from './roles';
 import { noteSchema, parse, purchaseBillSchema, supplierPaymentSchema, type PurchaseBillInput } from './schemas';
-import { formatDocNo } from './settings';
+import { mintNo } from './numbering';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -146,7 +146,7 @@ export function enterBillInTx(db: Database, body: PurchaseBillInput, actorId: st
   const grnIds = [...new Set(body.grnIds)];
   const bill: PurchaseBill = {
     id: uid('pb'),
-    billRef: formatDocNo('PB', db.series.PB++),
+    billRef: mintNo(db, 'PB'),
     supplierId: supplier.id,
     supplierBillNo: no,
     billDate: body.billDate,
@@ -245,7 +245,7 @@ export function recordSupplierPayment(input: unknown, actorId: string) {
     }
     const payment: SupplierPayment = {
       id: uid('pay'),
-      voucherNo: formatDocNo('PAY', db.series.PAY++),
+      voucherNo: mintNo(db, 'PAY'),
       supplierId: supplier.id,
       mode: body.mode,
       amount: round2(body.amount),

@@ -62,9 +62,9 @@ describe('dual-stage credit control', () => {
   it('rates customer standing from utilisation and bill ageing', () => {
     expect(standing('cust-005').stage).toBe('GOOD');
     expect(standing('cust-006').stage).toBe('GOOD'); // cash-only counter account is never "blocked"
-    const oldskool = standing('cust-001');
-    expect(oldskool.stage).toBe('WARN');
-    expect(oldskool).toMatchObject({ overdueAmount: 170849, oldestOverdueDays: 12 });
+    const seabreeze = standing('cust-001');
+    expect(seabreeze.stage).toBe('WARN');
+    expect(seabreeze).toMatchObject({ overdueAmount: 170849, oldestOverdueDays: 12 });
     const saatvik = standing('cust-007');
     expect(saatvik.stage).toBe('BLOCK');
     expect(saatvik.reasons.join(' ')).toMatch(/overdue 47 days/);
@@ -93,7 +93,7 @@ describe('dual-stage credit control', () => {
       BILLING,
     );
     expect(o.status).toBe('CREDIT_HOLD');
-    expect(o.creditReasons[0]).toMatch(/FW-05391\/26-27 overdue 12 days \(grace 10\)/);
+    expect(o.creditReasons[0]).toMatch(/CW-05391\/26-27 overdue 12 days \(grace 10\)/);
   });
 
   it('never holds cash-on-delivery orders', () => {
@@ -126,7 +126,7 @@ describe('Scenario 1: credit hold → discrepancy → assign → load check → 
         priority: 'URGENT', creditRequestNote: 'Weekend banquet, MD aware',
         items: [
           { itemId: 'item-ctl1001', godownId: 'gdn-chk', quantity: 12, unitPrice: 620 },
-          { itemId: 'item-ctl1001', godownId: 'gdn-ptt', quantity: 5, unitPrice: 620 },
+          { itemId: 'item-ctl1001', godownId: 'gdn-wm', quantity: 5, unitPrice: 620 },
         ],
       },
       BILLING,
@@ -163,16 +163,16 @@ describe('Scenario 1: credit hold → discrepancy → assign → load check → 
       resubmitToInventory: true,
       adjustedItems: [
         { itemId: 'item-ctl1001', godownId: 'gdn-chk', quantity: 10, unitPrice: 620 },
-        { itemId: 'item-ctl1001', godownId: 'gdn-ptt', quantity: 5, unitPrice: 620 },
+        { itemId: 'item-ctl1001', godownId: 'gdn-wm', quantity: 5, unitPrice: 620 },
       ],
     }, BILLING);
     // ₹9,765 is inside the ₹11,067 the supervisor approved: no second hold.
     expect(adjusted).toMatchObject({ status: 'PENDING_INVENTORY', grandTotal: 9765 });
     expect(availableQty(batch('batch-b-2610-chk'))).toBe(0);
-    // Only the changed Chackai line goes back to the godown; the confirmed Pettah line keeps its verification.
+    // Only the changed Chackai line goes back to the godown; the confirmed World Market line keeps its verification.
     expect(orders.getOrder(created.id).items.map((l) => [l.godownId, l.requestedQty, l.verifiedQty])).toEqual([
       ['gdn-chk', 10, null],
-      ['gdn-ptt', 5, 5],
+      ['gdn-wm', 5, 5],
     ]);
 
     verifyAll(created.id);
@@ -182,14 +182,14 @@ describe('Scenario 1: credit hold → discrepancy → assign → load check → 
       { vehicleId: 'veh-tata-ace', driverId: DRIVER, routeName: 'Route 1: Kazhakkoottam', stops: [{ orderId: created.id, priority: 1 }] },
       BILLING,
     );
-    expect(manifest.generatedInvoices[0].invoiceNo).toBe('FW-05696/26-27');
+    expect(manifest.generatedInvoices[0].invoiceNo).toBe('CW-05696/26-27');
     expect(manifest.tripNumber).toMatch(/-0045$/);
     const billed = orders.getOrder(created.id);
     expect(billed).toMatchObject({ status: 'ASSIGNED_TO_VEHICLE', creditAmount: 9765, collectable: 0 });
     expect(billed.dueDate).not.toBeNull();
     expect(batch('batch-b-2610-chk')).toMatchObject({ qtyPhysical: 2, qtyReservedInProgress: 0, qtyQuarantinedDamaged: 2 });
     expect(customer('cust-002').currentOutstanding).toBe(501765);
-    expect(getDb().bills.find((b) => b.ref === 'FW-05696/26-27')).toMatchObject({ amount: 9765, customerId: 'cust-002' });
+    expect(getDb().bills.find((b) => b.ref === 'CW-05696/26-27')).toMatchObject({ amount: 9765, customerId: 'cust-002' });
 
     expect(() =>
       loadAndRelease({ vehicleId: 'veh-tata-ace', driverId: 'usr-rajesh', routeName: 'x', stops: [{ orderId: created.id, priority: 1 }] }, BILLING),
@@ -221,7 +221,7 @@ describe('Scenario 1: credit hold → discrepancy → assign → load check → 
     );
     verifyAll(o.id);
     const m = loadAndRelease({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'Central', stops: [{ orderId: o.id, priority: 1 }] }, BILLING);
-    expect(m.generatedInvoices[0].invoiceNo).toBe('FR-03009/26-27');
+    expect(m.generatedInvoices[0].invoiceNo).toBe('CR-03009/26-27');
     expect(orders.getOrder(o.id).collectable).toBe(1890);
     dispatch.startTrip(m.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, 'usr-rajesh');
     expect(() => dispatch.deliverOrder(o.id, { podPhotoUrl: POD, receiverName: 'Owner' }, 'usr-rajesh')).toThrow(/Collect/);
@@ -253,7 +253,7 @@ describe('Scenario 2: counter sale with split payment', () => {
       { components: [{ mode: 'UPI', amount: 200, reference: 'UPI/42890123' }, { mode: 'CASH', amount: 168 }], cashTendered: 200 },
       BILLING,
     );
-    expect(sale).toMatchObject({ status: 'COMPLETED_COUNTER', invoiceNo: 'FR-03009/26-27', grandTotal: 368, paymentMode: 'SPLIT', amountReceived: 368, changeDue: 32 });
+    expect(sale).toMatchObject({ status: 'COMPLETED_COUNTER', invoiceNo: 'CR-03009/26-27', grandTotal: 368, paymentMode: 'SPLIT', amountReceived: 368, changeDue: 32 });
     expect(sale.receipts[0]).toMatchObject({ receiptNo: 'RCT-00001/26-27', total: 368, change: 32 });
     expect(batch('batch-fm-110').qtyPhysical).toBe(148);
     expect(batch('batch-2m-771').qtyPhysical).toBe(34);
@@ -291,16 +291,18 @@ describe('inter-state supply', () => {
 });
 
 describe('invoicing company', () => {
-  it('issues every invoice under Choice Trade Links, even for stock from the Food Solutions godown', () => {
+  // A1: World Market is a CTL godown (it took the old second godown's stock); each company invoices its own sales.
+  it('issues CTL invoices for stock from World Market, a CTL godown', () => {
     const sale = orders.createCounterSale(
       {
         customerId: 'cust-006', priceLevel: 'Cash & Carry', deliveryRequired: false, paymentMode: 'CASH', submitToInventory: false,
-        items: [{ itemId: 'item-fruit-88', godownId: 'gdn-ptt', quantity: 1, unitPrice: 28.8 }],
+        items: [{ itemId: 'item-fruit-88', godownId: 'gdn-wm', quantity: 1, unitPrice: 28.8 }],
       },
       { components: [{ mode: 'CASH', amount: 32 }] },
       BILLING,
     );
-    expect(sale.items[0].godown.companyId).toBe('co-fs');
+    expect(sale.items[0].godown).toMatchObject({ companyId: 'co-ctl', name: 'World Market', tallyPosting: 'WM_ITEMS' });
+    expect(getDb().orders.find((o) => o.id === sale.id)?.companyCode).toBe('CTL');
     expect(sale.company).toMatchObject({ code: 'CTL', name: 'Choice Trade Links', gstin: '32AAAPX****F1Z3', pan: 'AAAPX****F', bankBranch: 'Kumarapuram' });
   });
 });
@@ -311,7 +313,7 @@ describe('Scenario 3: ad-hoc damage quarantine', () => {
     inventory.logDamage({ godownId: 'gdn-chk', batchId: 'batch-exp-batch-09', quantity: 2, category: 'LEAKING', remarks: 'Carton crushed' }, GODOWN);
     expect(batch('batch-exp-batch-09')).toMatchObject({ qtyPhysical: 8, qtyQuarantinedDamaged: 2 });
     expect(availableQty(batch('batch-exp-batch-09'))).toBe(6);
-    expect(() => inventory.logDamage({ godownId: 'gdn-ptt', batchId: 'batch-exp-batch-09', quantity: 1, category: 'EXPIRED' }, GODOWN)).toThrow(/godown/);
+    expect(() => inventory.logDamage({ godownId: 'gdn-wm', batchId: 'batch-exp-batch-09', quantity: 1, category: 'EXPIRED' }, GODOWN)).toThrow(/godown/);
     expect(() => inventory.logDamage({ godownId: 'gdn-chk', batchId: 'batch-exp-batch-09', quantity: 7, category: 'EXPIRED' }, GODOWN)).toThrow(/Only 6/);
   });
 });
@@ -390,15 +392,15 @@ describe.each([
     const base = { deliveryRequired: true, submitToInventory: true };
 
     // Scenario 1
-    const s1 = orders.createOrder({ ...base, customerId: 'cust-002', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', priority: 'URGENT', items: [line('item-ctl1001', 'gdn-chk', 12, 620), line('item-ctl1001', 'gdn-ptt', 5, 620)] }, BILLING);
+    const s1 = orders.createOrder({ ...base, customerId: 'cust-002', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', priority: 'URGENT', items: [line('item-ctl1001', 'gdn-chk', 12, 620), line('item-ctl1001', 'gdn-wm', 5, 620)] }, BILLING);
     expect(s1).toMatchObject({ status: 'CREDIT_HOLD', grandTotal: 11067 });
     orders.approveCreditOverride(s1.id, { note: 'ok' }, ADMIN);
     const [chk, ptt] = orders.getOrder(s1.id).items;
     inventory.verifyOrder(s1.id, { verificationResults: [{ orderItemId: chk.id, verifiedQty: 10, isDiscrepancy: true, reason: 'DAMAGED' }, { orderItemId: ptt.id, verifiedQty: 5, isDiscrepancy: false }] }, GODOWN);
-    expect(orders.adjustOrder(s1.id, { resubmitToInventory: true, adjustedItems: [line('item-ctl1001', 'gdn-chk', 10, 620), line('item-ctl1001', 'gdn-ptt', 5, 620)] }, BILLING)).toMatchObject({ status: 'PENDING_INVENTORY', grandTotal: 9765 });
+    expect(orders.adjustOrder(s1.id, { resubmitToInventory: true, adjustedItems: [line('item-ctl1001', 'gdn-chk', 10, 620), line('item-ctl1001', 'gdn-wm', 5, 620)] }, BILLING)).toMatchObject({ status: 'PENDING_INVENTORY', grandTotal: 9765 });
     verifyAll(s1.id);
     const t1 = loadAndRelease({ vehicleId: 'veh-tata-ace', driverId: DRIVER, routeName: 'r', stops: [{ orderId: s1.id, priority: 1 }] }, BILLING);
-    expect(t1.generatedInvoices[0].invoiceNo).toBe('FW-05696/26-27');
+    expect(t1.generatedInvoices[0].invoiceNo).toBe('CW-05696/26-27');
 
     // Scenario 2
     const s2 = orders.createCounterSale(
@@ -406,7 +408,7 @@ describe.each([
       { components: [{ mode: 'CASH', amount: 168 }, { mode: 'UPI', amount: 200, reference: 'UPI/42890123' }], cashTendered: 200 },
       BILLING,
     );
-    expect(s2).toMatchObject({ invoiceNo: 'FR-03009/26-27', changeDue: 32 });
+    expect(s2).toMatchObject({ invoiceNo: 'CR-03009/26-27', changeDue: 32 });
     expect(s2.receipts[0].receiptNo).toBe('RCT-00001/26-27');
 
     // Scenario 4 (Saatvik COD recovery) mints nothing
@@ -423,7 +425,7 @@ describe.each([
     verifyAll(cape.id);
     verifyAll(box.id);
     const t2 = loadAndRelease({ vehicleId: 'veh-dost', driverId: 'usr-rajesh', routeName: 'r', stops: [{ orderId: box.id, priority: 1 }, { orderId: cape.id, priority: 2 }] }, BILLING);
-    expect(t2.generatedInvoices.map((g) => g.invoiceNo)).toEqual(['FR-03010/26-27', 'FW-05697/26-27']);
+    expect(t2.generatedInvoices.map((g) => g.invoiceNo)).toEqual(['CR-03010/26-27', 'CW-05697/26-27']);
     dispatch.startTrip(t2.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, 'usr-rajesh');
     const r = dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 890, reference: 'UPI/88213' }] }, 'usr-rajesh');
     expect(r.receiptNo).toBe('RCT-00002/26-27');

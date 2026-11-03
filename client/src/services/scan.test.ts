@@ -45,7 +45,7 @@ describe('registering a scan', () => {
   });
 
   it('refuses an empty reading or a missing file', () => {
-    const s = sample('order-whatsapp-oldskool');
+    const s = sample('order-whatsapp-seabreeze');
     expect(() => scan.registerScan({ file: { name: 'x.png', mimeType: 'image/png', url: s.url, sampleId: null }, extraction: { ...s.extraction, lines: [] } }, BILLING)).toThrow(/Nothing readable/);
     expect(() => scan.registerScan({ file: { name: 'x.gif', mimeType: 'image/gif', url: 'data:image/gif;base64,AA', sampleId: null }, extraction: s.extraction }, BILLING)).toThrow(/photo \(JPEG, PNG or WebP\) or a PDF/);
     expect(() => scan.registerScan({ file: { name: 'x.png', mimeType: 'image/png', url: 'https://example.com/x.png', sampleId: null }, extraction: s.extraction }, BILLING)).toThrow(/file is missing/);
@@ -117,7 +117,7 @@ describe('the handwritten customer order', () => {
   });
 
   it('the draft then goes to the godown as usual: stock reserved, credit checked (a warning near the limit)', () => {
-    const { id } = register('order-whatsapp-oldskool');
+    const { id } = register('order-whatsapp-seabreeze');
     const a = scan.getScan(id).analysis;
     expect(a.party).toMatchObject({ partyId: 'cust-001', confidence: 0.98 });
     expect(a.lines.every((l) => l.state === 'MATCHED')).toBe(true);
@@ -128,7 +128,7 @@ describe('the handwritten customer order', () => {
     const r = scan.convertToOrder(id, { customerId: 'cust-001', priceLevel: 'Cash & Carry', deliveryRequired: true, paymentMode: 'CREDIT', lines }, BILLING);
     expect(scan.getScan(id).conversion.every((c) => c.how === 'AUTO')).toBe(true);
     const draft = orders.getOrder(r.orderId);
-    // Billing submits the draft from order entry: OLDSKOOL is near its limit, so the credit check holds it.
+    // Billing submits the draft from order entry: SEABREEZE is near its limit, so the credit check holds it.
     const res = orders.adjustOrder(r.orderId, { adjustedItems: draft.items.map((l) => ({ itemId: l.itemId, godownId: l.godownId, quantity: l.requestedQty, unitPrice: l.unitPrice })), resubmitToInventory: true }, BILLING);
     expect(res.status).toBe('PENDING_INVENTORY');
     expect(orders.getOrder(r.orderId)).toMatchObject({ creditStatus: 'WARNED', creditReasons: [expect.stringMatching(/overdue/), expect.stringMatching(/% of credit limit used/)] });
@@ -249,7 +249,7 @@ describe('new products from unmatched lines', () => {
 describe('discarding and the desk lists', () => {
   it('needs a reason; the list shows status, who scanned and who confirmed', () => {
     const a = register('order-notepad-seapearl');
-    const b = register('order-whatsapp-oldskool');
+    const b = register('order-whatsapp-seabreeze');
     register('bill-kcc-0457', DIVYA);
     expect(() => scan.discardScan(a.id, { note: '' }, BILLING)).toThrow(/Add a note/);
     scan.discardScan(a.id, { note: 'Customer phoned to cancel' }, BILLING);
@@ -257,7 +257,7 @@ describe('discarding and the desk lists', () => {
     expect(() => scan.convertToOrder(a.id, { customerId: 'cust-005', priceLevel: 'Cash & Carry', deliveryRequired: true, paymentMode: 'CASH', lines: [] }, BILLING)).toThrow();
     const list = scan.listScans('CUSTOMER_ORDER');
     expect(list.map((r) => [r.scanNo.slice(0, 9), r.status, r.partyName])).toEqual([
-      ['SCN-00002', 'READ', 'Oldskool Cafe UD'],
+      ['SCN-00002', 'READ', 'Seabreeze Cafe UD'],
       ['SCN-00001', 'DISCARDED', 'Hotel Sea Pearl, Kovalam'],
     ]);
     expect(list[1]).toMatchObject({ discardedBy: 'Anjali M', discardReason: 'Customer phoned to cancel' });

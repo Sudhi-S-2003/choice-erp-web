@@ -3,7 +3,8 @@ import type { Database } from '../types';
 import { requireAdmin } from './company';
 import { getDb, transact } from './db';
 import { conflict } from './errors';
-import { audit, fiscalYear } from './orders';
+import { FY_KEYS, fiscalYear, formatNo, prefixOf, rollFinancialYear } from './numbering';
+import { audit } from './orders';
 import { EDITABLE_SERIES, type EditableSeries, numberingSchema, parse, settingsSchema } from './schemas';
 
 export const getSettings = () => getDb().settings;
@@ -24,11 +25,15 @@ export function updateSettings(input: unknown, actorId: string) {
 // with it. A series may only be set above every number it has already used this financial
 // year — invoices, bill-wise refs (opening balances included), receipts and challans, and (E) purchase
 // orders, receiving notes, supplier bill refs and payment vouchers.
+// A1: per company. Each book has its own counters and prefixes (CTL CW / CR / CLU, FS FW / FR / FLU);
+// the credit-note series (CTL/CN-n, FS/CN-n) is listed read-only until A4 issues credit notes.
 // ---------------------------------------------------------------------------
 
-const SERIES_LABEL: Record<EditableSeries, string> = {
-  FW: 'Institutional invoices (Sales I)',
-  FR: 'Retail invoices (Sales R)',
+const SERIES_LABEL: Record<EditableSeries | 'CN', string> = {
+  INST: 'Institutional invoices (Sales I)',
+  RET: 'Retail invoices (Sales R)',
+  LULU: 'Lulu invoices (Sales - Lulu; selected from A2/A3)',
+  CN: 'Credit notes (issued from A4)',
   RCT: 'Receipts',
   DC: 'Delivery challans (G2G)',
   PO: 'Purchase orders',
@@ -37,11 +42,14 @@ const SERIES_LABEL: Record<EditableSeries, string> = {
   PAY: 'Supplier payment vouchers',
 };
 
-export const formatDocNo = (series: EditableSeries, n: number, fy = fiscalYear()) => `${series}-${String(n).padStart(5, '0')}/${fy}`;
+/** The series as this company prints it (CW-10171/26-27). */
+export const formatDocNo = (db: Readonly<Database>, series: EditableSeries | 'CN', n: number, fy = fiscalYear()) => formatNo(db.series, series, n, fy);
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
 /** Highest number used in a series for the given financial year (0 when none). */
-export function highestUsed(db: Readonly<Database>, series: EditableSeries, fy = fiscalYear()) {
-  const pattern = new RegExp(`^${series}-(\\d+)/${fy}$`);
+export function highestUsed(db: Readonly<Database>, series: EditableSeries | 'CN', fy = fiscalYear()) {
+  const pattern = new RegExp(`^${escapeRe(prefixOf(db.series, series))}-(\\d+)/${escapeRe(fy)}$`);
   const refs = [
     ...db.orders.map((o) => o.invoiceNo),
     ...db.bills.map((b) => b.ref),
@@ -58,13 +66,26 @@ export function highestUsed(db: Readonly<Database>, series: EditableSeries, fy =
   }, 0);
 }
 
-/** GET /api/settings/numbering */
+/** The next number a yearly series issues: 1 once the counters' year has passed (they restart). */
+const nextOf = (db: Readonly<Database>, key: (typeof FY_KEYS)[number], fy: string) => (db.series.fy === fy ? db.series[key] : 1);
+
+/** GET /api/settings/numbering — this company's series, the credit-note series read-only (A1). */
 export function numbering() {
   const db = getDb();
   const fy = fiscalYear();
-  return EDITABLE_SERIES.map((key) => {
+  return [...EDITABLE_SERIES, 'CN' as const].map((key) => {
     const used = highestUsed(db, key, fy);
-    return { key, label: SERIES_LABEL[key], next: db.series[key], preview: formatDocNo(key, db.series[key], fy), highestUsed: used, lastUsed: used ? formatDocNo(key, used, fy) : null };
+    const next = nextOf(db, key, fy);
+    return {
+      key,
+      prefix: prefixOf(db.series, key),
+      label: SERIES_LABEL[key],
+      readOnly: key === 'CN',
+      next,
+      preview: formatDocNo(db, key, next, fy),
+      highestUsed: used,
+      lastUsed: used ? formatDocNo(db, key, used, fy) : null,
+    };
   });
 }
 
@@ -73,15 +94,15 @@ export function updateNumbering(input: unknown, actorId: string) {
   const body = parse(numberingSchema, input);
   return transact((db) => {
     requireAdmin(db, actorId, 'document numbering');
-    const fy = fiscalYear();
+    const fy = rollFinancialYear(db);
     const changes: string[] = [];
     for (const key of EDITABLE_SERIES) {
       const next = body[key];
       if (next === undefined || next === db.series[key]) continue;
       const used = highestUsed(db, key, fy);
-      if (next <= used)
-        throw conflict('NUMBER_USED', `${key} must start above ${formatDocNo(key, used, fy)}, which is already used — the lowest allowed next number is ${used + 1}`);
-      changes.push(`${key} next ${db.series[key]} → ${next}`);
+      const prefix = prefixOf(db.series, key);
+      if (next <= used) throw conflict('NUMBER_USED', `${prefix} must start above ${formatDocNo(db, key, used, fy)}, which is already used — the lowest allowed next number is ${used + 1}`);
+      changes.push(`${prefix} next ${db.series[key]} → ${next}`);
       db.series[key] = next;
     }
     if (changes.length) audit(db, actorId, null, 'NUMBERING_CHANGED', changes.join(', '));

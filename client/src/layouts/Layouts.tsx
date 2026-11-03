@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowDownToLine,
   ArrowRightLeft,
   BarChart3,
   BellRing,
@@ -50,6 +51,8 @@ import {
   useStockTake,
   useSupplierBills,
   useTransfers,
+  useGodowns,
+  useIncoming,
   useUsers,
 } from '../hooks/useApi';
 import { NetworkPill } from '../components/Offline';
@@ -149,6 +152,9 @@ function DesktopShell() {
   const { data: productRequests = [] } = useProductRequests();
   const openScans = (rows: typeof orderScans) => rows.filter((r) => r.status === 'READ' || r.status === 'NEEDS_REVIEW').length;
   const pendingProducts = productRequests.filter((r) => r.status === 'PENDING').length;
+  // A1: sister-company invoices waiting to be received or billed.
+  const { data: incoming = [] } = useIncoming();
+  const incomingOpen = incoming.filter((r) => r.stage === 'NEW' || r.stage === 'TO_BILL').length;
 
   const management: { title: string; items: NavItem[] } = {
     title: 'Management',
@@ -165,6 +171,7 @@ function DesktopShell() {
     items: [
       { to: '/purchase/orders', label: 'Purchase orders', icon: <ClipboardList className={icon} />, count: role === 'PURCHASE' ? poApprovals.length : undefined, tone: 'amber' },
       { to: '/purchase/receiving', label: 'Receiving', icon: <PackageSearch className={icon} /> },
+      { to: '/purchase/incoming', label: 'Incoming (sister)', icon: <ArrowDownToLine className={icon} />, count: incomingOpen, tone: 'amber' },
       { to: '/purchase/bills', label: 'Supplier bills', icon: <FileCheck2 className={icon} /> },
       { to: '/purchase/scan', label: 'Scan bill', icon: <ScanLine className={icon} />, count: openScans(billScans), tone: 'amber' },
       { to: '/purchase/new-products', label: 'New products', icon: <PackagePlus className={icon} />, count: pendingProducts, tone: 'amber' },
@@ -360,6 +367,9 @@ export function InventoryLayout() {
   const { data: alerts } = useInventoryAlerts();
   const { data: transfers = [] } = useTransfers();
   const transfersInTransit = transfers.filter((t) => t.status === 'IN_TRANSIT').length;
+  // A1: transfers stay within one company, so a company with one godown has none.
+  const { data: godowns = [] } = useGodowns();
+  const canTransfer = godowns.filter((g) => g.active !== false).length > 1 || transfersInTransit > 0;
   // E: receiving inspections and stock counts for this person (badges match the "for you" on each page).
   const { id: me } = useActor();
   const { data: inspections = [] } = useInspectionQueue();
@@ -377,7 +387,7 @@ export function InventoryLayout() {
           { to: '/inventory/receiving', label: 'Receive', icon: <PackageSearch className={mIcon} />, count: myInspections },
           { to: '/inventory/counts', label: 'Counts', icon: <CalendarCheck className={mIcon} />, count: myCounts },
           { to: '/inventory/alerts', label: 'Alerts', icon: <BellRing className={mIcon} />, count: alerts?.count },
-          { to: '/inventory/transfers', label: 'Transfers', icon: <ArrowRightLeft className={mIcon} />, count: transfersInTransit },
+          ...(canTransfer ? [{ to: '/inventory/transfers', label: 'Transfers', icon: <ArrowRightLeft className={mIcon} />, count: transfersInTransit }] : []),
           { to: '/inventory/damaged', label: 'Damage', icon: <PackageX className={mIcon} /> },
           { to: '/inventory/stock', label: 'Stock', icon: <Package className={mIcon} /> },
           { to: '/inventory/crew', label: 'Crew', icon: <UsersRound className={mIcon} /> },

@@ -58,17 +58,17 @@ export const SCAN_SAMPLES: ScanSample[] = [
     },
   },
   {
-    id: 'order-whatsapp-oldskool',
+    id: 'order-whatsapp-seabreeze',
     kind: 'CUSTOMER_ORDER',
     title: 'WhatsApp order (screenshot)',
-    hint: 'OLDSKOOL CAFE: codes and names in a chat, a dozen, a rate the customer typed',
-    url: '/samples/order-whatsapp-oldskool.png',
-    fileName: 'order-whatsapp-oldskool.png',
+    hint: 'SEABREEZE CAFE: codes and names in a chat, a dozen, a rate the customer typed',
+    url: '/samples/order-whatsapp-seabreeze.png',
+    fileName: 'order-whatsapp-seabreeze.png',
     extraction: {
       kind: 'CUSTOMER_ORDER',
       reader,
-      sampleId: 'order-whatsapp-oldskool',
-      party: { name: 'Oldskool Cafe UD', phone: '+91 94471 02938', gstin: null, address: null },
+      sampleId: 'order-whatsapp-seabreeze',
+      party: { name: 'Seabreeze Cafe UD', phone: '+91 94471 02938', gstin: null, address: null },
       docNo: null,
       docDate: '2026-10-26',
       lines: [

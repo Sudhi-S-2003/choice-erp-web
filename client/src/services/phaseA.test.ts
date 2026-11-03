@@ -127,14 +127,14 @@ describe('collections against old bills', () => {
     expect(toCustomerView(getDb(), customer('cust-007')).standing.stage).toBe('BLOCK');
     const r = recordCollection(
       {
-        customerId: 'cust-007', allocation: 'SELECTED', billIds: [bill('FW-04987/26-27').id],
+        customerId: 'cust-007', allocation: 'SELECTED', billIds: [bill('CW-04987/26-27').id],
         components: [{ mode: 'CHEQUE', amount: 50000, reference: '004512' }, { mode: 'BANK', amount: 30000, reference: 'NEFT/7781203' }],
       },
       BILLING,
     );
     expect(r.receipt).toMatchObject({ receiptNo: 'RCT-00001/26-27', total: 80000, context: 'COLLECTION', orderId: null });
-    expect(r.receipt.allocations).toEqual([{ billId: bill('FW-04987/26-27').id, ref: 'FW-04987/26-27', amount: 80000 }]);
-    expect(bill('FW-04987/26-27').pending).toBe(0);
+    expect(r.receipt.allocations).toEqual([{ billId: bill('CW-04987/26-27').id, ref: 'CW-04987/26-27', amount: 80000 }]);
+    expect(bill('CW-04987/26-27').pending).toBe(0);
     expect(customer('cust-007').currentOutstanding).toBe(35400);
     expect(r.standing).toMatchObject({ stage: 'WARN', overdueAmount: 35400, oldestOverdueDays: 9 });
     expect(lastEvent()!.detail).toMatch(/BLOCK → WARN/);
@@ -153,8 +153,8 @@ describe('collections against old bills', () => {
   it('oldest-first spills into the next bill; cheques need a number', () => {
     expect(() => recordCollection({ customerId: 'cust-007', allocation: 'OLDEST_FIRST', components: [{ mode: 'CHEQUE', amount: 100 }] }, BILLING)).toThrow(/Cheque number/);
     recordCollection({ customerId: 'cust-007', allocation: 'OLDEST_FIRST', components: [{ mode: 'CASH', amount: 100000 }], cashTendered: 100000 }, BILLING);
-    expect(bill('FW-04987/26-27').pending).toBe(0);
-    expect(bill('FW-05420/26-27').pending).toBe(15400);
+    expect(bill('CW-04987/26-27').pending).toBe(0);
+    expect(bill('CW-05420/26-27').pending).toBe(15400);
     expect(customer('cust-007').currentOutstanding).toBe(15400);
     expect(() => recordCollection({ customerId: 'cust-007', allocation: 'OLDEST_FIRST', components: [{ mode: 'UPI', amount: 20000 }] }, BILLING)).toThrow(/Advance/);
   });
@@ -265,18 +265,18 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
     const base = { deliveryRequired: true, submitToInventory: true };
     const settings = { creditWarnPct: 80, ewayThreshold: 0, nearExpiryDays: 30 };
 
-    // §2 Scenario 1: ABC Food Services, override, damage flagged, FW-05696 on TRIP-0045, delivered, closed at 48,278 km
-    const s1 = orders.createOrder({ ...base, customerId: 'cust-002', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', priority: 'URGENT', items: [line('item-ctl1001', 'gdn-chk', 12, 620), line('item-ctl1001', 'gdn-ptt', 5, 620)] }, BILLING);
+    // §2 Scenario 1: ABC Food Services, override, damage flagged, CW-05696 on TRIP-0045, delivered, closed at 48,278 km
+    const s1 = orders.createOrder({ ...base, customerId: 'cust-002', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', priority: 'URGENT', items: [line('item-ctl1001', 'gdn-chk', 12, 620), line('item-ctl1001', 'gdn-wm', 5, 620)] }, BILLING);
     orders.approveCreditOverride(s1.id, { note: 'Approved by MD - key institutional account' }, 'usr-arun');
     const [chk, ptt] = orders.getOrder(s1.id).items;
     inventory.verifyOrder(s1.id, { verificationResults: [{ orderItemId: chk.id, verifiedQty: 10, isDiscrepancy: true, reason: 'DAMAGED' }, { orderItemId: ptt.id, verifiedQty: 5, isDiscrepancy: false }] }, GODOWN);
-    orders.adjustOrder(s1.id, { resubmitToInventory: true, adjustedItems: [line('item-ctl1001', 'gdn-chk', 10, 620), line('item-ctl1001', 'gdn-ptt', 5, 620)] }, BILLING);
+    orders.adjustOrder(s1.id, { resubmitToInventory: true, adjustedItems: [line('item-ctl1001', 'gdn-chk', 10, 620), line('item-ctl1001', 'gdn-wm', 5, 620)] }, BILLING);
     verifyAll(s1.id);
     const t1 = loadAndRelease({ vehicleId: 'veh-tata-ace', driverId: 'usr-suresh', routeName: 'r', stops: [{ orderId: s1.id, priority: 1 }] }, BILLING);
     dispatch.startTrip(t1.tripId, { startOdometer: 48250, takenFromYardId: 'yard-2' }, 'usr-suresh');
     dispatch.deliverOrder(s1.id, { podPhotoUrl: POD, receiverName: 'Chef Rajesh (Head Kitchen)' }, 'usr-suresh');
     dispatch.completeTrip(t1.tripId, { endOdometer: 48278, parkedAtYardId: 'yard-2' }, 'usr-suresh');
-    // §3 Scenario 2: counter sale FR-03009, ₹168 cash + ₹200 UPI → RCT-00001
+    // §3 Scenario 2: counter sale CR-03009, ₹168 cash + ₹200 UPI → RCT-00001
     orders.createCounterSale(
       { ...base, deliveryRequired: false, submitToInventory: false, customerId: 'cust-006', priceLevel: 'Cash & Carry', paymentMode: 'CASH', items: [line('item-fruit-88', 'gdn-chk', 2, 28.8), line('item-2m-white', 'gdn-chk', 1, 257.14)] },
       { components: [{ mode: 'CASH', amount: 168 }, { mode: 'UPI', amount: 200, reference: 'UPI/42890123' }], cashTendered: 200 },
@@ -288,7 +288,7 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
     const s4 = orders.createOrder({ ...base, customerId: 'cust-007', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', items: [line('item-mcc-9mm', 'gdn-chk', 10, 141)] }, BILLING);
     orders.rejectCreditOverride(s4.id, { note: 'Collect advance - account overdue' }, 'usr-arun');
     orders.createOrder({ ...base, orderId: s4.id, customerId: 'cust-007', priceLevel: 'Cash & Carry', paymentMode: 'CASH', items: [line('item-mcc-9mm', 'gdn-chk', 10, 141)] }, BILLING);
-    // §6 Scenario 5: Cape Comorin (IGST, credit) + THE CHINESE BOX (COD) on Rajesh's TRIP-0046
+    // §6 Scenario 5: Cape Comorin (IGST, credit) + THE JADE WOK (COD) on Rajesh's TRIP-0046
     const cape = orders.createOrder({ ...base, customerId: 'cust-008', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', items: [line('item-mcc-9mm', 'gdn-chk', 10, 141)] }, BILLING);
     const box = orders.createOrder({ ...base, customerId: 'cust-003', priceLevel: 'Cash & Carry', paymentMode: 'CASH', items: [line('item-fort-sun', 'gdn-chk', 10, 180)] }, BILLING);
     verifyAll(cape.id);
@@ -297,7 +297,7 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
     dispatch.startTrip(t2.tripId, { startOdometer: 62890, takenFromYardId: 'yard-3' }, 'usr-rajesh');
     dispatch.deliverOrder(box.id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: 1000 }, { mode: 'UPI', amount: 890, reference: 'UPI/88213' }] }, 'usr-rajesh');
     dispatch.deliverOrder(cape.id, { podPhotoUrl: POD, receiverName: 'Chef' }, 'usr-rajesh');
-    // §7 Scenario 6: grace 10 days blocks an OLDSKOOL credit order, then back to 30
+    // §7 Scenario 6: grace 10 days blocks an SEABREEZE credit order, then back to 30
     updateSettings({ ...settings, overdueGraceDays: 10 }, 'usr-arun');
     expect(orders.createOrder({ ...base, customerId: 'cust-001', priceLevel: 'Cash & Carry', paymentMode: 'CREDIT', items: [line('item-fort-sun', 'gdn-chk', 1, 180)] }, BILLING).status).toBe('CREDIT_HOLD');
     updateSettings({ ...settings, overdueGraceDays: 30 }, 'usr-arun');
@@ -316,10 +316,10 @@ describe('Phase A demo script (testing-and-demo-script.md §8–§10) on the dem
     expect(tour.ageing.map((a) => a.amount)).toEqual([1779455, 400849, 235400, 0, 80000]);
     expect(tour.topRisk[0].customer.id).toBe('cust-007');
 
-    // §9 Scenario 8: Saatvik pays FW-04987 — ₹30,000 cash + ₹50,000 cheque → RCT-00003, Blocked → Warning
+    // §9 Scenario 8: Saatvik pays CW-04987 — ₹30,000 cash + ₹50,000 cheque → RCT-00003, Blocked → Warning
     const r = recordCollection(
       {
-        customerId: 'cust-007', allocation: 'SELECTED', billIds: [bill('FW-04987/26-27').id],
+        customerId: 'cust-007', allocation: 'SELECTED', billIds: [bill('CW-04987/26-27').id],
         components: [{ mode: 'CASH', amount: 30000 }, { mode: 'CHEQUE', amount: 50000, reference: '004512' }],
       },
       BILLING,

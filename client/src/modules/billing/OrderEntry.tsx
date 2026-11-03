@@ -118,7 +118,11 @@ export default function OrderEntry() {
     }
   });
 
-  const priceFor = useCallback((item: ItemView, level: PriceLevel) => item.prices[level] ?? item.mrp, []);
+  // A1 (real data, interim): an item with no sampled rate has no price — the field stays blank for billing to type.
+  const priceFor = useCallback((item: ItemView, level: PriceLevel) => {
+    const p = item.prices[level] ?? item.mrp;
+    return p ? String(p) : '';
+  }, []);
 
   const selectCustomer = (c: CustomerView) => {
     const delivery = c.customerType !== 'WALKIN';
@@ -130,7 +134,7 @@ export default function OrderEntry() {
       wantedBy: isoDay(delivery ? 1 : 0),
       lines: draft.lines.map((l) => {
         const item = l.itemId ? itemById.get(l.itemId) : null;
-        return item ? { ...l, unitPrice: String(priceFor(item, c.defaultPriceLevel)) } : l;
+        return item ? { ...l, unitPrice: priceFor(item, c.defaultPriceLevel) } : l;
       }),
     });
     setRequestNote('');
@@ -143,7 +147,7 @@ export default function OrderEntry() {
       priceLevel: level,
       lines: draft.lines.map((l) => {
         const item = l.itemId ? itemById.get(l.itemId) : null;
-        return item ? { ...l, unitPrice: String(priceFor(item, level)) } : l;
+        return item ? { ...l, unitPrice: priceFor(item, level) } : l;
       }),
     });
 
@@ -460,7 +464,7 @@ export default function OrderEntry() {
                       filter={(i, q) => tokenMatch(q, i.sku, i.name, i.shortCode)}
                       search={rankItems}
                       onSelect={(i) => {
-                        draft.updateLine(l.key, { itemId: i.id, unitPrice: String(priceFor(i, draft.priceLevel)) });
+                        draft.updateLine(l.key, { itemId: i.id, unitPrice: priceFor(i, draft.priceLevel) });
                         setFocusNext(`${l.key}:qty`);
                       }}
                       onEnterClosed={() => l.item && setFocusNext(`${l.key}:qty`)}

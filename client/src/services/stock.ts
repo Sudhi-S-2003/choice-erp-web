@@ -14,9 +14,29 @@ export interface GodownStock {
   available: number;
 }
 
+/**
+ * A1: rows grouped by item, built once per table (real data has thousands of items). Keyed on the array and its
+ * length: a commit makes new arrays, and inside a transaction a batch is only ever added (length changes) or
+ * changed in place (same objects, so the sums stay right).
+ */
+const byItemCache = new WeakMap<readonly { itemId: string }[], { length: number; map: Map<string, unknown[]> }>();
+export function rowsByItem<T extends { itemId: string }>(rows: readonly T[]): Map<string, T[]> {
+  const hit = byItemCache.get(rows);
+  if (hit && hit.length === rows.length) return hit.map as Map<string, T[]>;
+  const map = new Map<string, T[]>();
+  for (const r of rows) {
+    const list = map.get(r.itemId);
+    if (list) list.push(r);
+    else map.set(r.itemId, [r]);
+  }
+  byItemCache.set(rows, { length: rows.length, map });
+  return map;
+}
+
 export function godownStock(db: Database, itemId: string): GodownStock[] {
+  const mine = rowsByItem(db.batches).get(itemId) ?? [];
   return db.godowns.map((g) => {
-    const batches = db.batches.filter((b) => b.itemId === itemId && b.godownId === g.id);
+    const batches = mine.filter((b) => b.godownId === g.id);
     const sum = (f: (b: ItemBatch) => number) => round3(batches.reduce((s, b) => s + f(b), 0));
     return {
       godownId: g.id,

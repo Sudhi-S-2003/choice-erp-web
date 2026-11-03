@@ -40,10 +40,10 @@ describe('helpers', () => {
     const at = new Date('2026-10-14T10:00:00');
     expect(fullFiscalYear(at)).toBe('2026-27');
     expect(fullFiscalYear(new Date('2027-03-31T10:00:00'))).toBe('2026-27');
-    const irn = irnFor('32AACCC9988L1Z3', 'INV', 'FW-05696/26-27', at);
-    expect(irn).toBe(sha256Hex('32AACCC9988L1Z32026-27INVFW-05696/26-27'));
+    const irn = irnFor('32AACCC9988L1Z3', 'INV', 'CW-05696/26-27', at);
+    expect(irn).toBe(sha256Hex('32AACCC9988L1Z32026-27INVCW-05696/26-27'));
     expect(irn).toMatch(/^[0-9a-f]{64}$/);
-    expect(irnFor('32AACCC9988L1Z3', 'INV', 'FW-05697/26-27', at)).not.toBe(irn);
+    expect(irnFor('32AACCC9988L1Z3', 'INV', 'CW-05697/26-27', at)).not.toBe(irn);
   });
 
   it('gives one day per 200 km (or part), ending at midnight', () => {
@@ -59,7 +59,7 @@ describe('helpers', () => {
 
 describe('dispatch mints e-Invoices and e-Way Bills', () => {
   it('gives every dispatched bill an e-Way Bill with the vehicle as Part B, and IRNs to B2B buyers only', () => {
-    const b2b = deliveryOrder('cust-003', 2); // THE CHINESE BOX: registered, ₹ well under 50,000
+    const b2b = deliveryOrder('cust-003', 2); // THE JADE WOK: registered, ₹ well under 50,000
     const walkIn = deliveryOrder('cust-006', 1); // CASH SALES: unregistered
     const trip = loadAndRelease(
       { vehicleId: 'veh-tata-ace', driverId: 'usr-suresh', routeName: 'Central', stops: [{ orderId: b2b, priority: 1 }, { orderId: walkIn, priority: 2 }] },
@@ -113,17 +113,17 @@ describe('godown-to-godown transfers (delivery challan)', () => {
 
   it('dispatches on a challan with an e-Way Bill, then lands as the same batch at the other godown', () => {
     const before = ft901().qtyPhysical;
-    const t = createTransfer({ fromGodownId: 'gdn-chk', toGodownId: 'gdn-ptt', vehicleId: 'veh-dost', takenFromYardId: 'yard-3', distanceKm: 4, lines: [{ batchId: 'batch-ft-901', qty: 20 }] }, GODOWN);
+    const t = createTransfer({ fromGodownId: 'gdn-chk', toGodownId: 'gdn-wm', vehicleId: 'veh-dost', takenFromYardId: 'yard-3', distanceKm: 4, lines: [{ batchId: 'batch-ft-901', qty: 20 }] }, GODOWN);
     expect(t.challanNo).toMatch(/^DC-00001\/\d{2}-\d{2}$/);
     expect(t.status).toBe('IN_TRANSIT');
     expect(t.ewayBill).toMatchObject({ docType: 'CHL', docNo: t.challanNo, vehicleNo: 'KL01BW8821', distanceKm: 4 });
     expect(t.totalValue).toBe(3020); // 20 × ₹151 last purchase rate
     expect(ft901().qtyPhysical).toBe(before - 20);
-    expect(getDb().batches.some((b) => b.godownId === 'gdn-ptt' && b.batchNumber === 'FT-901')).toBe(false);
+    expect(getDb().batches.some((b) => b.godownId === 'gdn-wm' && b.batchNumber === 'FT-901')).toBe(false);
 
     const r = receiveTransfer(t.id, { parkedAtYardId: 'yard-3' }, 'usr-biju');
     expect(r.status).toBe('RECEIVED');
-    const landed = getDb().batches.find((b) => b.godownId === 'gdn-ptt' && b.batchNumber === 'FT-901')!;
+    const landed = getDb().batches.find((b) => b.godownId === 'gdn-wm' && b.batchNumber === 'FT-901')!;
     expect(landed.qtyPhysical).toBe(20);
     expect(landed.expiryDate).toBe(ft901().expiryDate);
     expect(() => receiveTransfer(t.id, { parkedAtYardId: 'yard-3' }, 'usr-biju')).toThrow(/already received/);
@@ -133,7 +133,7 @@ describe('godown-to-godown transfers (delivery challan)', () => {
 
   it('refuses more than the free stock, the wrong godown, the same godown and a busy vehicle', () => {
     const free = ft901().qtyPhysical;
-    const base = { fromGodownId: 'gdn-chk', toGodownId: 'gdn-ptt', vehicleId: 'veh-dost', takenFromYardId: 'yard-3', distanceKm: 4 };
+    const base = { fromGodownId: 'gdn-chk', toGodownId: 'gdn-wm', vehicleId: 'veh-dost', takenFromYardId: 'yard-3', distanceKm: 4 };
     expect(() => createTransfer({ ...base, lines: [{ batchId: 'batch-ft-901', qty: free + 1 }] }, GODOWN)).toThrow(/free to move/);
     expect(() => createTransfer({ ...base, lines: [{ batchId: 'batch-ft-902', qty: 1 }] }, GODOWN)).toThrow(/not stored/);
     expect(() => createTransfer({ ...base, toGodownId: 'gdn-chk', lines: [{ batchId: 'batch-ft-901', qty: 1 }] }, GODOWN)).toThrow(/different godowns/);

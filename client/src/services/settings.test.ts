@@ -15,7 +15,8 @@ const MD = 'usr-mohan';
 const BILLING = 'usr-anjali';
 
 const ctl = () => getDb().companies.find((c) => c.id === 'co-ctl')!;
-const fs = () => getDb().companies.find((c) => c.id === 'co-fs')!;
+// A1: each company's book holds its own master; the FS one is in the FS book.
+const fs = () => buildSeed(undefined, 'FS').companies[0];
 const editable = (c: ReturnType<typeof ctl>) => {
   const { id: _id, code: _code, ...rest } = c;
   return rest;
@@ -29,7 +30,7 @@ const counterSale = () =>
   orders.createCounterSale(
     {
       customerId: 'cust-006', priceLevel: 'Cash & Carry', deliveryRequired: false, paymentMode: 'CASH', submitToInventory: false,
-      items: [{ itemId: 'item-fruit-88', godownId: 'gdn-ptt', quantity: 1, unitPrice: 28.8 }],
+      items: [{ itemId: 'item-fruit-88', godownId: 'gdn-wm', quantity: 1, unitPrice: 28.8 }],
     },
     { components: [{ mode: 'CASH', amount: 32 }] },
     BILLING,
@@ -84,8 +85,10 @@ describe('company master', () => {
   it('lets only the supervisor edit, and saves the Food Solutions placeholders unchanged', () => {
     expect(() => updateCompany('co-ctl', { ...editable(ctl()), phone: '1' }, MD)).toThrow(/Only the supervisor/);
     expect(() => updateCompany('co-ctl', { ...editable(ctl()), phone: '1' }, BILLING)).toThrow(/Only the supervisor/);
+    resetDb(buildSeed(undefined, 'FS'));
     updateCompany('co-fs', editable(fs()), ADMIN);
     expect(getDb().audit).toHaveLength(0); // nothing changed, nothing logged
+    expect(getDb().companies.map((c) => c.code)).toEqual(['FS']);
   });
 
   it('prints the edited master on the next invoice', () => {
@@ -107,40 +110,40 @@ describe('company master', () => {
 });
 
 describe('document numbering', () => {
-  it('starts retail at FR-03009 and the counter sale takes it', () => {
-    expect(numbering().find((r) => r.key === 'FR')).toMatchObject({ next: 3009, preview: 'FR-03009/26-27', highestUsed: 2961, lastUsed: 'FR-02961/26-27' });
-    expect(numbering().find((r) => r.key === 'FW')).toMatchObject({ next: 5696, highestUsed: 5695 });
-    expect(counterSale().invoiceNo).toBe('FR-03009/26-27');
+  it('starts retail at CR-03009 and the counter sale takes it', () => {
+    expect(numbering().find((r) => r.key === 'RET')).toMatchObject({ next: 3009, preview: 'CR-03009/26-27', highestUsed: 2961, lastUsed: 'CR-02961/26-27' });
+    expect(numbering().find((r) => r.key === 'INST')).toMatchObject({ next: 5696, highestUsed: 5695 });
+    expect(counterSale().invoiceNo).toBe('CR-03009/26-27');
   });
 
   it('refuses numbers at or below the highest used, opening bills included', () => {
-    expect(() => updateNumbering({ FW: 5695 }, ADMIN)).toThrow(/FW-05695\/26-27/); // opening bill
-    expect(() => updateNumbering({ FR: 2961 }, ADMIN)).toThrow(/FR-02961\/26-27/); // opening bill
-    expect(() => updateNumbering({ FR: 100 }, ADMIN)).toThrow(/lowest allowed next number is 2962/);
-    counterSale(); // FR-03009 + RCT-00001
-    expect(() => updateNumbering({ FR: 3009 }, ADMIN)).toThrow(/FR-03009\/26-27/);
+    expect(() => updateNumbering({ INST: 5695 }, ADMIN)).toThrow(/CW-05695\/26-27/); // opening bill
+    expect(() => updateNumbering({ RET: 2961 }, ADMIN)).toThrow(/CR-02961\/26-27/); // opening bill
+    expect(() => updateNumbering({ RET: 100 }, ADMIN)).toThrow(/lowest allowed next number is 2962/);
+    counterSale(); // CR-03009 + RCT-00001
+    expect(() => updateNumbering({ RET: 3009 }, ADMIN)).toThrow(/CR-03009\/26-27/);
     expect(() => updateNumbering({ RCT: 1 }, ADMIN)).toThrow(/RCT-00001\/26-27/);
-    expect(getDb().series).toMatchObject({ FW: 5696, FR: 3010, RCT: 2 });
+    expect(getDb().series).toMatchObject({ INST: 5696, RET: 3010, RCT: 2 });
   });
 
-  it('refuses FR-03008 on the demo seed, where history already used it', () => {
+  it('refuses CR-03008 on the demo seed, where history already used it', () => {
     resetDb(buildDemoSeed());
-    expect(() => updateNumbering({ FR: 3008 }, ADMIN)).toThrow(/FR-03008\/26-27/);
+    expect(() => updateNumbering({ RET: 3008 }, ADMIN)).toThrow(/CR-03008\/26-27/);
   });
 
   it('applies a valid raise, audits it, and the next invoice uses it', () => {
-    updateNumbering({ FR: 3150, FW: 5696, DC: 12 }, ADMIN);
-    expect(getDb().series).toMatchObject({ FR: 3150, FW: 5696, DC: 12 });
+    updateNumbering({ RET: 3150, INST: 5696, DC: 12 }, ADMIN);
+    expect(getDb().series).toMatchObject({ RET: 3150, INST: 5696, DC: 12 });
     const events = getDb().audit.filter((e) => e.action === 'NUMBERING_CHANGED');
-    expect(events.map((e) => e.detail)).toEqual(['FR next 3009 → 3150, DC next 1 → 12']);
-    expect(counterSale().invoiceNo).toBe('FR-03150/26-27');
+    expect(events.map((e) => e.detail)).toEqual(['CR next 3009 → 3150, DC next 1 → 12']);
+    expect(counterSale().invoiceNo).toBe('CR-03150/26-27');
   });
 
   it('validates the input and the role', () => {
     expect(() => updateNumbering({}, ADMIN)).toThrow(/at least one/);
-    expect(() => updateNumbering({ FR: 3150.5 }, ADMIN)).toThrow(/whole number/);
-    expect(() => updateNumbering({ FR: 100000 }, ADMIN)).toThrow(/5 digits/);
-    expect(() => updateNumbering({ FR: 3150 }, MD)).toThrow(/Only the supervisor/);
-    expect(getDb().series.FR).toBe(3009);
+    expect(() => updateNumbering({ RET: 3150.5 }, ADMIN)).toThrow(/whole number/);
+    expect(() => updateNumbering({ RET: 100000 }, ADMIN)).toThrow(/5 digits/);
+    expect(() => updateNumbering({ RET: 3150 }, MD)).toThrow(/Only the supervisor/);
+    expect(getDb().series.RET).toBe(3009);
   });
 });

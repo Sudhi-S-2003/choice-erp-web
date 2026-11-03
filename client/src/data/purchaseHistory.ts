@@ -60,7 +60,7 @@ const PLANS: Plan[] = [
     shortClose: { daysAgo: 12, reason: 'Supplier will credit the 4 leaking bottles instead of replacing them' },
   },
   {
-    supplierId: 'sup-005', godownId: 'gdn-ptt', raised: 16, approval: false,
+    supplierId: 'sup-005', godownId: 'gdn-wm', raised: 16, approval: false,
     arrivals: [{ daysAgo: 15, doc: 'TDD/1093', by: 'usr-biju' }],
     lines: [{ sku: 'MILK-UHT', qty: 120, deliveries: [[120, 120, 0]], batch: 'MM-552' }],
     bill: { no: 'TDD/INV/1093', daysAgo: 15 },
@@ -68,7 +68,7 @@ const PLANS: Plan[] = [
   {
     // Delivered before the sales history starts (Pattom sells from this stock all month); the supplier's
     // bill came with its monthly statement, so the bill date (and the payables ageing) is recent.
-    supplierId: 'sup-004', godownId: 'gdn-ptt', raised: 35, approval: true,
+    supplierId: 'sup-004', godownId: 'gdn-wm', raised: 35, approval: true,
     arrivals: [{ daysAgo: 32, doc: 'CSS/DN/3310', by: 'usr-manoj' }],
     lines: [
       { sku: 'FRUIT-88', qty: 600, deliveries: [[600, 600, 0]], batch: 'FM-111' },
@@ -89,12 +89,12 @@ const PLANS: Plan[] = [
   {
     // F: a top-up delivered with the supplier's tax invoice KCC/26-27/0457 and not billed yet, for the
     // sample supplier invoice on the Scan bill screen (public/samples/bill-kcc-0457.png).
-    // Pettah has no other receipts of these batches, so no running balance goes below zero.
-    supplierId: 'sup-001', godownId: 'gdn-ptt', raised: 4, approval: false,
+    // World Market has no other receipts of these batches, so no running balance goes below zero.
+    supplierId: 'sup-001', godownId: 'gdn-wm', raised: 4, approval: false,
     arrivals: [{ daysAgo: 2, doc: 'KCC/26-27/0457', by: 'usr-biju' }],
     lines: [
       { sku: 'CTL1002', qty: 12, deliveries: [[12, 12, 0]], batch: 'NGT-102' },
-      { sku: 'CTL1001', qty: 4, deliveries: [[4, 4, 0]], batch: 'B-2610-PTT' },
+      { sku: 'CTL1001', qty: 4, deliveries: [[4, 4, 0]], batch: 'B-2610-WM' },
     ],
     bill: null,
   },

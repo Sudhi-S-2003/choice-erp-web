@@ -410,7 +410,7 @@ async function main() {
   const customersData = [
     {
       code: 'CUST-001',
-      name: 'OLDSKOOL CAFE - UD',
+      name: 'SEABREEZE CAFE - UD',
       customerType: CustomerType.HORECA,
       gstin: '32AAJFO9812K1Z4',
       address: 'Near Cafe Coffee Day, Kuravankonam',
@@ -438,7 +438,7 @@ async function main() {
     },
     {
       code: 'CUST-003',
-      name: 'THE CHINESE BOX',
+      name: 'THE JADE WOK',
       customerType: CustomerType.RETAIL,
       gstin: '32BBBPK8821L1Z2',
       address: 'MG Road, Statue Junction',
@@ -949,7 +949,7 @@ model Settings {
 | Company print details | State `32`, address, city Thiruvananthapuram, phone, e-mail, FSSAI, PAN, bank and branch. Choice Trade Links carries its real master with GSTIN, PAN and account number masked; Food Solutions is still demo placeholders (see §3.7). |
 | Customer `stateCode` | `32` (Kerala) for CUST-001 … CUST-007 |
 | New customer **CUST-008** | `Cape Comorin Caterers (Inter-State IGST Demo)`, HORECA, GSTIN `33AAKFC4471M1Z6`, Nagercoil (Tamil Nadu, state `33`), limit ₹2,00,000, outstanding ₹45,000, 21 days, Cash & Carry (every customer's default since C1, §3.8) |
-| Bill-wise opening balances | For each customer, the bills add up to `currentOutstanding`. Bill dates are relative to seed time, so the ageing looks the same on any demo day. OLDSKOOL's `FW-05695/26-27` is the real ₹16,924 bill from the Tally extract. |
+| Bill-wise opening balances | For each customer, the bills add up to `currentOutstanding`. Bill dates are relative to seed time, so the ageing looks the same on any demo day. SEABREEZE's `FW-05695/26-27` (₹16,924) is its most recent opening bill (DEMO; A1 renumbers it `CW-05695`). |
 | Settings | warn 80%, grace 30 days, e-Way threshold `0` (every dispatched bill), supplier state `32`, invoicing company `CTL` (Choice Trade Links issues every invoice, whichever godown ships), near-expiry 30 days |
 | Number series (next to mint) | `FW-05696/26-27`, `FR-03009/26-27` (Tally already used FR-03008), `RCT-00001/26-27`, `DC-00001/26-27`; editable by the supervisor under Document numbering (§3.7) |
 
@@ -957,9 +957,9 @@ Credit standing that results from the seeded bills:
 
 | Customer | Outstanding / Limit | Overdue | Standing |
 | :--- | :--- | :--- | :--- |
-| OLDSKOOL CAFE - UD | ₹2,86,223 / ₹3,00,000 | ₹1,70,849 (oldest 12 days) | Warn |
+| SEABREEZE CAFE - UD | ₹2,86,223 / ₹3,00,000 | ₹1,70,849 (oldest 12 days) | Warn |
 | ABC Food Services | ₹4,92,000 / ₹5,00,000 | ₹1,40,000 (8 days) | Warn |
-| THE CHINESE BOX | ₹5,835 / ₹50,000 | — | Good |
+| THE JADE WOK | ₹5,835 / ₹50,000 | — | Good |
 | Lulu Hypermarket (Kottiyam) | ₹14,20,000 / ₹25,00,000 | ₹2,90,000 (7 days) | Warn |
 | Hotel Sea Pearl | ₹1,20,000 / ₹3,00,000 | — | Good |
 | CASH SALES (Counter) | cash only | — | Good |
@@ -1279,7 +1279,7 @@ model AuditEvent {
 * **Audit actions.** New area *Security & loading*: `ASSIGNED_FOR_LOADING`, `TRIP_ASSIGNED`, `RECHECK_REQUESTED`, `LOAD_LINE_FLAGGED`, `LOAD_RECHECK`, `LOAD_CHECKED`, `TRIP_LOAD_CHECKED`, `REVOKED_FROM_TRIP`, `TRIP_CANCELLED`. Dispatch: `ASSIGNED_TO_VEHICLE` (now *Invoiced & released*) and `TRIP_RELEASED` (replaces `MANIFEST_CREATED`). Orders: `RESTAGED`. Security's line ticks are saved but not audited one by one; the sign-off is.
 * **Seed:**
   * New user `usr-security`, **Vinod S (Security)**, role `SECURITY` (DEMO placeholder name).
-  * **Every customer's `defaultPriceLevel` is `Cash & Carry`** (was INSTITUTIONAL for HoReCa and supermarkets, Retail for THE CHINESE BOX). Billing can still pick another level per order.
+  * **Every customer's `defaultPriceLevel` is `Cash & Carry`** (was INSTITUTIONAL for HoReCa and supermarkets, Retail for THE JADE WOK). Billing can still pick another level per order.
   * The 30-day demo history prices each order at its customer's default level and records each trip's assignment, load check (by Vinod S) and release, so stage times and the activity log replay the same way as live trips.
 * **Storage:** the browser store moves to `choice-erp-mvp-db-v7`.
 
@@ -1793,7 +1793,67 @@ model CustomerNotice {
 * **Scans.** Registering stores the document and the reader's `extraction` only (`SCAN_READ`). The analysis (party, each line's product with confidence and reason, normalised quantity, rate, PO line, state) is recomputed from the live masters while the scan is open, so an approved new product resolves its line. Converting is one transaction: a customer order saves a `DRAFT` through order entry's rules (`DRAFT_SAVED` with `refs.scanId`, then `SCAN_CONVERTED`); a supplier bill goes through the supplier-bill service (duplicate refusal, 3-way check, acceptance; `BILL_ENTERED` names the scan, then `SCAN_CONVERTED`). Every extracted line must be converted or left off with a reason, once. Discarding needs a reason (`SCAN_DISCARDED`). A converted or discarded scan cannot change.
 * **New products.** `PRODUCT_REQUESTED` (billing for customer orders, purchase for supplier bills, or the supervisor); `PRODUCT_APPROVED` by purchase or the supervisor (not the requester) creates the `StockItem` (next `CTL` SKU, `reorderLevel` 0, `lastPurchaseRate` = purchase rate, `mrp` = MRP or the selling price) with an `ItemPrice` at the selling price for INSTITUTIONAL, Cash & Carry and Retail; `PRODUCT_REJECTED` needs a note.
 * **E-mail.** Live events are queued in the same transaction as the invoice, receipt, delivery or credit hold; a message is `QUEUED`, or `SKIPPED` with a reason (no address; event switched off). `EMAIL_SCHEDULE_RUN` (user `system`) queues overdue reminders (the highest stage a bill has reached) and last month's statements for customers with a credit limit. The dispatcher claims due messages (`SENDING`, `attempts + 1`), sends them through `MailSender`, and sets `SENT`, `NOT_SENT` (refused for good: *delivery not configured* today), `QUEUED` again with `nextAttemptAt` after a temporary failure (backoff 1 min, 5 min, 15 min, 1 h, 6 h), or `FAILED` after 5 attempts. A `SENDING` message older than 2 minutes is picked up again. The supervisor re-queues `NOT_SENT` / `FAILED` mail, or `SKIPPED` mail once the customer has an address and the event is on (`EMAIL_REQUEUED`). Other audit actions: `CUSTOMER_EMAIL_CHANGED`, `EMAIL_SETTINGS_CHANGED`, `EMAIL_TEMPLATE_SAVED`, `EMAIL_TEMPLATE_RESET`, `NOTICE_SENT`. Automatic e-mails are not repeated in the activity log: the outbox is their record.
-* **Seed:** customer e-mails (`.demo` domains): CUST-001 `accounts@oldskoolcafe.demo`, CUST-002 `purchase@abcfoodservices.demo`, CUST-004 `kottiyam.receiving@lulu-hyper.demo`, CUST-005 `stores@hotelseapearl.demo`, CUST-008 `accounts@capecomorincaterers.demo`; CUST-003, CUST-006 and CUST-007 have none on purpose. E-mail settings: sender *Choice Trade Links* `no-reply@choicetradelinks.demo`, reply-to `accounts@choicetradelinks.demo` (DEMO addresses until the domain is set up), every event on, warning 80%, reminders 7 / 15 / 30 days. Series `SCN: 1, NPR: 1, NTC: 1`. Empty scans, requests, templates, notices and outbox.
+* **Seed:** customer e-mails (`.demo` domains): CUST-001 `accounts@seabreezecafe.demo`, CUST-002 `purchase@abcfoodservices.demo`, CUST-004 `kottiyam.receiving@lulu-hyper.demo`, CUST-005 `stores@hotelseapearl.demo`, CUST-008 `accounts@capecomorincaterers.demo`; CUST-003, CUST-006 and CUST-007 have none on purpose. E-mail settings: sender *Choice Trade Links* `no-reply@choicetradelinks.demo`, reply-to `accounts@choicetradelinks.demo` (DEMO addresses until the domain is set up), every event on, warning 80%, reminders 7 / 15 / 30 days. Series `SCN: 1, NPR: 1, NTC: 1`. Empty scans, requests, templates, notices and outbox.
 * **Demo history:** `PO-H0006` (Kerala Cold Chain Poultry → Godown 2 (Pettah): Chicken Nuggets 1kg × 12 @ ₹252, Chicken Breast Boneless 2kg × 4 @ ₹512) sent 4 days ago and received 2 days ago on `GRN-H0006`, delivery note `KCC/26-27/0457`, inspected by Biju, all accepted into NGT-102 / B-2610-PTT, **not billed**: the sample tax invoice is billed against it. The goods are already in the seed's stock (no batch changes) and nothing is on order, so every existing figure is unchanged.
 * **Sample documents** (`client/public/samples/`, DEMO, generated): the handwritten order and the chat screenshot from seed customers, and the tax invoice from SUP-001 with its synthetic GSTIN and Choice Trade Links' **masked** GSTIN. Their fixtures are in `client/src/data/scanSamples.ts`.
 * **Storage:** the browser store moves to `choice-erp-mvp-db-v11`.
+
+### 3.13 A1: two companies, per-company numbering, godowns per company, sister-company goods, opening balances, real data (3 Nov)
+
+Batch A1 of *Option A: make the ERP match the real business* (confirmed 3 Nov). Decisions: two companies now; fully real data but **local only**; godown → company is a setting (World Market belongs to CTL).
+
+**One book per company.** Each company is its own database (in the backend: its own schema, or a `company_code` on every table and every query). In the MVP each book is an IndexedDB database `choice-erp-book-<CTL|FS>-<demo|real>`; users and personas are shared (`choice-erp-shared-<mode>` holds the users and the sister-company invoices). Every document row and audit entry carries its company (gap G1):
+
+```prisma
+enum CompanyCode { CTL FS }
+model SalesOrder     { /* … */ companyCode CompanyCode }   // and Receipt, DeliveryTrip, StockTransfer, DamageAuditLog, CustomerBill,
+model AuditEvent     { /* … */ companyCode CompanyCode }   // PurchaseOrder, GoodsReceipt, PurchaseBill, SupplierPayment, StockCount,
+                                                           // ScannedDocument, EmailMessage, CustomerNotice
+model Company   { /* … */ tallyName String }               // SVCURRENTCOMPANY: "CHOICE TRADE LINKS" / "FOOD SOLUTIONS"
+model Godown    { /* … */ active Boolean @default(true)
+                  tallyPosting GodownTallyPosting           // MAIN_LOCATION | WM_ITEMS (World Market's WM- stock items, tally-mapping §6)
+                  movedTo CompanyCode? }                    // an empty godown handed to the sister company's book
+model Customer  { /* … */ sisterCompany CompanyCode?  tallyName String?  tallyGroup String? }   // tallyGroup = collector sub-group
+model Supplier  { /* … */ sisterCompany CompanyCode?  tallyName String? }
+model StockItem { /* … */ worldMarket Boolean @default(false)  tallyName String? }               // worldMarket: interim, until A2 merges WM- twins
+model ItemBatch { /* … */ source BatchSource? }             // ESTIMATE (real-data estimate) | OPENING (opening balances import)
+model CustomerBill  { /* … */ opening Boolean @default(false) }
+model PurchaseOrder { /* … */ incomingId String? }          // raised from a sister-company invoice
+
+model IncomingInvoice {                                     // a sale to the sister company, kept outside both books
+  id String @id  mode String  fromCompany CompanyCode  toCompany CompanyCode
+  sellerName String  sellerGstin String  orderId String  invoiceNo String  invoiceDate DateTime @db.Date  invoicedAt DateTime
+  isInterState Boolean  lines Json                          // [{ lineNo, sku, name, tallyName, hsnCode, uom, qty, rate, gstRate, taxable, cgst, sgst, igst, total }]
+  subtotal Decimal  cgstAmount Decimal  sgstAmount Decimal  igstAmount Decimal  extraCharges Decimal  roundOff Decimal  grandTotal Decimal
+  irn String?  ewbNo String?  vehicleNo String?  createdAt DateTime
+}
+
+model OpeningImport   { id String @id  kind OpeningKind  rows Int  total Decimal  replaced Boolean  at DateTime  by String }  // STOCK | CUSTOMER_BILLS | SUPPLIER_BILLS | CASH_BANK
+model CashBankOpening { account String  kind String  amount Decimal  asOf DateTime @db.Date }                               // CASH | BANK
+model OpeningState    { goLiveAt DateTime?  goLiveBy String?  stockEstimated Boolean }
+```
+
+**Numbering per company and financial year (gap G5).** `NumberSeries` now holds `fy` (the Indian financial year the yearly counters belong to), `prefix`, and the counters `INST`, `RET`, `LULU`, `CN` in place of `FW` / `FR`. Format: prefix + 5 digits + `/yy-yy`; credit notes are not zero-filled (`CTL/CN-281/26-27`). The year comes from the document's **Indian business date** (00:30 IST on 1 April is the new year); a document in a later year restarts the yearly counters (`INST RET LULU CN RCT DC PO GRN PB PAY SC SCN`) at 1; orders, trips, Ack, EWB, NPR and NTC keep running.
+
+| Series (Tally voucher type) | CTL | FS | Demo start (CTL / FS) | Real start = Tally last + 1 |
+| :--- | :--- | :--- | :--- | :--- |
+| Institutional (`Sales (I) …`) | `CW-` | `FW-` | CW-05696 / FW-01201 | CW-10171 / FW-06110 |
+| Retail (`Sales (R) …`) | `CR-` | `FR-` | CR-03009 / FR-00801 | CR-00889 / FR-03230 |
+| Lulu (`Sales - Lulu`) | `CLU-` | `FLU-` | CLU-00001 / FLU-00001 | CLU-00577 / FLU-00020 |
+| Credit note (issued from A4) | `CTL/CN-n` | `FS/CN-n` | 1 / 1 | 281 / 49 |
+
+Institutional vs retail still follows the customer type (HoReCa / supermarket → INST); the Lulu channel that selects `LULU` comes in A2/A3. The go-live numbering screen is per company (the credit-note row is read-only).
+
+**Godowns per company.** CTL: **Main** (Chackai in the demo; Tally *Main Location*) and **World Market** (Tally WM- items). FS: **Main** (Pettah in the demo). Rules & settings → **Godowns**: the supervisor adds (code `GDN-…`, address, pincode, Tally posting), edits and deactivates godowns (`GODOWN_ADDED` / `_UPDATED` / `_DEACTIVATED` / `_REACTIVATED`), and moves an **empty** godown (no stock, no open order, transfer, PO or inspection, not the last active one) to the sister company (`GODOWN_MOVED`; the sister's book adds it when it opens, `GODOWN_RECEIVED`). Transfers and challans stay within one company, between active godowns; a company with one godown has no Transfers tab.
+
+**Sister-company goods.** Each book has the other company as a customer (`SIS-FS` / `SIS-CTL`, institutional series, Cash & Carry, ₹10,00,000 limit in the demo) and a supplier (`SIS-…`, 30 days). A sale to it is an ordinary invoice (IRN + e-Way Bill). When it commits, an `IncomingInvoice` is recorded for the buyer, whose Purchase → **Incoming (sister)** lists it pre-filled. **Receive** (purchase / supervisor) matches each line to the buyer's item (same SKU, else the same Tally / item name, else purchase chooses) and creates a PO from the sister (already invoiced: status `SENT`, no approval; `incomingId` set) and a receiving note for the whole invoice (`INCOMING_RECEIVED`). The godown inspects it as usual. **Enter bill from this invoice** runs the ordinary bill service with the invoice number, date, lines, rates, GST and printed total (duplicate check, 3-way check, acceptance; `INCOMING_BILLED`). No stock or ledger moves in either book automatically. Sister ledgers get no statements or notices.
+
+**Opening balances import** (supervisor, per company; Rules & settings → **Opening balances**). CSV templates: `item,godown,qty,rate,batch,expiry` · `customer,bill_ref,bill_date,due_date,amount` · `supplier,bill_no,bill_date,due_date,amount` · `account,kind,amount`. Items match by SKU, Tally name or name; parties by code, Tally ledger name or name; godowns by code or name. Any refused row (unknown item / party / godown, bad number, future date, duplicate, a bill ref already invoiced) blocks the whole file. Posting writes **OPENING** entries: stock batches (`source OPENING`, expiry `2099-12-31` when none) **replacing** the estimated and earlier opening batches; `CustomerBill.opening` bills (outstandings adjusted); `PurchaseBill` `OPENING` bills (`openingBalance` re-summed); cash and bank lines. A re-import replaces the kind's earlier entries after a typed confirmation, only before **go-live** (`GO_LIVE_MARKED`), and not once collections or payments touched the old entries or open orders reserve the old stock. Audited as `OPENING_IMPORTED`.
+
+**Demo seed (A1).** `buildSeed(now, company)`:
+* **CTL** = the earlier seed: the CTL company only; godowns `gdn-chk` *Main (Chackai)* and `gdn-wm` *World Market* (`GDN-WM`, 695029, WM_ITEMS), which holds the stock that sat at Pettah (batch `B-2610-PTT` is now `B-2610-WM`); customers CUST-001…008 + `cust-sister-fs`; opening bills renumbered `FW-…` → `CW-…`, `FR-…` → `CR-…`; suppliers SUP-001…005 + `sup-sister-fs`; the 30-day sales and purchase history (World Market where Pettah was).
+* **FS** = the FS company only; godown `gdn-ptt` *Main (Pettah)* with its own copy of the Pettah stock; DEMO customers FSC-101 *Hotel Kovalam Sands*, FSC-102 *Pettah Bake House*, FSC-103 *Ammu Stores* (retail), FSC-104 *CASH SALES (Counter)*, FSC-105 *Technocity Food Court* + `cust-sister-ctl` (synthetic names; GSTINs with a valid check digit only); opening bills FW-01188, FW-01154, FW-01192, FR-00796 (₹1,06,820); suppliers SUP-001 and SUP-005 (opening payables ₹63,500) + `sup-sister-ctl`; e-mail sender *Food Solutions*; no 30-day history. Vehicles and yards are copies of the demo fleet in each book (one fleet across both books comes later).
+
+**Real data (local only).** `client/scripts/build-real-data.py` reads `essential docs/` (master exports, `last_numbers.json`, the 17 sampled Day Book days, streamed) and writes `client/src/data/real/ctl.json` and `fs.json` (git-ignored, never deployed): company master, godowns, series and last numbers, units with Tally's decimals (FS `Nos` 2, CTL 3), stock items (Tally name, unit, HSN, GST rate), customers (Sundry Debtors tree), suppliers (Sundry Creditors tree) and the sister ledger. The book built from it (`buildRealBook`) applies the **interim rules** until A2/A3: WM- items as their own products (flagged *World Market (WM-)*, estimated stock at World Market); price = the most recent sampled rate at every level, else none (billing types it); customer type and price level from the sampled invoices (retail series → RETAIL, Lulu → SUPERMARKET, `CASH SALES` → WALKIN, else HORECA; INSTITUTIONAL only where the samples show it); credit limits only where Tally has one above ₹1, credit days from Tally; **estimated opening stock** = about 10 days of sampled sales per item (`source ESTIMATE`, labelled); every balance zero; reorder levels 0 (no low-stock alerts until set). The export has no company address, so the demo address stands in until the supervisor sets it.
+
+* **Storage:** schema 12. One IndexedDB database per company and mode; a v11 localStorage demo (`choice-erp-mvp-db-v11`) is migrated into the CTL demo book once (its Pettah godown becomes World Market, FW / FR counters continue as CW / CR) and the old key is removed. Phone outbox items carry `company` and `mode` and replay only into that book.

@@ -368,13 +368,13 @@ export function companyInputSchema(current: { gstin: string; pan: string; bankAc
 }
 export type CompanyInput = z.input<ReturnType<typeof companyInputSchema>>;
 
-/** The editable invoice / receipt / challan series (Tally keeps billing until cut-over), plus the E purchase series. */
-export const EDITABLE_SERIES = ['FW', 'FR', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY'] as const;
+/** The editable invoice / receipt / challan series (Tally keeps billing until cut-over), plus the E purchase series. A1: per company (INST = CW/FW, RET = CR/FR, LULU = CLU/FLU). */
+export const EDITABLE_SERIES = ['INST', 'RET', 'LULU', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY'] as const;
 export type EditableSeries = (typeof EDITABLE_SERIES)[number];
 
 const nextNumber = z.number().int('Use a whole number').min(1, 'Numbers start at 1').max(99999, 'Numbers are at most 5 digits');
 export const numberingSchema = z
-  .object({ FW: nextNumber, FR: nextNumber, RCT: nextNumber, DC: nextNumber, PO: nextNumber, GRN: nextNumber, PB: nextNumber, PAY: nextNumber })
+  .object({ INST: nextNumber, RET: nextNumber, LULU: nextNumber, RCT: nextNumber, DC: nextNumber, PO: nextNumber, GRN: nextNumber, PB: nextNumber, PAY: nextNumber })
   .partial()
   .refine((b) => Object.keys(b).length > 0, 'Change at least one series');
 export type NumberingInput = z.input<typeof numberingSchema>;

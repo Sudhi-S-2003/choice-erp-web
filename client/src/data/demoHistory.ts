@@ -12,7 +12,7 @@
 //  - Trips follow the C1 dispatch flow: assigned for loading, load-checked by security, then released
 //    by billing (invoice, IRN and e-Way Bill at release), so stage times and the activity log replay.
 //  - Every order is priced at its customer's default level (Cash & Carry for every customer since C1).
-//  - Numbering stays below what the demo script mints next: FW < 05696, FR < 03009 (skipping the
+//  - Numbering stays below what the demo script mints next: CW < 05696, CR < 03009 (skipping the
 //    opening-bill numbers) and TRIP-0001…0044 (next is 0045). Orders and receipts have no spare
 //    lower numbers, so history carries an H marker: ORD-2026-H001, RCT-H0001/26-27.
 // The generator is seeded, so every reset produces the same history relative to the seed date.
@@ -21,6 +21,7 @@
 import { lineAmounts, orderTotals, round2 } from '../lib/calc';
 import type {
   AuditEvent,
+  CompanyCode,
   CashHandover,
   CounterClosing,
   CounterOpening,
@@ -110,7 +111,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
     const chosen = [...wanted].sort(() => rnd() - 0.5).slice(0, linesWanted);
     return chosen.map(([sku, lo, hi]) => {
       const itemId = `item-${sku.toLowerCase()}`;
-      const batch = batchFor(itemId, chance(0.75) ? 'gdn-chk' : 'gdn-ptt');
+      const batch = batchFor(itemId, chance(0.75) ? 'gdn-chk' : 'gdn-wm');
       const qty = int(lo, hi);
       const unitPrice = priceOf(itemId, order.priceLevel);
       return {
@@ -199,7 +200,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
       plans.push({ order: o, submittedAt: at, verifiedAt: null, checkerId: null, discrepancy: null, override: null, tender, change, settle: null, tripIndex: null });
     }
 
-    // Delivery orders: HoReCa most days, THE CHINESE BOX every few days, Lulu twice a week.
+    // Delivery orders: HoReCa most days, THE JADE WOK every few days, Lulu twice a week.
     const deliveries: { c: Customer; credit: boolean }[] = [];
     for (const id of [...HORECA].sort(() => rnd() - 0.5).slice(0, int(3, 5))) {
       const c = customer(id);
@@ -329,12 +330,14 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
   // --- Document numbers ---------------------------------------------------------------------
   for (const p of plans) if (!p.order.deliveryRequired) p.order.invoicedAt = addMin(new Date(p.order.createdAt), int(2, 6)).toISOString();
   const used = new Set(db.bills.map((b) => b.ref.slice(0, 8)));
-  const next = { FW: db.series.FW - 1, FR: db.series.FR - 1 };
+  // A1: the company's own prefixes (CTL: CW / CR), counting down from the demo starts.
+  const next = { INST: db.series.INST - 1, RET: db.series.RET - 1 };
   for (const p of [...plans].sort((a, b) => b.order.invoicedAt!.localeCompare(a.order.invoicedAt!))) {
     const c = customer(p.order.customerId);
-    const s = c.customerType === 'HORECA' || c.customerType === 'SUPERMARKET' ? 'FW' : 'FR';
-    while (used.has(`${s}-${String(next[s]).padStart(5, '0')}`)) next[s]--;
-    p.order.invoiceNo = `${s}-${String(next[s]--).padStart(5, '0')}/${fiscalYear(new Date(p.order.invoicedAt!))}`;
+    const k = c.customerType === 'HORECA' || c.customerType === 'SUPERMARKET' ? 'INST' : 'RET';
+    const s = db.series.prefix[k];
+    while (used.has(`${s}-${String(next[k]).padStart(5, '0')}`)) next[k]--;
+    p.order.invoiceNo = `${s}-${String(next[k]--).padStart(5, '0')}/${fiscalYear(new Date(p.order.invoicedAt!))}`;
   }
   plans.sort((a, b) => a.order.createdAt.localeCompare(b.order.createdAt));
   plans.forEach((p, i) => (p.order.orderNo = `ORD-${new Date(p.order.createdAt).getFullYear()}-H${String(i + 1).padStart(3, '0')}`));
@@ -550,5 +553,9 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
   return db;
 }
 
-/** The seed the app runs on: buildSeed() plus 30 days of DEMO history (sales, then E purchasing). */
-export const buildDemoSeed = (now: Date = new Date()) => addPurchaseHistory(addDemoHistory(buildSeed(now), now), now);
+/**
+ * The seed the app runs on: buildSeed() plus 30 days of DEMO history (sales, then E purchasing).
+ * A1: the history belongs to the CTL book; the FS book starts without one.
+ */
+export const buildDemoSeed = (now: Date = new Date(), company: CompanyCode = 'CTL') =>
+  company === 'FS' ? buildSeed(now, 'FS') : addPurchaseHistory(addDemoHistory(buildSeed(now), now), now);

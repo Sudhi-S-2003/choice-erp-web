@@ -19,7 +19,7 @@ import type {
   Vehicle,
 } from '../types';
 import { assessCredit, type CreditAssessment } from './credit';
-import { godownStock, type GodownStock } from './stock';
+import { godownStock, rowsByItem, type GodownStock } from './stock';
 
 export interface OrderLineView extends OrderItem {
   item: StockItem;
@@ -257,9 +257,9 @@ export function toCustomerView(db: Database, c: Customer): CustomerView {
 
 export function toItemView(db: Database, item: StockItem): ItemView {
   const prices: Record<string, number> = { MRP: item.mrp };
-  for (const p of db.prices.filter((x) => x.itemId === item.id)) prices[p.priceLevel] = p.unitPrice;
+  for (const p of rowsByItem(db.prices).get(item.id) ?? []) prices[p.priceLevel] = p.unitPrice;
   const stock = godownStock(db, item.id);
-  const batches = db.batches.filter((b) => b.itemId === item.id);
+  const batches = [...(rowsByItem(db.batches).get(item.id) ?? [])];
   const live = batches
     .filter((b) => b.qtyPhysical - b.qtyReservedInProgress - b.qtyQuarantinedDamaged > 0)
     .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));

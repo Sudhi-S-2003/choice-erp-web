@@ -12,7 +12,7 @@ export interface OutboxItem {
   /** The API call to replay (a key of the app's outbox operations) and its arguments, JSON-safe. */
   op: string;
   args: unknown[];
-  /** What the person did, for the outbox list ("Deliver ORD-2026-0001 · The Chinese Box"). */
+  /** What the person did, for the outbox list ("Deliver ORD-2026-0001 · The Jade Wok"). */
   label: string;
   /** Records the item is about ("order:<id>", "trip:<id>", "line:<id>"), so screens can show "Will sync". */
   refs: string[];
@@ -20,6 +20,9 @@ export interface OutboxItem {
   role: string | null;
   /** The device (here: browser tab) that queued it; only that device replays it while it is around. */
   device: string | null;
+  /** A1: the company (and data mode) whose book the change belongs to; it replays only into that book. */
+  company?: string | null;
+  mode?: string | null;
   createdAt: string;
   status: OutboxStatus;
   /** The service's message when the replay failed. */
@@ -27,7 +30,7 @@ export interface OutboxItem {
   attempts: number;
 }
 
-export type NewOutboxItem = Pick<OutboxItem, 'op' | 'args' | 'label' | 'refs' | 'role'> & { device?: string | null };
+export type NewOutboxItem = Pick<OutboxItem, 'op' | 'args' | 'label' | 'refs' | 'role'> & { device?: string | null; company?: string | null; mode?: string | null };
 
 export interface KeyValueStore {
   getItem(key: string): string | null;

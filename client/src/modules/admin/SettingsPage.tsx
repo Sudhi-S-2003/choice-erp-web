@@ -1,5 +1,5 @@
 // Blueprint Module M: configurable credit / compliance rules, editable by the supervisor.
-import { Building2, Hash, Save, Settings2, SlidersHorizontal } from 'lucide-react';
+import { Building2, Hash, Save, Settings2, SlidersHorizontal, Upload, Warehouse } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Navigate, NavLink } from 'react-router-dom';
 import { Button, cx, PageHeader } from '../../components/ui';
@@ -23,7 +23,9 @@ type Key = (typeof FIELDS)[number]['key'];
 const TABS = [
   { to: '/admin/settings', label: 'Credit & compliance', icon: SlidersHorizontal, roles: ['ADMIN'] },
   { to: '/admin/settings/company', label: 'Company master', icon: Building2, roles: ['ADMIN', 'MANAGEMENT'] },
+  { to: '/admin/settings/godowns', label: 'Godowns', icon: Warehouse, roles: ['ADMIN', 'MANAGEMENT'] },
   { to: '/admin/settings/numbering', label: 'Document numbering', icon: Hash, roles: ['ADMIN'] },
+  { to: '/admin/settings/opening', label: 'Opening balances', icon: Upload, roles: ['ADMIN'] },
 ] as const;
 
 /** Page frame shared by the Rules & settings screens; the MD only sees the company master. */

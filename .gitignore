@@ -21,3 +21,9 @@ Thumbs.db
 
 # Client reference documents (contain real business data) — kept local only
 *.pdf
+
+# Tally data copies (unmasked client data) — local only, never commit
+/essential docs/
+
+# A1: the real dataset built from the Tally exports (client/scripts/build-real-data.py) — local only, never commit or deploy
+client/src/data/real/

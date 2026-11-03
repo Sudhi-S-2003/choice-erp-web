@@ -1,0 +1,149 @@
+// A1: a company's book built from the LOCAL real dataset (scripts/build-real-data.py). Masters are the client's
+// own (company, godowns, units, items, customers, suppliers, the sister ledgers) and numbering continues from
+// Tally's last numbers. Interim rules until A2/A3 refine them — the screens and docs label each one:
+//  - WM- items are their own products, flagged World Market (WM-); their estimated stock sits at World Market.
+//  - Price = the most recent sampled sales rate (all levels), else blank: billing types it.
+//  - Customer type and price level = what the sampled invoices show; credit limits only where Tally has one.
+//  - Opening stock is ESTIMATED (about 10 days of sampled sales), one batch per item without expiry.
+//  - Balances are zero: Opening balances (Rules & settings) imports the real ones and replaces the estimates.
+// Users, vehicles and yards are the demo ones (shared users; the fleet is not in Tally).
+import { newSeries } from '../services/numbering';
+import type { CompanyCode, Customer, Database, Godown, ItemBatch, ItemPrice, PriceLevel, StockItem, Supplier } from '../types';
+import { realDataFiles } from './realDataFiles';
+import { SCHEMA_VERSION, buildSeed, emptyOpening } from './seed';
+
+/** Written into every dataset file; the production-build check looks for it in `dist` (spelled in two parts so the app never contains it). */
+export const REAL_MARKER = ['CHOICE-REAL-DATA', 'LOCAL-ONLY'].join('/');
+
+/** Expiry used for estimated and imported stock without a batch expiry (Tally tracks none). */
+export const NO_EXPIRY = '2099-12-31';
+
+interface RealParty {
+  tallyName: string;
+  name: string;
+  group: string;
+  gstin: string;
+  stateCode: string;
+  address: string;
+  area: string;
+  pincode: string;
+  phone: string;
+  email: string;
+  creditDays: number | null;
+  creditLimit: number;
+}
+
+export interface RealDataset {
+  marker: string;
+  version: number;
+  builtAt: string;
+  company: { code: CompanyCode; tallyName: string; name: string; gstin: string; pan: string; stateCode: string; address: string; city: string; pincode: string; phone: string; email: string; bankName: string; bankBranch: string; bankAccount: string; bankIfsc: string };
+  sister: { code: CompanyCode; ledger: RealParty | null };
+  godowns: { code: string; name: string; tallyName: string; tallyPosting: Godown['tallyPosting'] }[];
+  series: Record<'INST' | 'RET' | 'LULU' | 'CN', { voucherType: string; last: number; lastNo: string | null; lastDate: string | null }>;
+  units: { name: string; decimals: number }[];
+  items: { tallyName: string; name: string; unit: string; decimals: number; hsn: string; gstRate: number; group: string; worldMarket: boolean; rate: number | null; purchaseRate: number | null; mrp: number; estQty: number }[];
+  customers: (RealParty & { customerType: Customer['customerType']; priceLevel: Exclude<PriceLevel, 'MRP'>; seenInSamples: boolean })[];
+  suppliers: RealParty[];
+  samples: { days: number; from: string | null; to: string | null; salesVouchers: number; estimateDays: number };
+}
+
+const fileFor = (company: CompanyCode) => `./real/${company.toLowerCase()}.json`;
+
+/** True when this checkout has the real dataset for the company (never in production builds). */
+export const hasRealData = (company: CompanyCode) => fileFor(company) in realDataFiles;
+export const anyRealData = () => Object.keys(realDataFiles).length > 0;
+
+/** Dataset facts the sign-in screen and the real-data banner show (samples, build date). */
+export async function loadRealDataset(company: CompanyCode): Promise<RealDataset> {
+  const load = realDataFiles[fileFor(company)];
+  if (!load) throw new Error(`No real dataset for ${company}: run scripts/build-real-data.py first.`);
+  const ds = (await load()) as RealDataset;
+  if (ds?.marker !== REAL_MARKER || ds.company?.code !== company) throw new Error(`src/data/real/${company.toLowerCase()}.json is not a real dataset for ${company}: rebuild it.`);
+  return ds;
+}
+
+export async function loadRealBook(company: CompanyCode, now: Date = new Date()): Promise<Database> {
+  return buildRealBook(await loadRealDataset(company), now);
+}
+
+const DISPLAY_NAME: Record<CompanyCode, string> = { CTL: 'Choice Trade Links', FS: 'Food Solutions' };
+const pad = (n: number, w = 5) => String(n).padStart(w, '0');
+const emailOrNull = (s: string) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) ? s.toLowerCase() : null);
+
+export function buildRealBook(ds: RealDataset, now: Date = new Date()): Database {
+  const code = ds.company.code;
+  const base = buildSeed(now, code);
+  const demoCompany = base.companies[0];
+  const companyId = `co-${code.toLowerCase()}`;
+  const at = now.toISOString();
+  const today = now.toLocaleDateString('en-CA');
+
+  const godowns: Godown[] = ds.godowns.map((g) => ({
+    id: g.code === 'WM' ? 'gdn-wm' : 'gdn-main', companyId, code: `GDN-${g.code}`, name: g.name, address: demoCompany.address, pincode: ds.company.pincode || '695024', active: true, tallyPosting: g.tallyPosting,
+  }));
+  const main = godowns.find((g) => g.id === 'gdn-main')!;
+  const wm = godowns.find((g) => g.id === 'gdn-wm');
+
+  const items: StockItem[] = [];
+  const prices: ItemPrice[] = [];
+  const batches: ItemBatch[] = [];
+  ds.items.forEach((r, i) => {
+    const id = `item-r${pad(i + 1)}`;
+    items.push({
+      id, sku: `${code}-${pad(i + 1)}`, name: r.name, primaryUom: r.unit, uomPrecision: Math.min(3, r.decimals), hsnCode: r.hsn, gstRate: r.gstRate, mrp: r.mrp,
+      lastPurchaseRate: r.purchaseRate ?? 0, reorderLevel: 0, shortCode: null, group: r.worldMarket ? 'World Market (WM-)' : r.group, worldMarket: r.worldMarket, tallyName: r.tallyName,
+    });
+    if (r.rate != null) for (const level of ['INSTITUTIONAL', 'Cash & Carry', 'Retail'] as const) prices.push({ id: `${id}-${level}`, itemId: id, priceLevel: level, unitPrice: r.rate });
+    if (r.estQty > 0) {
+      batches.push({
+        id: `batch-est-${id}`, itemId: id, godownId: r.worldMarket && wm ? wm.id : main.id, batchNumber: 'EST-OPENING', expiryDate: NO_EXPIRY,
+        qtyPhysical: r.estQty, qtyReservedInProgress: 0, qtyQuarantinedDamaged: 0, source: 'ESTIMATE',
+      });
+    }
+  });
+
+  const customer = (p: RealParty, i: number, extra: Partial<Customer>): Customer => ({
+    id: `cust-r${pad(i)}`, code: `C${pad(i)}`, name: p.name, customerType: 'HORECA', gstin: p.gstin || null, address: p.address, area: p.area, pincode: p.pincode,
+    distanceKm: 10, phone: p.phone, stateCode: p.stateCode, creditLimit: p.creditLimit, currentOutstanding: 0, creditDays: p.creditDays ?? 0,
+    defaultPriceLevel: 'Cash & Carry', email: emailOrNull(p.email), tallyName: p.tallyName, tallyGroup: p.group, ...extra,
+  });
+  const supplier = (p: RealParty, i: number, extra: Partial<Supplier>): Supplier => ({
+    id: `sup-r${pad(i)}`, code: `S${pad(i)}`, name: p.name, gstin: p.gstin, stateCode: p.stateCode, address: p.address, city: p.area, phone: p.phone, email: p.email,
+    paymentTermsDays: p.creditDays ?? 30, openingBalance: 0, openingAsOf: today, createdBy: 'usr-arun', createdAt: at, tallyName: p.tallyName, ...extra,
+  });
+
+  const customers = ds.customers.map((c, i) => customer(c, i + 1, { customerType: c.customerType, defaultPriceLevel: c.priceLevel }));
+  const suppliers = ds.suppliers.map((s, i) => supplier(s, i + 1, {}));
+  const sisterLedger = ds.sister.ledger;
+  if (sisterLedger) {
+    // One Tally ledger (under Sundry Creditors for Purchases) used for both sales and purchases.
+    customers.push({ ...customer(sisterLedger, 0, { sisterCompany: ds.sister.code, creditDays: sisterLedger.creditDays ?? 30, area: 'Sister company' }), id: `cust-sister-${ds.sister.code.toLowerCase()}`, code: `SIS-${ds.sister.code}` });
+    suppliers.push({ ...supplier(sisterLedger, 0, { sisterCompany: ds.sister.code }), id: `sup-sister-${ds.sister.code.toLowerCase()}`, code: `SIS-${ds.sister.code}` });
+  }
+
+  return {
+    ...base,
+    companies: [
+      {
+        id: companyId, code, name: DISPLAY_NAME[code], tallyName: ds.company.tallyName, gstin: ds.company.gstin, pan: ds.company.pan, stateCode: ds.company.stateCode,
+        // The export has no company address: the demo one stands in until the supervisor sets it (Company master).
+        address: ds.company.address || demoCompany.address, city: ds.company.city || demoCompany.city, phone: ds.company.phone, email: ds.company.email,
+        fssai: '', bankName: ds.company.bankName, bankBranch: ds.company.bankBranch, bankAccount: ds.company.bankAccount, bankIfsc: ds.company.bankIfsc,
+      },
+    ],
+    godowns,
+    customers,
+    bills: [],
+    items,
+    prices,
+    batches,
+    suppliers,
+    purchaseBills: [],
+    emailSettings: { ...base.emailSettings, senderName: DISPLAY_NAME[code] },
+    settings: { ...base.settings, invoicingCompanyCode: code, companyStateCode: ds.company.stateCode },
+    series: newSeries(code, { INST: ds.series.INST.last + 1, RET: ds.series.RET.last + 1, LULU: ds.series.LULU.last + 1, CN: ds.series.CN.last + 1 }, now),
+    meta: { company: code, mode: 'real', schema: SCHEMA_VERSION, source: 'REAL_DATASET', builtAt: ds.builtAt, units: ds.units },
+    opening: { ...emptyOpening(), stockEstimated: true },
+  };
+}

@@ -8,7 +8,8 @@ import { round2, round3 } from '../lib/calc';
 import type { CountFrequency, CountSchedule, CountScope, CountStatus, Database, ItemBatch, StockCount } from '../types';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, forbidden, notFound } from './errors';
-import { addDays, audit, fiscalYear, inr, localDate } from './orders';
+import { mintNo } from './numbering';
+import { addDays, audit, inr, localDate } from './orders';
 import { holds, requireRole } from './roles';
 import { countScheduleSchema, countSubmitSchema, noteSchema, optionalNoteSchema, parse } from './schemas';
 
@@ -116,7 +117,7 @@ export function startCount(scheduleId: string, actorId: string) {
     if (!batches.length) throw conflict('NOTHING_TO_COUNT', `No stock to count for ${scopeText(db, s)}.`);
     const count: StockCount = {
       id: uid('cnt'),
-      countNo: `SC-${String(db.series.SC++).padStart(5, '0')}/${fiscalYear()}`,
+      countNo: mintNo(db, 'SC'),
       scheduleId: s.id,
       godownId: s.godownId,
       dueDate: s.nextDue,

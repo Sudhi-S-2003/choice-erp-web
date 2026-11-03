@@ -2,6 +2,7 @@
 // challans are used only for these transfers; the move also gets an e-Way Bill like every
 // vehicle movement. Dispatch takes stock out of the sending godown; the receiving godown
 // confirms receipt to land it there as the same batch.
+import { activeGodowns } from '../../services/lookups';
 import { ArrowRight, ArrowRightLeft, PackageCheck, Plus, Trash2, Truck } from 'lucide-react';
 import { useState } from 'react';
 import { Combobox, tokenMatch } from '../../components/Combobox';
@@ -27,17 +28,19 @@ interface Line {
   qty: number;
 }
 
-/** Road distance between the two Trivandrum godowns (Chackai ↔ Pettah), editable per transfer. */
+/** Road distance between a company's Trivandrum godowns (CTL: Chackai ↔ World Market), editable per transfer. */
 const DEFAULT_DISTANCE_KM = '4';
 
 export default function Transfers() {
   const actor = useActor();
-  const { data: godowns = [] } = useGodowns();
+  // A1: transfers stay within the open company: its active godowns only.
+  const { data: allGodowns = [] } = useGodowns();
+  const godowns = allGodowns.filter((g) => g.active !== false);
   const { data: items = [] } = useItems('');
   const { data: fleet } = useFleet();
   const { data: transfers = [] } = useTransfers();
-  const [fromId, setFromId] = useState('gdn-chk');
-  const [toId, setToId] = useState('gdn-ptt');
+  const [fromId, setFromId] = useState(() => activeGodowns()[0]?.id ?? '');
+  const [toId, setToId] = useState(() => activeGodowns()[1]?.id ?? '');
   const [itemId, setItemId] = useState<string | null>(null);
   const [batchId, setBatchId] = useState<string | null>(null);
   const [qty, setQty] = useState('');
@@ -273,7 +276,7 @@ export default function Transfers() {
             )}
             <label className="block">
               <span className="label">Notes (optional)</span>
-              <input className="input min-h-[48px]" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. Top-up Pettah for Lulu order" />
+              <input className="input min-h-[48px]" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. Top-up World Market for the Lulu order" />
             </label>
             <Button size="xl" variant="success" className="w-full" onClick={submit} disabled={!ready || dispatch.isPending}>
               <Truck className="h-5 w-5" /> Dispatch · challan + e-Way Bill

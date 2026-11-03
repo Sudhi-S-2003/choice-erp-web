@@ -9,7 +9,8 @@ import type { Database, StockTransfer } from '../types';
 import { issueEwayBill, vehicleNoFor } from './compliance';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, notFound } from './errors';
-import { audit, fiscalYear } from './orders';
+import { mintNo } from './numbering';
+import { audit } from './orders';
 import { parse, receiveTransferSchema, transferSchema } from './schemas';
 import { availableQty, batchById } from './stock';
 import { parkVehicle, takeVehicleFrom, yardName } from './yards';
@@ -31,6 +32,9 @@ export function createTransfer(input: unknown, actorId: string) {
     const from = db.godowns.find((g) => g.id === body.fromGodownId);
     const to = db.godowns.find((g) => g.id === body.toGodownId);
     if (!from || !to) throw notFound('Godown');
+    // A1: a transfer stays within one company (both godowns are in this book) and between active godowns.
+    if (from.companyId !== to.companyId) throw badRequest('OTHER_COMPANY', 'A transfer stays within one company: sell to the sister company instead.');
+    if (from.active === false || to.active === false) throw badRequest('INACTIVE_GODOWN', `${from.active === false ? from.name : to.name} is inactive.`);
     const vehicle = db.vehicles.find((v) => v.id === body.vehicleId);
     if (!vehicle) throw notFound('Vehicle');
     const onTrip = db.trips.find((t) => t.vehicleId === vehicle.id && ACTIVE_TRIP.includes(t.status));
@@ -52,7 +56,7 @@ export function createTransfer(input: unknown, actorId: string) {
     });
 
     const now = nowIso();
-    const challanNo = `DC-${String(db.series.DC++).padStart(5, '0')}/${fiscalYear()}`;
+    const challanNo = mintNo(db, 'DC');
     const transfer: StockTransfer = {
       id: uid('trf'),
       challanNo,

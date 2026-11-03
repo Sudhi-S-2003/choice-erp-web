@@ -1,6 +1,7 @@
 // E (point 11): stock-take for the supervisor — count schedules (items, a product group or a whole godown;
 // weekly / 2-weekly / 4-weekly), and the blind counts' variances to approve or reject. Only an approved
 // adjustment changes physical stock; reserved and quarantined stock are never touched.
+import { mainGodownId } from '../../services/lookups';
 import { CalendarPlus, CheckCircle2, ClipboardList, Pause, Play, XCircle } from 'lucide-react';
 import { useState } from 'react';
 import { shortName } from '../../components/RoleSwitcherBar';
@@ -197,7 +198,7 @@ function ScheduleForm({ groups }: { groups: string[] }) {
   const { data: items = [] } = useItems('');
   const { data: users = [] } = useUsers();
   const counters = users.filter((u) => holds(u, 'INVENTORY'));
-  const blank = { name: '', godownId: 'gdn-chk', scope: 'GROUP' as CountScope, itemIds: [] as string[], group: groups[0] ?? '', frequency: 'WEEKLY' as CountFrequency, startDate: localDate(), assignedTo: DESK_DEFAULT.INVENTORY };
+  const blank = { name: '', godownId: mainGodownId(), scope: 'GROUP' as CountScope, itemIds: [] as string[], group: groups[0] ?? '', frequency: 'WEEKLY' as CountFrequency, startDate: localDate(), assignedTo: DESK_DEFAULT.INVENTORY };
   const [f, setF] = useState(blank);
   const create = useAction(() => api.createCountSchedule(f, actor.id));
   const valid = f.name.trim() && (f.scope !== 'ITEMS' || f.itemIds.length > 0) && (f.scope !== 'GROUP' || f.group);

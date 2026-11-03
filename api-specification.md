@@ -33,7 +33,7 @@ For the lightweight MVP, authentication supports both standard Bearer tokens and
 
 ## 2. Master Data & Lookups
 
-### `GET /api/customers?search=oldskool`
+### `GET /api/customers?search=seabreeze`
 Returns customer ledgers with real-time financial health and credit stats.
 * **Response (200 OK):**
   ```json
@@ -41,7 +41,7 @@ Returns customer ledgers with real-time financial health and credit stats.
     {
       "id": "cust-001",
       "code": "CUST-001",
-      "name": "OLDSKOOL CAFE - UD",
+      "name": "SEABREEZE CAFE - UD",
       "customerType": "HORECA",
       "gstin": "32AAJFO9812K1Z4",
       "area": "Kuravankonam",

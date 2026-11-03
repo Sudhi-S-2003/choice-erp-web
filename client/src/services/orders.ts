@@ -1,6 +1,6 @@
 // Billing module (B) + credit control + settlement. Mirrors api-specification.md §3.
 import { lineAmounts, orderTotals, round2 } from '../lib/calc';
-import type { AuditRefs, Customer, Database, OrderItem, OrderStatus, PaymentComponent, PaymentMode, Receipt, SalesOrder, TripStatus } from '../types';
+import type { AuditRefs, Customer, Database, InvoiceSeriesKey, OrderItem, OrderStatus, PaymentComponent, PaymentMode, Receipt, SalesOrder, TripStatus } from '../types';
 import { issueEInvoice, needsEInvoice, shortIrn } from './compliance';
 import { assessCredit, type CreditAssessment } from './credit';
 import { getDb, nowIso, transact, uid } from './db';
@@ -17,6 +17,8 @@ import {
   type CounterPaymentInput,
   type CreateOrderInput,
 } from './schemas';
+import { queueSisterInvoice } from './intercompany';
+import { fiscalYear, mintNo } from './numbering';
 import { auditRole } from './roles';
 import { allocateFefo, billLine, releaseLine, reserve, sellDirect } from './stock';
 import { toOrderView, toReceiptView } from './views';
@@ -192,27 +194,27 @@ function submit(db: Database, order: SalesOrder, actorId: string): CreditCheck {
   return check;
 }
 
-export function fiscalYear(d = new Date()) {
-  const start = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
-  return `${String(start % 100).padStart(2, '0')}-${String((start + 1) % 100).padStart(2, '0')}`;
-}
+// A1: the financial year comes from the document's Indian business date (gap G5).
+export { fiscalYear };
 
 /**
- * FW = "Sales ( I ) Instituitions", FR = "Sales (R) Retailers" in Tally. HoReCa and
- * supermarket accounts bill on FW; retail and walk-in counter customers on FR.
+ * INST = "Sales (I) Institutions" (CTL CW-, FS FW-), RET = "Sales (R)" (CTL CR-, FS FR-). HoReCa and
+ * supermarket accounts bill on INST; retail and walk-in counter customers on RET. The Lulu series (CLU-/FLU-)
+ * exists, but the Lulu channel that selects it comes in A2/A3: until then the customer type decides.
  */
-export function invoiceSeriesFor(customer: Customer): 'FW' | 'FR' {
-  return customer.customerType === 'HORECA' || customer.customerType === 'SUPERMARKET' ? 'FW' : 'FR';
+export function invoiceSeriesFor(customer: Customer): InvoiceSeriesKey {
+  return customer.customerType === 'HORECA' || customer.customerType === 'SUPERMARKET' ? 'INST' : 'RET';
 }
 
 function mintInvoice(db: Database, order: SalesOrder) {
   const customer = findCustomer(db, order.customerId);
-  const series = invoiceSeriesFor(customer);
-  const n = db.series[series]++;
-  order.invoiceNo = `${series}-${String(n).padStart(5, '0')}/${fiscalYear()}`;
-  order.invoicedAt = nowIso();
+  const at = new Date();
+  order.invoiceNo = mintNo(db, invoiceSeriesFor(customer), at);
+  order.invoicedAt = at.toISOString();
   // Blueprint Module E: the IRN is requested on invoice save for registered (B2B) buyers.
   if (needsEInvoice(customer)) order.einvoice = issueEInvoice(db, order, customer, new Date(order.invoicedAt));
+  // A1: a sale to the sister company arrives on its Purchase desk as Incoming once this save commits.
+  if (customer.sisterCompany) queueSisterInvoice(order.id);
   return order.invoiceNo;
 }
 
@@ -240,7 +242,7 @@ export function chargeToAccount(db: Database, order: SalesOrder, amount: number)
 }
 
 /** Next number in the shared receipt series (counter, delivery and collection receipts). */
-export const nextReceiptNo = (db: Database) => `RCT-${String(db.series.RCT++).padStart(5, '0')}/${fiscalYear()}`;
+export const nextReceiptNo = (db: Database) => mintNo(db, 'RCT');
 
 /** Trims references and enforces them where the bank needs one (cheque no., UTR). */
 export function normalizeTenders(raw: { mode: PaymentComponent['mode']; amount: number; reference?: string }[]): PaymentComponent[] {

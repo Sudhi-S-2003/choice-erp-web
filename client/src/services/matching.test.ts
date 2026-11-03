@@ -146,7 +146,7 @@ describe('matching the customer or supplier', () => {
   it('GSTIN first, then phone (any format), then name', () => {
     expect(matchParty(suppliers, { name: 'something else', phone: null, gstin: '32AAKFK7701Q1ZY' })).toMatchObject({ partyId: 'sup-001', confidence: 1 });
     expect(phoneKey('+91 94471 02938')).toBe('9447102938');
-    expect(matchParty(customers, { name: 'Oldskool Cafe UD', phone: '+91 94471 02938', gstin: null })).toMatchObject({ partyId: 'cust-001', confidence: 0.98, needsChoice: false });
+    expect(matchParty(customers, { name: 'Seabreeze Cafe UD', phone: '+91 94471 02938', gstin: null })).toMatchObject({ partyId: 'cust-001', confidence: 0.98, needsChoice: false });
     const byName = matchParty(customers, { name: 'Hotel Sea Pearl, Kovalam', phone: null, gstin: null });
     expect(byName).toMatchObject({ partyId: 'cust-005', needsChoice: false });
     expect(byName.reason).toMatch(/Hotel Sea Pearl/);

@@ -109,7 +109,7 @@ export function expiryState(expiry: string, nearExpiryDays: number, now = new Da
  */
 export function lowStockItems(db: Readonly<Database>) {
   return itemStockLevels(db)
-    .filter((i) => i.available <= i.reorderLevel)
+    .filter((i) => i.reorderLevel > 0 && i.available <= i.reorderLevel) // A1: 0 = no reorder level set (real data)
     .sort((a, b) => a.available / (a.reorderLevel || 1) - b.available / (b.reorderLevel || 1));
 }
 

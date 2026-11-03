@@ -51,7 +51,7 @@ describe('assign → security load check → release', () => {
     const t = assign([id]);
     expect(t).toMatchObject({ status: 'LOADING', tripNumber: expect.stringMatching(/-0045$/) });
     expect(order(id)).toMatchObject({ status: 'LOADING', invoiceNo: null, invoicedAt: null, einvoice: null, ewayBill: null, deliveryTripId: t.tripId, tripStopPriority: 1 });
-    expect(db().series).toMatchObject({ FW: 5696, FR: 3009, ACK: 1, EWB: 1 });
+    expect(db().series).toMatchObject({ INST: 5696, RET: 3009, ACK: 1, EWB: 1, prefix: { INST: 'CW', RET: 'CR', LULU: 'CLU', CN: 'CTL/CN' } });
     expect(batch('batch-ft-901')).toMatchObject({ qtyPhysical: 120, qtyReservedInProgress: 6 });
     expect(db().bills.some((b) => b.orderId === id)).toBe(false);
     expect(db().audit.map((e) => e.action)).not.toContain('EINVOICE_GENERATED');
@@ -63,7 +63,7 @@ describe('assign → security load check → release', () => {
     security.signOffLoad(t.tripId, SECURITY);
     expect(order(id).invoiceNo).toBeNull();
     const r = dispatch.releaseTrip(t.tripId, BILLING);
-    expect(r.generatedInvoices).toEqual([{ orderId: id, invoiceNo: 'FW-05696/26-27', irn: expect.stringMatching(/^[0-9a-f]{64}$/), ewbNo: '321000000001' }]);
+    expect(r.generatedInvoices).toEqual([{ orderId: id, invoiceNo: 'CW-05696/26-27', irn: expect.stringMatching(/^[0-9a-f]{64}$/), ewbNo: '321000000001' }]);
     expect(order(id)).toMatchObject({ status: 'ASSIGNED_TO_VEHICLE', ewayBill: { vehicleNo: 'KL01CD4512' } });
     expect(trip(t.tripId)).toMatchObject({ status: 'STAGED', releasedBy: BILLING, loadCheckedBy: SECURITY });
     expect(batch('batch-ft-901')).toMatchObject({ qtyPhysical: 114, qtyReservedInProgress: 0 });
@@ -261,7 +261,7 @@ describe('locking after release and trip start', () => {
     const id = verifiedOrder('cust-005', [line('item-fort-sun', 6, 180)]);
     const r = loadAndRelease({ vehicleId: 'veh-bolero', driverId: DRIVER, routeName: 'r', stops: [{ orderId: id, priority: 1 }] }, BILLING);
     const edit = () => orders.adjustOrder(id, { resubmitToInventory: true, adjustedItems: [line('item-fort-sun', 5, 180)] }, BILLING);
-    expect(edit).toThrow(/released on TRIP-2026-0045 as FW-05696\/26-27; it can no longer be edited/);
+    expect(edit).toThrow(/released on TRIP-2026-0045 as CW-05696\/26-27; it can no longer be edited/);
     expect(() => orders.requestRecheck(id, { reason: 'x' }, SECURITY)).toThrow(/no longer be sent for a recheck/);
     expect(() => orders.revokeFromTrip(id, {}, BILLING)).toThrow(/no longer be revoked/);
     dispatch.startTrip(r.tripId, { startOdometer: 31410, takenFromYardId: 'yard-1' }, DRIVER);
@@ -356,7 +356,7 @@ describe('Scenario 14 (testing-and-demo-script.md): recheck, an added item, revo
     tickAll(t.tripId);
     security.signOffLoad(t.tripId, SECURITY);
     const released = dispatch.releaseTrip(t.tripId, BILLING);
-    expect(released.generatedInvoices.map((g) => [g.invoiceNo, g.ewbNo, !!g.irn])).toEqual([['FW-05696/26-27', '321000000001', true]]);
+    expect(released.generatedInvoices.map((g) => [g.invoiceNo, g.ewbNo, !!g.irn])).toEqual([['CW-05696/26-27', '321000000001', true]]);
     expect(() => orders.adjustOrder(seaPearl.id, { resubmitToInventory: true, adjustedItems: asLines(seaPearl.id) }, BILLING)).toThrow(/no longer be edited/);
     dispatch.startTrip(t.tripId, { startOdometer: 31410, takenFromYardId: 'yard-1' }, DRIVER);
     const d = dispatch.deliverOrder(seaPearl.id, { podPhotoUrl: POD, receiverName: 'Head chef', collection: [cheque(2223)] }, DRIVER);

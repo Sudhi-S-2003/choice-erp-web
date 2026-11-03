@@ -1,3 +1,4 @@
+import { mainGodownId } from '../../services/lookups';
 import { AlertTriangle, Ban, Banknote, CalendarClock, FileText, Lock, MapPin, PencilLine, RotateCcw, Truck, Undo2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -31,7 +32,7 @@ export function loadDraftIntoEntry(o: OrderView) {
     editOrderNo: o.orderNo,
     customerId: o.customerId,
     priceLevel: o.priceLevel,
-    godownId: o.items[0]?.godownId ?? 'gdn-chk',
+    godownId: o.items[0]?.godownId ?? mainGodownId(),
     deliveryRequired: o.deliveryRequired,
     paymentMode: o.paymentMode === 'CASH' || o.paymentMode === 'UPI' ? o.paymentMode : 'CREDIT',
     priority: o.priority,

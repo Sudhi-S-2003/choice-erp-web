@@ -1,5 +1,6 @@
 // E: one purchase order — the editor while it is a draft (or awaiting / approved, which an edit takes back
 // to draft), then approval, "mark sent", the PDF, arrivals against it and its receiving progress.
+import { mainGodownId } from '../../services/lookups';
 import { AlertTriangle, ArrowLeft, Ban, CheckCircle2, FileText, PackageCheck, Plus, Save, Send, ShieldCheck, Trash2, Truck, XCircle } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -60,7 +61,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
   const initial = useMemo(
     () => ({
       supplierId: po?.supplierId ?? (supplierId || reorder.find((r) => r.supplierId)?.supplierId || ''),
-      godownId: po?.godownId ?? 'gdn-chk',
+      godownId: po?.godownId ?? mainGodownId(),
       expectedDate: po?.expectedDate ?? inDays(3),
       notes: po?.notes ?? (reorder.length ? 'Reorder: stock at or below reorder level.' : ''),
       lines:

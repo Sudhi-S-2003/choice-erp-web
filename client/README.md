@@ -10,17 +10,18 @@ for real `fetch` calls without touching screens or hooks.
 ```bash
 npm install
 npm run dev      # http://localhost:3000
-npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, C2 roles / collectors / float / handovers / crew board / codes, E purchase / receiving / supplier bills / payments / stock-take, D trip overrides / yards / outbox, F scan matching / scanned orders and bills / new products / customer e-mail, demo scenarios)
-npm run build    # also writes dist/sw.js, the offline service worker (D)
+npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, C2 roles / collectors / float / handovers / crew board / codes, E purchase / receiving / supplier bills / payments / stock-take, D trip overrides / yards / outbox, F scan matching / scanned orders and bills / new products / customer e-mail, A1 two companies / numbering / godowns / sister goods / opening balances / real-data guards, demo scenarios)
+npm run build    # also writes dist/sw.js (D) and checks dist holds no real data (A1)
 npm run preview  # the production build, where the service worker and "Install" work
 ```
 
 Use the persona bar at the top to switch between Anjali (Billing), Divya (Purchase, E), Manoj (Godown), Vinod (Security),
 Suresh/Rajesh (Driver), Arun (Supervisor) and Mohan (MD). A desk with several people gets a person
 dropdown, and someone with several roles (Biju Thomas: Godown + Security; Divya R: Billing + Purchase) an **Acting as** switch.
-Data persists in `localStorage` (key
-`choice-erp-mvp-db-v11`) and syncs across tabs, so you can keep billing on a desktop tab and the
-godown/security/driver views on a phone-sized tab. **Reset demo** restores the seed and rebuilds the demo history.
+**A1:** sign-in shows two company tiles (CHOICE TRADE LINKS, FOOD SOLUTIONS); the header's company switcher moves between them.
+Each company's data persists in its own IndexedDB database (`choice-erp-book-<CTL|FS>-<demo|real>`) and syncs across
+tabs, so you can keep billing on a desktop tab and the godown/security/driver views on a phone-sized tab.
+**Reset demo** restores the open company's seed (CTL also rebuilds the demo history).
 
 ### Demo history (not real data)
 
@@ -29,8 +30,8 @@ simulated sales, deliveries, receipts, collections, trips, discrepancies, write-
 closings**, so the MD dashboard and customer ledgers have something to show. It is generated from a
 fixed random seed relative to the seed date, so it looks the same after every reset. It never
 touches today, stock, odometers or the open bills, and it keeps the demo script's numbers intact
-(FW-05696, FR-03009, RCT-00001, TRIP-2026-0045 and ORD-2026-0001 are still minted next). History
-documents carry lower FW/FR numbers, TRIP-0001…0044, and an `H` marker where no lower number exists
+(CW-05696, CR-03009, RCT-00001, TRIP-2026-0045 and ORD-2026-0001 are still minted next). History
+documents carry lower CW/CR numbers, TRIP-0001…0044, and an `H` marker where no lower number exists
 (`ORD-2026-H001`, `RCT-H0001/26-27`). The tests use the history-free `buildSeed()` unless they say
 otherwise.
 
@@ -61,6 +62,11 @@ otherwise.
 | `src/services/yards.ts`, `src/modules/admin/FleetBoard.tsx`, `src/components/YardPicker.tsx` | D: yards, taken-from / parked-at checks, mismatches, the fleet board and location history |
 | `src/lib/outbox.ts`, `src/store/outbox.ts`, `src/store/network.ts`, `src/components/Offline.tsx` | D: the phone apps' outbox, connection state and "Simulate offline", the offline banner, the outbox sheet and sync chips |
 | `pwa/service-worker.js`, `pwa/plugin.ts`, `public/manifest.webmanifest`, `public/icons/`, `src/store/appUpdate.ts` | D: the installable app — service worker template, the build plugin that writes `sw.js`, manifest and icons, the "New version available" prompt |
+| `src/services/db.ts`, `idb.ts`, `numbering.ts` | A1: one book per company and mode in IndexedDB (write-behind, cross-tab sync, v11 migration, shared users), company tags, numbering per company and financial year |
+| `src/services/godowns.ts`, `intercompany.ts`, `opening.ts` | A1: godowns per company (add, edit, deactivate, move an empty one), sister-company invoices (Incoming → GRN → bill), opening balances import |
+| `src/components/SignIn.tsx`, `src/store/book.ts` | A1: company tiles, the open book, the header's company switcher and REAL DATA badge (in `RoleSwitcherBar.tsx`) |
+| `src/modules/admin/Godowns.tsx`, `OpeningBalances.tsx`, `src/modules/purchase/Incoming.tsx` | A1: Rules & settings → Godowns and Opening balances; Purchase → Incoming (sister) |
+| `scripts/build-real-data.py`, `src/data/realBook.ts`, `realDataFiles.ts` (+ `.stub.ts`), `scripts/check-dist.mjs` | A1: the local real-data builder, the book built from it, the lazy loader (stubbed in production builds) and the `dist` guard |
 | `src/services/reader.ts`, `matching.ts`, `scan.ts`, `src/data/scanSamples.ts`, `public/samples/` | F: the `DocumentReader` interface and its simulated reader, the matching engine, scanned documents (analysis, conversions, new-product requests), the three sample documents and their fixtures |
 | `src/modules/scan` | F: the scan desk (billing and purchase share it), the review screen, new-product approvals |
 | `src/services/email.ts`, `mailSender.ts`, `src/modules/email` | F: customer e-mail — events, templates, the outbox and its dispatcher, the `MailSender` (delivery not configured); the outbox, settings / templates / notices screens, the customer e-mail field |
@@ -189,7 +195,7 @@ Two more tabs under **Rules & settings** (`/admin/settings/…`):
   - **Masking rule:** GSTIN, PAN and account number are stored masked with `*` in the repo and the public demo. A masked value is accepted only when it is unchanged. Full values typed here stay in this browser's local storage only.
   - The activity log records `COMPANY_UPDATED` with the changed field **names** only, never values.
 - **Document numbering** (supervisor only): next number for FW, FR, RCT and DC with a live preview. A new value must be above the highest number already used this financial year (invoices, opening bills, receipts, challans), so FR cannot go back to 03008. Changes log `NUMBERING_CHANGED`, e.g. `FR next 3009 → 3150`.
-- Seed: `series.FR` starts at **3009**, so the demo counter sale is **FR-03009** and the Chinese Box delivery **FR-03010**. FW and RCT numbers are unchanged.
+- Seed: `series.FR` starts at **3009**, so the demo counter sale is **FR-03009** and the Jade Wok delivery **FR-03010**. FW and RCT numbers are unchanged.
 - **Storage key** moves to `choice-erp-mvp-db-v6`.
 
 ## C1: security load check, recheck, edits until release, driver cheques (22 Oct)
@@ -298,7 +304,7 @@ Batch F of the post-MVP change list: point 13 (scan & identify) and point 12 (e-
 
 How it works:
 - **Reading (simulated)** sits behind `DocumentReader.read(input) → Extraction` (`services/reader.ts`).
-  - Inputs: upload a photo (JPEG / PNG / WebP, downscaled to a 1400 px JPEG and kept as a data URL), take one on a phone, upload a PDF (up to 1.5 MB), or pick one of the **three built-in samples** in `public/samples/`: a handwritten notepad order from Hotel Sea Pearl, a WhatsApp order from OLDSKOOL CAFE, and Kerala Cold Chain Poultry's tax invoice `KCC/26-27/0457`.
+  - Inputs: upload a photo (JPEG / PNG / WebP, downscaled to a 1400 px JPEG and kept as a data URL), take one on a phone, upload a PDF (up to 1.5 MB), or pick one of the **three built-in samples** in `public/samples/`: a handwritten notepad order from Hotel Sea Pearl, a WhatsApp order from SEABREEZE CAFE, and Kerala Cold Chain Poultry's tax invoice `KCC/26-27/0457`.
   - A sample returns its fixture (`data/scanSamples.ts`), which is exactly what is written on it. Any other file gets a plausible, deterministic reading made from the masters.
   - Every scan screen says **Reading is simulated in this build**. A real OCR / vision provider replaces `documentReader`; nothing downstream changes.
 - **Registering a scan saves nothing else.** The document, what was read, who scanned it and its status are kept as `SCN-00001/26-27`. Statuses: **Read** (everything matched with confidence, waiting for a person to confirm), **Needs review**, **Converted**, **Discarded**. The order or bill exists only once a person confirms the review.
@@ -324,7 +330,7 @@ How it works:
 - **Activity log:** a new area, **Scanned documents**: *Document scanned*, *Scanned document confirmed* (how many lines were as read / chosen / left off), *Scanned document discarded*, *New product asked for / approved / rejected*, with links to the scan or the request. The order's own trail records *Draft saved from scanned document SCN-…*, and the bill's *Supplier bill entered* names the scan.
 
 **Customer e-mail (production-ready, delivery off).**
-- **Customers** have an **e-mail** address (optional, validated, stored lower case). Billing or the supervisor sets it on the customer ledger or the *Customers without e-mail* list (`CUSTOMER_EMAIL_CHANGED`). The seed gives five customers `.demo` addresses and leaves The Chinese Box, the counter's cash account and Saatvik without one on purpose.
+- **Customers** have an **e-mail** address (optional, validated, stored lower case). Billing or the supervisor sets it on the customer ledger or the *Customers without e-mail* list (`CUSTOMER_EMAIL_CHANGED`). The seed gives five customers `.demo` addresses and leaves The Jade Wok, the counter's cash account and Saatvik without one on purpose.
 - **Events** are queued **inside the same save** as the business action:
   - **Invoice copy:** at release, a stop added on the road, a counter sale or pickup; the invoice PDF's name attached.
   - **Payment receipt:** counter, delivery and collection receipts.
@@ -353,6 +359,39 @@ How it works:
 - **Ageing counts from the local business day.** Customer and supplier ageing (and so the credit grace check and the overdue reminders) measured days from the UTC date, so between 00:00 and 05:30 IST every bill looked a day younger; they now use the local (IST) date, as the seed's bill dates do.
 - **Storage key** moves to `choice-erp-mvp-db-v11`.
 
+## A1: two companies, real data (local), opening balances (3 Nov)
+
+Batch A1 of *Option A: make the ERP match the real business*, confirmed 3 Nov with four decisions: two companies now; fully real data but local only; batches A1 → A5 one at a time; godown → company is a setting (World Market belongs to CTL).
+
+**Two companies.**
+- **Sign-in:** two tiles, **CHOICE TRADE LINKS (CTL)** and **FOOD SOLUTIONS (FS)**, each with **Demo data** (and **Real data (local)** where the dataset exists). The header's **company switcher** changes company (or mode) and has *Sign out*. Each tab keeps its own company; the screens remount, and a draft order is cleared, when the company changes.
+- **Separate books:** each company has its own database: company master, godowns, numbering, customers, items, suppliers and every document. **Users and personas are shared** (one staff list for both; Staff & roles changes apply to both).
+- **Company tags:** every document row and audit entry is stamped with its company (`companyCode`) when saved; e-mail outbox messages too; phone outbox items carry `company` and `mode`.
+- **Demo seed:** CTL is the earlier demo (Scenarios 1–18): CTL **Main (Chackai)** plus the new **World Market** godown, which holds the stock that sat at Pettah; invoices now **CW / CR**. FS is a smaller DEMO book on **Main (Pettah)** with its own customers, suppliers and stock and no 30-day history. Details in `database-and-seed.md` §3.13.
+
+**Storage.** IndexedDB, one database per company and mode, loaded before the first render (`openBook`). `transact()` stays synchronous over the in-memory book; the save happens right after (write-behind), and nothing is saved before a book is open. Other tabs on the same book reload it (BroadcastChannel); a tab that is offline waits until it is back. An existing v11 localStorage demo is migrated into the CTL demo book once (Pettah → World Market, FW / FR counters → CW / CR) and the old key removed. **Reset demo** is per company (real mode: **Rebuild** from the dataset).
+
+**Numbering per company and financial year (G5).** CTL `CW-` / `CR-` / `CLU-`, FS `FW-` / `FR-` / `FLU-`: prefix + 5 digits + `/yy-yy`. The year is the document date's **Indian** financial year; a new year restarts the yearly counters at 1. Credit-note series `CTL/CN-n/yy-yy` and `FS/CN-n/yy-yy` (not zero-filled) are defined and shown read-only until A4. Demo starts CW-05696 / CR-03009 (CTL) and FW-01201 / FR-00801 (FS); real mode continues from Tally (CW-10171, CR-00889, CLU-00577, FW-06110, FR-03230, FLU-00020). The go-live **Document numbering** screen is per company. The Lulu channel comes in A2/A3: until then the customer type picks institutional or retail.
+
+**Godowns per company.** Rules & settings → **Godowns** (supervisor; the MD views): add, edit, deactivate (only when empty and not the last one), and **Move to <sister>** for an empty godown (it is added to the sister's book when that book opens). Each godown records how it posts to Tally (*Main Location*, or World Market's *WM- items*). Transfers and challans stay inside one company; FS (one godown) has no Transfers tab.
+
+**Sister-company goods.** Each company has the other as a customer and a supplier ledger (`SIS-FS`, `SIS-CTL`). A sale to the sister is an ordinary invoice (IRN + e-Way Bill). The buyer's **Purchase → Incoming (sister)** (badge) shows it pre-filled from that invoice. **Receive** matches each line to the buyer's own product (same SKU or Tally name, else purchase picks one), raises a PO from the sister (already invoiced, so no approval) and a receiving note for the godown's inspection. **Enter bill from this invoice** then runs the normal supplier-bill service and its 3-way check against the invoice. There is no automatic stock or ledger link between the two books, which matches how Tally books it today.
+
+**Real data (local only).**
+- **Build it** (Python 3.9+, standard library; ~1 minute):
+  ```bash
+  python -I scripts/build-real-data.py "C:/OXIUM/choice mvp/essential docs" src/data/real
+  ```
+  (`npm run build:real-data` does the same from the main checkout, where `essential docs/` sits next to `client/`.) It writes `src/data/real/ctl.json` and `fs.json`: company master, godowns, series and last numbers, units with Tally's decimals (FS `Nos` 2, CTL 3), stock items, customers (Sundry Debtors), suppliers (Sundry Creditors) and the sister ledger.
+- **Use it:** `npm run dev`; each sign-in tile now offers **Real data (local)**, and a red **REAL DATA · LOCAL ONLY** badge stays in the header. The real book is built on first open and kept in its own IndexedDB database; **Rebuild** in the header rebuilds it from the dataset.
+- **Interim rules until A2/A3** (labelled on screen): WM- items are their own products, flagged *World Market (WM-)*; price = the most recent sampled rate, else blank (billing types it); customer type and price level come from the sampled invoices; opening stock is **estimated** (about 10 days of sampled sales; *Estimated opening stock*); balances are zero until imported; credit limits only where Tally has one; reorder levels are not set.
+- **Safety:** `client/src/data/real/` and `essential docs/` are in `.gitignore`. Production builds never bundle the dataset: `vite.config.ts` swaps `realDataFiles.ts` for an empty stub, and `npm run build` ends with `scripts/check-dist.mjs`, which fails if `dist` holds the dataset marker or (when the dataset is on the PC) any real GSTIN, PAN, bank account or party name. Tests fail if git tracks anything under the real-data folder, or if any committed file contains the real company or party GSTINs, PAN or account number. Vercel builds have no dataset at all.
+- **Demo names:** two demo customers carried over from the original spec turned out to be real Tally ledger names; A1 renamed them (**SEABREEZE CAFE - UD**, CUST-001, and **THE JADE WOK**, CUST-003, with the WhatsApp sample image to match). The build check still notes one generic match, *FRENCH FRIES* (a supplier ledger named like the product *MCCAIN FRENCH FRIES*); it warns and does not fail.
+
+**Opening balances import** (Rules & settings → **Opening balances**, supervisor, per company). Download a template, fill it in and upload: opening stock per item and godown (qty, rate, optional batch and expiry), customer bill-wise outstandings, supplier bill-wise payables, cash and bank balances. Every row is checked (unknown items, godowns or parties are listed and the file is refused until fixed), previewed with totals, then posted as **OPENING** entries and audited. Opening stock replaces the estimate. Re-importing a kind replaces its earlier entries after you type `REPLACE`, until **Mark go-live** locks them. This is what the real app needs at go-live.
+
+**Also:** low-stock alerts ignore items with no reorder level (real data); the stock ledger lists the first 150 matches and the filter narrows the rest; item lookups use a per-save index (thousands of items); sister ledgers get no statements or notices.
+
 ## Where the specs disagreed, and what the MVP does
 
 - **Credit control** uses the `CREDIT_HOLD` queue from `frontend-ui-spec.md` §4.9, not the PIN modal in the PRD.
@@ -366,12 +405,12 @@ How it works:
   - Damaged/Expired: moved to quarantine.
   - Shortage: the rack count is corrected down.
   - Wrong brand: the reservation is released and stock counts are untouched.
-- **Invoice series**:
-  - HoReCa and Supermarket customers get FW invoices; Retail and Walk-in get FR.
+- **Invoice series** (A1: per company, CTL CW / CR, FS FW / FR):
+  - HoReCa and Supermarket customers get institutional (CW / FW) invoices; Retail and Walk-in get retail (CR / FR).
   - Invoices are minted at dispatch (for delivery orders) or at payment (for counter sales).
-  - Numbering starts at FW-05696 and FR-03009: Tally already used FR-03008 (8 Oct) and FW-05695. The supervisor raises the series under *Rules & settings → Document numbering* until cut-over.
-- **Invoicing company**: every invoice and receipt is issued by **Choice Trade Links** for now, whichever godown the stock ships from (business decision, 11 Oct 2026). It comes from `settings.invoicingCompanyCode` (`'CTL'`), so switching later is a one-line seed change.
-- **Company master**: Choice Trade Links carries its real details, with GSTIN, PAN and account number masked (`*`). Food Solutions is still demo placeholders.
+  - Demo numbering starts at CW-05696 / CR-03009 (CTL) and FW-01201 / FR-00801 (FS); real mode continues from Tally's last numbers. The supervisor raises the series under *Rules & settings → Document numbering* until cut-over.
+- **Invoicing company** (A1): each company issues its own invoices and receipts from its own book (`settings.invoicingCompanyCode` is the book's company). This replaces the 11 Oct decision that Choice Trade Links issued everything.
+- **Company master**: Choice Trade Links carries its real details, with GSTIN, PAN and account number masked (`*`). Food Solutions is still demo placeholders. In real mode (local only) each book holds the company's own master from Tally.
 - **Receipts against old bills** have no single order: `Receipt.orderId` is null and `allocations` lists the bills settled (`context: 'COLLECTION'`).
 - **Ledger and cash on delivery**: an invoice still waiting for the driver to collect is shown beside the ledger, not in it, because it is not on account.
 - **Not modelled yet**:

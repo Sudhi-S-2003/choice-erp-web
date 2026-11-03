@@ -10,6 +10,15 @@ export type UserRole = 'BILLING' | 'INVENTORY' | 'DRIVER' | 'ADMIN' | 'MANAGEMEN
 
 export type CustomerType = 'HORECA' | 'RETAIL' | 'SUPERMARKET' | 'WALKIN';
 
+/**
+ * A1: the two companies (Tally CHOICE TRADE LINKS and FOOD SOLUTIONS). Each has its own book: its own
+ * database in storage, masters, godowns, numbering and documents. Users and personas are shared.
+ */
+export type CompanyCode = 'CTL' | 'FS';
+
+/** A1: demo data (the repo's seed, also on the public site) or real data built locally from the Tally exports. */
+export type DataMode = 'demo' | 'real';
+
 // CREDIT_HOLD is not in the schema enum, but frontend-ui-spec.md §4.9 and the demo
 // script route over-limit orders to a manager approval queue, so it is modelled here.
 // C1 (post-MVP change list): RECHECK = back with the godown to re-verify; LOADING = on a truck
@@ -76,16 +85,43 @@ export interface Company {
   bankBranch: string;
   bankAccount: string;
   bankIfsc: string;
+  /** A1: the company's name in Tally exactly (SVCURRENTCOMPANY). */
+  tallyName?: string;
 }
+
+/**
+ * A1: how a godown's stock is posted to Tally. MAIN_LOCATION = Tally's only godown; WM_ITEMS = the World
+ * Market workaround in CTL, where its stock lives in `WM-` stock items (tally-mapping.md §6).
+ */
+export type GodownTallyPosting = 'MAIN_LOCATION' | 'WM_ITEMS';
 
 export interface Godown {
   id: string;
+  /** A1: the company (book) the godown belongs to — a setting the supervisor manages (Company master → Godowns). */
   companyId: string;
   name: string;
   code: string;
   address: string;
   /** Dispatch-from pincode printed on e-Way Bills and challans. */
   pincode: string;
+  /** A1: an inactive godown keeps its history but takes no new stock or documents. */
+  active?: boolean;
+  tallyPosting?: GodownTallyPosting;
+  /** A1: the godown was moved to the sister company's book (it is inactive here and keeps its history). */
+  movedTo?: CompanyCode | null;
+}
+
+/** A1: a godown handed from one company's book to the other's (only an empty godown moves). */
+export interface GodownMove {
+  id: string;
+  mode: DataMode;
+  from: CompanyCode;
+  to: CompanyCode;
+  godown: Godown;
+  at: string;
+  by: string;
+  /** The receiving book has added it. */
+  applied: boolean;
 }
 
 /**
@@ -120,6 +156,11 @@ export interface Customer {
   defaultPriceLevel: PriceLevel;
   /** F: where customer e-mails go (invoice copies, receipts, reminders…); null = none on file. */
   email: string | null;
+  /** A1: this customer is the sister company (a sale to it arrives on the sister's Purchase desk as Incoming). */
+  sisterCompany?: CompanyCode | null;
+  /** A1 (real data): the ledger name and parent group (collector) exactly as in Tally. */
+  tallyName?: string | null;
+  tallyGroup?: string | null;
 }
 
 /** Bill-wise outstanding, as Tally's "Bill-wise Details" (New Ref + credit days). */
@@ -132,6 +173,9 @@ export interface CustomerBill {
   amount: number;
   pending: number;
   orderId: string | null;
+  /** A1: an opening outstanding carried in from Tally (seed or the opening balances import). */
+  opening?: boolean;
+  companyCode?: CompanyCode;
 }
 
 export interface StockItem {
@@ -151,6 +195,10 @@ export interface StockItem {
   shortCode: string | null;
   /** E: product group, one of the scopes a stock-take count schedule can cover. */
   group: string;
+  /** A1 (interim until A2 merges the twins): a Tally `WM-` item, listed as its own product. */
+  worldMarket?: boolean;
+  /** A1 (real data): the stock item's name exactly as in Tally. */
+  tallyName?: string | null;
 }
 
 export interface ItemPrice {
@@ -169,6 +217,8 @@ export interface ItemBatch {
   qtyPhysical: number;
   qtyReservedInProgress: number;
   qtyQuarantinedDamaged: number;
+  /** A1: ESTIMATE = real-data opening stock estimated from sampled sales; OPENING = from the opening balances import. */
+  source?: 'ESTIMATE' | 'OPENING';
 }
 
 export interface OrderItem {
@@ -197,6 +247,8 @@ export interface OrderItem {
 
 export interface SalesOrder {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   orderNo: string;
   invoiceNo: string | null;
   customerId: string;
@@ -289,6 +341,8 @@ export interface BillAllocation {
 
 export interface Receipt {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   receiptNo: string;
   /** Null for collections against old bills (Module H), which settle bills instead of one invoice. */
   orderId: string | null;
@@ -335,6 +389,8 @@ export interface YardCorrection {
 
 export interface DeliveryTrip {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   tripNumber: string;
   vehicleId: string;
   driverId: string;
@@ -409,6 +465,8 @@ export interface TransferLine {
 /** Godown-to-godown stock transfer under a delivery challan (blueprint Module F / transfers). */
 export interface StockTransfer {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   challanNo: string;
   fromGodownId: string;
   toGodownId: string;
@@ -430,6 +488,8 @@ export interface StockTransfer {
 
 export interface DamageAuditLog {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   godownId: string;
   batchId: string;
   quantity: number;
@@ -551,6 +611,8 @@ export interface AuditEvent {
   refs?: AuditRefs;
   /** C1: the order's status right after this entry, stamped by the services (replayed by the activity log). */
   status?: OrderStatus;
+  /** A1: the company (book) the entry belongs to. */
+  companyCode?: CompanyCode;
 }
 
 /** Ids only; document numbers (receipt, trip, batch) are looked up when the log is read. */
@@ -603,11 +665,26 @@ export interface Settings {
   poApprovalLimit: number;
 }
 
+/**
+ * A1: the invoice series of a company's Tally voucher types. INST = Sales (I) Institutions, RET = Sales (R),
+ * LULU = Sales - Lulu. CN (Credit Note) is defined but unused until A4.
+ */
+export type InvoiceSeriesKey = 'INST' | 'RET' | 'LULU';
+
 export interface NumberSeries {
+  /**
+   * A1: the financial year (Indian business date) the yearly counters belong to, e.g. "26-27". A document
+   * dated in a later year restarts them at 1 (gap G5). Running counters (orders, trips, Ack, EWB, NPR, NTC) never restart.
+   */
+  fy: string;
+  /** A1: the company's prefixes from Tally — CTL CW / CR / CLU / CTL/CN, FS FW / FR / FLU / FS/CN. */
+  prefix: Record<InvoiceSeriesKey | 'CN', string>;
   orderNo: number;
   tripNo: number;
-  FW: number;
-  FR: number;
+  INST: number;
+  RET: number;
+  LULU: number;
+  CN: number;
   RCT: number;
   /** e-Invoice acknowledgement, e-Way Bill and delivery challan numbers (DEMO series). */
   ACK: number;
@@ -673,6 +750,9 @@ export interface Supplier {
   openingAsOf: string;
   createdBy: string;
   createdAt: string;
+  /** A1: this supplier is the sister company (its sales to us arrive as Incoming on the Purchase desk). */
+  sisterCompany?: CompanyCode | null;
+  tallyName?: string | null;
 }
 
 /**
@@ -697,6 +777,8 @@ export interface PoLine {
 
 export interface PurchaseOrder {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   poNo: string;
   supplierId: string;
   /** Godown the goods are received into. */
@@ -728,6 +810,8 @@ export interface PurchaseOrder {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  /** A1: the sister company's invoice this PO was raised from (Purchase → Incoming). */
+  incomingId?: string | null;
 }
 
 /** Why goods were not accepted at inspection. EXCESS = more than the PO still has open (flagged automatically). */
@@ -758,6 +842,8 @@ export type GrnStatus = 'AWAITING_INSPECTION' | 'INSPECTED';
 /** Receiving note (GRN): arrival against a sent PO, then the godown's line-by-line inspection. */
 export interface GoodsReceipt {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   grnNo: string;
   poId: string;
   supplierId: string;
@@ -814,6 +900,8 @@ export type PurchaseBillStatus = 'OPENING' | 'MATCHED' | 'NOTED' | 'AWAITING_ACC
 
 export interface PurchaseBill {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   /** Internal reference PB-00001/26-27 (OPENING/<supplier code> for an opening balance). */
   billRef: string;
   supplierId: string;
@@ -847,6 +935,8 @@ export type SupplierPayMode = 'CASH' | 'BANK' | 'CHEQUE';
 
 export interface SupplierPayment {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   voucherNo: string;
   supplierId: string;
   mode: SupplierPayMode;
@@ -900,6 +990,8 @@ export interface StockCountLine {
 
 export interface StockCount {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   countNo: string;
   scheduleId: string;
   godownId: string;
@@ -956,6 +1048,53 @@ export interface Database {
   audit: AuditEvent[];
   settings: Settings;
   series: NumberSeries;
+  /** A1: which company and data mode this book is, and where it came from. */
+  meta: DbMeta;
+  /** A1: opening balances (imports, cash and bank, the go-live lock). */
+  opening: OpeningState;
+}
+
+/** A1: what a stored book is. One database per company and mode. */
+export interface DbMeta {
+  company: CompanyCode;
+  mode: DataMode;
+  /** Storage schema (12 = A1). A book saved under an older schema is rebuilt. */
+  schema: number;
+  source: 'DEMO_SEED' | 'REAL_DATASET' | 'MIGRATED_V11';
+  /** Real data: when the dataset was built from the Tally exports. */
+  builtAt: string | null;
+  /** Units and their decimals in this company's Tally (FS Nos 2, CTL 3). */
+  units: { name: string; decimals: number }[];
+}
+
+export type OpeningKind = 'STOCK' | 'CUSTOMER_BILLS' | 'SUPPLIER_BILLS' | 'CASH_BANK';
+
+export interface OpeningImport {
+  id: string;
+  kind: OpeningKind;
+  rows: number;
+  total: number;
+  /** Replaced earlier opening entries of the same kind (a re-import before go-live). */
+  replaced: boolean;
+  at: string;
+  by: string;
+}
+
+export interface CashBankOpening {
+  account: string;
+  kind: 'CASH' | 'BANK';
+  amount: number;
+  asOf: string;
+}
+
+export interface OpeningState {
+  /** Set by the supervisor at go-live: opening balances can no longer be imported. */
+  goLiveAt: string | null;
+  goLiveBy: string | null;
+  /** Stock is still the real-data estimate (no opening stock imported yet). */
+  stockEstimated: boolean;
+  imports: OpeningImport[];
+  cashBank: CashBankOpening[];
 }
 
 // ---------------------------------------------------------------------------
@@ -1022,6 +1161,8 @@ export interface ScanConversionLine {
 
 export interface ScannedDocument {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   scanNo: string;
   kind: ScanKind;
   /** The original: a compressed data URL for uploads, or the built-in sample's path. */
@@ -1115,6 +1256,8 @@ export interface EmailAttachment {
 
 export interface EmailMessage {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   messageNo: string;
   event: EmailEvent;
   /** The same event never queues twice (e.g. OVERDUE:<bill>:15). */
@@ -1147,11 +1290,67 @@ export type NoticeAudience = { kind: 'ALL' } | { kind: 'TYPES'; types: CustomerT
 /** A notice from management (price changes, holidays) to all customers or a group. */
 export interface CustomerNotice {
   id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
   noticeNo: string;
   title: string;
   body: string;
   audience: NoticeAudience;
   recipients: number;
   createdBy: string;
+  createdAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// A1: sister-company goods
+// ---------------------------------------------------------------------------
+
+export interface IncomingLine {
+  lineNo: number;
+  /** The seller's product: SKU, name (and Tally name), HSN and unit, matched to the buyer's item master on arrival. */
+  sku: string;
+  name: string;
+  tallyName: string | null;
+  hsnCode: string;
+  uom: string;
+  qty: number;
+  rate: number;
+  gstRate: number;
+  taxableAmount: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  lineTotal: number;
+}
+
+/**
+ * A1: an invoice one company issued to the other, as the buyer's Purchase desk sees it ("Incoming from
+ * <sister>"). It lives outside both books (each book stays separate, as in Tally); the buyer turns it into
+ * its own receiving note and supplier bill. No stock or ledger moves in the buyer's book until then.
+ */
+export interface IncomingInvoice {
+  id: string;
+  mode: DataMode;
+  fromCompany: CompanyCode;
+  toCompany: CompanyCode;
+  sellerName: string;
+  sellerGstin: string;
+  orderId: string;
+  invoiceNo: string;
+  /** Indian business date of the invoice (YYYY-MM-DD). */
+  invoiceDate: string;
+  invoicedAt: string;
+  isInterState: boolean;
+  lines: IncomingLine[];
+  subtotal: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  extraCharges: number;
+  roundOff: number;
+  grandTotal: number;
+  irn: string | null;
+  ewbNo: string | null;
+  vehicleNo: string | null;
   createdAt: string;
 }

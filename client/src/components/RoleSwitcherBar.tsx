@@ -1,16 +1,18 @@
 // Floating demo persona switcher (frontend-ui-spec.md §2). Persona names come from the seeded users.
 // C2: each desk button acts as a person; the select beside it picks who (anyone holding that role),
 // and someone with several roles (Biju: Godown + Security) gets an "acting as" switch.
-import { RotateCcw } from 'lucide-react';
+import { Building2, RotateCcw, ShieldAlert } from 'lucide-react';
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useGodownCounts, useInspectionQueue, useLoadingTrips, useOrders, usePickingQueue, usePurchaseOrders, useStockTake, useSupplierBills, useUsers } from '../hooks/useApi';
+import { loadRealBook } from '../data/realBook';
 import { resetDb } from '../services/db';
 import { ROLE_LABEL, holds } from '../services/roles';
 import { useDraftOrder } from '../store/draftOrder';
+import { COMPANY_LABEL, canUseReal, useBook } from '../store/book';
 import { DESK_DEFAULT, ROLE_HOME, useSession } from '../store/session';
 import { toast } from '../store/toast';
-import type { UserRole } from '../types';
+import type { CompanyCode, DataMode, UserRole } from '../types';
 import { cx } from './ui';
 
 const PERSONAS: { role: UserRole; emoji: string; desk: string }[] = [
@@ -72,23 +74,36 @@ export function RoleSwitcherBar() {
     navigate(ROLE_HOME[r]);
   };
 
-  const reset = () => {
-    if (!window.confirm("Reset all demo data to the original seed? Today's orders, trips, receipts, collections and closings will be cleared; the 30-day demo history is rebuilt.")) return;
+  // A1: Reset demo resets the open company only; in real mode the book is rebuilt from the local dataset.
+  const { company, mode } = useBook();
+  const companyName = company ? COMPANY_LABEL[company].name : '';
+  const reset = async () => {
+    if (!company) return;
+    if (mode === 'real') {
+      if (!window.confirm(`Rebuild ${companyName}'s REAL book from the local dataset? Everything entered in it on this PC (orders, receipts, opening balances…) is cleared.`)) return;
+      resetDb(await loadRealBook(company));
+      useDraftOrder.getState().clearForBook();
+      toast.info(`${companyName}: real book rebuilt from the dataset.`);
+      return;
+    }
+    if (!window.confirm(`Reset ${companyName}'s demo data to the original seed? Its orders, trips, receipts, collections and closings will be cleared${company === 'CTL' ? '; the 30-day demo history is rebuilt' : ''}. The other company is not touched.`)) return;
     resetDb();
-    useDraftOrder.getState().reset();
-    toast.info('Demo data reset to seed.');
+    useDraftOrder.getState().clearForBook();
+    toast.info(`${companyName}: demo data reset to seed.`);
   };
 
   return (
     <div className="sticky top-0 z-40 border-b border-white/5 bg-slate-950 text-slate-100 no-print">
       <div className="flex h-12 items-center gap-3 overflow-x-auto px-3 scrollbar-none">
-        <div className="hidden shrink-0 items-center gap-2 pr-2 md:flex">
+        <div className="hidden shrink-0 items-center gap-2 pr-1 lg:flex">
           <BrandMark />
           <div className="leading-tight">
             <div className="text-[13px] font-semibold">Choice ERP</div>
             <div className="text-[11px] text-slate-400">Phase 1 demo</div>
           </div>
         </div>
+        <CompanySwitcher />
+        {mode === 'real' && <RealDataBadge />}
         <div className="flex shrink-0 gap-1 rounded-full bg-white/5 p-1 ring-1 ring-white/10">
           {PERSONAS.map((p) => (
             <button
@@ -141,14 +156,75 @@ export function RoleSwitcherBar() {
           </div>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-2 text-xs text-slate-400">
-          <span className="hidden items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-300 ring-1 ring-emerald-400/20 md:inline-flex">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" /> Seed data · offline
-          </span>
-          <button type="button" onClick={reset} className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 hover:bg-white/10 hover:text-white">
-            <RotateCcw className="h-3.5 w-3.5" /> Reset demo
+          {mode === 'demo' && (
+            <span className="hidden items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-300 ring-1 ring-emerald-400/20 md:inline-flex">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" /> Seed data · offline
+            </span>
+          )}
+          <button type="button" onClick={() => void reset()} className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 hover:bg-white/10 hover:text-white" title={`Applies to ${companyName} only`}>
+            <RotateCcw className="h-3.5 w-3.5" /> {mode === 'real' ? 'Rebuild' : 'Reset demo'}
+            <span className="hidden text-slate-500 sm:inline">· {company}</span>
           </button>
         </div>
       </div>
     </div>
+  );
+}
+
+/** A1: the persistent marker that this tab works on the client's real data, kept on this PC only. */
+export function RealDataBadge() {
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-500 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-white ring-1 ring-rose-300/40"
+      title="Built from the Tally exports on this PC: kept out of git and never deployed"
+    >
+      <ShieldAlert className="h-3.5 w-3.5" /> Real data · local only
+    </span>
+  );
+}
+
+/** A1: the company switcher — the other company's book (demo, or real where this PC has the dataset), or the sign-in tiles. */
+function CompanySwitcher() {
+  const { company, mode, open, signOut, loading } = useBook();
+  const navigate = useNavigate();
+  const role = useSession((s) => s.role);
+  if (!company) return null;
+  const options: { value: string; label: string }[] = [];
+  for (const c of ['CTL', 'FS'] as CompanyCode[]) {
+    options.push({ value: `${c}:demo`, label: `${COMPANY_LABEL[c].short} · ${COMPANY_LABEL[c].name}${canUseReal(c) ? ' · demo' : ''}` });
+    if (canUseReal(c)) options.push({ value: `${c}:real`, label: `${COMPANY_LABEL[c].short} · ${COMPANY_LABEL[c].name} · REAL (local)` });
+  }
+  const change = async (value: string) => {
+    if (value === 'signout') {
+      signOut();
+      return;
+    }
+    const [c, m] = value.split(':') as [CompanyCode, DataMode];
+    if (await open(c, m)) {
+      navigate(ROLE_HOME[role]);
+      toast.info(`Now working in ${COMPANY_LABEL[c].name}${m === 'real' ? ' (real data, local only)' : ''}.`);
+    }
+  };
+  return (
+    <label className="relative flex shrink-0 items-center gap-1.5 rounded-full bg-white/10 py-1 pl-2.5 text-xs font-semibold text-white ring-1 ring-white/15">
+      <Building2 className="h-3.5 w-3.5 text-brand-300" aria-hidden />
+      <span className="sr-only">Company</span>
+      <select
+        value={`${company}:${mode}`}
+        disabled={loading}
+        onChange={(e) => void change(e.target.value)}
+        className="border-0 bg-transparent py-0 pl-0 pr-7 text-xs font-semibold text-white focus:ring-0"
+        aria-label="Company"
+      >
+        {options.map((o) => (
+          <option key={o.value} value={o.value} className="text-slate-900">
+            {o.label}
+          </option>
+        ))}
+        <option value="signout" className="text-slate-900">
+          Sign out (company tiles)…
+        </option>
+      </select>
+    </label>
   );
 }

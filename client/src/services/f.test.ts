@@ -50,7 +50,7 @@ describe('Scenario 18 (testing-and-demo-script.md §15d) on the demo seed', () =
     expect(resubmit(r1.orderId, [item.id])).toMatchObject({ status: 'PENDING_INVENTORY', grandTotal: 15609 });
 
     // Step 4: the WhatsApp order, matched by phone; the credit check warns.
-    const b = register('order-whatsapp-oldskool', ANJALI);
+    const b = register('order-whatsapp-seabreeze', ANJALI);
     expect(b.status).toBe('READ');
     const r2 = scan.convertToOrder(b.id, { customerId: 'cust-001', priceLevel: 'Cash & Carry', deliveryRequired: true, paymentMode: 'CREDIT', lines: linesOf(b.id) }, ANJALI);
     expect(resubmit(r2.orderId)).toMatchObject({ status: 'PENDING_INVENTORY', grandTotal: 7807 });

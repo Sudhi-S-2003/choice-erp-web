@@ -1,6 +1,7 @@
 // Active order being keyed at the billing desk (claude.md §2: Zustand for draft orders).
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { mainGodownId } from '../services/lookups';
 import type { OrderPriority, OrderStatus, PaymentMode, PriceLevel } from '../types';
 
 export interface DraftLine {
@@ -33,6 +34,8 @@ interface DraftState extends DraftFields {
   addLine: (after?: string, init?: Partial<DraftLine>) => string;
   removeLine: (key: string) => void;
   reset: () => void;
+  /** A1: another company's book was opened — start a fresh order from its main godown. */
+  clearForBook: () => void;
 }
 
 let seq = 0;
@@ -73,6 +76,10 @@ export const useDraftOrder = create<DraftState>()(
         set({ lines: lines.length ? lines : [blankLine(get().godownId)] });
       },
       reset: () => set({ ...initial, godownId: get().godownId, lines: [blankLine(get().godownId)] }),
+      clearForBook: () => {
+        const godownId = mainGodownId();
+        set({ ...initial, godownId, lines: [blankLine(godownId)] });
+      },
     }),
     { name: 'choice-erp-draft-order-v3' },
   ),

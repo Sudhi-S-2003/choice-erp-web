@@ -75,9 +75,9 @@ describe('D: supervisor overrides on a trip on the road', () => {
     const extra = verifiedOrder('cust-005', 'item-fort-sun', 3, 180, 'CREDIT');
     const before = db().customers.find((c) => c.id === 'cust-005')!.currentOutstanding;
     const r = overrides.addStop(tripId, { orderId: extra, reason: 'Customer called; loaded at the Chackai gate' }, ADMIN);
-    expect(r).toMatchObject({ stop: 2, invoiceNo: 'FW-05696/26-27', ewbNo: expect.any(String), irn: expect.stringMatching(/^[0-9a-f]{64}$/), reused: false });
+    expect(r).toMatchObject({ stop: 2, invoiceNo: 'CW-05696/26-27', ewbNo: expect.any(String), irn: expect.stringMatching(/^[0-9a-f]{64}$/), reused: false });
     const o = order(extra);
-    expect(o).toMatchObject({ status: 'OUT_FOR_DELIVERY', deliveryTripId: tripId, tripStopPriority: 2, ewayBill: { vehicleNo: 'KL01CD4512', docNo: 'FW-05696/26-27' } });
+    expect(o).toMatchObject({ status: 'OUT_FOR_DELIVERY', deliveryTripId: tripId, tripStopPriority: 2, ewayBill: { vehicleNo: 'KL01CD4512', docNo: 'CW-05696/26-27' } });
     expect(o.items.every((l) => l.loaded)).toBe(true);
     expect(db().customers.find((c) => c.id === 'cust-005')!.currentOutstanding).toBe(before + o.grandTotal);
     // On the driver's run sheet, and audited as loaded outside the gate check.
@@ -101,7 +101,7 @@ describe('D: supervisor overrides on a trip on the road', () => {
     const stock = db().batches.find((x) => x.id === before.items[0].batchId)!;
     const physical = stock.qtyPhysical;
     const salesToday = buildDashboard(db(), 'TODAY').kpis.salesToday;
-    const fw = db().series.FW;
+    const fw = db().series.INST;
 
     expect(() => overrides.removeStop(b, { reason: 'Shop shut' }, SURESH)).toThrow(/Only the supervisor/);
     overrides.removeStop(b, { reason: 'Shop shut; bring it back' }, ADMIN);
@@ -128,7 +128,7 @@ describe('D: supervisor overrides on a trip on the road', () => {
     security.signOffLoad(t2.tripId, SECURITY);
     const rel = dispatch.releaseTrip(t2.tripId, BILLING);
     expect(rel.generatedInvoices).toEqual([{ orderId: b, invoiceNo: before.invoiceNo, irn: before.einvoice!.irn, ewbNo: before.ewayBill!.ewbNo, reused: true }]);
-    expect(db().series.FW).toBe(fw); // no new invoice number
+    expect(db().series.INST).toBe(fw); // no new invoice number
     const out = order(b);
     expect(out.ewayBill).toMatchObject({ ewbNo: before.ewayBill!.ewbNo, docNo: before.invoiceNo, vehicleNo: 'KL01BW8821' });
     expect(out.ewayBill!.partBUpdatedAt >= before.ewayBill!.partBUpdatedAt).toBe(true);
@@ -249,7 +249,7 @@ describe('D: yards and vehicle location', () => {
   });
 
   it('G2G transfers record taken-from and parked-at yards and keep the vehicle busy', () => {
-    const t = createTransfer({ fromGodownId: 'gdn-chk', toGodownId: 'gdn-ptt', vehicleId: 'veh-dost', takenFromYardId: 'yard-1', distanceKm: 4, lines: [{ batchId: 'batch-ft-901', qty: 5 }] }, GODOWN);
+    const t = createTransfer({ fromGodownId: 'gdn-chk', toGodownId: 'gdn-wm', vehicleId: 'veh-dost', takenFromYardId: 'yard-1', distanceKm: 4, lines: [{ batchId: 'batch-ft-901', qty: 5 }] }, GODOWN);
     expect(t).toMatchObject({ takenFromYardId: 'yard-1', recordedYardId: 'yard-3', takenFromYard: 'Yard 1' });
     expect(db().audit.find((e) => e.action === 'YARD_MISMATCH')!.detail).toBe(`KL-01-BW-8821 recorded at Yard 3, taken from Yard 1 (${t.challanNo})`);
     expect(yards.fleetBoard().onRoad.map((v) => v.id)).toEqual(['veh-dost']);

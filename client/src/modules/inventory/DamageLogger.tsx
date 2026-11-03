@@ -1,5 +1,6 @@
 // Screen I.3: Standalone Ad-Hoc Damaged & Expiry Logger (prd-requirements.md §3, frontend-ui-spec.md §4.5)
 // Godown alerts open it pre-filled: ?batch=<id>&category=EXPIRED[&qty=<available>].
+import { mainGodownId } from '../../services/lookups';
 import { BellRing, Bug, Clock, Droplets, PackageX, ShieldOff, Box } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -34,7 +35,7 @@ export default function DamageLogger() {
   const { data: godowns = [] } = useGodowns();
   const { data: items = [] } = useItems('');
   const { data: logs = [] } = useDamageLogs();
-  const [godownId, setGodownId] = useState('gdn-chk');
+  const [godownId, setGodownId] = useState(mainGodownId);
   const [itemId, setItemId] = useState<string | null>(null);
   const [batchId, setBatchId] = useState<string | null>(null);
   const [qty, setQty] = useState('');

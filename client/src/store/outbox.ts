@@ -5,6 +5,7 @@ import { useMutation } from '@tanstack/react-query';
 import { create } from 'zustand';
 import { createOutbox, type OutboxItem, type ReplayResult } from '../lib/outbox';
 import { api } from '../services/api';
+import { activeBook, bookReady, subscribe } from '../services/db';
 import { setActingRole } from '../services/roles';
 import type { UserRole } from '../types';
 import { isOnline, onReconnect, useNetwork } from './network';
@@ -90,13 +91,21 @@ function heartbeat() {
   }
 }
 
-/** This tab's items, and those of a tab that has gone away. */
-export const ownsItem = (item: OutboxItem) => !item.device || item.device === DEVICE || Date.now() - (seen()[item.device] ?? 0) > GONE_AFTER_MS;
+/** A1: an item belongs to the book it was made in (items from before A1 are CTL demo). */
+export const inOpenBook = (item: OutboxItem) => {
+  const b = activeBook();
+  return (item.company ?? 'CTL') === b.company && (item.mode ?? 'demo') === b.mode;
+};
+
+/** This tab's items, and those of a tab that has gone away — in the open company's book. */
+export const ownsItem = (item: OutboxItem) =>
+  inOpenBook(item) && (!item.device || item.device === DEVICE || Date.now() - (seen()[item.device] ?? 0) > GONE_AFTER_MS);
 
 export const outbox = createOutbox({
   storage: hasWindow ? window.localStorage : null,
   key: KEY,
-  canRun: isOnline,
+  // A1: never before a company's book is open, and only into the book each item belongs to (ownsItem).
+  canRun: () => isOnline() && bookReady(),
   owns: ownsItem,
   lock: locks ? (fn) => locks.request('choice-erp-outbox', fn) : undefined,
   run: async (item) => {
@@ -110,9 +119,16 @@ export const outbox = createOutbox({
   },
 });
 
-/** The items this tab shows and replays. */
-export const useOutbox = create<{ items: OutboxItem[] }>(() => ({ items: outbox.items().filter(ownsItem) }));
-outbox.subscribe(() => useOutbox.setState({ items: outbox.items().filter(ownsItem) }));
+/** The items this tab shows and replays; A1: `elsewhere` = items waiting for the other company's book. */
+const outboxState = () => ({ items: outbox.items().filter(ownsItem), elsewhere: outbox.items().filter((i) => !inOpenBook(i)).length });
+export const useOutbox = create<{ items: OutboxItem[]; elsewhere: number }>(outboxState);
+outbox.subscribe(() => useOutbox.setState(outboxState()));
+// Another book opened: its own items show (and replay).
+subscribe(() => {
+  const next = outboxState();
+  const cur = useOutbox.getState();
+  if (next.items.length !== cur.items.length || next.elsewhere !== cur.elsewhere || next.items.some((i, k) => i !== cur.items[k])) useOutbox.setState(next);
+});
 
 function report(r: ReplayResult) {
   if (r.synced) toast.success(`${r.synced} change(s) from this phone synced.`);
@@ -170,7 +186,8 @@ export function useQueuedAction<TArgs, R>(build: (args: TArgs) => QueuedCall<R>)
         return;
       }
       const call = build(args);
-      outbox.enqueue({ op: call.op, args: call.args, label: call.label, refs: call.refs, role: useSession.getState().role, device: DEVICE });
+      const b = activeBook();
+      outbox.enqueue({ op: call.op, args: call.args, label: call.label, refs: call.refs, role: useSession.getState().role, device: DEVICE, company: b.company, mode: b.mode });
       toast.info(online ? `Saved: “${call.label}” syncs after the changes waiting before it.` : `Offline: “${call.label}” is saved on this phone and will sync when you're back online.`);
       opts?.onQueued?.();
       if (online) void syncOutbox();

@@ -3,7 +3,12 @@
 // inter-state demo customer, bill-wise opening balances and credit-rule settings. Batch E adds DEMO
 // suppliers with payables carried in from Tally, product groups and the purchase number series.
 // IDs are deterministic so demo links and tests stay stable across resets.
-import type { Customer, CustomerBill, Database, EmailSettings, ItemBatch, ItemPrice, PurchaseBill, StockItem, Supplier, User } from '../types';
+// A1: one book per company (buildSeed(now, company)). CTL is Choice Trade Links: Main (Chackai) plus the new
+// World Market godown, which holds the stock that sat in the second godown before A1, with the customers and
+// numbering the demo script uses (CW / CR). FS is Food Solutions: Main (Pettah), a smaller DEMO book with its
+// own customers, suppliers, stock and FW / FR numbering. Users are the same in both; each has the other as a ledger.
+import { newSeries } from '../services/numbering';
+import type { CompanyCode, Customer, CustomerBill, Database, DbMeta, EmailSettings, ItemBatch, ItemPrice, OpeningState, PurchaseBill, StockItem, Supplier, User } from '../types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -12,20 +17,30 @@ interface SeedItem extends Omit<StockItem, 'id'> {
   batches: { godownId: string; batchNumber: string; expiryDate: string; qtyPhysical: number }[];
 }
 
-export function buildSeed(now: Date = new Date()): Database {
+/** A1: storage schema of the per-company books (12 = A1). */
+export const SCHEMA_VERSION = 12;
+
+/** A1: one company's book. CTL is the default, so the tests' `buildSeed()` is the CTL demo book. */
+export function buildSeed(now: Date = new Date(), company: CompanyCode = 'CTL'): Database {
+  const base = baseSeed(now);
+  return company === 'FS' ? fsBook(base, now) : ctlBook(base, now);
+}
+
+/** The pre-A1 seed: both godowns and every master in one place. The books are cut from it. */
+function baseSeed(now: Date): Database {
   // Choice Trade Links carries its real company master. Sensitive values (GSTIN, PAN, bank
   // account number) are masked with `*` here and on the public demo; the supervisor can enter the
   // full values under Rules & settings → Company master, where they stay in that browser only.
   // Phone, e-mail, FSSAI and IFSC print on every invoice, so they are real.
-  // Food Solutions is still DEMO placeholders (its GSTIN only carries a valid check digit).
+  // Food Solutions is DEMO placeholders (its GSTIN only carries a valid check digit).
   const companies = [
     {
-      id: 'co-fs', code: 'FS', name: 'Food Solutions', gstin: '32AAJFF1122K1ZT', pan: 'AAJFF1122K', stateCode: '32',
+      id: 'co-fs', code: 'FS', name: 'Food Solutions', tallyName: 'FOOD SOLUTIONS', gstin: '32AAJFF1122K1ZT', pan: 'AAJFF1122K', stateCode: '32',
       address: 'Pettah Industrial Estate, Pettah', city: 'Thiruvananthapuram', phone: '0471 247 0100', email: 'accounts@foodsolutions.demo',
       fssai: '11326000000102', bankName: 'Demo Bank', bankBranch: 'Pettah', bankAccount: '0000 1200 0034 5678', bankIfsc: 'DEMO0000102',
     },
     {
-      id: 'co-ctl', code: 'CTL', name: 'Choice Trade Links', gstin: '32AAAPX****F1Z3', pan: 'AAAPX****F', stateCode: '32',
+      id: 'co-ctl', code: 'CTL', name: 'Choice Trade Links', tallyName: 'CHOICE TRADE LINKS', gstin: '32AAAPX****F1Z3', pan: 'AAAPX****F', stateCode: '32',
       address: 'Chackai Bypass Road, Chackai', city: 'Thiruvananthapuram', phone: '0471-2474799, 8590947470', email: 'ctltvm@gmail.com',
       fssai: '11318001001900', bankName: 'South Indian Bank', bankBranch: 'Kumarapuram', bankAccount: '************0007', bankIfsc: 'SIBL0000773',
     },
@@ -61,13 +76,13 @@ export function buildSeed(now: Date = new Date()): Database {
 
   // C1 (22 Oct): Cash & Carry is every customer's default price level; billing can still pick
   // another level on the order.
-  // F: DEMO e-mail addresses (.demo domains, never real) for most customers. The Chinese Box, the
+  // F: DEMO e-mail addresses (.demo domains, never real) for most customers. The Jade Wok, the
   // counter's cash account and Saatvik have none on purpose, so the outbox shows "no address" skips.
   const customers: Customer[] = [
     {
-      id: 'cust-001', code: 'CUST-001', name: 'OLDSKOOL CAFE - UD', customerType: 'HORECA', gstin: '32AAJFO9812K1Z4',
+      id: 'cust-001', code: 'CUST-001', name: 'SEABREEZE CAFE - UD', customerType: 'HORECA', gstin: '32AAJFO9812K1Z4',
       address: 'Near Cafe Coffee Day, Kuravankonam', area: 'Kuravankonam', pincode: '695003', distanceKm: 7, phone: '9447102938', stateCode: '32',
-      creditLimit: 300000, currentOutstanding: 286223, creditDays: 15, defaultPriceLevel: 'Cash & Carry', email: 'accounts@oldskoolcafe.demo',
+      creditLimit: 300000, currentOutstanding: 286223, creditDays: 15, defaultPriceLevel: 'Cash & Carry', email: 'accounts@seabreezecafe.demo',
     },
     {
       id: 'cust-002', code: 'CUST-002', name: 'ABC Food Services', customerType: 'HORECA', gstin: '32AAJFA4521K1Z8',
@@ -75,7 +90,7 @@ export function buildSeed(now: Date = new Date()): Database {
       creditLimit: 500000, currentOutstanding: 492000, creditDays: 30, defaultPriceLevel: 'Cash & Carry', email: 'purchase@abcfoodservices.demo',
     },
     {
-      id: 'cust-003', code: 'CUST-003', name: 'THE CHINESE BOX', customerType: 'RETAIL', gstin: '32BBBPK8821L1Z2',
+      id: 'cust-003', code: 'CUST-003', name: 'THE JADE WOK', customerType: 'RETAIL', gstin: '32BBBPK8821L1Z2',
       address: 'MG Road, Statue Junction', area: 'Trivandrum Central', pincode: '695001', distanceKm: 5, phone: '9744556677', stateCode: '32',
       creditLimit: 50000, currentOutstanding: 5835, creditDays: 7, defaultPriceLevel: 'Cash & Carry', email: null,
     },
@@ -109,7 +124,7 @@ export function buildSeed(now: Date = new Date()): Database {
 
   // Bill-wise opening balances (Tally "Bill-wise Details"): each customer's bills sum to their
   // currentOutstanding. Dates are relative to seed time so ageing behaves the same on any demo day.
-  // OLDSKOOL's FW-05695 is the real 16,924.00 bill from the Tally extract.
+  // CUST-001's FW-05695 (₹16,924.00) is its most recent opening bill (DEMO).
   // Local calendar dates (the business day), so ageing reads the same just after midnight IST as at noon.
   const iso = (daysAgo: number) => new Date(now.getTime() - daysAgo * DAY_MS).toLocaleDateString('en-CA');
   const due = (daysAgo: number, creditDays: number) => new Date(now.getTime() - (daysAgo - creditDays) * DAY_MS).toLocaleDateString('en-CA');
@@ -313,13 +328,137 @@ export function buildSeed(now: Date = new Date()): Database {
       creditWarnPct: 80, overdueGraceDays: 30, ewayThreshold: 0, companyStateCode: '32', invoicingCompanyCode: 'CTL', nearExpiryDays: 30,
       changeFloat: 4000, poApprovalLimit: 50000,
     },
-    // Next numbers to mint: ORD-2026-0001, TRIP-2026-0045, FW-05696/26-27, FR-03009/26-27, RCT-00001/26-27,
-    // DC-00001/26-27; e-Invoice Ack and e-Way Bill numbers are DEMO series. Tally's last vouchers
-    // before go-live are FW-05695 and FR-03008 (8 Oct); the supervisor raises FW / FR / RCT / DC
+    // Next numbers to mint: ORD-2026-0001, TRIP-2026-0045, CW-05696/26-27, CR-03009/26-27, RCT-00001/26-27,
+    // DC-00001/26-27; e-Invoice Ack and e-Way Bill numbers are DEMO series. The supervisor raises the series
     // under Rules & settings → Document numbering while Tally keeps billing until cut-over.
     // E: PO-00001, GRN-00001, PB-00001 and PAY-00001 (/26-27) are minted next; stock counts SC-00001.
     // F: scanned documents SCN-00001/26-27, new-product requests NPR-0001, customer notices NTC-0001.
-    series: { orderNo: 1, tripNo: 45, FW: 5696, FR: 3009, RCT: 1, ACK: 1, EWB: 1, DC: 1, PO: 1, GRN: 1, PB: 1, PAY: 1, SC: 1, SCN: 1, NPR: 1, NTC: 1 },
+    // A1: per company and financial year; the FS book starts at its own demo numbers (fsBook).
+    series: newSeries('CTL', { INST: 5696, RET: 3009, tripNo: 45 }, now),
+    meta: demoMeta('CTL'),
+    opening: emptyOpening(),
+  };
+}
+
+const demoMeta = (company: CompanyCode): DbMeta => ({
+  company, mode: 'demo', schema: SCHEMA_VERSION, source: 'DEMO_SEED', builtAt: null,
+  units: [{ name: 'Kg', decimals: 3 }, { name: 'Nos', decimals: 0 }, { name: 'Pack', decimals: 0 }],
+});
+
+export const emptyOpening = (): OpeningState => ({ goLiveAt: null, goLiveBy: null, stockEstimated: false, imports: [], cashBank: [] });
+
+/** A1: the sister company as a ledger in this book: a customer (sales to it) and a supplier (purchases from it). */
+export function sisterLedgers(sister: { code: CompanyCode; name: string; gstin: string; stateCode: string; address: string; city: string; phone: string; email: string }, at: string) {
+  const code = sister.code.toLowerCase();
+  const name = `${sister.name} (sister company)`;
+  // Institutional series (CW / FW): sister sales carry IRN + e-Way Bill like any B2B invoice (tally-mapping.md §2).
+  const customer: Customer = {
+    id: `cust-sister-${code}`, code: `SIS-${sister.code}`, name, customerType: 'HORECA', gstin: sister.gstin, address: sister.address, area: 'Sister company',
+    pincode: '695024', distanceKm: 4, phone: sister.phone, stateCode: sister.stateCode, creditLimit: 1000000, currentOutstanding: 0, creditDays: 30,
+    defaultPriceLevel: 'Cash & Carry', email: null, sisterCompany: sister.code,
+  };
+  const supplier: Supplier = {
+    id: `sup-sister-${code}`, code: `SIS-${sister.code}`, name, gstin: sister.gstin, stateCode: sister.stateCode, address: sister.address, city: sister.city,
+    phone: sister.phone, email: sister.email, paymentTermsDays: 30, openingBalance: 0, openingAsOf: at.slice(0, 10), createdBy: 'usr-arun', createdAt: at, sisterCompany: sister.code,
+  };
+  return { customer, supplier };
+}
+
+const thirtyDaysAgo = (now: Date) => `${new Date(now.getTime() - 30 * DAY_MS).toLocaleDateString('en-CA')}T04:30:00.000Z`;
+const asSister = (c: Database['companies'][number]) => ({ ...c, code: c.code as CompanyCode });
+
+/** Re-dates a bill-wise ref into this company's series (FW-05695/26-27 → CW-05695/26-27). */
+const reSeries = (ref: string, inst: string, ret: string) => ref.replace(/^FW-/, `${inst}-`).replace(/^FR-/, `${ret}-`);
+
+/** CTL: Main (Chackai) and World Market, the pre-A1 customers and suppliers, CW / CR numbering. */
+function ctlBook(base: Database, now: Date): Database {
+  const fs = base.companies.find((c) => c.code === 'FS')!;
+  const sister = sisterLedgers(asSister(fs), thirtyDaysAgo(now));
+  const wmBatch = (n: string) => n.replace(/-PTT$/, '-WM');
+  return {
+    ...base,
+    companies: base.companies.filter((c) => c.code === 'CTL'),
+    godowns: [
+      { id: 'gdn-chk', companyId: 'co-ctl', code: 'GDN-CHK', name: 'Main (Chackai)', address: 'Chackai Bypass Road, Trivandrum', pincode: '695024', active: true, tallyPosting: 'MAIN_LOCATION' },
+      { id: 'gdn-wm', companyId: 'co-ctl', code: 'GDN-WM', name: 'World Market', address: 'World Market Road, Anayara, Trivandrum', pincode: '695029', active: true, tallyPosting: 'WM_ITEMS' },
+    ],
+    batches: base.batches.map((b) =>
+      b.godownId === 'gdn-ptt' ? { ...b, godownId: 'gdn-wm', batchNumber: wmBatch(b.batchNumber), id: `batch-${wmBatch(b.batchNumber).toLowerCase()}` } : b,
+    ),
+    customers: [...base.customers, sister.customer],
+    bills: base.bills.map((b) => {
+      const ref = reSeries(b.ref, 'CW', 'CR');
+      return { ...b, ref, id: `bill-${ref.slice(0, 8).toLowerCase()}`, opening: true };
+    }),
+    suppliers: [...base.suppliers, sister.supplier],
+    settings: { ...base.settings, invoicingCompanyCode: 'CTL' },
+  };
+}
+
+/**
+ * FS: Main (Pettah) with the stock that sat there before A1, its own DEMO customers (synthetic names,
+ * GSTINs with a valid check digit only) and suppliers, and FW / FR numbering from its own demo starts.
+ * No 30-day history: the MD dashboard fills as the FS book is used.
+ */
+function fsBook(base: Database, now: Date): Database {
+  const ctl = base.companies.find((c) => c.code === 'CTL')!;
+  const sister = sisterLedgers(asSister(ctl), thirtyDaysAgo(now));
+  const iso = (daysAgo: number) => new Date(now.getTime() - daysAgo * DAY_MS).toLocaleDateString('en-CA');
+  const due = (daysAgo: number, creditDays: number) => new Date(now.getTime() - (daysAgo - creditDays) * DAY_MS).toLocaleDateString('en-CA');
+  const customers: Customer[] = [
+    {
+      id: 'cust-101', code: 'FSC-101', name: 'Hotel Kovalam Sands (DEMO)', customerType: 'HORECA', gstin: '32AAHFK5101M1ZJ', address: 'Beach Road, Kovalam', area: 'Kovalam',
+      pincode: '695527', distanceKm: 16, phone: '9895101101', stateCode: '32', creditLimit: 250000, currentOutstanding: 64500, creditDays: 21, defaultPriceLevel: 'Cash & Carry', email: 'stores@kovalamsands.demo',
+    },
+    {
+      id: 'cust-102', code: 'FSC-102', name: 'Pettah Bake House (DEMO)', customerType: 'HORECA', gstin: '32AAJFP5102M1ZB', address: 'Pettah Junction, Pettah', area: 'Pettah',
+      pincode: '695024', distanceKm: 2, phone: '9895102102', stateCode: '32', creditLimit: 150000, currentOutstanding: 38200, creditDays: 15, defaultPriceLevel: 'Cash & Carry', email: 'orders@pettahbakehouse.demo',
+    },
+    {
+      id: 'cust-103', code: 'FSC-103', name: 'Ammu Stores (DEMO)', customerType: 'RETAIL', gstin: null, address: 'Chalai Bazaar, Chalai', area: 'Chalai',
+      pincode: '695036', distanceKm: 3, phone: '9895103103', stateCode: '32', creditLimit: 30000, currentOutstanding: 4120, creditDays: 7, defaultPriceLevel: 'Cash & Carry', email: null,
+    },
+    {
+      id: 'cust-104', code: 'FSC-104', name: 'CASH SALES (Counter)', customerType: 'WALKIN', gstin: null, address: 'Retail Billing Counter, Pettah', area: 'Local',
+      pincode: '695024', distanceKm: 1, phone: '9000000001', stateCode: '32', creditLimit: 0, currentOutstanding: 0, creditDays: 0, defaultPriceLevel: 'Cash & Carry', email: null,
+    },
+    {
+      id: 'cust-105', code: 'FSC-105', name: 'Technocity Food Court (DEMO)', customerType: 'HORECA', gstin: '32AAKFT5105M1Z3', address: 'Technocity, Pallippuram', area: 'Pallippuram',
+      pincode: '695316', distanceKm: 21, phone: '9895105105', stateCode: '32', creditLimit: 400000, currentOutstanding: 0, creditDays: 30, defaultPriceLevel: 'Cash & Carry', email: 'accounts@technocityfoodcourt.demo',
+    },
+    sister.customer,
+  ];
+  const openingBills: [string, number, [number, number, string][]][] = [
+    ['cust-101', 21, [[6, 28500, 'FW-01188/26-27'], [19, 36000, 'FW-01154/26-27']]],
+    ['cust-102', 15, [[4, 38200, 'FW-01192/26-27']]],
+    ['cust-103', 7, [[3, 4120, 'FR-00796/26-27']]],
+  ];
+  const bills: CustomerBill[] = openingBills.flatMap(([customerId, creditDays, rows]) =>
+    rows.map(([daysAgo, amount, ref]) => ({
+      id: `bill-${ref.slice(0, 8).toLowerCase()}`, customerId, ref, billDate: iso(daysAgo), dueDate: due(daysAgo, creditDays), amount, pending: amount, orderId: null, opening: true,
+    })),
+  );
+  const suppliers = [...base.suppliers.filter((s) => s.id === 'sup-001' || s.id === 'sup-005'), sister.supplier];
+  return {
+    ...base,
+    companies: base.companies.filter((c) => c.code === 'FS'),
+    godowns: [{ id: 'gdn-ptt', companyId: 'co-fs', code: 'GDN-PTT', name: 'Main (Pettah)', address: 'Pettah Industrial Estate, Trivandrum', pincode: '695024', active: true, tallyPosting: 'MAIN_LOCATION' }],
+    batches: base.batches.filter((b) => b.godownId === 'gdn-ptt'),
+    customers,
+    bills,
+    suppliers,
+    purchaseBills: base.purchaseBills.filter((b) => suppliers.some((s) => s.id === b.supplierId)),
+    emailSettings: {
+      ...base.emailSettings,
+      senderName: 'Food Solutions',
+      senderAddress: 'no-reply@foodsolutions.demo',
+      replyTo: 'accounts@foodsolutions.demo',
+      footer: 'This is an automated message from Food Solutions, Pettah, Thiruvananthapuram. Please do not reply to this address: write to the reply-to address or call 0471 247 0100.',
+    },
+    settings: { ...base.settings, invoicingCompanyCode: 'FS' },
+    // DEMO starts for FS (the real book continues from Tally's last numbers).
+    series: newSeries('FS', { INST: 1201, RET: 801 }, now),
+    meta: demoMeta('FS'),
   };
 }
 

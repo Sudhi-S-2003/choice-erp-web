@@ -107,7 +107,9 @@ afterEach(() => setActingRole(null));
 
 describe('suppliers and the Purchase role (E 1)', () => {
   it('seeds five DEMO suppliers with valid GSTINs, one inter-state, and opening payables as open bills', () => {
-    const s = db().suppliers;
+    // A1: plus the sister company (Food Solutions) as a supplier ledger.
+    expect(db().suppliers.filter((x) => x.sisterCompany).map((x) => [x.code, x.sisterCompany])).toEqual([['SIS-FS', 'FS']]);
+    const s = db().suppliers.filter((x) => !x.sisterCompany);
     expect(s).toHaveLength(5);
     expect(s.filter((x) => x.stateCode !== '32').map((x) => x.code)).toEqual(['SUP-004']);
     expect(s.every((x) => x.name.includes('DEMO'))).toBe(true);
@@ -288,7 +290,7 @@ describe('two-step receiving (E 3)', () => {
   it('adds to an existing batch only with the same expiry, and refuses expired goods', () => {
     const po = sentSmallPo(30);
     const g = arrive(po.id, 'SO-1', [[OIL, 30]]);
-    expect(() => inspect(g.id, { [OIL]: { received: 30, accepted: 30, batch: 'FT-901', expiry: '2027-08-31' } })).toThrow(/FT-901 at Godown 1 \(Chackai\) already expires on 2027-07-31/);
+    expect(() => inspect(g.id, { [OIL]: { received: 30, accepted: 30, batch: 'FT-901', expiry: '2027-08-31' } })).toThrow(/FT-901 at Main \(Chackai\) already expires on 2027-07-31/);
     expect(() => inspect(g.id, { [OIL]: { received: 30, accepted: 30, batch: 'OLD-1', expiry: '2025-01-31' } })).toThrow(/expired on 2025-01-31; it cannot be accepted/);
     inspect(g.id, { [OIL]: { received: 30, accepted: 30, batch: 'FT-901', expiry: '2027-07-31' } });
     expect(db().batches.find((b) => b.id === 'batch-ft-901')!.qtyPhysical).toBe(150);
@@ -360,7 +362,7 @@ describe('supplier bills and the 3-way check (E 4)', () => {
 
   it('charges input IGST on an inter-state supplier', () => {
     const po = purchase.sendPo(
-      purchase.savePo({ supplierId: 'sup-004', godownId: 'gdn-ptt', expectedDate: '2026-12-31', lines: [{ itemId: 'item-fruit-88', qty: 500, rate: 22.4 }] }, DIVYA).id,
+      purchase.savePo({ supplierId: 'sup-004', godownId: 'gdn-wm', expectedDate: '2026-12-31', lines: [{ itemId: 'item-fruit-88', qty: 500, rate: 22.4 }] }, DIVYA).id,
       DIVYA,
     );
     expect(po).toMatchObject({ isInterState: true, subtotal: 11200, igstAmount: 1344, cgstAmount: 0, grandTotal: 12544 });
@@ -461,18 +463,18 @@ describe('stock-take reminders and blind counts (E 7)', () => {
     expect(() => schedule({ assignedTo: DIVYA })).toThrow(/Choose a godown person/);
     expect(() => stocktake.createSchedule({ name: 'x', godownId: 'gdn-chk', scope: 'GODOWN', frequency: 'WEEKLY', startDate: localDate(), assignedTo: MANOJ }, DIVYA)).toThrow(/Only the supervisor/);
     schedule();
-    stocktake.createSchedule({ name: 'Cream & mayo', godownId: 'gdn-ptt', scope: 'ITEMS', itemIds: ['item-milk-uht', 'item-cuis-mayo'], frequency: 'BIWEEKLY', startDate: localDate(), assignedTo: BIJU }, ARUN);
-    stocktake.createSchedule({ name: 'Pettah full', godownId: 'gdn-ptt', scope: 'GODOWN', frequency: 'FOURWEEKLY', startDate: orders.addDays(localDate(), 3), assignedTo: BIJU }, ARUN);
+    stocktake.createSchedule({ name: 'Cream & mayo', godownId: 'gdn-wm', scope: 'ITEMS', itemIds: ['item-milk-uht', 'item-cuis-mayo'], frequency: 'BIWEEKLY', startDate: localDate(), assignedTo: BIJU }, ARUN);
+    stocktake.createSchedule({ name: 'World Market full', godownId: 'gdn-wm', scope: 'GODOWN', frequency: 'FOURWEEKLY', startDate: orders.addDays(localDate(), 3), assignedTo: BIJU }, ARUN);
     const ov = stocktake.stockTakeOverview();
     expect(ov.schedules.map((s) => [s.name, s.batches])).toEqual([
       ['Oils weekly', 1],
       ['Cream & mayo', 2],
-      ['Pettah full', 8],
+      ['World Market full', 8],
     ]);
     const g = stocktake.godownCounts();
-    expect(g.count).toBe(2); // the full Pettah count is not due for 3 days
+    expect(g.count).toBe(2); // the full World Market count is not due for 3 days
     expect(g.due.map((d) => d.name)).toEqual(['Oils weekly', 'Cream & mayo']);
-    expect(lastEvent('COUNT_SCHEDULED').detail).toMatch(/Pettah full: All stock at Godown 2 \(Pettah\), every 4 weeks from .*; counted by Biju Thomas/);
+    expect(lastEvent('COUNT_SCHEDULED').detail).toMatch(/World Market full: All stock at World Market, every 4 weeks from .*; counted by Biju Thomas/);
   });
 
   it('is blind: the counter’s read model never carries the system quantity', () => {

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { RoleSwitcherBar } from './components/RoleSwitcherBar';
+import { SignIn } from './components/SignIn';
 import { NoteDialog } from './components/NoteDialog';
 import { OfflineBanner, UpdatePrompt } from './components/Offline';
 import { Toaster } from './components/ui';
@@ -8,6 +9,8 @@ import { useLiveData } from './hooks/useApi';
 import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout, PurchaseLayout, SecurityLayout } from './layouts/Layouts';
 import CreditOverrides from './modules/admin/CreditOverrides';
 import CompanyMaster from './modules/admin/CompanyMaster';
+import Godowns from './modules/admin/Godowns';
+import OpeningBalances from './modules/admin/OpeningBalances';
 import StaffRoles from './modules/admin/StaffRoles';
 import DocumentNumbering from './modules/admin/DocumentNumbering';
 import FleetBoard from './modules/admin/FleetBoard';
@@ -33,6 +36,7 @@ import Counts, { CountSheetPage } from './modules/inventory/Counts';
 import InspectGrn from './modules/inventory/InspectGrn';
 import Inspections from './modules/inventory/Inspections';
 import Bills from './modules/purchase/Bills';
+import Incoming from './modules/purchase/Incoming';
 import Payments from './modules/purchase/Payments';
 import PoPage from './modules/purchase/PoPage';
 import PurchaseOrders from './modules/purchase/PurchaseOrders';
@@ -54,6 +58,7 @@ import PickVerify from './modules/inventory/PickVerify';
 import LoadCheck from './modules/security/LoadCheck';
 import LoadingTrips from './modules/security/LoadingTrips';
 import StockView from './modules/inventory/StockView';
+import { useBook } from './store/book';
 import { ROLE_HOME, useSession } from './store/session';
 
 /** Drill-downs jump between long pages: start each new screen at the top (or at its #anchor). */
@@ -73,11 +78,20 @@ export default function App() {
   useLiveData();
   useScrollReset();
   const role = useSession((s) => s.role);
+  // A1: signed out → the company tiles. Each book remounts the screens, so nothing of one company lingers in another.
+  const { company, mode } = useBook();
+  if (!company)
+    return (
+      <>
+        <SignIn />
+        <Toaster />
+      </>
+    );
   return (
     <div className="min-h-screen">
       <RoleSwitcherBar />
       <OfflineBanner />
-      <Routes>
+      <Routes key={`${company}-${mode}`}>
         <Route path="/" element={<Navigate to={ROLE_HOME[role]} replace />} />
         <Route element={<BillingLayout />}>
           <Route path="/billing" element={<Navigate to="/billing/new" replace />} />
@@ -106,6 +120,8 @@ export default function App() {
           <Route path="/purchase/orders/new" element={<PoPage />} />
           <Route path="/purchase/orders/:id" element={<PoPage />} />
           <Route path="/purchase/receiving" element={<Receiving />} />
+          {/* A1: invoices from the sister company, pre-filled for receiving and the supplier bill. */}
+          <Route path="/purchase/incoming" element={<Incoming />} />
           <Route path="/purchase/bills" element={<Bills />} />
           <Route path="/purchase/payments" element={<Payments />} />
           <Route path="/purchase/suppliers" element={<Suppliers />} />
@@ -157,6 +173,8 @@ export default function App() {
           <Route path="/admin/settings" element={<SettingsPage />} />
           <Route path="/admin/settings/company" element={<CompanyMaster />} />
           <Route path="/admin/settings/numbering" element={<DocumentNumbering />} />
+          <Route path="/admin/settings/godowns" element={<Godowns />} />
+          <Route path="/admin/settings/opening" element={<OpeningBalances />} />
           <Route path="/admin/activity" element={<ActivityLog />} />
           <Route path="/admin/fleet" element={<FleetBoard />} />
           <Route path="/admin/email" element={<EmailAdmin />} />

@@ -65,6 +65,8 @@ function DamageTable({ from }: { from: string | null }) {
   );
 }
 
+const SHOW_MAX = 150;
+
 export default function StockView({ desktop }: { desktop?: boolean }) {
   const { data: items = [] } = useStock();
   const { data: godowns = [] } = useGodowns();
@@ -76,21 +78,37 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
   const canRaisePo = actor.holds('PURCHASE') || actor.holds('ADMIN');
   const godown = desktop ? params.get('godown') : null;
   const view: View = !desktop ? 'ALL' : params.get('view') === 'damage' ? 'DAMAGE' : params.get('filter') === 'low' ? 'LOW' : 'ALL';
-  const shown = items
+  const low = (i: (typeof items)[number]) => i.reorderLevel > 0 && i.totalAvailable <= i.reorderLevel;
+  const matching = items
     .filter((i) => `${i.sku} ${i.name}`.toLowerCase().includes(q.toLowerCase()))
-    .filter((i) => view !== 'LOW' || i.totalAvailable <= i.reorderLevel)
+    .filter((i) => view !== 'LOW' || low(i))
     .filter((i) => !godown || i.batches.some((b) => b.godownId === godown));
+  // A1: real data has thousands of items — show the first ones and let the filter narrow the rest.
+  const shown = matching.slice(0, SHOW_MAX);
+  const estimated = items.some((i) => i.batches.some((b) => b.source === 'ESTIMATE'));
 
   const body = (
     <>
       <input className="input-lg mb-3" placeholder="Filter by SKU or name…" value={q} onChange={(e) => setQ(e.target.value)} />
+      {estimated && (
+        <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-inset ring-amber-200">
+          <b>Estimated opening stock</b> (interim): real-data stock is about 10 days of sampled sales until the supervisor imports the opening stock.
+        </p>
+      )}
+      {matching.length > shown.length && (
+        <p className="mb-3 text-xs text-slate-500">
+          Showing {shown.length} of {matching.length} items: type in the filter to narrow.
+        </p>
+      )}
       <ul className={cx('gap-3', desktop ? 'grid xl:grid-cols-2' : 'space-y-3')}>
         {shown.map((i) => (
           <li key={i.id} className="card p-4">
             <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
               <span className="font-semibold">
-                {i.name} {desktop && i.totalAvailable <= i.reorderLevel && <Badge tone="rose">Low stock</Badge>}
-                {desktop && canRaisePo && i.totalAvailable <= i.reorderLevel && (
+                {i.name} {desktop && low(i) && <Badge tone="rose">Low stock</Badge>}
+                {i.worldMarket && <Badge tone="violet">World Market (WM-)</Badge>}
+                {i.batches.some((b) => b.source === 'ESTIMATE') && <Badge tone="amber">Estimated</Badge>}
+                {desktop && canRaisePo && low(i) && (
                   <button type="button" onClick={() => navigate(`/purchase/orders/new?items=${i.id}`)} className="ml-2 text-xs font-semibold text-brand-700 hover:underline">
                     Raise PO
                   </button>

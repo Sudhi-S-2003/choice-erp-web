@@ -85,7 +85,7 @@ describe('item movement history', () => {
     purchase.inspectGrn(grn.id, { lines: [{ grnLineId: line.id, receivedQty: 100, acceptedQty: 96, batchNumber: 'FT-901', expiryDate: '2027-07-31', condition: 'DAMAGED', reason: 'DAMAGED', note: 'Leaking' }] }, MANOJ);
     // Transferred 20 to Pattom and received there; 2 damaged on the shelf.
     tick();
-    const t = createTransfer({ fromGodownId: 'gdn-chk', toGodownId: 'gdn-ptt', vehicleId: 'veh-dost', takenFromYardId: 'yard-3', distanceKm: 4, lines: [{ batchId: 'batch-ft-901', qty: 20 }] }, MANOJ);
+    const t = createTransfer({ fromGodownId: 'gdn-chk', toGodownId: 'gdn-wm', vehicleId: 'veh-dost', takenFromYardId: 'yard-3', distanceKm: 4, lines: [{ batchId: 'batch-ft-901', qty: 20 }] }, MANOJ);
     tick();
     receiveTransfer(t.id, { parkedAtYardId: 'yard-3' }, BIJU);
     tick();
@@ -116,7 +116,7 @@ describe('item movement history', () => {
     const all = itemMovements(OIL);
     expect(all.movements.map((m) => m.kind)).toEqual(['RECEIVED', 'TRANSFER_OUT', 'TRANSFER_IN', 'DAMAGED', 'COUNT_ADJUSTED']);
     expect(all).toMatchObject({ opening: start.all, closing: physical(OIL) });
-    expect(itemMovements(OIL, 'gdn-ptt').movements.map((m) => [m.kind, m.qty, m.by])).toEqual([['TRANSFER_IN', 20, 'Biju Thomas']]);
+    expect(itemMovements(OIL, 'gdn-wm').movements.map((m) => [m.kind, m.qty, m.by])).toEqual([['TRANSFER_IN', 20, 'Biju Thomas']]);
   });
 
   it('on the demo history every item reconciles and no running balance goes below zero', () => {
@@ -131,9 +131,9 @@ describe('item movement history', () => {
       }
     }
     expect([...kinds].sort()).toEqual(expect.arrayContaining(['DAMAGED', 'RECEIVED', 'SOLD']));
-    const fruit = itemMovements('item-fruit-88', 'gdn-ptt');
+    const fruit = itemMovements('item-fruit-88', 'gdn-wm');
     expect(fruit.movements[0]).toMatchObject({ kind: 'RECEIVED', docNo: expect.stringMatching(/^GRN-H0004\//), qty: 600 });
-    expect(fruit.movements.filter((m) => m.kind === 'SOLD').every((m) => m.qty < 0 && /^F[WR]-/.test(m.docNo))).toBe(true);
+    expect(fruit.movements.filter((m) => m.kind === 'SOLD').every((m) => m.qty < 0 && /^C[WR]-/.test(m.docNo))).toBe(true);
   });
 });
 

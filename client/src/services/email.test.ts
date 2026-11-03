@@ -40,7 +40,7 @@ beforeEach(() => resetDb(buildSeed()));
 describe('events queue where they happen', () => {
   it('release queues an invoice copy per invoice with its PDF, inside the same save; a customer without an address is skipped', () => {
     const sea = verifiedOrder('cust-005', 'CREDIT');
-    const box = verifiedOrder('cust-003', 'CASH'); // The Chinese Box has no e-mail address
+    const box = verifiedOrder('cust-003', 'CASH'); // The Jade Wok has no e-mail address
     expect(outbox()).toHaveLength(0);
     const t = loadAndRelease({ vehicleId: 'veh-bolero', driverId: 'usr-suresh', routeName: 'R', stops: [{ orderId: sea, priority: 1 }, { orderId: box, priority: 2 }] }, BILLING);
     const [a, b] = of('INVOICE');
@@ -93,7 +93,7 @@ describe('events queue where they happen', () => {
   it('a collection queues a receipt with the bills it settled and the new outstanding', () => {
     recordCollection({ customerId: 'cust-005', allocation: 'OLDEST_FIRST', components: [{ mode: 'CHEQUE', amount: 10000, reference: '123456' }] }, BILLING);
     const [m] = of('RECEIPT');
-    expect(m.body).toMatch(/₹10,000.00 \(cheque ₹10,000.00 no. 123456\) .* against FW-05540\/26-27/);
+    expect(m.body).toMatch(/₹10,000.00 \(cheque ₹10,000.00 no. 123456\) .* against CW-05540\/26-27/);
     expect(m.body).toMatch(/outstanding with us is now ₹1,10,000.00/);
   });
 
@@ -144,13 +144,13 @@ describe('scheduled e-mails', () => {
   it('overdue reminders: the stage each bill has reached, once per bill per stage; statements for credit customers', () => {
     const now = new Date();
     const first = email.runScheduledEmails(now);
-    // Opening bills past due: OLDSKOOL FW-05391 (12 days → stage 7), ABC FW-05233 (8 → 7), Lulu FW-05098 (7 → 7),
-    // Saatvik FW-05420 (9 → 7) and FW-04987 (47 → 30). Statements: the seven credit customers.
+    // Opening bills past due: SEABREEZE CW-05391 (12 days → stage 7), ABC CW-05233 (8 → 7), Lulu CW-05098 (7 → 7),
+    // Saatvik CW-05420 (9 → 7) and CW-04987 (47 → 30). Statements: the seven credit customers.
     const overdue = of('OVERDUE').map((m) => [db().bills.find((b) => b.id === m.refs.billId)!.ref, m.dedupeKey.split(':')[2], m.status]);
     expect(overdue).toEqual(
       expect.arrayContaining([
-        ['FW-05391/26-27', '7', 'QUEUED'],
-        ['FW-04987/26-27', '30', 'SKIPPED'], // Saatvik has no address
+        ['CW-05391/26-27', '7', 'QUEUED'],
+        ['CW-04987/26-27', '30', 'SKIPPED'], // Saatvik has no address
       ]),
     );
     expect(first.overdue).toBe(overdue.length);
@@ -163,9 +163,9 @@ describe('scheduled e-mails', () => {
     const auditN = db().audit.length;
     expect(email.runScheduledEmails(now)).toEqual({ overdue: 0, statements: 0, skipped: 0 });
     expect([outbox().length, db().audit.length]).toEqual([n, auditN]); // nothing new, nothing written
-    // Eight days on, FW-05391 (now 20 days overdue) reaches the 15-day stage.
+    // Eight days on, CW-05391 (now 20 days overdue) reaches the 15-day stage.
     email.runScheduledEmails(new Date(now.getTime() + 8 * 86400000));
-    expect(of('OVERDUE').filter((m) => m.dedupeKey.startsWith(`OVERDUE:bill-fw-05391:`)).map((m) => m.dedupeKey.split(':')[2])).toEqual(['7', '15']);
+    expect(of('OVERDUE').filter((m) => m.dedupeKey.startsWith(`OVERDUE:bill-cw-05391:`)).map((m) => m.dedupeKey.split(':')[2])).toEqual(['7', '15']);
   });
 
   it('switched-off scheduled events are not evaluated, and are picked up once switched on', () => {

@@ -45,7 +45,9 @@ export default function CompanyMaster() {
   const { data: companies = [] } = useCompanies();
   const actor = useActor();
   const canEdit = actor.role === 'ADMIN';
-  const [companyId, setCompanyId] = useState('co-ctl');
+  // A1: each company's book holds its own master, so this is the open company's.
+  const [picked, setCompanyId] = useState<string | null>(null);
+  const companyId = picked ?? companies[0]?.id ?? '';
   const company = companies.find((c) => c.id === companyId);
   const [form, setForm] = useState<Form | null>(null);
   const [tried, setTried] = useState(false);
@@ -69,7 +71,14 @@ export default function CompanyMaster() {
   return (
     <SettingsShell subtitle="Print details on every invoice, receipt, e-Invoice, e-Way Bill and delivery challan.">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Segmented value={companyId} onChange={setCompanyId} options={companies.map((c) => ({ value: c.id, label: c.name }))} />
+        {companies.length > 1 ? (
+          <Segmented value={companyId} onChange={setCompanyId} options={companies.map((c) => ({ value: c.id, label: c.name }))} />
+        ) : (
+          <span className="text-sm font-semibold text-slate-800">
+            {company?.name}
+            {company?.tallyName && <span className="ml-1.5 font-mono text-xs font-medium text-slate-500">Tally: {company.tallyName}</span>}
+          </span>
+        )}
         {!canEdit && (
           <Badge tone="slate">
             <Eye className="h-3.5 w-3.5" /> View only — the supervisor edits

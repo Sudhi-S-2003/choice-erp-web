@@ -16,7 +16,8 @@ import type { Customer, Database, ExtractedLine, PriceLevel, ProductRequest, Sca
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, forbidden, notFound } from './errors';
 import { AUTO_ACCEPT, canonUnit, docKey, matchItem, matchParty, normaliseQty, words, type Candidate, type PartyMatch } from './matching';
-import { audit, findCustomer, fiscalYear, inr, saveDraftInTx } from './orders';
+import { mintNo } from './numbering';
+import { audit, findCustomer, inr, saveDraftInTx } from './orders';
 import { billExpectation, enterBillInTx, type ExpectedLine } from './payables';
 import { findSupplier, PURCHASE_ROLES } from './purchase';
 import { requireRole } from './roles';
@@ -335,7 +336,7 @@ export function registerScan(input: unknown, actorId: string) {
     requireDesk(db, actorId, kind, 'scan');
     const scan: ScannedDocument = {
       id: uid('scn'),
-      scanNo: `SCN-${String(db.series.SCN++).padStart(5, '0')}/${fiscalYear()}`,
+      scanNo: mintNo(db, 'SCN'),
       kind,
       file: body.file,
       extraction: body.extraction,

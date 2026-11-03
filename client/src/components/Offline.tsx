@@ -7,6 +7,7 @@ import { useLocation } from 'react-router-dom';
 import { formatDateTime } from '../lib/format';
 import type { OutboxItem } from '../lib/outbox';
 import { useAppUpdate } from '../store/appUpdate';
+import { useBook } from '../store/book';
 import { isPhoneApp, useNetwork } from '../store/network';
 import { discardOutbox, retryOutbox, syncOutbox, useOutbox, useOutboxFor, type OutboxOp } from '../store/outbox';
 import { Badge, Button, Modal, cx } from './ui';
@@ -100,6 +101,8 @@ const STATUS_TEXT = (item: OutboxItem, blockedBy: OutboxItem | null) =>
 export function OutboxSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { online, simulated, setSimulated } = useNetwork();
   const items = useOutbox((s) => s.items);
+  const elsewhere = useOutbox((s) => s.elsewhere);
+  const company = useBook((s) => s.company);
   const firstFailed = items.find((i) => i.status === 'FAILED') ?? null;
   return (
     <Modal open={open} onClose={onClose} size="sm" title="Connection & outbox" subtitle="Changes made without a connection wait here and sync in order.">
@@ -134,7 +137,9 @@ export function OutboxSheet({ open, onClose }: { open: boolean; onClose: () => v
                     </span>
                     <Badge tone={item.status === 'FAILED' ? 'rose' : 'amber'}>{STATUS_TEXT(item, blockedBy)}</Badge>
                   </div>
-                  <div className="mt-0.5 text-xs text-slate-500">Saved on this phone {formatDateTime(item.createdAt)}</div>
+                  <div className="mt-0.5 text-xs text-slate-500">
+                    Saved on this phone {formatDateTime(item.createdAt)} · {item.company ?? company}
+                  </div>
                   {item.status === 'FAILED' && (
                     <>
                       <p className="mt-1.5 text-xs font-medium text-rose-800">{item.error}</p>
@@ -153,6 +158,11 @@ export function OutboxSheet({ open, onClose }: { open: boolean; onClose: () => v
               );
             })}
           </ol>
+        )}
+        {elsewhere > 0 && (
+          <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-inset ring-amber-200">
+            {elsewhere} more change(s) belong to the other company's book: they sync when you switch to it (header → company).
+          </p>
         )}
         <p className="text-[11px] text-slate-500">Single device: the outbox lives in this browser. Real multi-device sync needs the Phase 2 backend.</p>
       </div>

@@ -36,6 +36,10 @@ export function getItem(id: string) {
 }
 
 export const listGodowns = () => getDb().godowns;
+/** A1: the open company's godowns that take new stock and documents (inactive ones keep their history). */
+export const activeGodowns = () => getDb().godowns.filter((g) => g.active !== false);
+/** A1: the company's main godown — the default for new orders, counts and receipts (CTL Main, FS Main). */
+export const mainGodownId = () => (activeGodowns()[0] ?? getDb().godowns[0])?.id ?? '';
 export const listUsers = () => getDb().users;
 
 /** Billing's product search rule, shared with the order-entry combobox: exact code first, then code / name / SKU matches. */

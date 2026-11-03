@@ -159,7 +159,7 @@ To make demonstration effortless without requiring constant login/logout cycles,
   * **Right Column: Vehicle & Manifest Staging**
     * Vehicle Selector: `KL-01-BR-7567 (Tata Ace - Suresh Kumar)`
     * Load Capacity Progress Bar: e.g., `350 Kg / 1,000 Kg (35% Capacity)`
-    * Consolidated Stop Preview: Stop 1 (ABC Food Services), Stop 2 (OLDSKOOL CAFE).
+    * Consolidated Stop Preview: Stop 1 (ABC Food Services), Stop 2 (SEABREEZE CAFE).
     * **Action Button:**
       ```tsx
       <button className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow">

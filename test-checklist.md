@@ -1,11 +1,12 @@
 # Choice ERP MVP: Combined Test Run
 
-One pass through every feature, from MVP through Phase A, Phase B, the compliance add-on, C1 (security load check, recheck, edits until release, revoke, driver cheques), C2 (several roles per person, trip collectors, the change float, handovers, the crew board, product codes), E (purchase: suppliers, POs with approval, two-step receiving, supplier bills, payments; stock-take blind counts) and D (supervisor overrides on trips on the road, yards and vehicle location, offline mode). It takes about an hour and three quarters.
+One pass through every feature, from MVP through Phase A, Phase B, the compliance add-on, C1 (security load check, recheck, edits until release, revoke, driver cheques), C2 (several roles per person, trip collectors, the change float, handovers, the crew board, product codes), E (purchase: suppliers, POs with approval, two-step receiving, supplier bills, payments; stock-take blind counts) D (supervisor overrides on trips on the road, yards and vehicle location, offline mode), F (scan & identify, customer e-mail) and A1 (two companies, a sister-company sale, opening balances, real data locally). It takes about two hours.
 
 The full narrative, with every expected value spelled out, is in `testing-and-demo-script.md` (§ numbers are given in brackets). This checklist runs the same steps once, in one order, and checks each figure in one place.
 
 > **Rules**
-> * Start from **Reset demo**.
+> * **A1:** sign in with **CHOICE TRADE LINKS → Demo data**. Parts 1–12d run in the CTL book: its invoices are **CW / CR** and its second godown is **World Market** (Chackai is **Main**). Part 12e switches to Food Solutions.
+> * Start from **Reset demo** (it resets the open company only).
 > * Run the parts **in order**: invoice, receipt, trip and challan numbers depend on it.
 > * Godown (Manoj), Security (Vinod) and Driver (Suresh / Rajesh) are phone apps, so use a 375 px window for them. Billing, Supervisor (Arun) and MD (Mohan) use a desktop window. The two windows stay in sync.
 > * Every customer defaults to the **Cash & Carry** price level (C1), so the amounts below are at Cash & Carry rates.
@@ -21,29 +22,29 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
    * Press `F2` and pick **ABC Food Services**. The card shows **Warning**.
    * ✅ Price level **Cash & Carry**. Set Credit, route delivery, **Urgent**.
 2. Add Chicken Breast (`CTL1001`, ₹620) qty `20`. It is blocked, because only 12 are in Chackai.
-   * Click **Split across godowns**: 12 Chackai + 5 Pettah = **₹11,067**.
+   * Click **Split across godowns**: 12 Chackai + 5 World Market = **₹11,067**.
 3. The order is now over the limit by ₹3,067, so it is **Blocked**. Enter a reason and press `F4`.
    * ✅ **ORD-2026-0001** goes to **Credit Hold**.
 4. **Arun:** enter a note → **Approve credit override**.
 5. **Manoj:**
    * Chackai line: found `10`, **Damaged** (2 torn).
-   * Pettah: confirm `5`.
+   * World Market: confirm `5`.
    * → **Report Discrepancy**.
 6. **Anjali → Discrepancies:** accept qty 10 (**₹9,765**) → re-submit.
    * ✅ There is no second credit hold.
-7. **Manoj:** ✅ the card reads **Re-pick 1 of 2** (the Pettah line keeps its verification). Confirm 10 → stage for dispatch.
+7. **Manoj:** ✅ the card reads **Re-pick 1 of 2** (the World Market line keeps its verification). Confirm 10 → stage for dispatch.
 8. **Anjali → Dispatch:** tick the order, vehicle **KL-01-BR-7567**, driver **Suresh**.
    * ✅ The violet *Generated with this trip — at release* box lists 1 tax invoice, 1 e-Invoice and 1 e-Way Bill, with Part B **KL01BR7567**.
    * Click **Assign to vehicle for loading**.
    * ✅ **TRIP-2026-0045** appears *On the loading bay* as **Loading**; the order has **no invoice** yet and *Release after the security load check* is disabled.
    * **Suresh:** ✅ the run sheet says *Loading · security is checking the load* and has no start button.
 9. **Vinod (375 px):** ✅ **Load check** shows `KL-01-BR-7567`, `0/2`, and no horizontal scroll.
-   * Open it. ✅ Each line shows quantity and unit, item, batch (`B-2610-CHK`, `B-2610-PTT`), expiry and godown.
+   * Open it. ✅ Each line shows quantity and unit, item, batch (`B-2610-CHK`, `B-2610-WM`), expiry and godown.
    * Tick both lines. ✅ *Sign off load check* enables only now. Sign off.
 10. **Anjali → Dispatch:** ✅ the trip reads *Checked by Vinod S*. Click **Release trip: invoices, e-Invoices & e-Way Bills**.
-    * ✅ **FW-05696/26-27**, and the manifest opens with the **Trip documents** bar showing Tax invoices 1, e-Invoices 1 and e-Way Bills 1.
+    * ✅ **CW-05696/26-27**, and the manifest opens with the **Trip documents** bar showing Tax invoices 1, e-Invoices 1 and e-Way Bills 1.
     * Click **All documents**. ✅ One PDF downloads, containing the manifest, the tax invoice with its IRN/QR strip, the e-Invoice and the e-Way Bill (EWB-01).
-    * ✅ **Orders → ORD-2026-0001** now says *Released with invoice FW-05696/26-27* and has no Edit / Recheck / Revoke buttons.
+    * ✅ **Orders → ORD-2026-0001** now says *Released with invoice CW-05696/26-27* and has no Edit / Recheck / Revoke buttons.
 11. **Suresh:**
    * ✅ A start odometer of `48000` is rejected. Start at `48250`.
    * Deliver with a photo, receiver *Chef Rajesh (Head Kitchen)*.
@@ -60,7 +61,7 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
 2. Click **Instant counter sale**:
    * Cash `168` + UPI `200` (ref `UPI/42890123`).
    * Notes tendered `200`. ✅ Change is ₹32.
-3. ✅ Invoice **FR-03009/26-27** and receipt **RCT-00001/26-27**.
+3. ✅ Invoice **CR-03009/26-27** and receipt **RCT-00001/26-27**.
 4. ✅ Stock: FM-110 goes 150 → 148, and 2M-771 goes 35 → 34.
 5. ✅ There is **no** IRN strip on this invoice, because a walk-in buyer is B2C.
 
@@ -72,7 +73,7 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
 
 ## Part 4: Blocked account → reject → cash on delivery (§5)
 
-1. **Anjali:** pick **Saatvik Foods**. ✅ It is **Blocked**: over the limit by ₹15,400, and FW-04987 is 47 days overdue.
+1. **Anjali:** pick **Saatvik Foods**. ✅ It is **Blocked**: over the limit by ₹15,400, and CW-04987 is 47 days overdue.
 2. Add MCC-9MM ×10 at ₹141 (**₹1,481**) → `F4` → Credit Hold.
 3. **Arun → Reject / request advance.** ✅ The order returns as a Draft and its stock is released.
 4. **Anjali → Orders → Draft → Open in order entry.** Switch to **Cash (COD)** → `F4`.
@@ -82,15 +83,15 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
 
 1. **Anjali:** create two orders:
    * **Cape Comorin Caterers**: MCC-9MM ×10 @ ₹141. ✅ IGST ₹70.50, total ₹1,481 → `F4`.
-   * **THE CHINESE BOX**: COD, Fort-Sun ×10 @ ₹180 = ₹1,890 → `F4`.
+   * **THE JADE WOK**: COD, Fort-Sun ×10 @ ₹180 = ₹1,890 → `F4`.
 2. **Manoj:** confirm both picks.
 3. **Anjali → Dispatch:**
-   * Chinese Box is stop 1, Cape Comorin stop 2.
+   * Jade Wok is stop 1, Cape Comorin stop 2.
    * Vehicle **KL-01-BW-8821**, driver **Rajesh**.
    * ✅ The box lists 2 invoices, 2 e-Invoices (both buyers have a GSTIN) and 2 e-Way Bills, with Part B **KL01BW8821**.
    * **Assign to vehicle for loading.** ✅ **TRIP-2026-0046**, Loading.
    * **Vinod:** tick both lines → **Sign off load check**.
-   * **Anjali → Release.** ✅ Invoices **FR-03010** and **FW-05697**.
+   * **Anjali → Release.** ✅ Invoices **CR-03010** and **CW-05697**.
 4. In the manifest, set **Invoice copies = 3** → **Tax invoices**.
    * ✅ One PDF of 6 pages: Original / Duplicate / Triplicate for each stop.
    * Then **e-Way Bills**. ✅ 2 pages. Cape Comorin's shows *33-Tamil Nadu* and **86 km**.
@@ -105,16 +106,16 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
 1. **Arun → Rules & settings:**
    * ✅ The e-Way Bill threshold reads `0` (every dispatched bill).
    * Change overdue grace `30` → `10` → Save.
-2. **Anjali:** create a credit order for **OLDSKOOL CAFE** and press `F4`.
-   * ✅ It is blocked: *"FW-05391/26-27 overdue 12 days (grace 10)"*. It stays on Credit Hold.
+2. **Anjali:** create a credit order for **SEABREEZE CAFE** and press `F4`.
+   * ✅ It is blocked: *"CW-05391/26-27 overdue 12 days (grace 10)"*. It stays on Credit Hold.
 3. **Arun:** set the grace back to `30`.
-4. **Arun → Rules & settings → Company master:** ✅ CTL shows GSTIN `32AAAPX****F1Z3`, PAN `AAAPX****F`, A/c `************0007` tagged **Masked**, South Indian Bank, Kumarapuram, IFSC `SIBL0000773`. Change the GSTIN's last character → ✅ refused (a masked value can only be kept as it is); **Discard changes**. ✅ The FR-03009 invoice footer shows PAN, bank, branch, A/c and IFSC.
-5. **Arun → Document numbering:** ✅ FR last used `FR-03010/26-27`, next `FR-03011/26-27`. Type `3008` → ✅ refused (*must be above 3010*), Save stays disabled. Leave it unsaved.
+4. **Arun → Rules & settings → Company master:** ✅ CTL shows GSTIN `32AAAPX****F1Z3`, PAN `AAAPX****F`, A/c `************0007` tagged **Masked**, South Indian Bank, Kumarapuram, IFSC `SIBL0000773`. Change the GSTIN's last character → ✅ refused (a masked value can only be kept as it is); **Discard changes**. ✅ The CR-03009 invoice footer shows PAN, bank, branch, A/c and IFSC.
+5. **Arun → Document numbering:** ✅ FR last used `CR-03010/26-27`, next `CR-03011/26-27`. Type `3008` → ✅ refused (*must be above 3010*), Save stays disabled. Leave it unsaved.
 
 ## Part 7: Collection unblocks Saatvik (§9)
 
 1. **Anjali → Customers & dues.** ✅ Saatvik is **Blocked**, with ₹35,400 at 8–15 days and ₹80,000 at 30+ days.
-2. Open Saatvik. Choose **Selected bills**, tick **FW-04987** (₹80,000), then **Collect ₹80,000**:
+2. Open Saatvik. Choose **Selected bills**, tick **CW-04987** (₹80,000), then **Collect ₹80,000**:
    * Cash `30000`.
    * **+ Cheque** `50000`, cheque no. `004512`.
    * **Record payment & print receipt**.
@@ -153,12 +154,12 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
 
 | Tile | Expected |
 | :--- | :--- |
-| Sales today | **₹13,504** from 4 invoices (FW-05696, FR-03009, FR-03010, FW-05697) |
+| Sales today | **₹13,504** from 4 invoices (CW-05696, CR-03009, CR-03010, CW-05697) |
 | Collected today | **₹82,258** from 3 receipts |
 | Receivables / overdue | **₹24,15,704** / **₹6,36,249** across 4 customers |
 | Ageing | Not due ₹17,79,455 · 0–7 ₹4,00,849 · 8–15 ₹2,35,400 · 16–30 ₹0 · **30+ ₹0** (Saatvik cleared) |
-| Top overdue risk | Lulu first, then OLDSKOOL (Saatvik is no longer listed) |
-| Order flow | Credit Hold **1** (OLDSKOOL) · Pending Inventory **2** (both Saatvik orders) · Recheck / Loading / Load Checked **0** · on-time **100%** (3 of 3) |
+| Top overdue risk | Lulu first, then SEABREEZE (Saatvik is no longer listed) |
+| Order flow | Credit Hold **1** (SEABREEZE) · Pending Inventory **2** (both Saatvik orders) · Recheck / Loading / Load Checked **0** · on-time **100%** (3 of 3) |
 | Godown health | Chackai quarantined **₹1,192** · Low stock: Chicken Breast 0 / 20, green peas 6 / 10 |
 | Fleet | 0 on the road, 0 loading, 2 trips closed, **50 km**, ₹0 cash with drivers |
 | Exceptions | Credit overrides 1 (₹11,067) · Pick discrepancy 1 Damaged (₹1,024) · Damage 1 Carton Crushed (₹168) · Cash variance 1 of 1, short ₹100 |
@@ -173,7 +174,7 @@ Then:
   * Orders 9 · Credit 2 · Picking 4 · Damage 1 · Counter sales 1
   * **Security & loading 10** (3 *Assigned for loading*, 3 *Load checked*, 2 *Trip assigned for loading*, 2 *Load check signed off*)
   * **Dispatch 11** (3 *Invoiced & released*, 3 *e-Invoice IRN generated*, 3 *e-Way Bill generated*, 2 *Trip released*) · Delivery 10 · Collections 1 · **Cash 4** · Staff & handovers 0 · Settings 2
-* ✅ Search `FW-05696`. The trail runs:
+* ✅ Search `CW-05696`. The trail runs:
   1. Submitted (→ Credit Hold)
   2. Override approved
   3. Discrepancy flagged
@@ -201,7 +202,7 @@ Then:
 | HSN summary | 5 lines, tax **₹678.70**, HSN value + round-off = ₹13,504.00 |
 | Collections | **₹82,258.00** = Cash ₹31,168 + UPI ₹1,090 + Cheque ₹50,000 (RCT-00001 to RCT-00003); the *Cheque no. · bank · date* column shows `004512` |
 | Receivables ageing | **₹24,15,704.00**, overdue ₹6,36,249.00, 30+ ₹0 |
-| Stock position | Chackai ₹1,26,529.20 · Pettah ₹71,554.00 · quarantined ₹1,192 · near-expiry ₹504 |
+| Stock position | Chackai ₹1,26,529.20 · World Market ₹71,554.00 · quarantined ₹1,192 · near-expiry ₹504 |
 | Damage register | **₹1,192.00** = chicken damaged at pick ₹1,024 + peas carton crushed ₹168 |
 
 * ✅ Open any CSV in Excel: the ₹ signs render, amounts can be summed, and the last row is **TOTAL**.
@@ -225,7 +226,7 @@ Run this after Part 9, because it changes the damage totals.
 
 ## Part 11: Godown-to-godown transfer with delivery challan (§14)
 
-1. **Manoj → Transfers.** Set From **Chackai**, To **Pettah**.
+1. **Manoj → Transfers.** Set From **Chackai**, To **World Market**.
 2. Add FORTUNE FRYOLA SUN 1 LTR, batch **FT-901**, qty `10`. ✅ The line shows **₹1,510.00** at cost.
 3. Vehicle **KL-01-CD-4512**; distance defaults to 4 km. Tap **Dispatch · challan + e-Way Bill**.
    * ✅ **DC-00001/26-27** with an e-Way Bill, Part B **KL01CD4512**.
@@ -237,14 +238,14 @@ Run this after Part 9, because it changes the damage totals.
    * value at cost and the *no sale / no tax* line
    * three signature boxes
 5. Tap **e-Way Bill**. ✅ Doc type is *Delivery Challan*, reason *Own use (stock transfer)*.
-6. Tap **Confirm received at Pettah**. Check:
-   * ✅ Pettah has a new batch **FT-901**, 10 Nos, expiry 31 Jul 2027.
+6. Tap **Confirm received at World Market**. Check:
+   * ✅ World Market has a new batch **FT-901**, 10 Nos, expiry 31 Jul 2027.
    * ✅ The badge clears.
    * ✅ The activity log shows *Transfer dispatched (challan)* and *Transfer received*.
 
 ## Part 12: C1 — recheck, edit with an added item, revoke and a driver cheque (§15)
 
-Run this after **Reset demo** (it is a separate run; its numbers start again at ORD-2026-0001, TRIP-2026-0045, FW-05696 and RCT-00001).
+Run this after **Reset demo** (it is a separate run; its numbers start again at ORD-2026-0001, TRIP-2026-0045, CW-05696 and RCT-00001).
 
 1. **Anjali:** Hotel Sea Pearl, **Cash (COD)**, FORT-SUN ×6 = **₹1,134** → `F4`. Lulu, Credit, MCC-9MM ×20 = **₹2,961** → `F4` (✅ *Credit warned*).
 2. **Manoj:** confirm both.
@@ -257,7 +258,7 @@ Run this after **Reset demo** (it is a separate run; its numbers start again at 
 7. **Manoj:** ✅ **Re-pick 1 of 2**; the oil shows *already verified, unchanged*. Confirm 4 → return to the truck.
 8. **Anjali → Dispatch → Revoke** Lulu (*Lulu asked to deliver tomorrow*). ✅ Lulu is back in *Verified at the dispatch bay*.
 9. **Vinod:** ✅ Sea Pearl's ticks were cleared by the edit. **Tick all** → **Sign off load check**.
-10. **Anjali → Release.** ✅ **FW-05696/26-27**, IRN and e-Way Bill (Part B KL01CD4512). ✅ The order shows *Released with invoice…* and no Edit button.
+10. **Anjali → Release.** ✅ **CW-05696/26-27**, IRN and e-Way Bill (Part B KL01CD4512). ✅ The order shows *Released with invoice…* and no Edit button.
 11. **Suresh:** start at `31410`. Stop 1: clear Cash, **Cheque `2223`**, cheque no. `004517`, today's date, bank *Federal Bank*.
     * ✅ Submit stays disabled until the cheque photo is taken (or *No camera? Sample cheque*).
     * POD photo, receiver *Head chef* → ✅ **RCT-00001/26-27**.
@@ -267,22 +268,22 @@ Run this after **Reset demo** (it is a separate run; its numbers start again at 
 
 ## Part 12a: C2 — several roles, a collector, handovers, crew board, product codes (§15a)
 
-Run this after **Reset demo** (a separate run: ORD-2026-0001, TRIP-2026-0045, FR-03009, RCT-00001 again).
+Run this after **Reset demo** (a separate run: ORD-2026-0001, TRIP-2026-0045, CR-03009, RCT-00001 again).
 
 1. **Persona bar:** Godown → person **Biju Thomas**. ✅ *Acting as Godown | Security*. Click **Security** ✅ *Security · Biju Thomas*; back to **Godown**.
-2. **Anjali → New order:** THE CHINESE BOX, Cash (COD); in the product cell type `ffs`. ✅ FORTUNE FRYOLA SUN (chip `FFS`) is first. Qty 10 → ✅ **₹1,890** → `F4` → ORD-2026-0001.
+2. **Anjali → New order:** THE JADE WOK, Cash (COD); in the product cell type `ffs`. ✅ FORTUNE FRYOLA SUN (chip `FFS`) is first. Qty 10 → ✅ **₹1,890** → `F4` → ORD-2026-0001.
    * **Product codes** page: ✅ every product has a code; `MFF` on another product → ✅ *Already used*; **Suggest** fills a free code.
 3. **Manoj:** open ORD-2026-0001 → **Claim pick** → **Hand over** → ✅ only Biju is offered → reason → send. ✅ *Handover to Biju Thomas pending*.
 4. **Biju (Godown):** ✅ *Handed over to you · 1* → **Accept** → ✅ queue shows **You** → confirm the pick.
 5. **Anjali → Dispatch:** KL-01-BW-8821, Rajesh, **Driver's cash goes to: Vinod S** → assign. ✅ TRIP-2026-0045.
-6. **Vinod:** tick → sign off. **Anjali:** release ✅ **FR-03009**.
+6. **Vinod:** tick → sign off. **Anjali:** release ✅ **CR-03009**.
 7. **Rajesh:** start `62890`, Cash 1,000 + UPI 890 → ✅ **RCT-00001**, close at `62912`. ✅ *Hand over cash to Vinod S (collector) · ₹1,000.00*.
 8. **Vinod:** ✅ *Cash to receive from drivers* → `950` needs a note → `1000` → **Receive cash**. ✅ *Cash you hold for billing · ₹1,000.00*.
    * ✅ **MD dashboard:** cash with drivers ₹0, *+ ₹1,000.00 with collectors*; Fleet lists *Vinod S · collector*.
 9. **Anjali:** save a draft for ABC Food Services (FRUIT-88 ×12) → ORD-2026-0002 → **Hand over** to Divya R.
    * **Arun → Staff & roles:** ✅ Biju has Godown + Security; MD role is locked; unticking someone's only role is impossible. **Force handover** → ✅ *Forced by supervisor*; ORD-2026-0002 reads *responsible now Divya R*.
 10. **Anjali → Counter closing:** open the counter (usual make-up) → **Receive from Vinod** ₹1,000 → ✅ Expected collected **₹1,000** → float set aside ₹4,000, collected ₹500 × 2 → ✅ **Balanced**, handed to MD **₹1,000**.
-11. **Rajesh → Crew (375 px):** ✅ Delivered: TRIP-2026-0045 (1/1) and FR-03009 THE CHINESE BOX with phone 9744556677. ✅ **Items · 1** opens `FFS` FORTUNE FRYOLA SUN 1 LTR · Godown 1 (Chackai) · 10 Nos; the trip's **Load list** shows the same 10 Nos. No ₹ amounts; no sideways scroll. ✅ Godown and Security have a **Crew** tab too; billing has **Crew board** in the sidebar.
+11. **Rajesh → Crew (375 px):** ✅ Delivered: TRIP-2026-0045 (1/1) and CR-03009 THE JADE WOK with phone 9744556677. ✅ **Items · 1** opens `FFS` FORTUNE FRYOLA SUN 1 LTR · Main (Chackai) · 10 Nos; the trip's **Load list** shows the same 10 Nos. No ₹ amounts; no sideways scroll. ✅ Godown and Security have a **Crew** tab too; billing has **Crew board** in the sidebar.
 12. **Arun → Activity log → Staff & handovers:** ✅ 4 entries (requested / accepted / requested / forced), each with *as Godown*, *as Billing* or *as Supervisor*.
 
 ## Part 12b: E — purchase order to payment, and a blind stock count (§15b)
@@ -321,22 +322,22 @@ Run this after **Reset demo** (a separate run: PO-00001, GRN-00001/2, PB-00001, 
 
 ## Part 12c: D — trip overrides on the road, yards, offline mode (§15c)
 
-Run this after **Reset demo** (a separate run: ORD-2026-0001…0004, TRIP-2026-0045…0047, FR-03009, FW-05696…05698, RCT-00001). Keep a desktop window and a 375 px phone window; *Simulate offline* is per window.
+Run this after **Reset demo** (a separate run: ORD-2026-0001…0004, TRIP-2026-0045…0047, CR-03009, CW-05696…05698, RCT-00001). Keep a desktop window and a 375 px phone window; *Simulate offline* is per window.
 
-1. **Anjali:** four COD orders of FORTUNE FRYOLA SUN from Chackai: Chinese Box × 2 (₹378), Hotel Sea Pearl × 3 (₹567), Lulu × 1 (₹189), Oldskool × 2 (₹378); **Manoj** picks them. **Dispatch:** ✅ vehicles show their yard (*KL-01-BR-7567 … · Yard 2*). 0001 + 0002 → KL-01-BR-7567 / Suresh = **TRIP-0045**; 0003 → KL-01-BW-8821 / Rajesh = **TRIP-0046**. **Vinod** signs both off; **Anjali** releases: ✅ FR-03009, FW-05696, FW-05697.
+1. **Anjali:** four COD orders of FORTUNE FRYOLA SUN from Chackai: Jade Wok × 2 (₹378), Hotel Sea Pearl × 3 (₹567), Lulu × 1 (₹189), Seabreeze × 2 (₹378); **Manoj** picks them. **Dispatch:** ✅ vehicles show their yard (*KL-01-BR-7567 … · Yard 2*). 0001 + 0002 → KL-01-BR-7567 / Suresh = **TRIP-0045**; 0003 → KL-01-BW-8821 / Rajesh = **TRIP-0046**. **Vinod** signs both off; **Anjali** releases: ✅ CR-03009, CW-05696, CW-05697.
 2. **Suresh (phone):** ✅ *Taken from (yard)* is required; choose **Yard 3** → ✅ the *recorded at Yard 2* warning; start at 48250 → ✅ *from Yard 3*. **Rajesh** starts from **Yard 3** at 62890.
 3. **Arun → Dispatch → On the road** (✅ Anjali sees it read-only):
-   * **Add stop** to TRIP-0045: ORD-0004 with a reason → ✅ stop 3, **FW-05698**, e-Invoice and e-Way Bill with Part B KL01BR7567; on Suresh's run sheet. A blank reason can't be confirmed.
+   * **Add stop** to TRIP-0045: ORD-0004 with a reason → ✅ stop 3, **CW-05698**, e-Invoice and e-Way Bill with Part B KL01BR7567; on Suresh's run sheet. A blank reason can't be confirmed.
    * **Move** Hotel Sea Pearl → TRIP-0046 → ✅ stop 2 there, Part B **KL01BW8821**, same EWB number.
-   * **Return to depot** The Chinese Box → ✅ *still invoiced as FR-03009*; back at the bay with the *Returned to depot* badge; ✅ not editable.
+   * **Return to depot** The Jade Wok → ✅ *still invoiced as CR-03009*; back at the bay with the *Returned to depot* badge; ✅ not editable.
    * ✅ Suresh's run sheet: *Changed by the supervisor* (moved / taken off).
    * ✅ **Activity log** (Dispatch, `override`): stop added, loaded outside the gate check, stop moved (TRIP-0045 → TRIP-0046), stop returned to depot (*Out for Delivery → Returned to depot*), all *as Supervisor*.
 4. **Arun → Fleet board:** ✅ Yard 1 Bolero *Free*; On the road: 7567 **Mismatch** (*taken from Yard 3 · last parked Yard 2*) and 8821; *1 location mismatch(es)*. 7567's **Location history** ✅ first row highlighted *Recorded at Yard 2, taken from Yard 3*; older rows chain yard to yard. **Rename** Yard 1 → *Chackai front yard* ✅ everywhere. ✅ Yard 2's bin is disabled; Yard 4's works. ✅ **Correct yard** needs a reason and shows as a *Correction* row.
    * **Mohan → MD dashboard:** ✅ **Fleet & yards** card; Exceptions **Trip overrides 3** (1 added · 1 returned · 1 moved), **Location mismatches 1**.
-5. **Suresh (phone) → Online pill → Simulate offline:** ✅ amber pill and banner. Deliver Oldskool (₹378 cash, sample receipt) → ✅ **Will sync**, pill **Offline 1**. Close trip at **48281**, parked at **Yard 2** → ✅ **Offline 2**; *Trip close saved on this phone*. ✅ Desktop: TRIP-0045 still on the road.
+5. **Suresh (phone) → Online pill → Simulate offline:** ✅ amber pill and banner. Deliver Seabreeze (₹378 cash, sample receipt) → ✅ **Will sync**, pill **Offline 1**. Close trip at **48281**, parked at **Yard 2** → ✅ **Offline 2**; *Trip close saved on this phone*. ✅ Desktop: TRIP-0045 still on the road.
    * Simulate offline **off** → ✅ *2 change(s) from this phone synced*; TRIP-0045 closed, 31 km; **RCT-00001**; fleet board: 7567 at **Yard 2**, *Free*.
 6. **Rajesh (phone) → Simulate offline** → deliver Lulu (₹189) → ✅ *Will sync*. **Arun (desktop) → Return to depot** on Lulu ✅ works. **Rajesh → online:** ✅ red banner and pill, **Couldn't sync** *…no longer on your trip: the supervisor returned it to the depot*, **Retry** (✅ same error), **Discard** (✅ empty). Rajesh delivers Hotel Sea Pearl (₹567) and closes at 62910, parked at Yard 3.
-7. **Anjali:** The Chinese Box + Lulu (*Returned to depot*) → KL-01-CD-4512 (*Chackai front yard*) / Suresh = **TRIP-0047**; ✅ *2 returned order(s) keep their invoice*. **Vinod** checks both; **Release** ✅ *0 invoice(s)… 2 returned order(s) keep their invoice, e-Way Bill Part B updated*; same EWB numbers, Part B **KL01CD4512**; ✅ sales register has FR-03009 and FW-05697 once each.
+7. **Anjali:** The Jade Wok + Lulu (*Returned to depot*) → KL-01-CD-4512 (*Chackai front yard*) / Suresh = **TRIP-0047**; ✅ *2 returned order(s) keep their invoice*. **Vinod** checks both; **Release** ✅ *0 invoice(s)… 2 returned order(s) keep their invoice, e-Way Bill Part B updated*; same EWB numbers, Part B **KL01CD4512**; ✅ sales register has CR-03009 and CW-05697 once each.
 8. **Desktop offline** (dev tools → Network → Offline): ✅ banner *Saving is paused…*; save buttons disabled with the tooltip; print and downloads work.
 9. **Production build** (`npm run build && npm run preview`, or Vercel): ✅ **Install** offered; offline reload opens the app; after a new build, ✅ *New version available · Reload*.
 
@@ -349,13 +350,30 @@ Run this after **Reset demo** (a separate run: SCN-00001…00004, NPR-0001 → C
 3. Line 5 **Confirm**; line 6 **New product** → ✅ pre-filled Amul Butter 500g, Nos, Dairy, GST 12%, HSN 0405, code ABU → **NPR-0001**. ✅ A wrong HSN (`04A5`), GST 7% or a taken code (`MFF`) is refused.
 4. **Divya → Purchase → New products:** **Approve…** 240 / 285 → ✅ **CTL1003** created. (✅ Approving your own request is refused.)
 5. **Anjali → SCN-00001:** line 5 Confirm again; ✅ line 6 is Amul Butter (new product). **F4** → ✅ draft **ORD-2026-0001** ₹18,801.00 open in order entry; **F4** → ✅ stock guard on Amul Butter; remove it → ✅ submitted, **₹15,609.00**.
-6. **WhatsApp order:** ✅ **SCN-00002** *Read*; OLDSKOOL by phone (98%); *Written ₹135.00; Cash & Carry price is ₹141.00*; *2 dozen = 24 Nos*. **F4**, then **F4** in order entry → ✅ **ORD-2026-0002** ₹7,807.00 with a credit warning.
+6. **WhatsApp order:** ✅ **SCN-00002** *Read*; SEABREEZE by phone (98%); *Written ₹135.00; Cash & Carry price is ₹141.00*; *2 dozen = 24 Nos*. **F4**, then **F4** in order entry → ✅ **ORD-2026-0002** ₹7,807.00 with a credit warning.
 7. **Divya → Scan bill → tax invoice:** ✅ Kerala Cold Chain 100% by GSTIN; **GRN-H0006** by the invoice number; line 2 *Billed ₹525.00; PO rate ₹512.00*; line 3 not on the item master. Leave line 3 off (reason) → ✅ 3-way check **+₹54.60** rate and **+₹2,499.00** printed total, total **₹7,879.00** → **F4** → ✅ **PB-00001** *Awaiting supervisor*; **Arun** accepts it in Purchase approvals.
 8. Scan the invoice again → ✅ *already entered as PB-00001/26-27*, confirm disabled → **Discard** with a reason ✅.
-9. **Anjali:** Hotel Sea Pearl payment ₹10,000 cheque 123456 → ✅ *Payment received: receipt RCT-00001/26-27* → *Not sent*; the preview shows from / reply-to / to / body with footer / history. **Customers without e-mail (3)** → add The Chinese Box's → ✅ 2 left.
-10. **Arun:** Chinese Box statement → **Queue again** ✅. **Customer e-mail → Templates:** `{receiptNo}` / `{custmer}` in the invoice subject → ✅ refused, Save disabled; preview with real data. **Notices** → HoReCa → ✅ *NTC-0001: 4 queued, 1 skipped*.
+9. **Anjali:** Hotel Sea Pearl payment ₹10,000 cheque 123456 → ✅ *Payment received: receipt RCT-00001/26-27* → *Not sent*; the preview shows from / reply-to / to / body with footer / history. **Customers without e-mail (3)** → add The Jade Wok's → ✅ 2 left.
+10. **Arun:** Jade Wok statement → **Queue again** ✅. **Customer e-mail → Templates:** `{receiptNo}` / `{custmer}` in the invoice subject → ✅ refused, Save disabled; preview with real data. **Notices** → HoReCa → ✅ *NTC-0001: 4 queued, 1 skipped*.
 11. **Mohan → `/billing/email`:** ✅ read-only. **Activity log:** ✅ *Scanned documents* and *Customer e-mail* areas with the steps above.
 12. **375 px:** ✅ the scan desks fit with **Take a photo**; the review stacks the original above the lines.
+
+## Part 12e: A1 — two companies, sister-company goods, opening balances, real data (§15e)
+
+A separate run: **Reset demo** in CTL and in FS first (header → company → reset each).
+
+1. **Sign out** → ✅ two tiles: CTL *Main · World Market*, `CW · CR · CLU`; FS *Main*, `FW · FR · FLU` (and **Real data (local)** only on a PC with the dataset). **CTL → Demo data.**
+2. **Arun → Document numbering (CTL):** ✅ CW-05696, CR-03009, CLU-00001, **CTL/CN** read-only (*issued from A4*). **Godowns:** ✅ Main (Chackai) + World Market, *Company: CTL*, Deactivate / Move disabled while stocked.
+3. Header → **FS**: ✅ order entry's source godown is only **Pettah**; numbering **FW-01201, FR-00801, FLU-00001, FS/CN**; one godown, *no transfers*; Manoj's phone has **no Transfers tab**.
+4. **FS sale + release:** counter sale to CASH SALES (1 sauce, ₹32) → ✅ **FR-00801**, **RCT-00001**; delivery to Pettah Bake House (6 cream, credit) → load check → release → ✅ **FW-01201** with IRN and e-Way Bill, **TRIP-2026-0001**.
+5. **CTL sale to the sister:** CTL → New order → **FOOD SOLUTIONS (sister company)**, counter pickup, cash, 10 sauces → **Instant counter sale**, ₹323 → ✅ **CW-05696** with IRN.
+6. **FS → Divya → Incoming (sister)** (badge 1): ✅ CW-05696, ₹323.00, line matched to FS's sauce. **Receive** into Main (Pettah), inspected by Manoj → ✅ **PO-00001 / GRN-00001**, *Awaiting inspection*. **Manoj** inspects (10 accepted, batch CTL-2611) → ✅ FS stock +10. **Enter bill from this invoice** → ✅ **PB-00001 — matches**, card **Billed**. ✅ CTL's book unchanged.
+7. **CTL → Manoj → Transfers:** Main (Chackai) → World Market, FT-901 × 10 → ✅ **DC-00001/26-27** + e-Way Bill; receive it at World Market.
+8. **FS → Arun → Opening balances:** ✅ customer outstandings 4 entries ₹1,06,820.00. Upload `FSC-101,FW-01001/26-27,2026-10-01,,5000` + `Nobody Ltd,…` → ✅ **1 refused** (*Unknown customer*), Post disabled. Upload `FSC-101,…,5000` + `FSC-102,FW-01002/26-27,2026-10-20,,1250.50` → ✅ 2 ready, ₹6,250.50, *Replaces 4 earlier entries* → Post → type **REPLACE** → ✅ imported; Hotel Kovalam Sands owes ₹5,000.00. *(Optional: opening stock, cash/bank, Mark go-live → further uploads refused.)*
+9. **FS, Manoj 375 px:** Simulate offline → log 2 Fortune oil damaged → ✅ *Will sync*, item tagged **FS**. Header → **CTL**, back online → ✅ *1 more change(s) belong to the other company's book*, nothing in CTL. Header → **FS** → ✅ synced.
+10. **Reset demo · FS** → ✅ FS cleared; **CTL** still has CW-05696, CR-03009 (if Part 2 was run) and DC-00001.
+11. *(Local PC with the dataset only)* **CTL → Real data (local):** ✅ red **REAL DATA · LOCAL ONLY** badge; numbering **CW-10171, CR-00889, CLU-00577, CTL/CN-281**; stock ledger *Estimated opening stock (interim)*; WM- items flagged. **FS real:** ✅ **FW-06110, FR-03230, FLU-00020**; `Nos` to 2 decimals. A CTL real sale to FOOD SOLUTIONS → ✅ FS real Incoming; unmatched lines ask *Choose our product…*. **Rebuild · CTL** rebuilds from the dataset.
+12. **375 px:** ✅ sign-in tiles, Godowns, Opening balances and Incoming fit without sideways scrolling; the company switcher and the REAL DATA badge stay in the header.
 
 ## Part 13: Access control and optional checks
 
@@ -378,7 +396,7 @@ Run this after **Reset demo** (a separate run: SCN-00001…00004, NPR-0001 → C
 | Stock guard, split across godowns, stock lock | [ ] |
 | Two-stage credit: warn / block, override, reject → COD | [ ] |
 | Discrepancy loop and quarantine without double counting | [ ] |
-| Assign → security load check → one-click release: FW/FR invoices, IRN (B2B), e-Way Bill per stop with Part B; driver starts only after release | [ ] |
+| Assign → security load check → one-click release: CW/CR invoices, IRN (B2B), e-Way Bill per stop with Part B; driver starts only after release | [ ] |
 | Recheck (security flag / request) → godown → back to the truck or staging | [ ] |
 | Edit until release: only changed lines re-picked, security re-check, credit re-check; revoke; locked after release | [ ] |
 | Driver cheque with mandatory photo; cheques shown at handover, not counted as cash | [ ] |
@@ -414,5 +432,12 @@ Run this after **Reset demo** (a separate run: SCN-00001…00004, NPR-0001 → C
 | F: new product from an unmatched line, approved by someone else (purchase / supervisor), then resolves the line | [ ] |
 | F: e-mail events and scheduled reminders / statements in the outbox, rendered from templates, "Not sent: delivery not configured", skips with reasons, no duplicates | [ ] |
 | F: supervisor e-mail settings, templates (merge fields refused when unknown, live preview, reset), notices; customer e-mail addresses; MD read-only | [ ] |
+| A1: sign-in company tiles and the header switcher; each company's data separate; people shared; Reset demo per company | [ ] |
+| A1: numbering per company and financial year (CW / CR / CLU, FW / FR / FLU; credit-note series defined, read-only); the go-live numbering screen per company | [ ] |
+| A1: godowns per company (CTL Main + World Market, FS Main); Company master → Godowns; World Market transfer in CTL; no transfers in FS | [ ] |
+| A1: sister-company sale → "Incoming from" on the buyer's Purchase desk → GRN with inspection → supplier bill via the 3-way check; no automatic link between the books | [ ] |
+| A1: opening balances import (stock, customer and supplier bills, cash/bank): templates, every row validated, preview with totals, OPENING entries audited, re-import with confirmation, go-live lock | [ ] |
+| A1: storage in IndexedDB per company (survives reload, syncs across tabs); offline outbox items tagged and replayed only in their company | [ ] |
+| A1 (local only): real data from the Tally exports, REAL DATA badge, Tally's next numbers, interim rules labelled; the production build has none of it | [ ] |
 
-Automated: `cd client && npm test`, 242 tests (§16 of the demo script).
+Automated: `cd client && npm test`, 262 tests (§16 of the demo script).

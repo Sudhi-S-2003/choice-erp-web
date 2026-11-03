@@ -17,7 +17,7 @@ import { badRequest, conflict, forbidden, notFound } from './errors';
 import { audit, inr, localDate } from './orders';
 import { holds, requireRole } from './roles';
 import { grnArrivalSchema, grnInspectSchema, noteSchema, optionalNoteSchema, parse, poSchema, supplierSchema } from './schemas';
-import { formatDocNo } from './settings';
+import { mintNo } from './numbering';
 
 export const PURCHASE_ROLES: UserRole[] = ['PURCHASE', 'ADMIN'];
 
@@ -47,7 +47,7 @@ export const EDITABLE_PO: PoStatus[] = ['DRAFT', 'AWAITING_APPROVAL', 'APPROVED'
 /** Goods can arrive against these. */
 export const RECEIVABLE_PO: PoStatus[] = ['SENT', 'PARTLY_RECEIVED'];
 
-const nextNo = (db: Database, key: 'PO' | 'GRN') => formatDocNo(key, db.series[key]++);
+const nextNo = (db: Database, key: 'PO' | 'GRN') => mintNo(db, key);
 const firstName = (db: Readonly<Database>, id: string | null) => db.users.find((u) => u.id === id)?.fullName.split(' (')[0] ?? id ?? '';
 const qtyText = (q: number, item: StockItem) => `${Number(q.toFixed(item.uomPrecision))} ${item.primaryUom}`;
 

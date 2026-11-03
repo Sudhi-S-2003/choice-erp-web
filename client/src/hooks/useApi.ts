@@ -44,6 +44,10 @@ export const useReceipts = () => useQuery({ queryKey: ['receipts'], queryFn: api
 export const useOverview = () => useQuery({ queryKey: ['overview'], queryFn: api.overview });
 export const useSettings = () => useQuery({ queryKey: ['settings'], queryFn: api.settings });
 export const useNumbering = () => useQuery({ queryKey: ['numbering'], queryFn: api.numbering });
+// A1: godowns per company, sister-company invoices, opening balances.
+export const useManageGodowns = () => useQuery({ queryKey: ['manage-godowns'], queryFn: api.manageGodowns });
+export const useIncoming = () => useQuery({ queryKey: ['incoming'], queryFn: api.incoming });
+export const useOpeningStatus = () => useQuery({ queryKey: ['opening'], queryFn: api.openingStatus });
 export const useDriverTrips = (driverId: string) =>
   useQuery({ queryKey: ['driver-trips', driverId], queryFn: () => api.driverTrips(driverId) });
 export const useReceivables = () => useQuery({ queryKey: ['receivables'], queryFn: api.receivables });

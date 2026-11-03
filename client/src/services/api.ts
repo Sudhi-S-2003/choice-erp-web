@@ -1,6 +1,6 @@
 // Async facade over the in-memory services, shaped like the REST client the app will use
 // once the Express backend lands. Swap these bodies for fetch() calls; hooks stay unchanged.
-import type { EmailEvent, OrderStatus, PoStatus, ScanKind } from '../types';
+import type { CompanyCode, EmailEvent, OpeningKind, OrderStatus, PoStatus, ScanKind } from '../types';
 import * as activity from './activity';
 import * as alerts from './alerts';
 import * as collections from './collections';
@@ -11,9 +11,12 @@ import * as dashboard from './dashboard';
 import * as dispatch from './dispatch';
 import * as duties from './duties';
 import * as email from './email';
+import * as godowns from './godowns';
+import * as intercompany from './intercompany';
 import * as inventory from './inventory';
 import * as lookups from './lookups';
 import * as movements from './movements';
+import * as opening from './opening';
 import * as orders from './orders';
 import * as overrides from './overrides';
 import * as overviewSvc from './overview';
@@ -199,4 +202,19 @@ export const api = {
   notices: () => call(email.listNotices),
   previewNotice: (body: unknown) => call(() => email.previewNotice(body)),
   sendNotice: (body: unknown, actorId: string) => call(() => email.sendNotice(body, actorId)),
+
+  // A1: godowns per company, sister-company invoices (Incoming), opening balances.
+  manageGodowns: () => call(godowns.manageGodowns),
+  createGodown: (body: unknown, actorId: string) => call(() => godowns.createGodown(body, actorId)),
+  updateGodown: (id: string, body: unknown, actorId: string) => call(() => godowns.updateGodown(id, body, actorId)),
+  setGodownActive: (id: string, active: boolean, actorId: string) => call(() => godowns.setGodownActive(id, active, actorId)),
+  moveGodown: (id: string, to: CompanyCode, actorId: string) => call(() => godowns.moveGodown(id, { to }, actorId)),
+  incoming: () => call(intercompany.listIncoming),
+  receiveIncoming: (id: string, body: intercompany.ReceiveIncomingInput, actorId: string) => call(() => intercompany.receiveIncoming(id, body, actorId)),
+  billIncoming: (id: string, note: string | undefined, actorId: string) => call(() => intercompany.billIncoming(id, { note }, actorId)),
+  openingStatus: () => call(opening.openingStatus),
+  openingTemplate: (kind: OpeningKind) => call(() => opening.openingTemplate(kind)),
+  previewOpening: (kind: OpeningKind, text: string) => call(() => opening.previewOpening(kind, text)),
+  postOpening: (kind: OpeningKind, text: string, replace: boolean, actorId: string) => call(() => opening.postOpening(kind, text, { replace }, actorId)),
+  markGoLive: (actorId: string) => call(() => opening.markGoLive(actorId)),
 };
