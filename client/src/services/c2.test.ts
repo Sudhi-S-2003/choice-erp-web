@@ -452,7 +452,8 @@ describe('responsibility handover (C2 E, point 16)', () => {
 describe('3-letter product shorthands (C2 F, point 17)', () => {
   it('seeds a unique 3-letter code for every product', () => {
     const codes = buildSeed().items.map((i) => i.shortCode);
-    expect(codes).toEqual(['CBB', 'CNG', 'MFF', 'MMC', 'FFS', 'FSC', 'CVM', 'WCC', 'PGP']);
+    // A2 adds GPF: the World Market-only demo product (GREEN PEAS FROZEN/PAGRO/1KG).
+    expect(codes).toEqual(['CBB', 'CNG', 'MFF', 'MMC', 'FFS', 'FSC', 'CVM', 'WCC', 'PGP', 'GPF']);
     expect(new Set(codes).size).toBe(codes.length);
   });
 

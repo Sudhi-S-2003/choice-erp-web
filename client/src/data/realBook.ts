@@ -1,14 +1,18 @@
 // A1: a company's book built from the LOCAL real dataset (scripts/build-real-data.py). Masters are the client's
 // own (company, godowns, units, items, customers, suppliers, the sister ledgers) and numbering continues from
-// Tally's last numbers. Interim rules until A2/A3 refine them — the screens and docs label each one:
-//  - WM- items are their own products, flagged World Market (WM-); their estimated stock sits at World Market.
+// Tally's last numbers.
+// A2 (dataset version 2): WM- twins are merged into their main product by the builder (World Market stock of X,
+// Tally names per godown; normalised matches flagged for the supervisor to check; WM-only items stocked only at
+// World Market); items carry brand, category and a dormant flag; customers carry a channel (and its source) and a
+// collection owner from the Tally Sundry Debtors sub-groups.
+// Interim rules until A3 refines them — the screens and docs label each one:
 //  - Price = the most recent sampled sales rate (all levels), else blank: billing types it.
 //  - Customer type and price level = what the sampled invoices show; credit limits only where Tally has one.
 //  - Opening stock is ESTIMATED (about 10 days of sampled sales), one batch per item without expiry.
 //  - Balances are zero: Opening balances (Rules & settings) imports the real ones and replaces the estimates.
 // Users, vehicles and yards are the demo ones (shared users; the fleet is not in Tally).
 import { newSeries } from '../services/numbering';
-import type { CompanyCode, Customer, Database, Godown, ItemBatch, ItemPrice, PriceLevel, StockItem, Supplier } from '../types';
+import type { Channel, ChannelSource, CollectionOwner, CompanyCode, Customer, Database, Godown, ItemBatch, ItemPrice, PriceLevel, StockItem, Supplier } from '../types';
 import { realDataFiles } from './realDataFiles';
 import { SCHEMA_VERSION, buildSeed, emptyOpening } from './seed';
 
@@ -42,11 +46,25 @@ export interface RealDataset {
   godowns: { code: string; name: string; tallyName: string; tallyPosting: Godown['tallyPosting'] }[];
   series: Record<'INST' | 'RET' | 'LULU' | 'CN', { voucherType: string; last: number; lastNo: string | null; lastDate: string | null }>;
   units: { name: string; decimals: number }[];
-  items: { tallyName: string; name: string; unit: string; decimals: number; hsn: string; gstRate: number; group: string; worldMarket: boolean; rate: number | null; purchaseRate: number | null; mrp: number; estQty: number }[];
-  customers: (RealParty & { customerType: Customer['customerType']; priceLevel: Exclude<PriceLevel, 'MRP'>; seenInSamples: boolean })[];
+  items: {
+    tallyName: string | null; name: string; unit: string; decimals: number; hsn: string; gstRate: number; group: string; rate: number | null; purchaseRate: number | null; mrp: number;
+    /** Estimated opening stock at Main (the plain item) and at World Market (the WM- item). */
+    estQty: number; estQtyWm: number;
+    wmTallyName: string | null; wmLink: 'EXACT' | 'NORMALISED' | 'WM_ONLY' | null; wmNote: string | null;
+    brand: string | null; category: string | null; dormant: boolean;
+  }[];
+  customers: (RealParty & {
+    customerType: Customer['customerType']; priceLevel: Exclude<PriceLevel, 'MRP'>; seenInSamples: boolean;
+    channel: Channel; channelSource: Exclude<ChannelSource, 'MANUAL'>; ownerGroup: string | null;
+  })[];
   suppliers: RealParty[];
+  /** Collection owners: the Sundry Debtors sub-groups with tidied names. */
+  owners: { tallyGroup: string; name: string; title: string | null }[];
   samples: { days: number; from: string | null; to: string | null; salesVouchers: number; estimateDays: number };
 }
+
+/** A2: the dataset format this app reads (2 = WM- twins merged, brands, categories, channels, owners). */
+export const DATASET_VERSION = 2;
 
 const fileFor = (company: CompanyCode) => `./real/${company.toLowerCase()}.json`;
 
@@ -60,6 +78,7 @@ export async function loadRealDataset(company: CompanyCode): Promise<RealDataset
   if (!load) throw new Error(`No real dataset for ${company}: run scripts/build-real-data.py first.`);
   const ds = (await load()) as RealDataset;
   if (ds?.marker !== REAL_MARKER || ds.company?.code !== company) throw new Error(`src/data/real/${company.toLowerCase()}.json is not a real dataset for ${company}: rebuild it.`);
+  if ((ds.version ?? 1) < DATASET_VERSION) throw new Error(`src/data/real/${company.toLowerCase()}.json was built before A2: rebuild it (npm run build:real-data).`);
   return ds;
 }
 
@@ -92,16 +111,23 @@ export function buildRealBook(ds: RealDataset, now: Date = new Date()): Database
     const id = `item-r${pad(i + 1)}`;
     items.push({
       id, sku: `${code}-${pad(i + 1)}`, name: r.name, primaryUom: r.unit, uomPrecision: Math.min(3, r.decimals), hsnCode: r.hsn, gstRate: r.gstRate, mrp: r.mrp,
-      lastPurchaseRate: r.purchaseRate ?? 0, reorderLevel: 0, shortCode: null, group: r.worldMarket ? 'World Market (WM-)' : r.group, worldMarket: r.worldMarket, tallyName: r.tallyName,
+      lastPurchaseRate: r.purchaseRate ?? 0, reorderLevel: 0, shortCode: null, group: r.group, tallyName: r.tallyName,
+      wmTallyName: r.wmTallyName, wmLink: r.wmLink, wmCheck: r.wmLink === 'NORMALISED', wmNote: r.wmNote, brand: r.brand, category: r.category, dormant: r.dormant,
     });
     if (r.rate != null) for (const level of ['INSTITUTIONAL', 'Cash & Carry', 'Retail'] as const) prices.push({ id: `${id}-${level}`, itemId: id, priceLevel: level, unitPrice: r.rate });
-    if (r.estQty > 0) {
+    // A2: the estimate is split per godown — the plain item's at Main, the WM- item's at World Market.
+    const estimate = (godownId: string, qty: number, suffix: string) =>
       batches.push({
-        id: `batch-est-${id}`, itemId: id, godownId: r.worldMarket && wm ? wm.id : main.id, batchNumber: 'EST-OPENING', expiryDate: NO_EXPIRY,
-        qtyPhysical: r.estQty, qtyReservedInProgress: 0, qtyQuarantinedDamaged: 0, source: 'ESTIMATE',
+        id: `batch-est-${id}${suffix}`, itemId: id, godownId, batchNumber: 'EST-OPENING', expiryDate: NO_EXPIRY,
+        qtyPhysical: qty, qtyReservedInProgress: 0, qtyQuarantinedDamaged: 0, source: 'ESTIMATE',
       });
-    }
+    if (r.estQty > 0) estimate(main.id, r.estQty, '');
+    if (r.estQtyWm > 0) estimate(wm?.id ?? main.id, r.estQtyWm, wm ? '-wm' : '');
   });
+
+  // A2: collection owners (Sundry Debtors sub-groups); a customer under one belongs to it, else Unassigned.
+  const owners: CollectionOwner[] = (ds.owners ?? []).map((o, i) => ({ id: `own-r${pad(i + 1, 2)}`, name: o.name, title: o.title, tallyGroup: o.tallyGroup, staffUserId: null }));
+  const ownerOf = (group: string | null) => owners.find((o) => o.tallyGroup === group)?.id ?? null;
 
   const customer = (p: RealParty, i: number, extra: Partial<Customer>): Customer => ({
     id: `cust-r${pad(i)}`, code: `C${pad(i)}`, name: p.name, customerType: 'HORECA', gstin: p.gstin || null, address: p.address, area: p.area, pincode: p.pincode,
@@ -113,12 +139,14 @@ export function buildRealBook(ds: RealDataset, now: Date = new Date()): Database
     paymentTermsDays: p.creditDays ?? 30, openingBalance: 0, openingAsOf: today, createdBy: 'usr-arun', createdAt: at, tallyName: p.tallyName, ...extra,
   });
 
-  const customers = ds.customers.map((c, i) => customer(c, i + 1, { customerType: c.customerType, defaultPriceLevel: c.priceLevel }));
+  const customers = ds.customers.map((c, i) =>
+    customer(c, i + 1, { customerType: c.customerType, defaultPriceLevel: c.priceLevel, channel: c.channel, channelSource: c.channelSource, ownerId: ownerOf(c.ownerGroup) }),
+  );
   const suppliers = ds.suppliers.map((s, i) => supplier(s, i + 1, {}));
   const sisterLedger = ds.sister.ledger;
   if (sisterLedger) {
     // One Tally ledger (under Sundry Creditors for Purchases) used for both sales and purchases.
-    customers.push({ ...customer(sisterLedger, 0, { sisterCompany: ds.sister.code, creditDays: sisterLedger.creditDays ?? 30, area: 'Sister company' }), id: `cust-sister-${ds.sister.code.toLowerCase()}`, code: `SIS-${ds.sister.code}` });
+    customers.push({ ...customer(sisterLedger, 0, { sisterCompany: ds.sister.code, creditDays: sisterLedger.creditDays ?? 30, area: 'Sister company', channel: 'INSTITUTIONAL', ownerId: null }), id: `cust-sister-${ds.sister.code.toLowerCase()}`, code: `SIS-${ds.sister.code}` });
     suppliers.push({ ...supplier(sisterLedger, 0, { sisterCompany: ds.sister.code }), id: `sup-sister-${ds.sister.code.toLowerCase()}`, code: `SIS-${ds.sister.code}` });
   }
 
@@ -134,6 +162,7 @@ export function buildRealBook(ds: RealDataset, now: Date = new Date()): Database
     ],
     godowns,
     customers,
+    owners,
     bills: [],
     items,
     prices,

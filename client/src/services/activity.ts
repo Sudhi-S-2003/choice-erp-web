@@ -157,6 +157,16 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   SHORTCODE_SET: { label: 'Product shorthand set', area: 'SETTINGS' },
   COMPANY_UPDATED: { label: 'Company master updated', area: 'SETTINGS' },
   NUMBERING_CHANGED: { label: 'Document numbering changed', area: 'SETTINGS' },
+  // A2: channels, collection owners, World Market links, dormant items.
+  ORDER_CHANNEL_SET: { label: 'Order billed on another channel', area: 'ORDERS' },
+  CUSTOMER_CHANNEL_CHANGED: { label: 'Customer channel changed', area: 'SETTINGS' },
+  CUSTOMER_OWNER_CHANGED: { label: 'Collection owner changed', area: 'COLLECTIONS' },
+  OWNER_STAFF_LINKED: { label: 'Collection owner linked to staff', area: 'SETTINGS' },
+  WM_LINK_CONFIRMED: { label: 'World Market link confirmed', area: 'SETTINGS' },
+  WM_LINK_REMOVED: { label: 'World Market link removed', area: 'SETTINGS' },
+  WM_LINK_ADDED: { label: 'World Market item linked', area: 'SETTINGS' },
+  ITEM_MARKED_DORMANT: { label: 'Item marked dormant', area: 'SETTINGS' },
+  ITEM_MARKED_ACTIVE: { label: 'Item marked active', area: 'SETTINGS' },
 };
 
 export const actionMeta = (action: string) =>

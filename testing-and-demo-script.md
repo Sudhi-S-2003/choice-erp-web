@@ -610,14 +610,14 @@ Run it right after Scenario 9.
 
 **Goal:** Show batch D. The supervisor adds a stop to a truck that is already on the road, moves an undelivered stop to another truck and takes one back to the depot; the returned order later goes out on a third truck with the same invoice and only its e-Way Bill's Part B updated. Every journey records where the vehicle was taken from and parked at, a wrong yard is flagged for the MD, and the fleet board shows where every vehicle is. Finally the driver's phone works offline: the delivery and the trip close wait in the outbox and sync when it is back online, and one sync fails because the supervisor changed the stop meanwhile.
 
-> Run this on its own: click **Reset demo** first. It mints ORD-2026-0001…0004, TRIP-2026-0045…0047, CR-03009 and CW-05696…05698, and RCT-00001. Use two windows: a **desktop** window (Anjali, Vinod, Arun, Mohan) and a **phone** window at 375 px (Suresh, Rajesh). "Simulate offline" is per window, so the desktop window stays online.
+> Run this on its own: click **Reset demo** first. It mints ORD-2026-0001…0004, TRIP-2026-0045…0047, CR-03009, CW-05696…05697, CLU-00001 and RCT-00001 (A2: Lulu bills on the Lulu series, so the added stop takes CW-05697, formerly CW-05698). Use two windows: a **desktop** window (Anjali, Vinod, Arun, Mohan) and a **phone** window at 375 px (Suresh, Rajesh). "Simulate offline" is per window, so the desktop window stays online.
 
 **Before:** seeded yards **Yard 1** (KL-01-CD-4512 Bolero), **Yard 2** (KL-01-BR-7567 Tata Ace), **Yard 3** (KL-01-BW-8821 Dost) and **Yard 4** (empty). The 30-day history's trips all start where the vehicle was last parked and end at these yards, so there is no mismatch yet.
 
 ### Step 1: Orders and two trips (desktop)
 1. **Anjali → New order**, four cash-on-delivery orders of **FORTUNE FRYOLA SUN 1 LTR** from Chackai at Cash & Carry (₹180 + 5%): **THE JADE WOK × 2** (ORD-2026-0001, ₹378), **Hotel Sea Pearl × 3** (ORD-2026-0002, ₹567), **Lulu Hypermarket (Kottiyam) × 1** (ORD-2026-0003, ₹189), **SEABREEZE CAFE - UD × 2** (ORD-2026-0004, ₹378). **Manoj** picks all four.
 2. **Anjali → Dispatch:** ✅ the vehicle list shows each vehicle's yard: *KL-01-BR-7567 — Tata Ace Gold (Mini-truck) · Yard 2*. Assign **0001 + 0002** to KL-01-BR-7567 with **Suresh** → **TRIP-2026-0045**; **0003** to KL-01-BW-8821 with **Rajesh** → **TRIP-2026-0046**. Leave 0004 at the bay.
-3. **Vinod** ticks and signs off both trucks; **Anjali** releases 0045 then 0046. ✅ CR-03009 (The Jade Wok), CW-05696 (Hotel Sea Pearl), CW-05697 (Lulu).
+3. **Vinod** ticks and signs off both trucks; **Anjali** releases 0045 then 0046. ✅ CR-03009 (The Jade Wok), CW-05696 (Hotel Sea Pearl), **CLU-00001** (Lulu, on the Lulu channel since A2).
 
 ### Step 2: Start with a different yard (phone)
 1. **Suresh → Run sheet:** ✅ *Start of day* has **Taken from (yard)** buttons; *Yard 2 · on record*. Tap **Yard 3**: ✅ *KL-01-BR-7567 is recorded at Yard 2. That's fine if it was moved: the office sees a location mismatch.* Odometer `48250` → **Begin delivery run**. ✅ *Started at 48,250 km · from Yard 3*. Without a yard the button stays disabled.
@@ -625,7 +625,7 @@ Run it right after Scenario 9.
 
 ### Step 3: Supervisor overrides (desktop, Arun)
 1. **Arun → Dispatch → On the road:** ✅ both trips with their stops. (**Anjali** sees the same list read-only: *Only the supervisor can change a trip once it has started.*)
-2. **Add stop** on TRIP-0045 → ✅ ORD-2026-0004 SEABREEZE CAFE is offered → reason `Customer called; loaded at the Chackai gate` → **Confirm loaded & add stop**. ✅ *ORD-2026-0004 is stop 3 on TRIP-2026-0045: invoice CW-05698/26-27, e-Invoice, e-Way Bill …*. The order detail shows the e-Way Bill with Part B **KL01BR7567**. Suresh's run sheet shows stop 3. Without a reason the button stays disabled.
+2. **Add stop** on TRIP-0045 → ✅ ORD-2026-0004 SEABREEZE CAFE is offered → reason `Customer called; loaded at the Chackai gate` → **Confirm loaded & add stop**. ✅ *ORD-2026-0004 is stop 3 on TRIP-2026-0045: invoice CW-05697/26-27, e-Invoice, e-Way Bill …*. The order detail shows the e-Way Bill with Part B **KL01BR7567**. Suresh's run sheet shows stop 3. Without a reason the button stays disabled.
 3. **Move** on Hotel Sea Pearl (CW-05696) → **TRIP-2026-0046** → reason `Rajesh passes Kovalam first`. ✅ It is stop 2 on TRIP-0046 and its e-Way Bill Part B is now **KL01BW8821** (same EWB number); *Rajesh Nair collects ₹567.00 on delivery*.
 4. **Return to depot** on The Jade Wok (CR-03009) → reason `Shop shut today`. ✅ *ORD-2026-0001 is returned to the depot, still invoiced as CR-03009/26-27.* It is back at the top of the dispatch bay with a **Returned to depot · CR-03009/26-27** badge and no freight field; **Orders → Returned to depot** lists it; the order can no longer be edited or rechecked.
 5. ✅ TRIP-0045's card: *Taken off: ORD-2026-0002 (moved to TRIP-2026-0046), ORD-2026-0001 (returned to depot)*. **Suresh's run sheet:** ✅ a *Changed by the supervisor* card: Hotel Sea Pearl *moved to TRIP-2026-0046*, The Jade Wok *taken off this trip. Bring the goods back to the depot.*
@@ -639,20 +639,20 @@ Run it right after Scenario 9.
 
 ### Step 5: Offline delivery and close (phone, Suresh)
 1. Tap the **Online** pill in the header → **Simulate offline** on. ✅ The pill turns amber *Offline* and a banner reads *Offline (simulated). This phone keeps working: changes wait in the outbox…*. (It behaves exactly like a lost connection: `navigator.onLine` is false.)
-2. Open stop 3 **SEABREEZE CAFE**: tick the items, collect ₹378 cash, **Use sample receipt**, receiver `Store manager` → **Submit**. ✅ Toast *Offline: "Deliver CW-05698/26-27 · SEABREEZE CAFE - UD" is saved on this phone…*; the pill shows **Offline 1**; the stop shows **Will sync**; *1/1 stops delivered*.
+2. Open stop 3 **SEABREEZE CAFE**: tick the items, collect ₹378 cash, **Use sample receipt**, receiver `Store manager` → **Submit**. ✅ Toast *Offline: "Deliver CW-05697/26-27 · SEABREEZE CAFE - UD" is saved on this phone…*; the pill shows **Offline 1**; the stop shows **Will sync**; *1/1 stops delivered*.
 3. **All stops done — close trip:** ✅ *Cash to hand over ₹378.00* (the queued delivery counts). End odometer `48281`, **Parked at Yard 2** (required) → **Close trip**. ✅ **Offline 2**; the run sheet says *Trip close saved on this phone · Will sync*. The pill's sheet lists both items in order, each *Will sync*.
 4. **Desktop window:** ✅ nothing has reached the office yet: TRIP-0045 is still on the road and the stop undelivered.
-5. **Simulate offline** off. ✅ *2 change(s) from this phone synced.* TRIP-0045 is closed (31 km), CW-05698 delivered with **RCT-00001/26-27**, and the fleet board shows KL-01-BR-7567 back at **Yard 2**, *Free*. The outbox is empty.
+5. **Simulate offline** off. ✅ *2 change(s) from this phone synced.* TRIP-0045 is closed (31 km), CW-05697 delivered with **RCT-00001/26-27**, and the fleet board shows KL-01-BR-7567 back at **Yard 2**, *Free*. The outbox is empty.
 
 ### Step 6: A sync that fails (phone Rajesh + desktop Arun)
-1. **Rajesh** (phone): **Simulate offline** on → deliver **Lulu** (CW-05697, ₹189 cash) → ✅ *Will sync*.
+1. **Rajesh** (phone): **Simulate offline** on → deliver **Lulu** (CLU-00001, ₹189 cash) → ✅ *Will sync*.
 2. **Arun** (desktop, online): **On the road → TRIP-0046 → Lulu → Return to depot**, reason `Lulu cancelled`. ✅ It works: the desktop never sends the phone's waiting delivery.
 3. **Rajesh:** **Simulate offline** off. ✅ A red banner *1 change(s) couldn't sync*, the pill turns red, and the outbox shows **Couldn't sync** with *ORD-2026-0003 is no longer on your trip: the supervisor returned it to the depot.* and **Retry / Discard**. **Retry** → ✅ the same error (nothing is delivered twice). **Discard** → ✅ the outbox is empty. Nothing was lost silently, and items that synced never run again.
 4. Rajesh delivers **Hotel Sea Pearl** (₹567) online and closes TRIP-0046 at `62910`, **parked at Yard 3**.
 
 ### Step 7: The returned orders go out again (desktop)
-1. **Anjali → Dispatch:** ✅ The Jade Wok (CR-03009) and Lulu (CW-05697) are at the bay as *Returned to depot*. Assign both to **KL-01-CD-4512** (*· Chackai front yard*) with **Suresh** → **TRIP-2026-0047**. ✅ The release panel says *2 returned order(s) keep their invoice; only their e-Way Bill Part B is updated*.
-2. **Vinod** checks the load as usual (✅ both orders' lines are on his list) and signs off. **Anjali → Release:** ✅ *0 invoice(s), 0 e-Invoice(s), 0 e-Way Bill(s); 2 returned order(s) keep their invoice, e-Way Bill Part B updated*. Each order's e-Way Bill keeps its number with Part B **KL01CD4512** and a new *Part B updated* time; the activity log shows *Out again (already invoiced)* and *e-Way Bill Part B updated* (*KL01BR7567 → KL01CD4512*). ✅ No FR/FW number was used; **Reports → Sales register** still has CR-03009 and CW-05697 once each, on the day they were invoiced.
+1. **Anjali → Dispatch:** ✅ The Jade Wok (CR-03009) and Lulu (CLU-00001) are at the bay as *Returned to depot*. Assign both to **KL-01-CD-4512** (*· Chackai front yard*) with **Suresh** → **TRIP-2026-0047**. ✅ The release panel says *2 returned order(s) keep their invoice; only their e-Way Bill Part B is updated*.
+2. **Vinod** checks the load as usual (✅ both orders' lines are on his list) and signs off. **Anjali → Release:** ✅ *0 invoice(s), 0 e-Invoice(s), 0 e-Way Bill(s); 2 returned order(s) keep their invoice, e-Way Bill Part B updated*. Each order's e-Way Bill keeps its number with Part B **KL01CD4512** and a new *Part B updated* time; the activity log shows *Out again (already invoiced)* and *e-Way Bill Part B updated* (*KL01BR7567 → KL01CD4512*). ✅ No new invoice number was used; **Reports → Sales register** still has CR-03009 and CLU-00001 once each, on the day they were invoiced.
 
 ### Step 8: Desktop screens offline, and the installed app
 1. Take the **desktop** window offline for real (browser dev tools → Network → *Offline*, or switch off Wi-Fi). ✅ A banner on every screen: *Saving is paused on this screen: buttons that save are disabled until the connection is back, and nothing has been saved half-way.* Save buttons are greyed with the tooltip *Offline: saving is paused…*; reading, printing and downloads still work. Back online, everything works again.
@@ -727,7 +727,7 @@ Start with **Reset demo** in both companies (switch to each in the header and re
 
 ### Step 1: Two books, two numberings
 1. **Sign out** (header → company → *Sign out (company tiles)…*). ✅ Two tiles: CTL *Main · World Market*, series `CW · CR · CLU`; FS *Main*, series `FW · FR · FLU`. Open **CTL → Demo data**.
-2. **Arun → Rules & settings → Document numbering.** ✅ CTL's series: `CW` next **CW-05696/26-27**, `CR` **CR-03009**, `CLU` **CLU-00001** (*selected from A2/A3*), and **`CTL/CN` · Credit notes (issued from A4)**, read-only, next `CTL/CN-1/26-27` (not zero-filled).
+2. **Arun → Rules & settings → Document numbering.** ✅ CTL's series: `CW` next **CW-05696/26-27**, `CR` **CR-03009**, `CLU` **CLU-00001** (*the Lulu channel*, since A2), and **`CTL/CN` · Credit notes (issued from A4)**, read-only, next `CTL/CN-1/26-27` (not zero-filled).
 3. **Rules & settings → Godowns.** ✅ **Main (Chackai)** (Tally: Main Location) and **World Market** (Tally: WM- stock items), both *Active*, *Company: CTL*; *Deactivate* and *Move to FS* are disabled while they hold stock.
 4. Switch the header to **FS · Food Solutions · demo**. ✅ A toast *Now working in Food Solutions*. New order's **Source godown** is only **Pettah**. Numbering: **FW-01201**, **FR-00801**, **FLU-00001**, **FS/CN**. Godowns: one, **Main (Pettah)**, with *with one godown, this company has no transfers*. Manoj's phone has **no Transfers tab**.
 
@@ -764,14 +764,77 @@ Start with **Reset demo** in both companies (switch to each in the header and re
 
 ### Step 8: Real data (local PC only)
 Needs the local dataset (`client/src/data/real/`, see the client README). Never on the public site.
-1. Sign out → **CHOICE TRADE LINKS → Real data (local)**. ✅ A red **REAL DATA · LOCAL ONLY** badge stays in the header. About 3,200 items (207 flagged **World Market (WM-)**), ~680 customers, ~280 suppliers, godowns **Main** and **World Market**.
+1. Sign out → **CHOICE TRADE LINKS → Real data (local)**. ✅ A red **REAL DATA · LOCAL ONLY** badge stays in the header. About 3,070 products (A2: the WM- twins are merged, see Scenario 20), ~680 customers, ~280 suppliers, godowns **Main** and **World Market**.
 2. **Document numbering:** ✅ next **CW-10171**, **CR-00889**, **CLU-00577**, credit notes **CTL/CN-281**: Tally's last numbers + 1.
 3. **Stock ledger:** ✅ the amber *Estimated opening stock (interim)* note and *Estimated* badges; items without a sampled rate open in order entry with a **blank price**.
 4. Switch to **FS · REAL (local)**: ✅ next **FW-06110**, **FR-03230**, **FLU-00020**; FS counts `Nos` to 2 decimals.
 5. A CTL real sale to FOOD SOLUTIONS arrives in FS real's **Incoming**: lines whose Tally names match are pre-matched; for the rest, **Choose our product…** (search FS's item master) before **Receive**.
 6. **Rebuild · CTL** (header) rebuilds the real book from the dataset, clearing what was entered on this PC.
 
-> **Interim until A2/A3:** WM- items listed as their own products; price = latest sampled rate (else typed); customer type and price level from the samples; estimated opening stock; zero balances until the opening balances import; Lulu invoices still follow the customer type.
+> **Interim until A3:** price = latest sampled rate (else typed); customer type and price level from the samples; estimated opening stock; zero balances until the opening balances import. (A2 merged the WM- items and made the channel pick the series, CLU included: Scenario 20.)
+
+---
+
+## 15f. Scenario 20: World Market Items, Collection Owners, Channels and the Item Master (A2)
+
+**Goal:** Show batch A2. CTL's World Market stock is one product with a Tally name per godown, reviewed by the supervisor; every customer has a collection owner, with totals, filters, "My customers" and a bulk assign; the channel picks the invoice series (CLU is now issued) and can be changed on one order with a reason; brands, categories and dormant items filter the product search.
+
+> Run it on its own: **Reset demo** in CTL first. It mints CLU-00001 and CR-03009 (Steps 4–5). Desktop at full width, plus a 375 px window for Step 10.
+
+### Step 1: World Market items (Arun)
+1. **Arun → Rules & settings → World Market items.** ✅ Tiles **Exact twins 2**, **Normalised (check) 1**, **Linked by hand 0**, **World Market only 1**, **No WM- item yet 5**. First card: **FRUITOMAN'S 8X8 SAUCE-200 GM** *Normalised name* · *Check*, `Main → FRUITOMAN'S 8X8 SAUCE-200 GM`, `World Market → WM-FRUITOMAN'S 8X8 SAUCE - 200 GM`, stock Main 150 · World Market 90.
+2. ✅ **GREEN PEAS FROZEN/PAGRO/1KG** *World Market only*: `Main → — (no Main Location item)`, `World Market → WM-GREEN PEAS FROZEN/PAGRO/1KG`, 24 kg at World Market. ✅ The five *No WM- item yet* cards read `World Market → WM-<name> (A5 creates it)`.
+3. **Confirm** on FRUITOMAN. ✅ *link confirmed*; the *Check* badge is gone and **To check** shows no count.
+4. **Unlink** on MCCAIN FRENCH FRIES 9 MM-KG, reason `Different pack at World Market`. ✅ Refused: *MCCAIN FRENCH FRIES 9 MM-KG's World Market stock is already used by … order(s)…* (the 30-day history sold it). On a fresh real book, before any sale, Unlink turns the WM- item into its own World Market-only product with that stock.
+5. **Mohan** opens the same tab: ✅ read-only (no buttons).
+
+### Step 2: A World Market-only product stays at World Market (Manoj)
+1. **Manoj → Transfers:** From **World Market** To **Main (Chackai)**, `GREEN PEAS FROZEN/PAGRO/1KG` batch `GPW-301` qty `2`, any vehicle and yard → dispatch. ✅ Refused: *GREEN PEAS FROZEN/PAGRO/1KG exists in Tally only as World Market stock (WM-GREEN PEAS FROZEN/PAGRO/1KG): it cannot be stocked at Main (Chackai). Link it to a main product first…*
+
+### Step 3: Link it by hand (Arun)
+1. **World Market items → GREEN PEAS FROZEN/PAGRO/1KG → Link to a product.** ✅ The dialog says *Kg · GST 5%: the main product must have the same unit and GST rate, and no WM- item of its own*; candidates show their unit and rate (green when they match).
+2. Choose **MILKY MIST UHT CREAM 1LTR** → **Link**. ✅ Refused: *Units differ: WM-GREEN PEAS FROZEN/PAGRO/1KG is in Kg, MILKY MIST UHT CREAM 1LTR in Nos. Fix the unit in Tally first.*
+3. Choose **PAGRO GREEN PEAS-1KG (Near-Expiry Alert)** → **Link**. ✅ *WM-GREEN PEAS FROZEN/PAGRO/1KG is now PAGRO GREEN PEAS-1KG (Near-Expiry Alert)'s World Market stock.* Tiles: **Linked by hand 1**, **World Market only 0**.
+4. **Stock ledger → PAGRO GREEN PEAS:** ✅ two batches, Chackai `EXP-BATCH-09` 8 kg and World Market `GPW-301` 24 kg; the line *Tally: Main PAGRO GREEN PEAS-1KG (Near-Expiry Alert) · World Market WM-GREEN PEAS FROZEN/PAGRO/1KG*. **Activity log → Rules & settings:** ✅ *World Market link confirmed* and *World Market item linked*.
+
+### Step 4: Lulu bills on the Lulu series (Anjali)
+1. **Anjali → New order → `lulu`** → Lulu Hypermarket (Kottiyam). ✅ Badges **Owner: Vishnu**; **Channel · invoice series** with **Lulu · CLU** selected (Institutional · CW / Retail · CR beside it).
+2. **Counter pickup**, Cash; `ffs` qty `1` (₹180 + 5%) → **Instant counter sale**, Cash `189` → **Finalize**. ✅ **TAX INVOICE CLU-00001/26-27**, ₹189.00, with an IRN (B2B). **Arun → Document numbering:** ✅ `CLU` next **CLU-00002/26-27**, *Lulu invoices (Sales - Lulu; the Lulu channel)*; CW still **CW-05696**.
+
+### Step 5: One order on another channel (Anjali)
+1. **New order → Hotel Sea Pearl.** ✅ **Institutional · CW** selected. Click **Retail · CR**. ✅ A reason box: *Reason for billing as Retail (customer's channel is Institutional)*; the price level resets to Cash & Carry; **Instant counter sale** and **Submit** stay disabled until the reason has 3 characters.
+2. Reason `Walked in and paid at the counter`, Counter pickup, Cash, `ffs` × 1 → **Instant counter sale** ₹189 → **Finalize**. ✅ **RETAIL INVOICE CR-03009/26-27**.
+3. **Orders → that order:** ✅ *Terms* shows *Channel Retail · not the customer's (Institutional): "Walked in and paid at the counter"*. **Activity log → Orders:** ✅ *Order billed on another channel* — *…billed as Retail (series CR) instead of Institutional: Walked in and paid at the counter*.
+
+### Step 6: A customer's default channel (Anjali)
+1. **Customers & dues → ABC Food Services.** ✅ A panel: **Channel · invoice series** *Institutional* `CW-` and **Collection owner** *Lekha*, *Tally group: LEKHA*.
+2. **Change** (channel) → **Retail**, reason `Now buys over the counter` → **Save channel**. ✅ *Retail* `CR-`, *set by staff*; the activity log has *Customer channel changed*. Change it back to **Institutional** (reason `Back to route delivery`).
+
+### Step 7: Collection owners (Arun)
+1. **Rules & settings → Collection owners.** ✅ **Billing counter** (`BILLING`), **Divya** (`DIVYA`, staff *Divya R (Counter & Purchase)*), **Lekha** (`LEKHA`), **Vishnu · Sales** (`VISHNU`), each with its customers and outstanding; **Unassigned: 2 customer(s)**.
+2. **Customers & dues:** ✅ **Totals by collection owner**: Billing counter 0 · ₹0.00; **Divya 2 · ₹2,35,400.00**, overdue ₹1,15,400.00, 30+ ₹80,000.00; **Lekha 2 · ₹7,78,223.00**, overdue ₹3,10,849.00; **Vishnu · Sales 1 · ₹14,20,000.00**, overdue ₹2,90,000.00; **Unassigned 2 · ₹50,835.00**. **CSV** downloads the same table. Each customer row has an **Owner** column.
+3. Click the **Unassigned** row (the filter becomes *Unassigned*): ✅ Cape Comorin Caterers and THE JADE WOK. Tick **Select all** → *Assign 2 customer(s) to* **Lekha**, reason `Lekha takes the city route` → **Assign**. ✅ *2 customer(s) now with Lekha.*
+4. **THE JADE WOK's ledger:** ✅ *Collection owner Lekha*, *Tally group: Sundry Debtors → LEKHA* **at the next Tally sync (A5)**. **Change** there moves it one customer at a time (reason required). **Activity log → Collections:** ✅ two *Collection owner changed* entries (*…Unassigned → Lekha (bulk, 2 customers); Tally group Sundry Debtors → LEKHA at the next sync (A5): Lekha takes the city route*).
+
+### Step 8: My customers (Divya) and the owner reports
+1. **Divya R**, *Acting as* **Billing** → **Customers & dues** → **My customers**. ✅ Hotel Sea Pearl and Saatvik Foods only.
+2. **Arun → Reports → Receivables ageing**, owner **Lekha**. ✅ 4 customers, **₹8,29,058.00** outstanding, **₹3,10,849.00** overdue; *Totals by collection owner* has one line, Lekha 4 · ₹8,29,058.00 · ₹3,10,849.00; the note *Showing Lekha's customers only.* **Download CSV:** ✅ the totals row, a blank line, `TOTALS BY COLLECTION OWNER,Customers,Outstanding,Overdue` and the Lekha line. **Collections register** has the same owner filter and an *owner* column.
+3. **Mohan → MD dashboard:** ✅ **Receivables by collection owner**: Divya ₹2,35,400.00, Lekha ₹8,29,058.00, Vishnu · Sales ₹14,20,000.00 (Unassigned is gone: nothing is owed there now). A row opens Customers & dues for that owner.
+
+### Step 9: Brands, categories and dormant items
+1. **Anjali → New order → Line items:** ✅ **All brands** and **All categories** filters. Brand **PAGRO** → the product search offers only PAGRO GREEN PEAS; category **SAUCES** → FRUITOMAN and CUISINARY. **Clear filters**.
+2. **Arun → Stock ledger:** ✅ each card shows brand · category (FORTUNE has no category: *Not Applicable* in Tally) and the same filters. **Chicken Nuggets 1kg → Mark dormant**, reason `Supplier discontinued` → ✅ a **Dormant** badge.
+3. **Anjali → New order:** ✅ `cng` finds nothing; tick **Show dormant (1)** → Chicken Nuggets is offered with a *Dormant* badge. **Arun → Mark active** puts it back (both changes in the activity log).
+
+### Step 10: Phone width
+1. **Manoj (375 px) → Stock:** ✅ the brand and category filters stack under the search; *Dormant* and *World Market only* badges fit. **Arun at 375 px:** ✅ Customers & dues (owner table scrolls inside its card), the customer ledger panel, World Market items and Collection owners fit without sideways scrolling.
+
+### Step 11: Real data (local PC only)
+Needs the dataset rebuilt for A2 (`npm run build:real-data`; a dataset built before A2 is refused with *rebuild it*). Never on the public site.
+1. **CTL → Real data (local) → World Market items:** ✅ **Exact twins 129**, **Normalised (check) 6**, **World Market only 72** — four of them with *Not linked to …: unit differs* — **No WM- item yet 0**. Products: about 3,070 (3,202 Tally items less the 135 merged twins).
+2. **Collection owners:** ✅ 5 owners from the Sundry Debtors sub-groups; **Unassigned: 538 customer(s)**. Customer ledgers show the channel's source (*from the sampled invoices / from the Tally group or name / default*).
+3. **New order:** ✅ dormant items are hidden: **Show dormant (2,427)**. **Document numbering:** ✅ CLU next **CLU-00577**.
+4. **FS real:** ✅ *World Market items* says the company has no World Market godown; 7 owners.
 
 ---
 
@@ -782,7 +845,7 @@ cd client
 npm test
 ```
 
-| Area | What the 262 tests assert |
+| Area | What the 287 tests assert |
 | :--- | :--- |
 | Calculation engine | The API spec's `17 × ₹580 @ 5%` = `₹10,353.00`; counter sale `₹368.00`; IGST `10 × ₹135 @ 5%` = `₹67.50`; amount in Indian words |
 | Seed integrity | For every customer, the bill-wise balances add up to `currentOutstanding` |
@@ -849,6 +912,10 @@ npm test
 | A1 opening balances | Unknown parties / items, future dates and bad godowns refused and the file not posted; re-import needs a confirmation; customer outstandings, stock (replacing estimates), supplier payables and cash/bank posted as OPENING entries and audited; go-live locks them |
 | A1 real data | The book builder on a synthetic dataset: Tally last numbers + 1, WM- items at World Market, latest sampled rate or no price, estimated stock labelled, zero balances, sister ledgers; the v11 migration (Pettah → World Market, FW / FR → CW / CR); the outbox keeps company and mode; git tracks nothing under the real-data folder; production builds get the empty stub; no committed file holds the real GSTINs, PAN or bank account |
 | D outbox | Offline writes queue in order and replay in order once online; the queue survives a reload; a failed item keeps its error, blocks what follows, and Retry / Discard carry on; overlapping replays run each item once; a tab replays only its own items (and those of a tab that has gone); writes are refused while offline with nothing half-saved; a replayed delivery for a stop the supervisor returned fails visibly |
+| A2 World Market items | Twins post Main stock to the plain item and World Market stock to the WM- item (or `WM-<name>` to create); review counts with flagged links first; confirm, unlink (World Market stock moves with the WM- item, refused once used) and link by hand (refused for a different unit or GST rate or an already linked target); a World Market-only product is never transferred or opening-imported at Main; a sale from World Market reaches the sister with the WM- name and matches the plain product |
+| A2 collection owners | Demo owners and Unassigned customers; supervisor-only single and bulk assign with a reason, one audit entry per customer and the pending Tally group; totals by owner equal the receivables and the MD dashboard; ageing and collections reports filter by owner and add totals by owner to the CSV; one staff member per owner |
+| A2 channels | Demo channels; Lulu → CLU-00001 while CW / CR stay as the script expects; FLU in FS; an order on another channel needs a reason, is audited and its series follows; a customer's default channel changes with a reason (never the sister's); default price level per channel; Lulu history numbered CLU-H… |
+| A2 item master and real data | Brand / category filters and dormant items (supervisor, audited); the v2 synthetic dataset: one product per twin with the estimate split per godown, normalised links flagged, WM-only products, dormant items, channels with their source, owners from the Sundry Debtors sub-groups, CLU continuing from Tally |
 
 > The REST endpoints in `API_SPECIFICATION.md` arrive with the Phase 2 backend. The mock API in `client/src/services/` uses the same request and response shapes.
 

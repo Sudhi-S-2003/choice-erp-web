@@ -3,21 +3,24 @@ import { AlertTriangle, Banknote, Copy, Flame, Globe2, Save, Send, Split, Trash2
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Combobox, tokenMatch } from '../../components/Combobox';
+import { DormantBadge, ItemFilters } from '../../components/ItemFilters';
 import { Badge, Button, CodeChip, CreditStageBadge, Modal, Segmented, StatusBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useCustomers, useGodowns, useItems, useOrder, useOrders, useSettings } from '../../hooks/useApi';
+import { useAction, useCustomers, useGodowns, useItems, useNumbering, useOrder, useOrders, useSettings } from '../../hooks/useApi';
 import { lineAmounts, orderTotals, round3 } from '../../lib/calc';
 import { formatDateTime, formatINR, formatLedger, formatQty, formatSigned } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
 import { api } from '../../services/api';
+import { CHANNEL_LABEL, CHANNEL_SERIES, CHANNELS, channelPriceLevel } from '../../services/channels';
 import { assessCredit } from '../../services/credit';
+import { filterItems, type ItemFilter } from '../../services/itemMaster';
 import { rankItems } from '../../services/lookups';
 import type { CreditCheck } from '../../services/orders';
 import type { CustomerView, ItemView, OrderView } from '../../services/views';
 import { useDraftOrder, type DraftLine } from '../../store/draftOrder';
 import { toast } from '../../store/toast';
-import type { PaymentMode, PriceLevel } from '../../types';
+import type { Channel, PaymentMode, PriceLevel } from '../../types';
 import { CreditPanel, InvoiceModal, NearExpiryChip, PaymentModal, StockGlance, TotalsBlock, type CounterPayment } from './shared';
 
 const PRICE_LEVELS: PriceLevel[] = ['INSTITUTIONAL', 'Cash & Carry', 'Retail', 'MRP'];
@@ -49,6 +52,10 @@ export default function OrderEntry() {
   const [requestNote, setRequestNote] = useState('');
   const [result, setResult] = useState<(OrderView & { creditCheck: CreditCheck | null }) | null>(null);
   const [invoice, setInvoice] = useState<OrderView | null>(null);
+  const { data: numbering = [] } = useNumbering();
+  // A2: brand / category filters and "Show dormant" for the product search (dormant items hidden by default).
+  const [itemFilter, setItemFilter] = useState<ItemFilter>({});
+  const searchable = useMemo(() => filterItems(items, { ...itemFilter, showDormant: !!itemFilter.showDormant }), [items, itemFilter]);
   // C1: editing a submitted order (anything before release) instead of a new order or a draft.
   const editing = !!draft.orderId && !!draft.editStatus && draft.editStatus !== 'DRAFT';
   const { data: editedOrder } = useOrder(editing ? draft.orderId! : undefined);
@@ -61,6 +68,10 @@ export default function OrderEntry() {
   }, [editedOrder]);
 
   const customer = customers.find((c) => c.id === draft.customerId) ?? null;
+  // A2: the channel picks the invoice series; billing may bill one order on another channel, with a reason.
+  const channel: Channel | null = draft.channel ?? customer?.channel ?? null;
+  const channelChanged = !!customer && !!channel && channel !== customer.channel;
+  const seriesPrefixOf = (ch: Channel) => numbering.find((r) => r.key === CHANNEL_SERIES[ch])?.prefix ?? '';
   const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
   const interState = !!customer && !!settings && customer.stateCode !== settings.companyStateCode;
   const wantedBy = draft.wantedBy || isoDay(draft.deliveryRequired ? 1 : 0);
@@ -90,7 +101,7 @@ export default function OrderEntry() {
   const coveredByOverride = !!editedOrder?.creditOverrideApproved && editedOrder.creditApprovedAmount != null && totals.grandTotal <= editedOrder.creditApprovedAmount;
   const creditRechecked = !editing || !editedOrder || totals.grandTotal > editedOrder.grandTotal || editedOrder.status === 'CREDIT_HOLD' || editedOrder.status === 'DISCREPANCY_FLAGGED';
   const willHold = !!credit && credit.applies && credit.stage === 'BLOCK' && validLines.length > 0 && creditRechecked && !coveredByOverride;
-  const canSubmit = !!customer && validLines.length > 0 && !stockBlocked;
+  const canSubmit = !!customer && validLines.length > 0 && !stockBlocked && (!channelChanged || draft.channelReason.trim().length >= 3);
 
   // Blueprint Module B: duplicate warning for the same customer & items inside 24 hours.
   const duplicate = useMemo(() => {
@@ -126,15 +137,18 @@ export default function OrderEntry() {
 
   const selectCustomer = (c: CustomerView) => {
     const delivery = c.customerType !== 'WALKIN';
+    const level = channelPriceLevel(c, c.channel);
     draft.set({
       customerId: c.id,
-      priceLevel: c.defaultPriceLevel,
+      channel: null,
+      channelReason: '',
+      priceLevel: level,
       paymentMode: c.creditLimit > 0 ? 'CREDIT' : 'CASH',
       deliveryRequired: delivery,
       wantedBy: isoDay(delivery ? 1 : 0),
       lines: draft.lines.map((l) => {
         const item = l.itemId ? itemById.get(l.itemId) : null;
-        return item ? { ...l, unitPrice: priceFor(item, c.defaultPriceLevel) } : l;
+        return item ? { ...l, unitPrice: priceFor(item, level) } : l;
       }),
     });
     setRequestNote('');
@@ -150,6 +164,21 @@ export default function OrderEntry() {
         return item ? { ...l, unitPrice: priceFor(item, level) } : l;
       }),
     });
+
+  /** A2: another channel for this order resets the price level to that channel's default (a default only until A3). */
+  const changeChannel = (next: Channel) => {
+    if (!customer) return;
+    const level = channelPriceLevel(customer, next);
+    draft.set({
+      channel: next === customer.channel ? null : next,
+      channelReason: next === customer.channel ? '' : draft.channelReason,
+      priceLevel: level,
+      lines: draft.lines.map((l) => {
+        const item = l.itemId ? itemById.get(l.itemId) : null;
+        return item ? { ...l, unitPrice: priceFor(item, level) } : l;
+      }),
+    });
+  };
 
   const changeGodown = (godownId: string) => draft.set({ godownId, lines: draft.lines.map((l) => (l.itemId ? l : { ...l, godownId })) });
 
@@ -190,6 +219,8 @@ export default function OrderEntry() {
   const payload = (submitToInventory: boolean) => ({
     orderId: draft.orderId ?? undefined,
     customerId: draft.customerId,
+    channel: channel ?? undefined,
+    channelReason: channelChanged ? draft.channelReason.trim() : undefined,
     priceLevel: draft.priceLevel,
     deliveryRequired: draft.deliveryRequired,
     paymentMode: draft.paymentMode,
@@ -337,6 +368,7 @@ export default function OrderEntry() {
             {customer && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                 <Badge tone="slate">{customer.customerType}</Badge>
+                <Badge tone="indigo">{customer.owner ? `Owner: ${customer.owner.name}` : 'Unassigned'}</Badge>
                 {interState ? (
                   <Badge tone="violet">
                     <Globe2 className="h-3 w-3" /> Inter-state · IGST · {placeOfSupplyLabel(customer.stateCode)}
@@ -350,6 +382,35 @@ export default function OrderEntry() {
               </div>
             )}
           </div>
+
+          {customer && channel && (
+            <div>
+              <span className="label">Channel · invoice series</span>
+              <fieldset disabled={editing} className={cx('contents', editing && '[&>div]:opacity-60')}>
+                <Segmented<Channel>
+                  value={channel}
+                  onChange={changeChannel}
+                  options={CHANNELS.map((ch) => ({
+                    value: ch,
+                    label: `${CHANNEL_LABEL[ch]} · ${seriesPrefixOf(ch)}`,
+                  }))}
+                />
+              </fieldset>
+              {channelChanged ? (
+                <input
+                  className={cx('input mt-2', draft.channelReason.trim().length < 3 && 'border-amber-400')}
+                  placeholder={`Reason for billing as ${CHANNEL_LABEL[channel]} (customer's channel is ${CHANNEL_LABEL[customer.channel]})`}
+                  value={draft.channelReason}
+                  disabled={editing}
+                  onChange={(e) => draft.set({ channelReason: e.target.value })}
+                />
+              ) : (
+                <p className="mt-1 text-xs text-slate-500">
+                  The customer's channel. Changing it for this order needs a reason and is audited; the price level resets to the channel's default.
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <label>
@@ -428,8 +489,9 @@ export default function OrderEntry() {
 
       {/* ---------- Line items ---------- */}
       <section className="card overflow-visible">
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
           <h2 className="text-sm font-semibold">Line items</h2>
+          <ItemFilters items={items} value={itemFilter} onChange={setItemFilter} dormantToggle className="ml-auto" />
           <span className="text-xs text-slate-500">{validLines.length} line(s)</span>
         </div>
         <div className="overflow-x-auto">
@@ -457,7 +519,7 @@ export default function OrderEntry() {
                       ref={(el) => {
                         refs.current[`${l.key}:item`] = el;
                       }}
-                      options={items}
+                      options={searchable}
                       value={l.item}
                       getKey={(i) => i.id}
                       getLabel={(i) => `${i.shortCode ? `${i.shortCode} · ` : ''}${i.sku} — ${i.name}`}
@@ -473,7 +535,7 @@ export default function OrderEntry() {
                         <div className="space-y-1">
                           <div className="flex justify-between gap-2">
                             <span className="flex items-center gap-1.5 font-semibold text-slate-900">
-                              <CodeChip code={i.shortCode} /> {i.name}
+                              <CodeChip code={i.shortCode} /> {i.name} {i.dormant && <DormantBadge />}
                             </span>
                             <span className="font-mono text-xs text-slate-400">{i.sku}</span>
                           </div>

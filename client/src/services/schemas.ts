@@ -30,6 +30,9 @@ export const createOrderSchema = z.object({
   wantedBy: isoDate.optional(),
   /** Billing's reason, shown to the supervisor if the order lands on credit hold. */
   creditRequestNote: z.string().optional(),
+  /** A2: the order's channel (picks the invoice series); a channel other than the customer's needs `channelReason`. */
+  channel: z.enum(['INSTITUTIONAL', 'RETAIL', 'LULU']).optional(),
+  channelReason: z.string().optional(),
   submitToInventory: z.boolean(),
   items: z.array(orderLineInput).min(1, 'Add at least one line item'),
 });
@@ -260,6 +263,8 @@ export const reportQuerySchema = z
     report: z.enum(['SALES', 'HSN', 'COLLECTIONS', 'AGEING', 'STOCK', 'DAMAGE', 'PO_LEDGER', 'PURCHASES', 'PAYABLES', 'SUPPLIER_PAYMENTS', 'STOCK_VARIANCE']),
     from: isoDate,
     to: isoDate,
+    /** A2: collections register and receivables ageing — one collection owner's customers (an owner id or UNASSIGNED). */
+    owner: z.string().optional(),
   })
   .refine(fromBeforeTo, { message: 'The start date must be on or before the end date' });
 export type ReportQuery = z.input<typeof reportQuerySchema>;

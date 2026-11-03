@@ -1,18 +1,26 @@
 // Live multi-godown stock ledger: physical / reserved / quarantined / available per batch.
 // The desktop view also takes dashboard drill-downs: ?godown=, ?filter=low, ?view=damage&from=.
 // Each item opens its movement history (services/movements.ts): what changed its stock, when and by whom.
-import { History } from 'lucide-react';
+// A2: brand / category filters, dormant labels (the supervisor marks items dormant or active), and CTL's Tally
+// names per godown (Main → X, World Market → WM-X).
+import { History, Moon, Sun } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
+import { DormantBadge, ItemFilters } from '../../components/ItemFilters';
 import { Badge, Button, Modal, PageHeader, Segmented, cx } from '../../components/ui';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { useActor } from '../../hooks/useActor';
-import { useDamageLogs, useGodowns, useItemMovements, useStock } from '../../hooks/useApi';
+import { useAction, useDamageLogs, useGodowns, useItemMovements, useStock } from '../../hooks/useApi';
 import { round2, round3 } from '../../lib/calc';
 import { formatDateTime, formatINR, formatQty, localDay } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
+import { api } from '../../services/api';
+import { filterItems, type ItemFilter } from '../../services/itemMaster';
 import { MOVEMENT_LABEL } from '../../services/movements';
+import { tallyNameAt, WM_LINK_LABEL } from '../../services/worldMarket';
+import { askNote } from '../../store/noteDialog';
+import { toast } from '../../store/toast';
 import { DAMAGE_CATEGORIES } from './DamageLogger';
 import { ExpiryBadge } from './PickVerify';
 
@@ -73,14 +81,23 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
   const [params, setParams] = useSearchParams();
   const [q, setQ] = useState('');
   const [historyFor, setHistoryFor] = useState<string | null>(null);
+  const [filter, setFilter] = useState<ItemFilter>({});
   const navigate = useNavigate();
   const actor = useActor();
   const canRaisePo = actor.holds('PURCHASE') || actor.holds('ADMIN');
+  const supervisor = desktop && actor.role === 'ADMIN';
+  const hasWm = godowns.some((g) => g.tallyPosting === 'WM_ITEMS');
+  const setDormant = useAction(async ({ id, dormant }: { id: string; dormant: boolean }) => {
+    const item = items.find((i) => i.id === id)!;
+    const reason = await askNote({ title: `Mark ${item.name} ${dormant ? 'dormant' : 'active'}?`, label: 'Reason', required: false, confirmLabel: dormant ? 'Mark dormant' : 'Mark active' });
+    if (reason === null) return null;
+    return api.setItemDormant(id, dormant, reason || undefined, actor.id);
+  });
   const godown = desktop ? params.get('godown') : null;
   const view: View = !desktop ? 'ALL' : params.get('view') === 'damage' ? 'DAMAGE' : params.get('filter') === 'low' ? 'LOW' : 'ALL';
   const low = (i: (typeof items)[number]) => i.reorderLevel > 0 && i.totalAvailable <= i.reorderLevel;
-  const matching = items
-    .filter((i) => `${i.sku} ${i.name}`.toLowerCase().includes(q.toLowerCase()))
+  const matching = filterItems(items, filter)
+    .filter((i) => `${i.sku} ${i.name} ${i.tallyName ?? ''} ${i.wmTallyName ?? ''}`.toLowerCase().includes(q.toLowerCase()))
     .filter((i) => view !== 'LOW' || low(i))
     .filter((i) => !godown || i.batches.some((b) => b.godownId === godown));
   // A1: real data has thousands of items — show the first ones and let the filter narrow the rest.
@@ -90,6 +107,7 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
   const body = (
     <>
       <input className="input-lg mb-3" placeholder="Filter by SKU or name…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <ItemFilters items={items} value={filter} onChange={setFilter} className="mb-3" />
       {estimated && (
         <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-inset ring-amber-200">
           <b>Estimated opening stock</b> (interim): real-data stock is about 10 days of sampled sales until the supervisor imports the opening stock.
@@ -106,7 +124,9 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
             <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
               <span className="font-semibold">
                 {i.name} {desktop && low(i) && <Badge tone="rose">Low stock</Badge>}
-                {i.worldMarket && <Badge tone="violet">World Market (WM-)</Badge>}
+                {i.wmLink === 'WM_ONLY' && <Badge tone="violet">World Market only</Badge>}
+                {i.wmCheck && <Badge tone="amber">WM- link: check</Badge>}
+                {i.dormant && <DormantBadge />}
                 {i.batches.some((b) => b.source === 'ESTIMATE') && <Badge tone="amber">Estimated</Badge>}
                 {desktop && canRaisePo && low(i) && (
                   <button type="button" onClick={() => navigate(`/purchase/orders/new?items=${i.id}`)} className="ml-2 text-xs font-semibold text-brand-700 hover:underline">
@@ -118,9 +138,19 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
                 {i.sku} · {i.primaryUom}
               </span>
             </div>
+            {(i.brand || i.category) && (
+              <div className="mb-1 text-xs text-slate-500">
+                {[i.brand, i.category].filter(Boolean).join(' · ')}
+              </div>
+            )}
             {desktop && (
               <div className="mb-2 text-xs text-slate-500">
                 Available {formatQty(i.totalAvailable, i.uomPrecision)} · reorder at {formatQty(i.reorderLevel, i.uomPrecision)} · cost {formatINR(i.lastPurchaseRate)} (estimate)
+                {hasWm && (i.wmTallyName || i.batches.some((b) => godowns.find((g) => g.id === b.godownId)?.tallyPosting === 'WM_ITEMS')) && (
+                  <span className="block font-mono text-[11px] text-slate-400" title={i.wmLink ? WM_LINK_LABEL[i.wmLink] : WM_LINK_LABEL.NONE}>
+                    Tally: Main {tallyNameAt(i, { tallyPosting: 'MAIN_LOCATION' }) ?? '—'} · World Market {tallyNameAt(i, { tallyPosting: 'WM_ITEMS' })}
+                  </span>
+                )}
               </div>
             )}
             <div className="overflow-x-auto">
@@ -152,9 +182,21 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
                 </tbody>
               </table>
             </div>
-            <Button size={desktop ? 'sm' : 'lg'} variant="secondary" className={desktop ? 'mt-2' : 'mt-3 w-full'} onClick={() => setHistoryFor(i.id)}>
-              <History className="h-4 w-4" /> Movement history
-            </Button>
+            <div className={cx('flex flex-wrap gap-2', desktop ? 'mt-2' : 'mt-3')}>
+              <Button size={desktop ? 'sm' : 'lg'} variant="secondary" className={desktop ? '' : 'w-full'} onClick={() => setHistoryFor(i.id)}>
+                <History className="h-4 w-4" /> Movement history
+              </Button>
+              {supervisor && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={setDormant.isPending}
+                  onClick={() => setDormant.mutate({ id: i.id, dormant: !i.dormant }, { onSuccess: (r) => r && toast.success(`${i.name} marked ${i.dormant ? 'active' : 'dormant'}.`) })}
+                >
+                  {i.dormant ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />} {i.dormant ? 'Mark active' : 'Mark dormant'}
+                </Button>
+              )}
+            </div>
           </li>
         ))}
       </ul>

@@ -11,6 +11,34 @@ export type UserRole = 'BILLING' | 'INVENTORY' | 'DRIVER' | 'ADMIN' | 'MANAGEMEN
 export type CustomerType = 'HORECA' | 'RETAIL' | 'SUPERMARKET' | 'WALKIN';
 
 /**
+ * A2: the sales channel, kept apart from the customer type. It picks the invoice series (CTL CW / CR / CLU,
+ * FS FW / FR / FLU) and the default price level. Billing may change it on one order, with a reason.
+ */
+export type Channel = 'INSTITUTIONAL' | 'RETAIL' | 'LULU';
+
+/** A2: where a customer's channel came from (real data): the sampled invoices, a Tally group or name hint, the default, or a person. */
+export type ChannelSource = 'SAMPLES' | 'GROUP' | 'DEFAULT' | 'MANUAL';
+
+/**
+ * A2: a collection owner — a Tally Sundry Debtors sub-group (the person who chases those customers' dues).
+ * Customers directly under Sundry Debtors have none (Unassigned).
+ */
+export interface CollectionOwner {
+  id: string;
+  /** Tidied display name ("Rani", "Billing counter"). */
+  name: string;
+  /** Job title written in the Tally group name, if any ("Accountant"). */
+  title: string | null;
+  /** The Tally group exactly as named: where A5's sync moves a customer assigned to this owner. */
+  tallyGroup: string;
+  /** Optional link to a person in Staff & roles, who then gets "My customers". */
+  staffUserId: string | null;
+}
+
+/** A2: how a CTL product's World Market (WM-) stock item was linked to it. */
+export type WmLink = 'EXACT' | 'NORMALISED' | 'MANUAL' | 'WM_ONLY';
+
+/**
  * A1: the two companies (Tally CHOICE TRADE LINKS and FOOD SOLUTIONS). Each has its own book: its own
  * database in storage, masters, godowns, numbering and documents. Users and personas are shared.
  */
@@ -161,6 +189,16 @@ export interface Customer {
   /** A1 (real data): the ledger name and parent group (collector) exactly as in Tally. */
   tallyName?: string | null;
   tallyGroup?: string | null;
+  /** A2: the customer's default channel and where it came from (absent = inferred from the customer type). */
+  channel?: Channel;
+  channelSource?: ChannelSource;
+  /** A2: collection owner (`owners[].id`); null = Unassigned. */
+  ownerId?: string | null;
+  /**
+   * A2: the Tally group A5's sync must move the ledger to after an owner change (null = no change). `tallyGroup`
+   * keeps what Tally has until then; nothing is synced now.
+   */
+  tallyGroupPending?: string | null;
 }
 
 /** Bill-wise outstanding, as Tally's "Bill-wise Details" (New Ref + credit days). */
@@ -195,10 +233,26 @@ export interface StockItem {
   shortCode: string | null;
   /** E: product group, one of the scopes a stock-take count schedule can cover. */
   group: string;
-  /** A1 (interim until A2 merges the twins): a Tally `WM-` item, listed as its own product. */
-  worldMarket?: boolean;
-  /** A1 (real data): the stock item's name exactly as in Tally. */
+  /**
+   * A1 (real data): the stock item's name exactly as in Tally — the Main Location item. A2: null for a product
+   * stocked only at World Market (it has no main item in Tally).
+   */
   tallyName?: string | null;
+  /**
+   * A2 (CTL): the World Market stock item (`WM-X`) that holds this product's World Market stock in Tally, and how
+   * it was linked. A product with World Market stock and no WM- item posts as `WM-<tallyName>`, which A5 creates.
+   */
+  wmTallyName?: string | null;
+  wmLink?: WmLink | null;
+  /** A2: an automatic link the supervisor still has to confirm (normalised name match). */
+  wmCheck?: boolean;
+  /** A2: why the builder did not link a WM- twin (unit or GST rate differs). */
+  wmNote?: string | null;
+  /** A2: brand (Tally stock group) and category (Tally category; "Not Applicable" = none). */
+  brand?: string | null;
+  category?: string | null;
+  /** A2: hidden from billing search unless "Show dormant" (real data: never sampled, no estimated stock; or set by the supervisor). */
+  dormant?: boolean;
 }
 
 export interface ItemPrice {
@@ -310,6 +364,10 @@ export interface SalesOrder {
   einvoice: EInvoiceInfo | null;
   /** e-Way Bill for dispatched invoices; Part B carries the trip's vehicle. */
   ewayBill: EwayBillInfo | null;
+  /** A2: the order's channel (picks the invoice series); absent = the customer's. */
+  channel?: Channel;
+  /** A2: billing's reason when the order's channel differs from the customer's. */
+  channelReason?: string | null;
   items: OrderItem[];
   createdAt: string;
   updatedAt: string;
@@ -1012,6 +1070,8 @@ export interface Database {
   godowns: Godown[];
   users: User[];
   customers: Customer[];
+  /** A2: this company's collection owners (Tally Sundry Debtors sub-groups). */
+  owners: CollectionOwner[];
   bills: CustomerBill[];
   items: StockItem[];
   prices: ItemPrice[];

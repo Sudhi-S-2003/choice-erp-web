@@ -8,7 +8,7 @@
 // numbering the demo script uses (CW / CR). FS is Food Solutions: Main (Pettah), a smaller DEMO book with its
 // own customers, suppliers, stock and FW / FR numbering. Users are the same in both; each has the other as a ledger.
 import { newSeries } from '../services/numbering';
-import type { CompanyCode, Customer, CustomerBill, Database, DbMeta, EmailSettings, ItemBatch, ItemPrice, OpeningState, PurchaseBill, StockItem, Supplier, User } from '../types';
+import type { CollectionOwner, CompanyCode, Customer, CustomerBill, Database, DbMeta, EmailSettings, ItemBatch, ItemPrice, OpeningState, PurchaseBill, StockItem, Supplier, User } from '../types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -17,8 +17,8 @@ interface SeedItem extends Omit<StockItem, 'id'> {
   batches: { godownId: string; batchNumber: string; expiryDate: string; qtyPhysical: number }[];
 }
 
-/** A1: storage schema of the per-company books (12 = A1). */
-export const SCHEMA_VERSION = 12;
+/** A1: storage schema of the per-company books (12 = A1, 13 = A2). A book saved under an older schema is rebuilt. */
+export const SCHEMA_VERSION = 13;
 
 /** A1: one company's book. CTL is the default, so the tests' `buildSeed()` is the CTL demo book. */
 export function buildSeed(now: Date = new Date(), company: CompanyCode = 'CTL'): Database {
@@ -83,42 +83,50 @@ function baseSeed(now: Date): Database {
       id: 'cust-001', code: 'CUST-001', name: 'SEABREEZE CAFE - UD', customerType: 'HORECA', gstin: '32AAJFO9812K1Z4',
       address: 'Near Cafe Coffee Day, Kuravankonam', area: 'Kuravankonam', pincode: '695003', distanceKm: 7, phone: '9447102938', stateCode: '32',
       creditLimit: 300000, currentOutstanding: 286223, creditDays: 15, defaultPriceLevel: 'Cash & Carry', email: 'accounts@seabreezecafe.demo',
+      channel: 'INSTITUTIONAL', ownerId: 'own-lekha', tallyGroup: 'LEKHA',
     },
     {
       id: 'cust-002', code: 'CUST-002', name: 'ABC Food Services', customerType: 'HORECA', gstin: '32AAJFA4521K1Z8',
       address: 'Technopark Phase 1, Kazhakkoottam', area: 'Kazhakkoottam', pincode: '695581', distanceKm: 11, phone: '9847123456', stateCode: '32',
       creditLimit: 500000, currentOutstanding: 492000, creditDays: 30, defaultPriceLevel: 'Cash & Carry', email: 'purchase@abcfoodservices.demo',
+      channel: 'INSTITUTIONAL', ownerId: 'own-lekha', tallyGroup: 'LEKHA',
     },
     {
       id: 'cust-003', code: 'CUST-003', name: 'THE JADE WOK', customerType: 'RETAIL', gstin: '32BBBPK8821L1Z2',
       address: 'MG Road, Statue Junction', area: 'Trivandrum Central', pincode: '695001', distanceKm: 5, phone: '9744556677', stateCode: '32',
       creditLimit: 50000, currentOutstanding: 5835, creditDays: 7, defaultPriceLevel: 'Cash & Carry', email: null,
+      channel: 'RETAIL', ownerId: null, tallyGroup: 'Sundry Debtors',
     },
     {
       id: 'cust-004', code: 'CUST-004', name: 'Lulu Hypermarket (Kottiyam)', customerType: 'SUPERMARKET', gstin: '32AACCL2341M1Z1',
       address: 'National Highway 66, Kottiyam', area: 'Kollam / Kottiyam', pincode: '691571', distanceKm: 62, phone: '9995123123', stateCode: '32',
       creditLimit: 2500000, currentOutstanding: 1420000, creditDays: 45, defaultPriceLevel: 'Cash & Carry', email: 'kottiyam.receiving@lulu-hyper.demo',
+      channel: 'LULU', ownerId: 'own-vishnu', tallyGroup: 'VISHNU',
     },
     {
       id: 'cust-005', code: 'CUST-005', name: 'Hotel Sea Pearl', customerType: 'HORECA', gstin: '32AAEFH6612M1Z3',
       address: 'Lighthouse Beach Road, Kovalam', area: 'Kovalam', pincode: '695527', distanceKm: 14, phone: '9895001122', stateCode: '32',
       creditLimit: 300000, currentOutstanding: 120000, creditDays: 21, defaultPriceLevel: 'Cash & Carry', email: 'stores@hotelseapearl.demo',
+      channel: 'INSTITUTIONAL', ownerId: 'own-divya', tallyGroup: 'DIVYA',
     },
     {
       id: 'cust-006', code: 'CUST-006', name: 'CASH SALES (Counter)', customerType: 'WALKIN', gstin: null,
       address: 'Retail Billing Counter', area: 'Local', pincode: '695024', distanceKm: 3, phone: '9000000000', stateCode: '32',
       creditLimit: 0, currentOutstanding: 0, creditDays: 0, defaultPriceLevel: 'Cash & Carry', email: null,
+      channel: 'RETAIL', ownerId: 'own-counter', tallyGroup: 'BILLING',
     },
     {
       id: 'cust-007', code: 'CUST-007', name: 'Saatvik Foods (Blocked Overdue Demo)', customerType: 'HORECA', gstin: '32AADFS1122K1Z9',
       address: 'Pettah Junction', area: 'Pettah', pincode: '695024', distanceKm: 3, phone: '9846098765', stateCode: '32',
       creditLimit: 100000, currentOutstanding: 115400, creditDays: 15, defaultPriceLevel: 'Cash & Carry', email: null,
+      channel: 'INSTITUTIONAL', ownerId: 'own-divya', tallyGroup: 'DIVYA',
     },
     {
       // MVP addition: an out-of-state buyer so the IGST / place-of-supply path can be demonstrated.
       id: 'cust-008', code: 'CUST-008', name: 'Cape Comorin Caterers (Inter-State IGST Demo)', customerType: 'HORECA', gstin: '33AAKFC4471M1Z6',
       address: 'Court Road, Nagercoil, Kanyakumari District', area: 'Nagercoil (Tamil Nadu)', pincode: '629001', distanceKm: 86, phone: '9443065512', stateCode: '33',
       creditLimit: 200000, currentOutstanding: 45000, creditDays: 21, defaultPriceLevel: 'Cash & Carry', email: 'accounts@capecomorincaterers.demo',
+      channel: 'INSTITUTIONAL', ownerId: null, tallyGroup: 'Sundry Debtors',
     },
   ];
 
@@ -157,7 +165,7 @@ function baseSeed(now: Date): Database {
   // E: group is the product group a stock-take schedule can cover.
   const seedItems: SeedItem[] = [
     {
-      sku: 'CTL1001', shortCode: 'CBB', group: 'Frozen chicken', name: 'Chicken Breast Boneless 2kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '0207', gstRate: 5, mrp: 650, lastPurchaseRate: 512, reorderLevel: 20,
+      sku: 'CTL1001', shortCode: 'CBB', group: 'Frozen chicken', brand: 'CHOICE FARMS', category: 'FROZEN MEAT PRODUCTS', name: 'Chicken Breast Boneless 2kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '0207', gstRate: 5, mrp: 650, lastPurchaseRate: 512, reorderLevel: 20,
       prices: [{ level: 'INSTITUTIONAL', price: 580 }, { level: 'Cash & Carry', price: 620 }, { level: 'Retail', price: 640 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'B-2610-CHK', expiryDate: '2027-08-31', qtyPhysical: 12 },
@@ -165,7 +173,7 @@ function baseSeed(now: Date): Database {
       ],
     },
     {
-      sku: 'CTL1002', shortCode: 'CNG', group: 'Frozen chicken', name: 'Chicken Nuggets 1kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '1602', gstRate: 5, mrp: 340, lastPurchaseRate: 252, reorderLevel: 25,
+      sku: 'CTL1002', shortCode: 'CNG', group: 'Frozen chicken', brand: 'CHOICE FARMS', category: 'FROZEN MEAT PRODUCTS', name: 'Chicken Nuggets 1kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '1602', gstRate: 5, mrp: 340, lastPurchaseRate: 252, reorderLevel: 25,
       prices: [{ level: 'INSTITUTIONAL', price: 290 }, { level: 'Cash & Carry', price: 310 }, { level: 'Retail', price: 325 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'NGT-101', expiryDate: '2027-06-30', qtyPhysical: 26 },
@@ -173,7 +181,7 @@ function baseSeed(now: Date): Database {
       ],
     },
     {
-      sku: 'MCC-9MM', shortCode: 'MFF', group: 'Frozen fries & veg', name: 'MCCAIN FRENCH FRIES 9 MM-KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2004', gstRate: 5, mrp: 155, lastPurchaseRate: 117.5, reorderLevel: 300,
+      sku: 'MCC-9MM', shortCode: 'MFF', group: 'Frozen fries & veg', brand: 'MCCAIN', category: 'FROZEN POTATO', wmTallyName: 'WM-MCCAIN FRENCH FRIES 9 MM-KG', wmLink: 'EXACT', name: 'MCCAIN FRENCH FRIES 9 MM-KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2004', gstRate: 5, mrp: 155, lastPurchaseRate: 117.5, reorderLevel: 300,
       prices: [{ level: 'INSTITUTIONAL', price: 135 }, { level: 'Cash & Carry', price: 141 }, { level: 'Retail', price: 148 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'MC-881', expiryDate: '2027-10-31', qtyPhysical: 600 },
@@ -181,7 +189,7 @@ function baseSeed(now: Date): Database {
       ],
     },
     {
-      sku: 'MILK-UHT', shortCode: 'MMC', group: 'Dairy', name: 'MILKY MIST UHT CREAM 1LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '0401', gstRate: 5, mrp: 270, lastPurchaseRate: 214, reorderLevel: 60,
+      sku: 'MILK-UHT', shortCode: 'MMC', group: 'Dairy', brand: 'MILKY MIST', category: 'DAIRY PRODUCTS', name: 'MILKY MIST UHT CREAM 1LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '0401', gstRate: 5, mrp: 270, lastPurchaseRate: 214, reorderLevel: 60,
       prices: [{ level: 'INSTITUTIONAL', price: 245 }, { level: 'Cash & Carry', price: 259.2 }, { level: 'Retail', price: 265 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'MM-551', expiryDate: '2027-04-30', qtyPhysical: 80 },
@@ -189,7 +197,7 @@ function baseSeed(now: Date): Database {
       ],
     },
     {
-      sku: 'FORT-SUN', shortCode: 'FFS', group: 'Oils', name: 'FORTUNE FRYOLA SUN 1 LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '1512', gstRate: 5, mrp: 195, lastPurchaseRate: 151, reorderLevel: 80,
+      sku: 'FORT-SUN', shortCode: 'FFS', group: 'Oils', brand: 'FORTUNE', category: null, wmTallyName: 'WM-FORTUNE FRYOLA SUN 1 LTR', wmLink: 'EXACT', name: 'FORTUNE FRYOLA SUN 1 LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '1512', gstRate: 5, mrp: 195, lastPurchaseRate: 151, reorderLevel: 80,
       prices: [{ level: 'INSTITUTIONAL', price: 172 }, { level: 'Cash & Carry', price: 180 }, { level: 'Retail', price: 190 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'FT-901', expiryDate: '2027-07-31', qtyPhysical: 120 },
@@ -197,7 +205,7 @@ function baseSeed(now: Date): Database {
       ],
     },
     {
-      sku: 'FRUIT-88', shortCode: 'FSC', group: 'Sauces & mayo', name: "FRUITOMAN'S 8X8 SAUCE-200 GM", primaryUom: 'Nos', uomPrecision: 0, hsnCode: '2103', gstRate: 12, mrp: 36, lastPurchaseRate: 22.4, reorderLevel: 100,
+      sku: 'FRUIT-88', shortCode: 'FSC', group: 'Sauces & mayo', brand: 'FRUITOMAN', category: 'SAUCES', wmTallyName: "WM-FRUITOMAN'S 8X8 SAUCE - 200 GM", wmLink: 'NORMALISED', wmCheck: true, name: "FRUITOMAN'S 8X8 SAUCE-200 GM", primaryUom: 'Nos', uomPrecision: 0, hsnCode: '2103', gstRate: 12, mrp: 36, lastPurchaseRate: 22.4, reorderLevel: 100,
       prices: [{ level: 'INSTITUTIONAL', price: 26.5 }, { level: 'Cash & Carry', price: 28.8 }, { level: 'Retail', price: 32 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'FM-110', expiryDate: '2027-05-15', qtyPhysical: 150 },
@@ -205,7 +213,7 @@ function baseSeed(now: Date): Database {
       ],
     },
     {
-      sku: 'CUIS-MAYO', shortCode: 'CVM', group: 'Sauces & mayo', name: 'CUISINARY VALUE MAYO REGULAR 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2103', gstRate: 12, mrp: 145, lastPurchaseRate: 103, reorderLevel: 40,
+      sku: 'CUIS-MAYO', shortCode: 'CVM', group: 'Sauces & mayo', brand: 'CUISINARY', category: 'SAUCES', name: 'CUISINARY VALUE MAYO REGULAR 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2103', gstRate: 12, mrp: 145, lastPurchaseRate: 103, reorderLevel: 40,
       prices: [{ level: 'INSTITUTIONAL', price: 120 }, { level: 'Cash & Carry', price: 126.68 }, { level: 'Retail', price: 135 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'CS-441', expiryDate: '2027-03-31', qtyPhysical: 45 },
@@ -213,7 +221,7 @@ function baseSeed(now: Date): Database {
       ],
     },
     {
-      sku: '2M-WHITE', shortCode: 'WCC', group: 'Bakery & confectionery', name: '2M WHITE COMPOUND CHIPS 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '1806', gstRate: 18, mrp: 290, lastPurchaseRate: 214, reorderLevel: 40,
+      sku: '2M-WHITE', shortCode: 'WCC', group: 'Bakery & confectionery', brand: '2 M', category: 'COCOA PRODUCTS', name: '2M WHITE COMPOUND CHIPS 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '1806', gstRate: 18, mrp: 290, lastPurchaseRate: 214, reorderLevel: 40,
       prices: [{ level: 'INSTITUTIONAL', price: 245 }, { level: 'Cash & Carry', price: 257.14 }, { level: 'Retail', price: 275 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: '2M-771', expiryDate: '2027-09-30', qtyPhysical: 35 },
@@ -221,12 +229,20 @@ function baseSeed(now: Date): Database {
       ],
     },
     {
-      sku: 'EXP-TEST', shortCode: 'PGP', group: 'Frozen fries & veg', name: 'PAGRO GREEN PEAS-1KG (Near-Expiry Alert)', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '0710', gstRate: 5, mrp: 120, lastPurchaseRate: 84, reorderLevel: 10,
+      sku: 'EXP-TEST', shortCode: 'PGP', group: 'Frozen fries & veg', brand: 'PAGRO', category: 'VEGETABLES-PRESERVED', name: 'PAGRO GREEN PEAS-1KG (Near-Expiry Alert)', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '0710', gstRate: 5, mrp: 120, lastPurchaseRate: 84, reorderLevel: 10,
       prices: [{ level: 'INSTITUTIONAL', price: 100 }, { level: 'Cash & Carry', price: 107.95 }, { level: 'Retail', price: 115 }],
       batches: [
         // Expiring in 10 days, relative to seed time
         { godownId: 'gdn-chk', batchNumber: 'EXP-BATCH-09', expiryDate: new Date(now.getTime() + 10 * DAY_MS).toISOString().slice(0, 10), qtyPhysical: 8 },
       ],
+    },
+    {
+      // A2: a World Market-only product: Tally has only a WM- item, named differently from the main green peas (as in the
+      // real data, where some twins differ beyond spacing). The supervisor links it by hand (World Market items).
+      sku: 'WM-PEAS', shortCode: 'GPF', group: 'Frozen fries & veg', brand: 'PAGRO', category: 'VEGETABLES-PRESERVED', name: 'GREEN PEAS FROZEN/PAGRO/1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '0710', gstRate: 5, mrp: 120, lastPurchaseRate: 84, reorderLevel: 0,
+      tallyName: null, wmTallyName: 'WM-GREEN PEAS FROZEN/PAGRO/1KG', wmLink: 'WM_ONLY',
+      prices: [{ level: 'INSTITUTIONAL', price: 100 }, { level: 'Cash & Carry', price: 107.95 }, { level: 'Retail', price: 115 }],
+      batches: [{ godownId: 'gdn-ptt', batchNumber: 'GPW-301', expiryDate: '2027-06-30', qtyPhysical: 24 }],
     },
   ];
 
@@ -286,6 +302,7 @@ function baseSeed(now: Date): Database {
     godowns,
     users,
     customers,
+    owners: CTL_OWNERS.map((o) => ({ ...o })),
     bills,
     items,
     prices,
@@ -340,6 +357,22 @@ function baseSeed(now: Date): Database {
   };
 }
 
+/**
+ * A2: DEMO collection owners (invented names, standing in for the Tally Sundry Debtors sub-groups). Divya is
+ * linked to the demo persona Divya R, who gets "My customers"; customers without an owner are Unassigned.
+ */
+const CTL_OWNERS: CollectionOwner[] = [
+  { id: 'own-counter', name: 'Billing counter', title: null, tallyGroup: 'BILLING', staffUserId: null },
+  { id: 'own-divya', name: 'Divya', title: null, tallyGroup: 'DIVYA', staffUserId: 'usr-divya' },
+  { id: 'own-lekha', name: 'Lekha', title: null, tallyGroup: 'LEKHA', staffUserId: null },
+  { id: 'own-vishnu', name: 'Vishnu', title: 'Sales', tallyGroup: 'VISHNU', staffUserId: null },
+];
+const FS_OWNERS: CollectionOwner[] = [
+  { id: 'own-counter', name: 'Billing counter', title: null, tallyGroup: 'BILLING COUNTER', staffUserId: null },
+  { id: 'own-asha', name: 'Asha', title: 'Accountant', tallyGroup: 'Accountant ASHA', staffUserId: null },
+  { id: 'own-vishnu', name: 'Vishnu', title: 'Sales', tallyGroup: 'VISHNU', staffUserId: null },
+];
+
 const demoMeta = (company: CompanyCode): DbMeta => ({
   company, mode: 'demo', schema: SCHEMA_VERSION, source: 'DEMO_SEED', builtAt: null,
   units: [{ name: 'Kg', decimals: 3 }, { name: 'Nos', decimals: 0 }, { name: 'Pack', decimals: 0 }],
@@ -355,7 +388,7 @@ export function sisterLedgers(sister: { code: CompanyCode; name: string; gstin: 
   const customer: Customer = {
     id: `cust-sister-${code}`, code: `SIS-${sister.code}`, name, customerType: 'HORECA', gstin: sister.gstin, address: sister.address, area: 'Sister company',
     pincode: '695024', distanceKm: 4, phone: sister.phone, stateCode: sister.stateCode, creditLimit: 1000000, currentOutstanding: 0, creditDays: 30,
-    defaultPriceLevel: 'Cash & Carry', email: null, sisterCompany: sister.code,
+    defaultPriceLevel: 'Cash & Carry', email: null, sisterCompany: sister.code, channel: 'INSTITUTIONAL', ownerId: null,
   };
   const supplier: Supplier = {
     id: `sup-sister-${code}`, code: `SIS-${sister.code}`, name, gstin: sister.gstin, stateCode: sister.stateCode, address: sister.address, city: sister.city,
@@ -408,23 +441,23 @@ function fsBook(base: Database, now: Date): Database {
   const customers: Customer[] = [
     {
       id: 'cust-101', code: 'FSC-101', name: 'Hotel Kovalam Sands (DEMO)', customerType: 'HORECA', gstin: '32AAHFK5101M1ZJ', address: 'Beach Road, Kovalam', area: 'Kovalam',
-      pincode: '695527', distanceKm: 16, phone: '9895101101', stateCode: '32', creditLimit: 250000, currentOutstanding: 64500, creditDays: 21, defaultPriceLevel: 'Cash & Carry', email: 'stores@kovalamsands.demo',
+      pincode: '695527', distanceKm: 16, phone: '9895101101', stateCode: '32', creditLimit: 250000, currentOutstanding: 64500, creditDays: 21, defaultPriceLevel: 'Cash & Carry', email: 'stores@kovalamsands.demo', channel: 'INSTITUTIONAL', ownerId: 'own-asha', tallyGroup: 'Accountant ASHA',
     },
     {
       id: 'cust-102', code: 'FSC-102', name: 'Pettah Bake House (DEMO)', customerType: 'HORECA', gstin: '32AAJFP5102M1ZB', address: 'Pettah Junction, Pettah', area: 'Pettah',
-      pincode: '695024', distanceKm: 2, phone: '9895102102', stateCode: '32', creditLimit: 150000, currentOutstanding: 38200, creditDays: 15, defaultPriceLevel: 'Cash & Carry', email: 'orders@pettahbakehouse.demo',
+      pincode: '695024', distanceKm: 2, phone: '9895102102', stateCode: '32', creditLimit: 150000, currentOutstanding: 38200, creditDays: 15, defaultPriceLevel: 'Cash & Carry', email: 'orders@pettahbakehouse.demo', channel: 'INSTITUTIONAL', ownerId: null, tallyGroup: 'Sundry Debtors',
     },
     {
       id: 'cust-103', code: 'FSC-103', name: 'Ammu Stores (DEMO)', customerType: 'RETAIL', gstin: null, address: 'Chalai Bazaar, Chalai', area: 'Chalai',
-      pincode: '695036', distanceKm: 3, phone: '9895103103', stateCode: '32', creditLimit: 30000, currentOutstanding: 4120, creditDays: 7, defaultPriceLevel: 'Cash & Carry', email: null,
+      pincode: '695036', distanceKm: 3, phone: '9895103103', stateCode: '32', creditLimit: 30000, currentOutstanding: 4120, creditDays: 7, defaultPriceLevel: 'Cash & Carry', email: null, channel: 'RETAIL', ownerId: null, tallyGroup: 'Sundry Debtors',
     },
     {
       id: 'cust-104', code: 'FSC-104', name: 'CASH SALES (Counter)', customerType: 'WALKIN', gstin: null, address: 'Retail Billing Counter, Pettah', area: 'Local',
-      pincode: '695024', distanceKm: 1, phone: '9000000001', stateCode: '32', creditLimit: 0, currentOutstanding: 0, creditDays: 0, defaultPriceLevel: 'Cash & Carry', email: null,
+      pincode: '695024', distanceKm: 1, phone: '9000000001', stateCode: '32', creditLimit: 0, currentOutstanding: 0, creditDays: 0, defaultPriceLevel: 'Cash & Carry', email: null, channel: 'RETAIL', ownerId: 'own-counter', tallyGroup: 'BILLING COUNTER',
     },
     {
       id: 'cust-105', code: 'FSC-105', name: 'Technocity Food Court (DEMO)', customerType: 'HORECA', gstin: '32AAKFT5105M1Z3', address: 'Technocity, Pallippuram', area: 'Pallippuram',
-      pincode: '695316', distanceKm: 21, phone: '9895105105', stateCode: '32', creditLimit: 400000, currentOutstanding: 0, creditDays: 30, defaultPriceLevel: 'Cash & Carry', email: 'accounts@technocityfoodcourt.demo',
+      pincode: '695316', distanceKm: 21, phone: '9895105105', stateCode: '32', creditLimit: 400000, currentOutstanding: 0, creditDays: 30, defaultPriceLevel: 'Cash & Carry', email: 'accounts@technocityfoodcourt.demo', channel: 'INSTITUTIONAL', ownerId: 'own-vishnu', tallyGroup: 'VISHNU',
     },
     sister.customer,
   ];
@@ -439,12 +472,17 @@ function fsBook(base: Database, now: Date): Database {
     })),
   );
   const suppliers = [...base.suppliers.filter((s) => s.id === 'sup-001' || s.id === 'sup-005'), sister.supplier];
+  // A2: FS has no World Market: no WM-only product and no WM- links on its copies of the items.
+  const wmOnly = new Set(base.items.filter((i) => i.wmLink === 'WM_ONLY').map((i) => i.id));
   return {
     ...base,
     companies: base.companies.filter((c) => c.code === 'FS'),
     godowns: [{ id: 'gdn-ptt', companyId: 'co-fs', code: 'GDN-PTT', name: 'Main (Pettah)', address: 'Pettah Industrial Estate, Trivandrum', pincode: '695024', active: true, tallyPosting: 'MAIN_LOCATION' }],
-    batches: base.batches.filter((b) => b.godownId === 'gdn-ptt'),
+    items: base.items.filter((i) => !wmOnly.has(i.id)).map(({ wmTallyName: _n, wmLink: _l, wmCheck: _c, ...i }) => i),
+    prices: base.prices.filter((p) => !wmOnly.has(p.itemId)),
+    batches: base.batches.filter((b) => b.godownId === 'gdn-ptt' && !wmOnly.has(b.itemId)),
     customers,
+    owners: FS_OWNERS.map((o) => ({ ...o })),
     bills,
     suppliers,
     purchaseBills: base.purchaseBills.filter((b) => suppliers.some((s) => s.id === b.supplierId)),

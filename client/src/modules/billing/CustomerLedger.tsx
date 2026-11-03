@@ -13,6 +13,7 @@ import { AGE_BUCKETS, allocatePayment, type LedgerEntry } from '../../services/c
 import type { ReceiptView } from '../../services/views';
 import { toast } from '../../store/toast';
 import { BUCKET_STYLE, CUSTOMER_TYPE_LABEL } from './Customers';
+import { CustomerMasterPanel } from './CustomerMasterPanel';
 import { CustomerEmailButton } from '../email/CustomerEmail';
 import { OrderDetailModal } from './OrderDetail';
 import { CollectionReceiptModal, CreditPanel, PaymentModal, type CounterPayment } from './shared';
@@ -94,6 +95,8 @@ export default function CustomerLedger() {
         }
       />
 
+      <CustomerMasterPanel customer={c} />
+
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="violet" label="Outstanding (Dr)" value={formatINR(c.currentOutstanding)} sub={`${data.openBills.length} open bill(s) · ledger balance ${formatINR(data.closingBalance)}`} />
         <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="rose" label="Overdue" value={formatINR(c.standing.overdueAmount)} sub={c.standing.oldestOverdueDays ? `oldest ${c.standing.oldestOverdueDays} days past due` : 'nothing past due'} />
@@ -107,7 +110,7 @@ export default function CustomerLedger() {
         />
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)] [&>*]:min-w-0">
         <section className="card p-5">
           <SectionTitle action={<span className="text-xs text-slate-500">{mode === 'SELECTED' ? 'Tick the bills being paid' : 'Payment goes to the oldest bill first'}</span>}>Open bills</SectionTitle>
           {data.openBills.length === 0 ? (

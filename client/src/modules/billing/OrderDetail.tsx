@@ -17,6 +17,7 @@ import { useDraftOrder } from '../../store/draftOrder';
 import { toast } from '../../store/toast';
 import type { OrderStatus } from '../../types';
 import { InvoiceModal, PaymentModal, TotalsBlock, tenderLabel, tenderRef, type CounterPayment } from './shared';
+import { CHANNEL_LABEL, channelOf } from '../../services/channels';
 import { askNote } from '../../store/noteDialog';
 
 const CANCELLABLE: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED'];
@@ -31,6 +32,8 @@ export function loadDraftIntoEntry(o: OrderView) {
     editStatus: o.status,
     editOrderNo: o.orderNo,
     customerId: o.customerId,
+    channel: o.channel ?? null,
+    channelReason: o.channelReason ?? '',
     priceLevel: o.priceLevel,
     godownId: o.items[0]?.godownId ?? mainGodownId(),
     deliveryRequired: o.deliveryRequired,
@@ -168,6 +171,11 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 </div>
                 <div className="mt-1 text-xs">
                   POS {order.placeOfSupplyLabel} · {order.isInterState ? <b className="text-violet-700">IGST</b> : 'CGST + SGST'}
+                </div>
+                {/* A2: the channel picked the invoice series; billing's reason when it differs from the customer's. */}
+                <div className="mt-1 text-xs">
+                  Channel {CHANNEL_LABEL[order.channel ?? channelOf(order.customer)]}
+                  {order.channelReason && <span className="text-amber-800"> · not the customer's ({CHANNEL_LABEL[channelOf(order.customer)]}): “{order.channelReason}”</span>}
                 </div>
               </Panel>
               <Panel title="Chain of custody">

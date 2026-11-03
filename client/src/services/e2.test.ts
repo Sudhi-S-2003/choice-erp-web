@@ -133,7 +133,8 @@ describe('item movement history', () => {
     expect([...kinds].sort()).toEqual(expect.arrayContaining(['DAMAGED', 'RECEIVED', 'SOLD']));
     const fruit = itemMovements('item-fruit-88', 'gdn-wm');
     expect(fruit.movements[0]).toMatchObject({ kind: 'RECEIVED', docNo: expect.stringMatching(/^GRN-H0004\//), qty: 600 });
-    expect(fruit.movements.filter((m) => m.kind === 'SOLD').every((m) => m.qty < 0 && /^C[WR]-/.test(m.docNo))).toBe(true);
+    // A2: Lulu's history invoices are on the Lulu series (CLU-H…), the rest CW / CR.
+    expect(fruit.movements.filter((m) => m.kind === 'SOLD').every((m) => m.qty < 0 && /^(CW|CR|CLU)-/.test(m.docNo))).toBe(true);
   });
 });
 

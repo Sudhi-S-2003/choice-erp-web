@@ -4,6 +4,7 @@
 import { round2, round3 } from '../lib/calc';
 import type { AuditEvent, CustomerType, Database, DamageCategory, DiscrepancyReason, SalesOrder } from '../types';
 import { ageingBuckets, receivables } from './collections';
+import { totalsByOwner } from './owners';
 import { cashCustody } from './counter';
 import { ageBills } from './credit';
 import { getDb } from './db';
@@ -169,10 +170,13 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
 
   // --- Receivables ------------------------------------------------------------------------
   const ageing = ageingBuckets(aged);
-  const topRisk = receivables(db, now)
+  const receivableRows = receivables(db, now);
+  const topRisk = receivableRows
     .filter((r) => r.overdueAmount > 0)
     .sort((a, b) => b.riskScore - a.riskScore)
     .slice(0, 5);
+  // A2: receivables and overdue per collection owner (owners with nothing due are left out).
+  const byOwner = totalsByOwner(db, receivableRows).filter((t) => t.outstanding !== 0 || t.overdue !== 0);
 
   // --- Order flow ---------------------------------------------------------------------------
   const byStatus: Partial<Record<SalesOrder['status'], number>> = {};
@@ -293,7 +297,7 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
     countsAwaitingApproval: db.stockCounts.filter((c) => c.status === 'AWAITING_APPROVAL').length,
   };
 
-  return { today, from, period, kpis, trend, typeSplit, ageing, topRisk, flow, godowns, lowStock, fleet, staff, exceptions, purchase };
+  return { today, from, period, kpis, trend, typeSplit, ageing, topRisk, byOwner, flow, godowns, lowStock, fleet, staff, exceptions, purchase };
 }
 
 export type Dashboard = ReturnType<typeof buildDashboard>;

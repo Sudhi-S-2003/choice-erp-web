@@ -46,8 +46,8 @@ describe('two companies, two books', () => {
   it('cuts a CTL book (Main + World Market) and an FS book (Main) with their own masters and the same users', () => {
     const ctl = buildSeed(undefined, 'CTL');
     const fs = buildSeed(undefined, 'FS');
-    expect(ctl.meta).toMatchObject({ company: 'CTL', mode: 'demo', schema: 12 });
-    expect(fs.meta).toMatchObject({ company: 'FS', mode: 'demo', schema: 12 });
+    expect(ctl.meta).toMatchObject({ company: 'CTL', mode: 'demo', schema: 13 });
+    expect(fs.meta).toMatchObject({ company: 'FS', mode: 'demo', schema: 13 });
     expect(ctl.companies.map((c) => c.code)).toEqual(['CTL']);
     expect(fs.companies.map((c) => [c.code, c.tallyName])).toEqual([['FS', 'FOOD SOLUTIONS']]);
     expect(ctl.godowns.map((g) => [g.id, g.name, g.tallyPosting])).toEqual([['gdn-chk', 'Main (Chackai)', 'MAIN_LOCATION'], ['gdn-wm', 'World Market', 'WM_ITEMS']]);
@@ -245,7 +245,7 @@ function syntheticDataset(): RealDataset {
   const party = (name: string, gstin = '') => ({ tallyName: name, name, group: 'Sundry Debtors', gstin, stateCode: '32', address: 'Test Road', area: 'Test', pincode: '695001', phone: '', email: '', creditDays: 15, creditLimit: 0 });
   return {
     marker: ['CHOICE-REAL-DATA', 'LOCAL-ONLY'].join('/'),
-    version: 1,
+    version: 2,
     builtAt: '2026-11-03T10:00:00+00:00',
     company: { code: 'CTL', tallyName: 'TEST CO', name: 'TEST CO', gstin: '32AACCC9988L1Z1', pan: 'AACCC9988L', stateCode: '32', address: '', city: '', pincode: '695001', phone: '1', email: 'a@b.test', bankName: 'Bank', bankBranch: 'Br', bankAccount: '1234567890', bankIfsc: 'TEST0000001' },
     sister: { code: 'FS', ledger: { ...party('SISTER LEDGER'), group: 'Sundry Creditors for Purchases' } },
@@ -256,12 +256,16 @@ function syntheticDataset(): RealDataset {
     series: { INST: { voucherType: 'I', last: 100, lastNo: null, lastDate: null }, RET: { voucherType: 'R', last: 20, lastNo: null, lastDate: null }, LULU: { voucherType: 'L', last: 5, lastNo: null, lastDate: null }, CN: { voucherType: 'C', last: 9, lastNo: null, lastDate: null } },
     units: [{ name: 'Nos', decimals: 3 }, { name: 'Kg', decimals: 3 }],
     items: [
-      { tallyName: 'ALPHA OIL 1L', name: 'ALPHA OIL 1L', unit: 'Nos', decimals: 3, hsn: '1512', gstRate: 5, group: 'Oils', worldMarket: false, rate: 150, purchaseRate: 140, mrp: 0, estQty: 12 },
-      { tallyName: 'WM-ALPHA OIL 1L', name: 'WM-ALPHA OIL 1L', unit: 'Nos', decimals: 3, hsn: '1512', gstRate: 5, group: 'WOLRD MARKET', worldMarket: true, rate: null, purchaseRate: null, mrp: 0, estQty: 4 },
-      { tallyName: 'BETA RICE', name: 'BETA RICE', unit: 'Kg', decimals: 3, hsn: '1006', gstRate: 0, group: 'Primary', worldMarket: false, rate: null, purchaseRate: null, mrp: 0, estQty: 0 },
+      // A2 (dataset v2): the builder merges WM-ALPHA OIL 1L into ALPHA OIL 1L (World Market stock of the same product).
+      { tallyName: 'ALPHA OIL 1L', name: 'ALPHA OIL 1L', unit: 'Nos', decimals: 3, hsn: '1512', gstRate: 5, group: 'Oils', rate: 150, purchaseRate: 140, mrp: 0, estQty: 12, estQtyWm: 4, wmTallyName: 'WM-ALPHA OIL 1L', wmLink: 'EXACT', wmNote: null, brand: 'ALPHA', category: null, dormant: false },
+      { tallyName: 'BETA RICE', name: 'BETA RICE', unit: 'Kg', decimals: 3, hsn: '1006', gstRate: 0, group: 'Other', rate: null, purchaseRate: null, mrp: 0, estQty: 0, estQtyWm: 0, wmTallyName: null, wmLink: null, wmNote: null, brand: null, category: null, dormant: true },
     ],
-    customers: [{ ...party('CASH SALES'), customerType: 'WALKIN', priceLevel: 'Cash & Carry', seenInSamples: true }, { ...party('HOTEL TEST', '32AAHFK5101M1ZJ'), customerType: 'HORECA', priceLevel: 'INSTITUTIONAL', seenInSamples: true }],
+    customers: [
+      { ...party('CASH SALES'), customerType: 'WALKIN', priceLevel: 'Cash & Carry', seenInSamples: true, channel: 'RETAIL', channelSource: 'GROUP', ownerGroup: null },
+      { ...party('HOTEL TEST', '32AAHFK5101M1ZJ'), customerType: 'HORECA', priceLevel: 'INSTITUTIONAL', seenInSamples: true, channel: 'INSTITUTIONAL', channelSource: 'SAMPLES', ownerGroup: 'TEST OWNER' },
+    ],
     suppliers: [{ ...party('SUPPLIER TEST'), group: 'Sundry Creditors for Purchases', creditDays: null }],
+    owners: [{ tallyGroup: 'TEST OWNER', name: 'Test owner', title: null }],
     samples: { days: 17, from: '20260401', to: '20261002', salesVouchers: 10, estimateDays: 10 },
   };
 }
@@ -271,7 +275,8 @@ describe('real-data book builder (synthetic dataset)', () => {
     const db = buildRealBook(syntheticDataset(), new Date('2026-11-03T06:00:00Z'));
     expect(db.meta).toMatchObject({ company: 'CTL', mode: 'real', source: 'REAL_DATASET' });
     expect(db.series).toMatchObject({ INST: 101, RET: 21, LULU: 6, CN: 10, fy: '26-27', prefix: { INST: 'CW' } });
-    expect(db.items.map((i) => [i.name, i.worldMarket, i.uomPrecision, i.reorderLevel])).toEqual([['ALPHA OIL 1L', false, 3, 0], ['WM-ALPHA OIL 1L', true, 3, 0], ['BETA RICE', false, 3, 0]]);
+    // A2: one product for the twin pair (its WM- item holds the World Market stock); see a2.test.ts for the rest.
+    expect(db.items.map((i) => [i.name, i.wmLink, i.uomPrecision, i.reorderLevel])).toEqual([['ALPHA OIL 1L', 'EXACT', 3, 0], ['BETA RICE', null, 3, 0]]);
     expect(db.prices.filter((p) => p.itemId === db.items[0].id).map((p) => p.unitPrice)).toEqual([150, 150, 150]);
     expect(db.prices.some((p) => p.itemId === db.items[1].id)).toBe(false); // no sampled rate: billing types it
     expect(db.batches.map((b) => [b.godownId, b.qtyPhysical, b.source])).toEqual([['gdn-main', 12, 'ESTIMATE'], ['gdn-wm', 4, 'ESTIMATE']]);
@@ -286,7 +291,7 @@ describe('real-data book builder (synthetic dataset)', () => {
 
     // The opening stock import replaces the estimate.
     resetDb(db);
-    opening.postOpening('STOCK', `item,godown,qty,rate\nALPHA OIL 1L,GDN-MAIN,50,140\n${db.items[1].sku},World Market,9,140`, { replace: true }, ARUN);
+    opening.postOpening('STOCK', `item,godown,qty,rate\nALPHA OIL 1L,GDN-MAIN,50,140\n${db.items[0].sku},World Market,9,140`, { replace: true }, ARUN);
     expect(getDb().batches.map((b) => [b.godownId, b.qtyPhysical, b.source])).toEqual([['gdn-main', 50, 'OPENING'], ['gdn-wm', 9, 'OPENING']]);
     expect(getDb().opening.stockEstimated).toBe(false);
   });
@@ -308,7 +313,7 @@ describe('v11 migration', () => {
       series: { orderNo: 3, tripNo: 46, FW: 5698, FR: 3011, RCT: 4, ACK: 2, EWB: 2, DC: 1, PO: 1, GRN: 1, PB: 1, PAY: 1, SC: 1, SCN: 1, NPR: 1, NTC: 1 },
     };
     const db = migrateV11(legacy);
-    expect(db.meta).toMatchObject({ company: 'CTL', mode: 'demo', schema: 12, source: 'MIGRATED_V11' });
+    expect(db.meta).toMatchObject({ company: 'CTL', mode: 'demo', schema: 13, source: 'MIGRATED_V11' });
     expect(db.companies.map((c) => c.code)).toEqual(['CTL']);
     expect(db.godowns.map((g) => [g.id, g.name, g.companyId, g.tallyPosting])).toEqual([['gdn-chk', 'Main (Chackai)', 'co-ctl', 'MAIN_LOCATION'], ['gdn-ptt', 'World Market', 'co-ctl', 'WM_ITEMS']]);
     expect(db.series).toMatchObject({ INST: 5698, RET: 3011, RCT: 4, tripNo: 46, prefix: { INST: 'CW', RET: 'CR' } });

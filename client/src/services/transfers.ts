@@ -13,6 +13,7 @@ import { mintNo } from './numbering';
 import { audit } from './orders';
 import { parse, receiveTransferSchema, transferSchema } from './schemas';
 import { availableQty, batchById } from './stock';
+import { assertStockableAt } from './worldMarket';
 import { parkVehicle, takeVehicleFrom, yardName } from './yards';
 
 // A vehicle is busy from assignment (C1: loading) until the trip closes.
@@ -47,6 +48,7 @@ export function createTransfer(input: unknown, actorId: string) {
       const batch = batchById(db, l.batchId);
       const item = db.items.find((i) => i.id === batch.itemId)!;
       if (batch.godownId !== from.id) throw badRequest('GODOWN_MISMATCH', `Batch ${batch.batchNumber} is not stored in ${from.name}.`);
+      assertStockableAt(item, to); // A2: a World Market-only product has no Main Location item in Tally
       const qty = item.uomPrecision === 0 ? l.qty : round3(l.qty);
       if (item.uomPrecision === 0 && !Number.isInteger(qty)) throw badRequest('WHOLE_UNITS', `${item.name} moves in whole ${item.primaryUom}s.`);
       const available = availableQty(batch);

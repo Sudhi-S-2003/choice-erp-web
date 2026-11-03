@@ -258,6 +258,38 @@ export default function Dashboard() {
         </Card>
       </div>
 
+      {/* A2: receivables and overdue per collection owner (Tally Sundry Debtors sub-group). */}
+      <Card title="Receivables by collection owner" action={<DrillLink onClick={() => navigate('/billing/customers')}>Customers & dues</DrillLink>}>
+        {d.byOwner.length === 0 ? (
+          <p className="text-sm text-slate-500">Nothing outstanding.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[420px] text-sm">
+              <thead className="table-head">
+                <tr>
+                  <th className="px-3 py-2">Owner</th>
+                  <th className="px-3 py-2 text-right">Customers</th>
+                  <th className="px-3 py-2 text-right">Outstanding</th>
+                  <th className="px-3 py-2 text-right">Overdue</th>
+                  <th className="px-3 py-2 text-right">30+ days</th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.byOwner.map((o) => (
+                  <tr key={o.ownerId ?? 'none'} onClick={() => navigate(`/billing/customers?owner=${o.ownerId ?? 'UNASSIGNED'}`)} className="cursor-pointer border-t border-slate-100 hover:bg-brand-50/40">
+                    <td className={cx('px-3 py-2 font-medium', o.ownerId ? 'text-slate-900' : 'text-slate-500')}>{o.name}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{o.customers}</td>
+                    <td className="px-3 py-2 text-right font-semibold tabular-nums">{formatINR(o.outstanding)}</td>
+                    <td className={cx('px-3 py-2 text-right tabular-nums', o.overdue > 0 ? 'text-rose-700' : 'text-slate-400')}>{formatINR(o.overdue)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-slate-600">{formatINR(o.buckets[4])}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
       <Card title={`Order flow · stage times ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={() => navigate('/billing/orders')}>All orders</DrillLink>}>
         <div className="grid gap-2 sm:grid-cols-3 xl:grid-cols-9">
           {FLOW.map((s) => (

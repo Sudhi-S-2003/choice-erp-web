@@ -3,6 +3,7 @@
 import type { CompanyCode, EmailEvent, OpeningKind, OrderStatus, PoStatus, ScanKind } from '../types';
 import * as activity from './activity';
 import * as alerts from './alerts';
+import * as channels from './channels';
 import * as collections from './collections';
 import * as company from './company';
 import * as counter from './counter';
@@ -14,11 +15,13 @@ import * as email from './email';
 import * as godowns from './godowns';
 import * as intercompany from './intercompany';
 import * as inventory from './inventory';
+import * as itemMaster from './itemMaster';
 import * as lookups from './lookups';
 import * as movements from './movements';
 import * as opening from './opening';
 import * as orders from './orders';
 import * as overrides from './overrides';
+import * as owners from './owners';
 import * as overviewSvc from './overview';
 import * as payables from './payables';
 import * as purchase from './purchase';
@@ -32,6 +35,7 @@ import * as shortcodes from './shortcodes';
 import * as staff from './staff';
 import * as stocktake from './stocktake';
 import * as transfers from './transfers';
+import * as worldMarket from './worldMarket';
 import * as yards from './yards';
 
 const call = <T>(fn: () => T): Promise<T> => Promise.resolve().then(fn);
@@ -217,4 +221,15 @@ export const api = {
   previewOpening: (kind: OpeningKind, text: string) => call(() => opening.previewOpening(kind, text)),
   postOpening: (kind: OpeningKind, text: string, replace: boolean, actorId: string) => call(() => opening.postOpening(kind, text, { replace }, actorId)),
   markGoLive: (actorId: string) => call(() => opening.markGoLive(actorId)),
+
+  // A2: channels (invoice series), collection owners, World Market items, dormant items.
+  setCustomerChannel: (customerId: string, channel: string, reason: string, actorId: string) => call(() => channels.setCustomerChannel(customerId, { channel, reason }, actorId)),
+  owners: () => call(owners.listOwners),
+  setOwnerStaff: (ownerId: string, staffUserId: string | null, actorId: string) => call(() => owners.setOwnerStaff(ownerId, { staffUserId }, actorId)),
+  assignOwner: (customerIds: string[], ownerId: string | null, reason: string, actorId: string) => call(() => owners.assignOwner({ customerIds, ownerId, reason }, actorId)),
+  worldMarketLinks: () => call(worldMarket.worldMarketLinks),
+  confirmWmLink: (itemId: string, actorId: string) => call(() => worldMarket.confirmWmLink(itemId, actorId)),
+  unlinkWm: (itemId: string, reason: string, actorId: string) => call(() => worldMarket.unlinkWm(itemId, { reason }, actorId)),
+  linkWm: (wmItemId: string, targetItemId: string, actorId: string) => call(() => worldMarket.linkWm(wmItemId, { targetItemId }, actorId)),
+  setItemDormant: (itemId: string, dormant: boolean, reason: string | undefined, actorId: string) => call(() => itemMaster.setItemDormant(itemId, { dormant, reason }, actorId)),
 };

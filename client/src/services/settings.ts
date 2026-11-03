@@ -32,7 +32,7 @@ export function updateSettings(input: unknown, actorId: string) {
 const SERIES_LABEL: Record<EditableSeries | 'CN', string> = {
   INST: 'Institutional invoices (Sales I)',
   RET: 'Retail invoices (Sales R)',
-  LULU: 'Lulu invoices (Sales - Lulu; selected from A2/A3)',
+  LULU: 'Lulu invoices (Sales - Lulu; the Lulu channel)',
   CN: 'Credit notes (issued from A4)',
   RCT: 'Receipts',
   DC: 'Delivery challans (G2G)',

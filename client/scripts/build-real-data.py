@@ -7,8 +7,19 @@ sampled Day Book days (`vouchers/db_*.xml`, parsed streaming) and writes one JSO
 (`ctl.json`, `fs.json`) into the output folder, which is git-ignored and never deployed. The files hold
 unmasked client data: never commit, upload or copy them anywhere else.
 
-Interim rules (A2/A3 replace them; the app labels them):
-  - WM- items are their own products, flagged World Market (WM-); their estimated stock sits at World Market.
+A2 (dataset version 2):
+  - WM- twins merge into their main product (CTL): `WM-X` with a main item `X` of the same name (exact) or the
+    same name after normalising spaces around `-` and `/` (normalised, flagged "check") becomes World Market
+    stock of X: one product with `tallyName` X and `wmTallyName` WM-X. A twin whose unit or GST rate differs is
+    not linked (it stays WM-only, with a note). WM-only items become products stocked only at World Market,
+    shown without the prefix. Estimated stock is split per godown (X at Main, WM-X at World Market).
+  - Items carry brand (Tally stock group, not Primary / WOLRD MARKET) and category (Tally category, not
+    "Not Applicable"); an item that appears in no sampled voucher and has no estimated stock is dormant.
+  - Customers carry a channel (INSTITUTIONAL / RETAIL / LULU) and its source: the sampled sales voucher types
+    (majority), else a Tally group or name hint, else INSTITUTIONAL; and their collection owner = the Sundry
+    Debtors sub-group they sit under (none = unassigned). `owners` lists the sub-groups with tidied names.
+
+Interim rules (A3 replaces them; the app labels them):
   - Price = the most recent sampled sales rate per item (ex-GST), else blank (billing types it).
   - Customer type and price level = what the sampled invoices show (retail / Lulu / institutional).
   - Opening stock is ESTIMATED: about 10 days of sampled sales velocity per item.
@@ -144,6 +155,46 @@ def norm(s):
     return re.sub(r'\s+', ' ', (s or '').strip().upper())
 
 
+# A2: World Market twins (the research matcher's rules): `WM-X`, `WM- X`, `wm -X` all strip to X.
+WM_RE = re.compile(r'^\s*WM\s*-\s*', re.I)
+NO_BRAND = {'', 'Primary', 'WOLRD MARKET', 'WORLD MARKET'}
+NO_CATEGORY = {'', 'Not Applicable'}
+
+
+def name_key(s):
+    """Name key that pairs twins after normalising: upper case, no spaces around - and /, spaces collapsed."""
+    return re.sub(r'\s+', ' ', re.sub(r'\s*([-/])\s*', r'\1', (s or '').upper())).strip()
+
+
+OWNER_TITLES = re.compile(r'^(?:asst\.?\s*accountant|accountant|manager\s+sales\s*&\s*ops\.?|fin\.?\s*controller)\s+', re.I)
+
+
+def owner_display(group):
+    """Tidies a Sundry Debtors sub-group into an owner name: BILLING / BILLING COUNTER -> Billing counter,
+    'Accountant RaNI' -> 'Rani' (title Accountant), 'RANI' -> 'Rani'."""
+    if re.match(r'^\s*billing(\s+counter)?\s*$', group, re.I):
+        return 'Billing counter', None
+    m = OWNER_TITLES.match(group)
+    title = re.sub(r'\s+', ' ', m.group(0)).strip() if m else None
+    person = group[m.end():] if m else group
+    return ' '.join(w[:1].upper() + w[1:].lower() for w in person.split()), title
+
+
+def infer_channel(series, name, owner_group):
+    """INSTITUTIONAL / RETAIL / LULU and where it came from: the sampled vouchers, a group or name hint, else the default."""
+    if series:
+        lulu, inst, ret = series.get('LULU', 0), series.get('INST', 0), series.get('RET', 0)
+        if lulu and lulu >= max(inst, ret):
+            return 'LULU', 'SAMPLES'
+        return ('INSTITUTIONAL' if inst >= ret else 'RETAIL'), 'SAMPLES'
+    n = norm(name)
+    if 'LULU' in n:
+        return 'LULU', 'GROUP'
+    if 'CASH SALE' in n or re.search(r'\b(STORES?|MART)\b', n) or (owner_group and re.match(r'^\s*billing(\s+counter)?\s*$', owner_group, re.I)):
+        return 'RETAIL', 'GROUP'
+    return 'INSTITUTIONAL', 'DEFAULT'
+
+
 def build(company, root, last_numbers):
     cfg = COMPANIES[company]
     base = os.path.join(root, 'exports', cfg['dir'])
@@ -183,12 +234,16 @@ def build(company, root, last_numbers):
     last_buy = {}
     party_series = collections.defaultdict(collections.Counter)
     party_level = collections.defaultdict(collections.Counter)
+    seen = set()  # A2: items on any sampled voucher (sales, purchase, journals, notes): not dormant
     sample_vouchers = 0
     for f in days:
         for x in stream(os.path.join(vdir, f), 'VOUCHER'):
             vt = v(x, 'VOUCHERTYPENAME')
             if v(x, 'ISCANCELLED') == 'Yes' or v(x, 'ISOPTIONAL') == 'Yes':
                 continue
+            for e in x.iter('STOCKITEMNAME'):
+                if e.text and e.text.strip():
+                    seen.add(e.text.strip())
             date = v(x, 'DATE')
             party = v(x, 'PARTYLEDGERNAME')
             invs = x.findall('ALLINVENTORYENTRIES.LIST') + x.findall('INVENTORYENTRIES.LIST')
@@ -215,8 +270,8 @@ def build(company, root, last_numbers):
                     if r and r > 0 and (item not in last_buy or date >= last_buy[item][0]):
                         last_buy[item] = (date, r)
 
-    # ---- stock items
-    items = []
+    # ---- stock items (each Tally stock item as read)
+    raw = []
     for i in load(os.path.join(masters, 'StockItem.xml'), 'STOCKITEM'):
         name = i.get('NAME')
         unit = v(i, 'BASEUNITS') or 'Nos'
@@ -228,14 +283,67 @@ def build(company, root, last_numbers):
             for r in m.iter('MRPRATE'):
                 mrp = num(r.text) or mrp
         gst = gst_rate(i)
-        items.append({
+        parent, category = v(i, 'PARENT'), v(i, 'CATEGORY')
+        raw.append({
             'tallyName': name, 'name': name, 'unit': unit, 'decimals': dec, 'hsn': hsn_of(i), 'gstRate': gst if gst is not None else 0,
-            'group': (v(i, 'PARENT') if v(i, 'PARENT') not in ('', 'Primary') else 'Other'),
-            'worldMarket': bool(re.match(r'^WM\s*-', name, re.I)),
+            'group': parent if parent not in ('', 'Primary') else 'Other',
+            'brand': None if parent in NO_BRAND else parent, 'category': None if category in NO_CATEGORY else category,
             'rate': last_sale[name][1] if name in last_sale else None,
             'purchaseRate': last_buy[name][1] if name in last_buy else None,
-            'mrp': mrp, 'estQty': est,
+            'mrp': mrp, 'estQty': est, 'seen': name in seen,
         })
+
+    # ---- A2: WM- twins merge into their main product (CTL only has WM- items)
+    mains = [r for r in raw if not WM_RE.match(r['tallyName'])]
+    wms = [r for r in raw if WM_RE.match(r['tallyName'])]
+    by_exact = {r['tallyName']: r for r in mains}
+    by_key = collections.defaultdict(list)
+    for r in mains:
+        by_key[name_key(r['tallyName'])].append(r)
+    linked = {}  # main tallyName -> (wm row, EXACT | NORMALISED)
+    wm_only = []
+    for w in wms:
+        base = WM_RE.sub('', w['tallyName'])
+        main, how = by_exact.get(base), 'EXACT'
+        if main is None and len(by_key.get(name_key(base), [])) == 1:
+            main, how = by_key[name_key(base)][0], 'NORMALISED'
+        note = None
+        if main is not None and main['tallyName'] in linked:
+            note, main = f"Not linked: {main['tallyName']} already has a WM- twin", None
+        elif main is not None and (main['unit'] != w['unit'] or main['gstRate'] != w['gstRate']):
+            diff = 'unit' if main['unit'] != w['unit'] else 'GST rate'
+            note = f"Not linked to {main['tallyName']}: {diff} differs ({w['unit'] if diff == 'unit' else w['gstRate']} vs {main['unit'] if diff == 'unit' else main['gstRate']})"
+            main = None
+        if main is None:
+            wm_only.append((w, base, note))
+        else:
+            linked[main['tallyName']] = (w, how)
+
+    items = []
+    names = {norm(r['name']) for r in mains}
+    for r in mains:
+        twin = linked.get(r['tallyName'])
+        if not twin:
+            items.append({**r, 'wmTallyName': None, 'wmLink': None, 'wmNote': None, 'estQtyWm': 0, 'dormant': not r['seen'] and r['estQty'] <= 0})
+            continue
+        w, how = twin
+        items.append({
+            **r, 'wmTallyName': w['tallyName'], 'wmLink': how, 'wmNote': None, 'estQtyWm': w['estQty'],
+            'rate': r['rate'] if r['rate'] is not None else w['rate'], 'purchaseRate': r['purchaseRate'] if r['purchaseRate'] is not None else w['purchaseRate'],
+            'mrp': r['mrp'] or w['mrp'], 'category': r['category'] or w['category'], 'brand': r['brand'] or w['brand'],
+            'seen': r['seen'] or w['seen'], 'dormant': not (r['seen'] or w['seen']) and r['estQty'] <= 0 and w['estQty'] <= 0,
+        })
+    for w, base, note in wm_only:
+        display = base.strip()
+        if norm(display) in names:
+            display = f'{display} (WM)'  # a refused twin keeps its own product; the suffix keeps names unique
+        names.add(norm(display))
+        items.append({
+            **w, 'name': display, 'tallyName': None, 'wmTallyName': w['tallyName'], 'wmLink': 'WM_ONLY', 'wmNote': note,
+            'estQty': 0, 'estQtyWm': w['estQty'], 'dormant': not w['seen'] and w['estQty'] <= 0,
+        })
+    for r in items:
+        r.pop('seen', None)
     items.sort(key=lambda r: norm(r['name']))
 
     # ---- customers (Sundry Debtors tree) and suppliers (Sundry Creditors tree); the sister company apart
@@ -257,6 +365,10 @@ def build(company, root, last_numbers):
             'creditDays': int(period.group(1)) if period else None, 'creditLimit': limit if limit > 1 else 0,
         }
 
+    # A2: collection owners = the sub-groups directly under Sundry Debtors (a customer under one is that owner's).
+    owner_groups = sorted(g for g, p in groups.items() if p == 'Sundry Debtors')
+    owners = [{'tallyGroup': g, 'name': owner_display(g)[0], 'title': owner_display(g)[1]} for g in owner_groups]
+
     sister_ledger = None
     customers, suppliers = [], []
     for l in ledgers:
@@ -273,6 +385,8 @@ def build(company, root, last_numbers):
             p['customerType'] = 'WALKIN' if cash else 'RETAIL' if top == 'RET' else 'SUPERMARKET' if top == 'LULU' else 'HORECA'
             p['priceLevel'] = 'INSTITUTIONAL' if levels and levels.most_common(1)[0][0].upper() == 'INSTITUTIONAL' else 'Cash & Carry'
             p['seenInSamples'] = bool(series)
+            p['ownerGroup'] = next((g for g in ch if g in owner_groups), None)
+            p['channel'], p['channelSource'] = infer_channel(series, l.get('NAME'), p['ownerGroup'])
             customers.append(p)
         elif 'Sundry Creditors' in ch:
             suppliers.append(party(l))
@@ -287,9 +401,9 @@ def build(company, root, last_numbers):
         series[key] = {'voucherType': vt, 'last': int(r['Highest number']) if r else 0, 'lastNo': r['Last no.'] if r else None, 'lastDate': r['Last date'] if r else None}
 
     return {
-        'marker': MARKER, 'version': 1, 'builtAt': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+        'marker': MARKER, 'version': 2, 'builtAt': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
         'company': company_master, 'sister': {'code': cfg['sister'], 'ledger': sister_ledger},
-        'godowns': cfg['godowns'], 'series': series, 'units': units, 'items': items, 'customers': customers, 'suppliers': suppliers,
+        'godowns': cfg['godowns'], 'series': series, 'units': units, 'items': items, 'customers': customers, 'suppliers': suppliers, 'owners': owners,
         'samples': {'days': len(days), 'from': days[0][3:11] if days else None, 'to': days[-1][3:11] if days else None, 'salesVouchers': sample_vouchers, 'estimateDays': ESTIMATE_DAYS},
     }
 
@@ -306,10 +420,16 @@ def main():
         path = os.path.join(out, f'{company.lower()}.json')
         with open(path, 'w', encoding='utf-8', newline='\n') as f:
             json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
-        priced = sum(1 for i in data['items'] if i['rate'] is not None)
-        stocked = sum(1 for i in data['items'] if i['estQty'] > 0)
-        print(f"{company}: {len(data['items'])} items ({priced} priced, {stocked} with estimated stock, {sum(1 for i in data['items'] if i['worldMarket'])} WM-), "
-              f"{len(data['customers'])} customers, {len(data['suppliers'])} suppliers, sister ledger {'found' if data['sister']['ledger'] else 'MISSING'}, "
+        its, cus = data['items'], data['customers']
+        priced = sum(1 for i in its if i['rate'] is not None)
+        stocked = sum(1 for i in its if i['estQty'] > 0 or i['estQtyWm'] > 0)
+        links = collections.Counter(i['wmLink'] for i in its if i['wmLink'])
+        channels = collections.Counter(c['channel'] for c in cus)
+        sources = collections.Counter(c['channelSource'] for c in cus)
+        print(f"{company}: {len(its)} products ({priced} priced, {stocked} with estimated stock, {sum(1 for i in its if i['dormant'])} dormant), "
+              f"WM- links {dict(links) or 'none'} ({sum(1 for i in its if i['wmNote'])} twins not linked), "
+              f"{len(cus)} customers (channels {dict(channels)}, from {dict(sources)}; {sum(1 for c in cus if c['ownerGroup'])} with an owner of {len(data['owners'])}), "
+              f"{len(data['suppliers'])} suppliers, sister ledger {'found' if data['sister']['ledger'] else 'MISSING'}, "
               f"next {', '.join(k + ' ' + str(s['last'] + 1) for k, s in data['series'].items())} -> {path} ({os.path.getsize(path) // 1024} KB)")
     print('Local only: the output folder is git-ignored and never deployed.')
 

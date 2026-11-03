@@ -472,9 +472,10 @@ function EInvoiceStrip({ order }: { order: OrderView }) {
   );
 }
 
-/** Printable tax invoice. Title follows the Tally print settings: FW → TAX INVOICE, FR → RETAIL INVOICE. */
+/** Printable tax invoice. Title follows the Tally print settings: CW / FW / CLU / FLU → TAX INVOICE, CR / FR → RETAIL INVOICE. */
 export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel?: string }) {
-  const retail = order.invoiceNo?.startsWith('FR');
+  // A2: the retail series of either company (A1 renamed CTL's to CR- and this only knew FR-).
+  const retail = /^[CF]R-/.test(order.invoiceNo ?? '');
   const inter = order.isInterState;
   const summary = hsnSummary(order.items.map((l) => ({ ...l, hsnCode: l.item.hsnCode })));
   const due = round2(order.grandTotal - order.amountReceived - order.creditAmount);

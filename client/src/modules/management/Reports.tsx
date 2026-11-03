@@ -2,16 +2,18 @@
 // download the same figures as CSV. The supervisor and the MD get them all; billing gets the sales
 // register, HSN summary and collections; purchase (E) the PO ledger, purchase register, payables ageing
 // and supplier payments. URL: /reports?report=SALES&from=YYYY-MM-DD&to=YYYY-MM-DD (/purchase/reports for purchase).
+// A2: the collections register and the receivables ageing take &owner=<id>|UNASSIGNED and show totals by owner.
 import { AlertTriangle, Boxes, CalendarRange, ClipboardList, Download, FileCheck2, FileSpreadsheet, Hourglass, Landmark, PackageX, ReceiptIndianRupee, Scale, Truck, Wallet } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Badge, Button, PageHeader, Segmented, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useReceipts, useReport } from '../../hooks/useApi';
+import { useOwners, useReceipts, useReport } from '../../hooks/useApi';
 import { csvFileName, downloadCsv } from '../../lib/csv';
 import { formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
 import { periodStart, type DashboardPeriod } from '../../services/dashboard';
 import { localDate } from '../../services/orders';
+import { ownerLabel, UNASSIGNED } from '../../services/owners';
 import { reportCsv, reportsFor, type ColumnKind, type Report, type ReportColumn, type ReportId } from '../../services/reports';
 import { toast } from '../../store/toast';
 import { CollectionReceiptModal } from '../billing/shared';
@@ -72,7 +74,11 @@ export default function Reports() {
   const from = params.get('from') ?? periodStart('MTD');
   const to = params.get('to') ?? today;
   const preset: Preset = to !== today ? 'CUSTOM' : from === periodStart('TODAY') ? 'TODAY' : from === periodStart('MTD') ? 'MTD' : from === periodStart('L30') ? 'L30' : 'CUSTOM';
-  const { data: report, error, isFetching } = useReport({ report: id, from, to });
+  const byOwnerReport = id === 'AGEING' || id === 'COLLECTIONS';
+  const owner = byOwnerReport ? params.get('owner') ?? '' : '';
+  const { data: ownerData } = useOwners();
+  const owners = ownerData?.owners ?? [];
+  const { data: report, error, isFetching } = useReport({ report: id, from, to, ...(owner && { owner }) });
   const meta = available.find((r) => r.id === id)!;
 
   const set = (next: Record<string, string>) =>
@@ -127,6 +133,32 @@ export default function Reports() {
           <h2 className="text-base font-semibold text-slate-900">{meta.title}</h2>
           <p className="text-sm text-slate-500">{meta.description}</p>
         </div>
+        {byOwnerReport && owners.length > 0 && (
+          <select
+            aria-label="Collection owner"
+            className="input h-8 w-auto py-0 text-sm"
+            value={owner}
+            onChange={(e) =>
+              setParams(
+                (p) => {
+                  const q = new URLSearchParams(p);
+                  if (e.target.value) q.set('owner', e.target.value);
+                  else q.delete('owner');
+                  return q;
+                },
+                { replace: true },
+              )
+            }
+          >
+            <option value="">All collection owners</option>
+            {owners.map((o) => (
+              <option key={o.id} value={o.id}>
+                {ownerLabel(o)}
+              </option>
+            ))}
+            <option value={UNASSIGNED}>Unassigned</option>
+          </select>
+        )}
         {meta.snapshot ? (
           <Badge tone="indigo">
             <CalendarRange className="h-3 w-3" /> As of {formatDateTime(new Date().toISOString())} · live position
@@ -171,12 +203,36 @@ export default function Reports() {
             ))}
           </div>
           <ReportTable report={report} />
+          {report.byOwner && (
+            <div className="card overflow-x-auto">
+              <table className="w-full min-w-[420px] text-sm">
+                <thead className="table-head">
+                  <tr>
+                    <th className="px-4 py-2">Totals by collection owner</th>
+                    <th className="px-3 py-2 text-right">{report.byOwner.labels[0]}</th>
+                    <th className="px-3 py-2 text-right">{report.byOwner.labels[1]}</th>
+                    {report.byOwner.labels[2] && <th className="px-3 py-2 text-right">{report.byOwner.labels[2]}</th>}
+                  </tr>
+                </thead>
+                <tbody className="tabular-nums">
+                  {report.byOwner.rows.map((o) => (
+                    <tr key={o.owner} className="border-t border-slate-100">
+                      <td className="px-4 py-2 font-medium text-slate-900">{o.owner}</td>
+                      <td className="px-3 py-2 text-right">{o.count}</td>
+                      <td className="px-3 py-2 text-right font-semibold">{formatINR(o.amount)}</td>
+                      {report.byOwner!.labels[2] && <td className={cx('px-3 py-2 text-right', (o.overdue ?? 0) > 0 && 'text-rose-700')}>{formatINR(o.overdue ?? 0)}</td>}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
           {report.notes.length > 0 && (
             <ul className="space-y-1 px-1 text-xs text-slate-500">
               {report.notes.map((n) => (
                 <li key={n}>· {n}</li>
               ))}
-              <li>· The CSV also carries {report.columns.filter((c) => c.csvOnly).map((c) => c.label.toLowerCase()).join(', ') || 'the same columns'}, and a totals row.</li>
+              <li>· The CSV also carries {report.columns.filter((c) => c.csvOnly).map((c) => c.label.toLowerCase()).join(', ') || 'the same columns'}, and a totals row{report.byOwner ? ', then the totals by collection owner' : ''}.</li>
             </ul>
           )}
         </div>

@@ -1,6 +1,7 @@
 // Billing module (B) + credit control + settlement. Mirrors api-specification.md §3.
 import { lineAmounts, orderTotals, round2 } from '../lib/calc';
-import type { AuditRefs, Customer, Database, InvoiceSeriesKey, OrderItem, OrderStatus, PaymentComponent, PaymentMode, Receipt, SalesOrder, TripStatus } from '../types';
+import type { AuditRefs, Channel, Customer, Database, InvoiceSeriesKey, OrderItem, OrderStatus, PaymentComponent, PaymentMode, Receipt, SalesOrder, TripStatus } from '../types';
+import { CHANNEL_LABEL, CHANNEL_SERIES, channelOf, orderChannel, seriesFor } from './channels';
 import { issueEInvoice, needsEInvoice, shortIrn } from './compliance';
 import { assessCredit, type CreditAssessment } from './credit';
 import { getDb, nowIso, transact, uid } from './db';
@@ -198,18 +199,17 @@ function submit(db: Database, order: SalesOrder, actorId: string): CreditCheck {
 export { fiscalYear };
 
 /**
- * INST = "Sales (I) Institutions" (CTL CW-, FS FW-), RET = "Sales (R)" (CTL CR-, FS FR-). HoReCa and
- * supermarket accounts bill on INST; retail and walk-in counter customers on RET. The Lulu series (CLU-/FLU-)
- * exists, but the Lulu channel that selects it comes in A2/A3: until then the customer type decides.
+ * INST = "Sales (I) Institutions" (CTL CW-, FS FW-), RET = "Sales (R)" (CTL CR-, FS FR-), LULU = "Sales - Lulu"
+ * (CTL CLU-, FS FLU-). A2: the channel picks the series — the order's own channel, else the customer's.
  */
-export function invoiceSeriesFor(customer: Customer): InvoiceSeriesKey {
-  return customer.customerType === 'HORECA' || customer.customerType === 'SUPERMARKET' ? 'INST' : 'RET';
+export function invoiceSeriesFor(customer: Customer, channel?: Channel | null): InvoiceSeriesKey {
+  return seriesFor(customer, channel);
 }
 
 function mintInvoice(db: Database, order: SalesOrder) {
   const customer = findCustomer(db, order.customerId);
   const at = new Date();
-  order.invoiceNo = mintNo(db, invoiceSeriesFor(customer), at);
+  order.invoiceNo = mintNo(db, invoiceSeriesFor(customer, order.channel), at);
   order.invoicedAt = at.toISOString();
   // Blueprint Module E: the IRN is requested on invoice save for registered (B2B) buyers.
   if (needsEInvoice(customer)) order.einvoice = issueEInvoice(db, order, customer, new Date(order.invoicedAt));
@@ -397,8 +397,12 @@ function upsertDraft(db: Database, body: CreateOrderInput, actorId: string) {
     order = newOrder(db, body, actorId);
     db.orders.push(order);
   }
+  const channel = orderChannel(customer, body.channel, body.channelReason);
+  const channelChanged = order.channel !== channel.channel || (order.channelReason ?? null) !== channel.reason;
   Object.assign(order, {
     customerId: body.customerId,
+    channel: channel.channel,
+    channelReason: channel.reason,
     priceLevel: body.priceLevel,
     deliveryRequired: body.deliveryRequired,
     paymentMode: body.paymentMode,
@@ -409,6 +413,10 @@ function upsertDraft(db: Database, body: CreateOrderInput, actorId: string) {
   });
   order.items = buildLines(db, order, body.items);
   applyTotals(order);
+  // A2: billing chose another channel than the customer's for this order (the series follows it).
+  if (channel.reason && channelChanged) {
+    audit(db, actorId, order.id, 'ORDER_CHANNEL_SET', `${order.orderNo}: billed as ${CHANNEL_LABEL[channel.channel]} (series ${db.series.prefix[CHANNEL_SERIES[channel.channel]]}) instead of ${CHANNEL_LABEL[channelOf(customer)]}: ${channel.reason}`, { customerId: customer.id });
+  }
   return order;
 }
 

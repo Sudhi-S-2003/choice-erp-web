@@ -11,6 +11,8 @@ import CreditOverrides from './modules/admin/CreditOverrides';
 import CompanyMaster from './modules/admin/CompanyMaster';
 import Godowns from './modules/admin/Godowns';
 import OpeningBalances from './modules/admin/OpeningBalances';
+import WorldMarketItems from './modules/admin/WorldMarketItems';
+import CollectionOwners from './modules/admin/CollectionOwners';
 import StaffRoles from './modules/admin/StaffRoles';
 import DocumentNumbering from './modules/admin/DocumentNumbering';
 import FleetBoard from './modules/admin/FleetBoard';
@@ -175,6 +177,8 @@ export default function App() {
           <Route path="/admin/settings/numbering" element={<DocumentNumbering />} />
           <Route path="/admin/settings/godowns" element={<Godowns />} />
           <Route path="/admin/settings/opening" element={<OpeningBalances />} />
+          <Route path="/admin/settings/world-market" element={<WorldMarketItems />} />
+          <Route path="/admin/settings/owners" element={<CollectionOwners />} />
           <Route path="/admin/activity" element={<ActivityLog />} />
           <Route path="/admin/fleet" element={<FleetBoard />} />
           <Route path="/admin/email" element={<EmailAdmin />} />

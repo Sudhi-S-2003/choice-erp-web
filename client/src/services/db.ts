@@ -39,6 +39,9 @@ import { resetGateRole } from './roles';
 //      key; per-company, per-financial-year numbering (CW / CR / CLU, FW / FR / FLU); godowns per company
 //      (CTL Main + World Market, FS Main); sister-company ledgers; company tags; opening balances.
 //      A v11 localStorage demo is migrated into the CTL demo book once.
+// v13 (schema 13): A2 — WM- twins merged into one product with Tally names per godown, brands, categories and
+//      dormant items; customer channels (series + default price level) and collection owners. A book saved under
+//      schema 12 is rebuilt (demo: the seed; real: the dataset, which must be rebuilt as version 2).
 const LEGACY_V11_KEY = 'choice-erp-mvp-db-v11';
 
 export interface BookKey {
@@ -356,6 +359,7 @@ export function migrateV11(old: LegacyV11, now: Date = new Date()): Database {
         : { ...g, companyId: ctl.id, name: g.id === 'gdn-chk' ? 'Main (Chackai)' : g.name, active: true, tallyPosting: 'MAIN_LOCATION' },
     ),
     customers: sister && !old.customers.some((c) => c.sisterCompany) ? [...old.customers, sister.customer] : old.customers,
+    owners: old.owners ?? [],
     suppliers: sister && !old.suppliers.some((x) => x.sisterCompany) ? [...old.suppliers, sister.supplier] : old.suppliers,
     bills: old.bills.map((b) => (b.orderId ? b : { ...b, opening: true })),
     settings: { ...old.settings, invoicingCompanyCode: 'CTL' },

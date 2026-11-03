@@ -249,9 +249,11 @@ describe('reports reconcile with the source data and the MD dashboard', () => {
       const parsed = parseCsv(reportCsv(r));
       expect(parsed[0], id).toEqual(r.columns.map((c) => c.label));
       const hasTotals = r.columns.some((c) => c.total);
-      expect(parsed, id).toHaveLength(1 + r.rows.length + (hasTotals ? 1 : 0));
+      // A2: the collections register and the ageing add a blank line, a heading and one line per owner (+ Unassigned).
+      const owners = r.byOwner ? 2 + r.byOwner.rows.length : 0;
+      expect(parsed, id).toHaveLength(1 + r.rows.length + (hasTotals ? 1 : 0) + owners);
       if (hasTotals) {
-        const last = parsed[parsed.length - 1];
+        const last = parsed[parsed.length - 1 - owners];
         expect(last[0]).toBe('TOTAL');
         r.columns.forEach((c, i) => {
           if (c.total) expect(Number(last[i]), `${id}.${c.key}`).toBeCloseTo(r.totals[c.key] ?? 0, 2);
@@ -579,8 +581,9 @@ describe('Phase B demo script (testing-and-demo-script.md §11–§13) on the de
     expect(ageing.totals).toMatchObject({ notDue: 1779455, d0_7: 400849, d8_15: 235400, d16_30: 0, d30plus: 0, outstanding: 2415704, overdue: 636249 });
     expect(ageing.rows.find((r) => r.customerId === 'cust-007')).toMatchObject({ d8_15: 35400, outstanding: 35400, oldestDays: 9 });
     const stock = run('STOCK');
-    expect(stock.totals).toEqual({ value: 198083.2, quarantinedValue: 1192 });
-    expect(stock.summary.map((s) => s.value)).toEqual([126529.2, 71554, 1192, 504]);
+    // A2: + 24 kg × ₹84 of the World Market-only green peas (₹2,016) at World Market.
+    expect(stock.totals).toEqual({ value: 200099.2, quarantinedValue: 1192 });
+    expect(stock.summary.map((s) => s.value)).toEqual([126529.2, 73570, 1192, 504]);
     const damage = run('DAMAGE');
     expect(damage.rows.map((r) => [r.source, r.reason, r.quantity, r.value])).toEqual([
       ['Pick discrepancy', 'Damaged at pick', 2, 1024],

@@ -333,3 +333,52 @@ Driver records ending odometer upon returning to the central godown.
     "totalDistance": 42.0
   }
   ```
+
+---
+
+## 6. A2 additions: World Market items, collection owners, channels, item master (3 Nov)
+
+The MVP's mock services (`client/src/services/`) implement these with the same names; the backend keeps the shapes. Every write is audited and refused with `403` for the wrong role, `400` for a bad body and `409` for a state conflict.
+
+### Changed shapes
+* `GET /api/customers` — each customer also carries `channel` (`INSTITUTIONAL` | `RETAIL` | `LULU`), `channelSource` (`SAMPLES` | `GROUP` | `DEFAULT` | `MANUAL`, real data), `seriesPrefix` (the prefix that channel bills on in this company: `CW` / `CR` / `CLU`, `FW` / `FR` / `FLU`), `owner` (`{ id, name, title, tallyGroup, staffUserId }` or `null` = Unassigned), `tallyGroup` and `tallyGroupPending`.
+* `GET /api/items` — each item also carries `brand`, `category`, `dormant`, and (CTL) `tallyName`, `wmTallyName`, `wmLink` (`EXACT` | `NORMALISED` | `MANUAL` | `WM_ONLY`), `wmCheck`, `wmNote`. Stock per godown is unchanged: one product, a row per godown.
+* `POST /api/orders` and the counter sale — optional `channel` and `channelReason`. Absent = the customer's channel. A channel other than the customer's needs a reason of at least 3 characters (`400 CHANNEL_REASON`) and writes `ORDER_CHANNEL_SET`. The invoice series follows the order's channel when the invoice is minted. Orders return `channel` and `channelReason`.
+* `GET /api/reports/:id` — `owner=<ownerId>|UNASSIGNED` filters the collections register (`COLLECTIONS`) and the receivables ageing (`AGEING`); both rows carry `owner` / `ownerId`, and the report carries `byOwner: { labels: [count, amount, overdue|null], rows: [{ owner, count, amount, overdue }] }` (Unassigned last; the sister ledger left out). The CSV appends a blank line, `TOTALS BY COLLECTION OWNER` and one line per owner.
+* `GET /api/management/dashboard` — adds `byOwner: [{ ownerId, name, customers, outstanding, overdue, buckets[5] }]` (owners with nothing due left out).
+
+### Tally stock item per godown (CTL; for A5's sync)
+| ERP godown (`tallyPosting`) | Tally stock item posted | When missing |
+| :--- | :--- | :--- |
+| Main (`MAIN_LOCATION`) | `tallyName` (`X`) | A World Market-only product has none: it cannot be stocked at Main |
+| World Market (`WM_ITEMS`) | `wmTallyName` (`WM-X`, exactly as in Tally, e.g. `WM- X`) | `WM-<tallyName>`, which A5 creates (same unit, HSN, GST rate) |
+
+Both post to Tally godown *Main Location*. Sales lines, purchase lines, receiving and transfers use the godown of the line; a transfer Main ↔ World Market is a Stock Journal from one name to the other (tally-mapping §6).
+
+### `PUT /api/customers/:id/channel` (billing, supervisor)
+* **Body:** `{ "channel": "RETAIL", "reason": "Now buys over the counter" }` → the customer, `channelSource: "MANUAL"`. The sister company stays Institutional (`400 SISTER_CHANNEL`). Audit `CUSTOMER_CHANNEL_CHANGED`.
+
+### `GET /api/owners`
+* **Response:** `{ owners: [{ id, name, title, tallyGroup, staffUserId, staff, customerCount, totals: { outstanding, overdue, customers, buckets } }], unassigned: { customerCount, totals } }`.
+
+### `PUT /api/owners/:id/staff` (supervisor)
+* **Body:** `{ "staffUserId": "usr-anjali" }` or `{ "staffUserId": null }`. One person per owner (`409 STAFF_LINKED`). Audit `OWNER_STAFF_LINKED`.
+
+### `PUT /api/customers/owner` (supervisor; one customer or bulk)
+* **Body:** `{ "customerIds": ["cust-003", "cust-008"], "ownerId": "own-lekha", "reason": "Lekha takes the city route" }` (`ownerId: null` = Unassigned).
+* **Response:** `{ "changed": 2, "unchanged": 0, "owner": { … } }`. Each changed customer: `ownerId`, `tallyGroupPending` = the owner's Tally group (null when Tally already has it there) and an audit entry `CUSTOMER_OWNER_CHANGED` with `refs.customerId`. The sister ledger is refused (`400 SISTER_OWNER`). Nothing is sent to Tally until A5.
+
+### `GET /api/items/world-market` (supervisor, MD)
+* **Response:** `{ applies, counts: { EXACT, NORMALISED, MANUAL, WM_ONLY, NONE, check }, rows: [{ item, link, mainTallyName, wmTallyName, check, note, stockMain, stockWm }] }`. `NONE` = World Market stock with no WM- item yet. `applies` is false for a company without a World Market godown.
+
+### `POST /api/items/:id/world-market/confirm` (supervisor)
+Clears the *check* flag of a normalised link (`409 NOT_FLAGGED` otherwise). Audit `WM_LINK_CONFIRMED`.
+
+### `POST /api/items/:id/world-market/unlink` (supervisor)
+* **Body:** `{ "reason": "Different pack size at World Market" }` → the new World Market-only product (`sku` = `<sku>-WM`, prices copied, the World Market batches moved to it). `409 WM_STOCK_USED` once the product's World Market stock was used. Audit `WM_LINK_REMOVED`.
+
+### `POST /api/items/:id/world-market/link` (supervisor; `:id` = the World Market-only product)
+* **Body:** `{ "targetItemId": "item-…" }` → the target with `wmTallyName` set and `wmLink: "MANUAL"`; the WM-only product's batches move to it and the product is removed. Refused: `400 UNIT_DIFFERS`, `400 GST_DIFFERS`, `409 ALREADY_LINKED`, `400 TARGET_WM_ONLY`, `409 WM_STOCK_USED` (the WM-only product was used). Audit `WM_LINK_ADDED`.
+
+### `PUT /api/items/:id/dormant` (supervisor)
+* **Body:** `{ "dormant": true, "reason": "Season over" }`. Audit `ITEM_MARKED_DORMANT` / `ITEM_MARKED_ACTIVE`. Billing search hides dormant items unless *Show dormant* is ticked (a client-side filter over `GET /api/items`).

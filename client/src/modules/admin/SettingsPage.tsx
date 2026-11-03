@@ -1,5 +1,5 @@
 // Blueprint Module M: configurable credit / compliance rules, editable by the supervisor.
-import { Building2, Hash, Save, Settings2, SlidersHorizontal, Upload, Warehouse } from 'lucide-react';
+import { Building2, Hash, Save, Settings2, SlidersHorizontal, Store, Upload, UsersRound, Warehouse } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Navigate, NavLink } from 'react-router-dom';
 import { Button, cx, PageHeader } from '../../components/ui';
@@ -26,6 +26,9 @@ const TABS = [
   { to: '/admin/settings/godowns', label: 'Godowns', icon: Warehouse, roles: ['ADMIN', 'MANAGEMENT'] },
   { to: '/admin/settings/numbering', label: 'Document numbering', icon: Hash, roles: ['ADMIN'] },
   { to: '/admin/settings/opening', label: 'Opening balances', icon: Upload, roles: ['ADMIN'] },
+  // A2: WM- links (CTL; the tab says when a company has no World Market) and collection owners.
+  { to: '/admin/settings/world-market', label: 'World Market items', icon: Store, roles: ['ADMIN', 'MANAGEMENT'] },
+  { to: '/admin/settings/owners', label: 'Collection owners', icon: UsersRound, roles: ['ADMIN', 'MANAGEMENT'] },
 ] as const;
 
 /** Page frame shared by the Rules & settings screens; the MD only sees the company master. */

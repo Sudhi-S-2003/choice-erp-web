@@ -1815,7 +1815,7 @@ model Godown    { /* … */ active Boolean @default(true)
                   movedTo CompanyCode? }                    // an empty godown handed to the sister company's book
 model Customer  { /* … */ sisterCompany CompanyCode?  tallyName String?  tallyGroup String? }   // tallyGroup = collector sub-group
 model Supplier  { /* … */ sisterCompany CompanyCode?  tallyName String? }
-model StockItem { /* … */ worldMarket Boolean @default(false)  tallyName String? }               // worldMarket: interim, until A2 merges WM- twins
+model StockItem { /* … */ worldMarket Boolean @default(false)  tallyName String? }               // worldMarket: interim; A2 merged the WM- twins (§3.14)
 model ItemBatch { /* … */ source BatchSource? }             // ESTIMATE (real-data estimate) | OPENING (opening balances import)
 model CustomerBill  { /* … */ opening Boolean @default(false) }
 model PurchaseOrder { /* … */ incomingId String? }          // raised from a sister-company invoice
@@ -1842,7 +1842,7 @@ model OpeningState    { goLiveAt DateTime?  goLiveBy String?  stockEstimated Boo
 | Lulu (`Sales - Lulu`) | `CLU-` | `FLU-` | CLU-00001 / FLU-00001 | CLU-00577 / FLU-00020 |
 | Credit note (issued from A4) | `CTL/CN-n` | `FS/CN-n` | 1 / 1 | 281 / 49 |
 
-Institutional vs retail still follows the customer type (HoReCa / supermarket → INST); the Lulu channel that selects `LULU` comes in A2/A3. The go-live numbering screen is per company (the credit-note row is read-only).
+Institutional vs retail still follows the customer type (HoReCa / supermarket → INST); the Lulu channel that selects `LULU` comes in A2/A3 (**A2:** the customer's channel now picks the series, §3.14). The go-live numbering screen is per company (the credit-note row is read-only).
 
 **Godowns per company.** CTL: **Main** (Chackai in the demo; Tally *Main Location*) and **World Market** (Tally WM- items). FS: **Main** (Pettah in the demo). Rules & settings → **Godowns**: the supervisor adds (code `GDN-…`, address, pincode, Tally posting), edits and deactivates godowns (`GODOWN_ADDED` / `_UPDATED` / `_DEACTIVATED` / `_REACTIVATED`), and moves an **empty** godown (no stock, no open order, transfer, PO or inspection, not the last active one) to the sister company (`GODOWN_MOVED`; the sister's book adds it when it opens, `GODOWN_RECEIVED`). Transfers and challans stay within one company, between active godowns; a company with one godown has no Transfers tab.
 
@@ -1854,6 +1854,69 @@ Institutional vs retail still follows the customer type (HoReCa / supermarket �
 * **CTL** = the earlier seed: the CTL company only; godowns `gdn-chk` *Main (Chackai)* and `gdn-wm` *World Market* (`GDN-WM`, 695029, WM_ITEMS), which holds the stock that sat at Pettah (batch `B-2610-PTT` is now `B-2610-WM`); customers CUST-001…008 + `cust-sister-fs`; opening bills renumbered `FW-…` → `CW-…`, `FR-…` → `CR-…`; suppliers SUP-001…005 + `sup-sister-fs`; the 30-day sales and purchase history (World Market where Pettah was).
 * **FS** = the FS company only; godown `gdn-ptt` *Main (Pettah)* with its own copy of the Pettah stock; DEMO customers FSC-101 *Hotel Kovalam Sands*, FSC-102 *Pettah Bake House*, FSC-103 *Ammu Stores* (retail), FSC-104 *CASH SALES (Counter)*, FSC-105 *Technocity Food Court* + `cust-sister-ctl` (synthetic names; GSTINs with a valid check digit only); opening bills FW-01188, FW-01154, FW-01192, FR-00796 (₹1,06,820); suppliers SUP-001 and SUP-005 (opening payables ₹63,500) + `sup-sister-ctl`; e-mail sender *Food Solutions*; no 30-day history. Vehicles and yards are copies of the demo fleet in each book (one fleet across both books comes later).
 
-**Real data (local only).** `client/scripts/build-real-data.py` reads `essential docs/` (master exports, `last_numbers.json`, the 17 sampled Day Book days, streamed) and writes `client/src/data/real/ctl.json` and `fs.json` (git-ignored, never deployed): company master, godowns, series and last numbers, units with Tally's decimals (FS `Nos` 2, CTL 3), stock items (Tally name, unit, HSN, GST rate), customers (Sundry Debtors tree), suppliers (Sundry Creditors tree) and the sister ledger. The book built from it (`buildRealBook`) applies the **interim rules** until A2/A3: WM- items as their own products (flagged *World Market (WM-)*, estimated stock at World Market); price = the most recent sampled rate at every level, else none (billing types it); customer type and price level from the sampled invoices (retail series → RETAIL, Lulu → SUPERMARKET, `CASH SALES` → WALKIN, else HORECA; INSTITUTIONAL only where the samples show it); credit limits only where Tally has one above ₹1, credit days from Tally; **estimated opening stock** = about 10 days of sampled sales per item (`source ESTIMATE`, labelled); every balance zero; reorder levels 0 (no low-stock alerts until set). The export has no company address, so the demo address stands in until the supervisor sets it.
+**Real data (local only).** `client/scripts/build-real-data.py` reads `essential docs/` (master exports, `last_numbers.json`, the 17 sampled Day Book days, streamed) and writes `client/src/data/real/ctl.json` and `fs.json` (git-ignored, never deployed): company master, godowns, series and last numbers, units with Tally's decimals (FS `Nos` 2, CTL 3), stock items (Tally name, unit, HSN, GST rate), customers (Sundry Debtors tree), suppliers (Sundry Creditors tree) and the sister ledger. The book built from it (`buildRealBook`) applies the **interim rules** until A2/A3 (A2 replaced the WM- rule and the series rule, §3.14): WM- items as their own products (flagged *World Market (WM-)*, estimated stock at World Market); price = the most recent sampled rate at every level, else none (billing types it); customer type and price level from the sampled invoices (retail series → RETAIL, Lulu → SUPERMARKET, `CASH SALES` → WALKIN, else HORECA; INSTITUTIONAL only where the samples show it); credit limits only where Tally has one above ₹1, credit days from Tally; **estimated opening stock** = about 10 days of sampled sales per item (`source ESTIMATE`, labelled); every balance zero; reorder levels 0 (no low-stock alerts until set). The export has no company address, so the demo address stands in until the supervisor sets it.
 
 * **Storage:** schema 12. One IndexedDB database per company and mode; a v11 localStorage demo (`choice-erp-mvp-db-v11`) is migrated into the CTL demo book once (its Pettah godown becomes World Market, FW / FR counters continue as CW / CR) and the old key is removed. Phone outbox items carry `company` and `mode` and replay only into that book.
+
+### 3.14 A2: World Market items merged, collection owners, channels and series, brands, categories and dormant items (3 Nov)
+
+Batch A2 of *Option A* (confirmed 3 Nov; the four decisions as recommended). Price lists, margin guard, discounts and rounding are A3; credit notes and stock adjustments A4; the sync console A5.
+
+```prisma
+enum Channel       { INSTITUTIONAL RETAIL LULU }
+enum ChannelSource { SAMPLES GROUP DEFAULT MANUAL }     // real data: sampled vouchers / Tally group or name hint / default; MANUAL = changed by staff
+enum WmLink        { EXACT NORMALISED MANUAL WM_ONLY }
+
+model CollectionOwner {                                  // a Tally Sundry Debtors sub-group, per company
+  id          String  @id
+  name        String                                     // tidied display name ("Billing counter", a first name)
+  title       String?                                    // job title written in the group name, if any
+  tallyGroup  String                                     // the group exactly as in Tally: where A5 moves an assigned ledger
+  staffUserId String? @unique                            // the person who gets "My customers"
+}
+
+model Customer {
+  /* … */
+  channel           Channel                              // picks the invoice series and the default price level
+  channelSource     ChannelSource?
+  ownerId           String?                              // null = Unassigned (directly under Sundry Debtors)
+  tallyGroupPending String?                              // after an owner change: the group A5 must move the ledger to (tallyGroup keeps Tally's)
+}
+
+model SalesOrder {
+  /* … */
+  channel       Channel                                  // the customer's, or billing's choice for this order
+  channelReason String?                                  // required when it differs from the customer's (audited ORDER_CHANNEL_SET)
+}
+
+model StockItem {
+  /* … */                                                // A1's worldMarket flag is gone: twins are one product
+  tallyName   String?                                    // the Main Location item (X); null for a World Market-only product
+  wmTallyName String?                                    // the World Market item (WM-X) holding this product's World Market stock
+  wmLink      WmLink?
+  wmCheck     Boolean @default(false)                    // a normalised auto-link the supervisor has not confirmed
+  wmNote      String?                                    // why the builder did not link a twin (unit / GST rate differs)
+  brand       String?                                    // Tally stock group (not Primary / WOLRD MARKET)
+  category    String?                                    // Tally category (not "Not Applicable")
+  dormant     Boolean @default(false)                    // hidden from billing search unless "Show dormant"
+}
+```
+
+**Tally stock item per godown (CTL).** A product posts its Main stock to `tallyName` and its World Market stock to `wmTallyName`; a product with World Market stock and no WM- item posts as `WM-<tallyName>`, which A5 creates (same unit, HSN and GST rate; tally-mapping §6). A World Market-only product (`wmLink WM_ONLY`, `tallyName` null) can never be stocked at a Main Location godown: transfers and the opening stock import refuse it. FS has no WM- items. A sale to the sister carries the Tally name for the godown it shipped from; the sister matches a WM- name to its plain product.
+
+**WM- twins (real data builder).** `WM-X`, `WM- X` and `wm -X` strip to `X` (the research matcher's rule). Exact: a main item named `X` → `EXACT`. Else the same name key (upper case, no spaces around `-` and `/`, spaces collapsed) and exactly one candidate → `NORMALISED`, `wmCheck` true. A pair whose unit or GST rate differs, or a main item already linked, is not linked: the WM- item becomes a `WM_ONLY` product with `wmNote`. WM-only products show the name without the prefix (`(WM)` appended when the name is taken). CTL dataset (22-Oct export): 129 exact, 6 normalised, 4 refused (unit), 72 WM-only → 3,067 products from 3,202 stock items. Merged products take the main item's rate, purchase rate, MRP, category and brand, else the WM- item's. **Estimated opening stock** is split: the plain item's sampled sales at Main, the WM- item's at World Market (batch `EST-OPENING`, ids `batch-est-<item>` and `…-wm`).
+
+**World Market review (Rules & settings → World Market items).** Supervisor (the MD views): `POST /items/:id/world-market/confirm` clears `wmCheck` (`WM_LINK_CONFIRMED`); `…/unlink` with a reason makes the WM- item a new `WM_ONLY` product (`<sku>-WM`, the product's prices copied) and moves the World Market batches to it — refused once anything used the product's World Market stock (orders, transfers, POs, receiving notes, counts, schedules, damage, reserved or quarantined stock) (`WM_LINK_REMOVED`); `…/link` merges a WM-only product into a main product (`wmLink MANUAL`), moving its batches (same godown + batch number → quantities added) and removing it — refused when units or GST rates differ, the target already has a WM- item or is WM-only, or the WM-only product has been used anywhere (`WM_LINK_ADDED`).
+
+**Collection owners.** The owner list is built from the sub-groups directly under Sundry Debtors (real data: CTL 5, FS 7 — one with no customers). A customer under one (at any depth) belongs to it; customers directly under Sundry Debtors are Unassigned. The supervisor links an owner to one person (`OWNER_STAFF_LINKED`) and assigns owners to one customer or many with a reason; each changed customer gets `CUSTOMER_OWNER_CHANGED` and `tallyGroupPending` = the owner's `tallyGroup` (`Sundry Debtors` for Unassigned), or null when that is where Tally already has it. The sister company's ledger (a Sundry Creditor) has no owner. Receivables, the ageing report, the collections register and the MD dashboard total by owner (Unassigned last; the sister ledger left out).
+
+**Channels and series.** `INSTITUTIONAL → INST` (CW / FW), `RETAIL → RET` (CR / FR), `LULU → LULU` (CLU / FLU); the order's channel picks the series when the invoice is minted. Default price level: Institutional → the customer's level; Retail → Cash & Carry; Lulu → the customer's level (no Lulu list until A3). Real data: the sampled sales voucher types (the Lulu series wins ties; otherwise the majority of institutional vs retail), else a Lulu name → Lulu, a *CASH SALE* / *STORE(S)* / *MART* name or the billing-counter group → Retail, else Institutional. CTL: 638 Institutional, 36 Retail, 2 Lulu (153 from samples, 26 from hints, 497 default); FS: 1,473 / 82 / 4. A customer's channel changes on the ledger (billing or supervisor, with a reason; `CUSTOMER_CHANNEL_CHANGED`; source `MANUAL`); the sister company is always Institutional.
+
+**Dormant.** Real data: dormant = in no sampled voucher of any type (sales, purchases, journals, notes) and no estimated stock — CTL 2,427 of 3,067, FS 2,975 of 3,375. The supervisor marks items dormant or active (`ITEM_MARKED_DORMANT` / `_ACTIVE`).
+
+**Demo seed (A2).**
+* **Items:** brands and categories on every demo item (FORTUNE FRYOLA SUN 1 LTR has no category, as *Not Applicable*). CTL WM- links: `MCC-9MM` ↔ `WM-MCCAIN FRENCH FRIES 9 MM-KG` and `FORT-SUN` ↔ `WM-FORTUNE FRYOLA SUN 1 LTR` (exact); `FRUIT-88` ↔ `WM-FRUITOMAN'S 8X8 SAUCE - 200 GM` (normalised, check); new World Market-only product `item-wm-peas` *GREEN PEAS FROZEN/PAGRO/1KG* (`WM-PEAS`, code `GPF`, Kg, HSN 0710, GST 5%, ₹100 / ₹107.95 / ₹115, cost ₹84, no reorder level; batch `GPW-301` 24 kg at World Market, expiry 2027-06-30; Tally name `WM-GREEN PEAS FROZEN/PAGRO/1KG`, invented) — named differently from PAGRO GREEN PEAS (`EXP-TEST`, same unit and GST), so it can be linked by hand. FS gets neither the green peas nor any WM- names.
+* **Owners:** CTL `own-counter` Billing counter (`BILLING`), `own-divya` Divya (`DIVYA`, linked to `usr-divya`), `own-lekha` Lekha (`LEKHA`), `own-vishnu` Vishnu · Sales (`VISHNU`); CUST-001/002 → Lekha, CUST-004 → Vishnu, CUST-005/007 → Divya, CUST-006 → Billing counter, CUST-003 and CUST-008 Unassigned. FS `own-counter` (`BILLING COUNTER`), `own-asha` Asha · Accountant, `own-vishnu`; FSC-101 → Asha, FSC-104 → Billing counter, FSC-105 → Vishnu, FSC-102/103 Unassigned. All invented names.
+* **Channels:** CUST-004 Lulu Hypermarket → Lulu; CUST-003 and CUST-006, FSC-103 and FSC-104 → Retail; the rest (and the sister ledgers) → Institutional. Next numbers unchanged: CW-05696, CR-03009, **CLU-00001**, FW-01201, FR-00801, FLU-00001.
+* **Demo history:** Lulu's history invoices are `CLU-H0001/26-27`… (H marker); the rest stay CW / CR below the demo starts. Lulu's opening bills keep their CW numbers (carried in before the channel rule).
+* **Storage:** schema 13; books saved under 12 are rebuilt on first open. Real dataset version 2 (`DATASET_VERSION`); a version-1 file is refused with a *rebuild* message.

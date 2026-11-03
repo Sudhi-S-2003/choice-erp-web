@@ -38,6 +38,7 @@ import type {
   SalesOrder,
   TenderMode,
 } from '../types';
+import { seriesFor } from '../services/channels';
 import { dispatchGodownFor, issueEInvoice, issueEwayBill, needsEInvoice, needsEwayBill, shortIrn } from '../services/compliance';
 import { floatBreakdown } from '../lib/denominations';
 import { addPurchaseHistory } from './purchaseHistory';
@@ -331,10 +332,16 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
   for (const p of plans) if (!p.order.deliveryRequired) p.order.invoicedAt = addMin(new Date(p.order.createdAt), int(2, 6)).toISOString();
   const used = new Set(db.bills.map((b) => b.ref.slice(0, 8)));
   // A1: the company's own prefixes (CTL: CW / CR), counting down from the demo starts.
+  // A2: the channel picks the series. Lulu's history is on the Lulu series, which the demo starts at CLU-00001, so
+  // it carries an H marker (CLU-H0001/26-27) like orders and receipts.
   const next = { INST: db.series.INST - 1, RET: db.series.RET - 1 };
+  let luluSeq = 0;
+  const lulu = plans.filter((p) => seriesFor(customer(p.order.customerId)) === 'LULU').sort((a, b) => a.order.invoicedAt!.localeCompare(b.order.invoicedAt!));
+  for (const p of lulu) p.order.invoiceNo = `${db.series.prefix.LULU}-H${String(++luluSeq).padStart(4, '0')}/${fiscalYear(new Date(p.order.invoicedAt!))}`;
   for (const p of [...plans].sort((a, b) => b.order.invoicedAt!.localeCompare(a.order.invoicedAt!))) {
     const c = customer(p.order.customerId);
-    const k = c.customerType === 'HORECA' || c.customerType === 'SUPERMARKET' ? 'INST' : 'RET';
+    const k = seriesFor(c);
+    if (k === 'LULU') continue;
     const s = db.series.prefix[k];
     while (used.has(`${s}-${String(next[k]).padStart(5, '0')}`)) next[k]--;
     p.order.invoiceNo = `${s}-${String(next[k]--).padStart(5, '0')}/${fiscalYear(new Date(p.order.invoicedAt!))}`;

@@ -62,8 +62,12 @@ describe('demo history (decision 1)', () => {
     const fr = demo.orders.filter((o) => o.invoiceNo!.startsWith('FR')).map((o) => Number(o.invoiceNo!.slice(3, 8)));
     expect(Math.max(...fw)).toBeLessThan(5696);
     expect(Math.max(...fr)).toBeLessThan(3009);
-    const refs = [...demo.orders.map((o) => o.invoiceNo!.slice(0, 8)), ...base.bills.map((b) => b.ref.slice(0, 8))];
+    // A2: compared up to the year suffix — Lulu's history numbers (CLU-H0001/26-27) are longer than eight characters.
+    const refs = [...demo.orders.map((o) => o.invoiceNo!.split('/')[0]), ...base.bills.map((b) => b.ref.split('/')[0])];
     expect(new Set(refs).size).toBe(refs.length);
+    const lulu = demo.orders.filter((o) => o.customerId === 'cust-004');
+    expect(lulu.length).toBeGreaterThan(0);
+    expect(lulu.every((o) => /^CLU-H\d{4}\//.test(o.invoiceNo!))).toBe(true); // CLU-00001 is still minted next
     expect(demo.trips.length).toBeLessThanOrEqual(44);
     expect(demo.trips.map((t) => t.tripNumber.slice(-4))).toEqual(demo.trips.map((_, i) => String(i + 1).padStart(4, '0')));
     expect(demo.orders.every((o) => /^ORD-\d{4}-H\d{3}$/.test(o.orderNo))).toBe(true);

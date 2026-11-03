@@ -12,6 +12,7 @@ import { audit, inr } from './orders';
 import { enterBillInTx } from './payables';
 import { findGrn, requirePurchase } from './purchase';
 import { holds } from './roles';
+import { tallyNameAt, WM_PREFIX } from './worldMarket';
 
 const companyName = (db: Readonly<Database>) => db.companies.find((c) => c.code === db.meta.company)?.name ?? db.meta.company;
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
@@ -37,7 +38,8 @@ export function incomingFromOrder(db: Readonly<Database>, orderId: string): Inco
     lines: o.items.map((l, i) => {
       const it = db.items.find((x) => x.id === l.itemId)!;
       return {
-        lineNo: i + 1, sku: it.sku, name: it.name, tallyName: it.tallyName ?? null, hsnCode: it.hsnCode, uom: it.primaryUom, qty: l.requestedQty, rate: l.unitPrice, gstRate: l.gstRate,
+        // A2: the Tally item the seller posts for that godown (WM-X when shipped from World Market).
+        lineNo: i + 1, sku: it.sku, name: it.name, tallyName: tallyNameAt(it, db.godowns.find((g) => g.id === l.godownId)), hsnCode: it.hsnCode, uom: it.primaryUom, qty: l.requestedQty, rate: l.unitPrice, gstRate: l.gstRate,
         taxableAmount: l.taxableAmount, cgstAmount: l.cgstAmount, sgstAmount: l.sgstAmount, igstAmount: l.igstAmount, lineTotal: l.lineTotal,
       };
     }),
@@ -57,11 +59,17 @@ export function queueSisterInvoice(orderId: string) {
   });
 }
 
-/** The buyer's product for a seller's line: same SKU, else the same (Tally) name. Null = billing chooses. */
+/**
+ * The buyer's product for a seller's line: same SKU, else the same (Tally) name. A2: a seller's WM- item (World
+ * Market stock) matches the buyer's product of the plain name, or its own WM- item. Null = billing chooses.
+ */
 export function matchIncomingItem(items: readonly StockItem[], line: Pick<IncomingInvoice['lines'][number], 'sku' | 'name' | 'tallyName'>) {
+  const tally = norm(line.tallyName ?? line.name);
+  const plain = norm((line.tallyName ?? line.name).replace(WM_PREFIX, ''));
   return (
     items.find((i) => i.sku === line.sku) ??
-    items.find((i) => norm(i.tallyName ?? i.name) === norm(line.tallyName ?? line.name) || norm(i.name) === norm(line.name)) ??
+    items.find((i) => norm(i.tallyName ?? i.name) === tally || norm(i.name) === norm(line.name)) ??
+    items.find((i) => (i.wmTallyName && norm(i.wmTallyName) === tally) || norm(i.tallyName ?? i.name) === plain) ??
     null
   );
 }

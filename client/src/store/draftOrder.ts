@@ -2,7 +2,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { mainGodownId } from '../services/lookups';
-import type { OrderPriority, OrderStatus, PaymentMode, PriceLevel } from '../types';
+import type { Channel, OrderPriority, OrderStatus, PaymentMode, PriceLevel } from '../types';
 
 export interface DraftLine {
   key: string;
@@ -18,6 +18,9 @@ interface DraftFields {
   editStatus: OrderStatus | null;
   editOrderNo: string | null;
   customerId: string | null;
+  /** A2: the order's channel (null = the customer's) and billing's reason when it differs. */
+  channel: Channel | null;
+  channelReason: string;
   priceLevel: PriceLevel;
   godownId: string;
   deliveryRequired: boolean;
@@ -48,6 +51,8 @@ const initial = {
   editStatus: null,
   editOrderNo: null,
   customerId: null,
+  channel: null as Channel | null,
+  channelReason: '',
   priceLevel: 'Cash & Carry' as PriceLevel,
   godownId: 'gdn-chk',
   deliveryRequired: true,
@@ -81,6 +86,6 @@ export const useDraftOrder = create<DraftState>()(
         set({ ...initial, godownId, lines: [blankLine(godownId)] });
       },
     }),
-    { name: 'choice-erp-draft-order-v3' },
+    { name: 'choice-erp-draft-order-v4' },
   ),
 );

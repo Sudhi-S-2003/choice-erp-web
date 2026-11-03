@@ -469,7 +469,7 @@ describe('stock-take reminders and blind counts (E 7)', () => {
     expect(ov.schedules.map((s) => [s.name, s.batches])).toEqual([
       ['Oils weekly', 1],
       ['Cream & mayo', 2],
-      ['World Market full', 8],
+      ['World Market full', 9], // A2: + the World Market-only green peas batch (GPW-301)
     ]);
     const g = stocktake.godownCounts();
     expect(g.count).toBe(2); // the full World Market count is not due for 3 days

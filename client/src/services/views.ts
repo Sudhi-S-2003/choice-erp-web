@@ -4,6 +4,8 @@ import { round2 } from '../lib/calc';
 import { placeOfSupplyLabel } from '../lib/gstStates';
 import type {
   CashHandover,
+  Channel,
+  CollectionOwner,
   Company,
   Customer,
   Database,
@@ -18,6 +20,7 @@ import type {
   User,
   Vehicle,
 } from '../types';
+import { CHANNEL_SERIES, channelOf } from './channels';
 import { assessCredit, type CreditAssessment } from './credit';
 import { godownStock, rowsByItem, type GodownStock } from './stock';
 
@@ -115,7 +118,13 @@ export interface RemovedStop {
   at: string;
 }
 
-export interface CustomerView extends Customer {
+export interface CustomerView extends Omit<Customer, 'channel'> {
+  /** A2: the customer's channel (stored, else inferred from the customer type). */
+  channel: Channel;
+  /** A2: the invoice prefix that channel bills on in this company (CW / CR / CLU…). */
+  seriesPrefix: string;
+  /** A2: the collection owner (null = Unassigned). */
+  owner: CollectionOwner | null;
   availableCredit: number;
   isOverdue: boolean;
   /** Credit standing before any new order (cash-only accounts are always GOOD). */
@@ -252,7 +261,9 @@ export function toTripView(db: Database, t: DeliveryTrip): TripView {
 export function toCustomerView(db: Database, c: Customer): CustomerView {
   const standing = assessCredit(c, db.bills, db.settings, 0, c.creditLimit > 0 ? 'CREDIT' : null);
   const availableCredit = round2(c.creditLimit - c.currentOutstanding);
-  return { ...c, availableCredit, isOverdue: standing.overdueAmount > 0 || (c.creditLimit > 0 && availableCredit < 0), standing };
+  const channel = channelOf(c);
+  const owner = c.ownerId ? (db.owners ?? []).find((o) => o.id === c.ownerId) ?? null : null;
+  return { ...c, channel, seriesPrefix: db.series.prefix[CHANNEL_SERIES[channel]], owner, availableCredit, isOverdue: standing.overdueAmount > 0 || (c.creditLimit > 0 && availableCredit < 0), standing };
 }
 
 export function toItemView(db: Database, item: StockItem): ItemView {

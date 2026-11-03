@@ -15,6 +15,7 @@ import { COUNT_STATUS_LABEL } from './stocktake';
 import { daysToExpiry, expiryState, isInvoiced, type ExpiryState } from './dashboard';
 import { getDb } from './db';
 import { inr, localDate } from './orders';
+import { ownerLabel, ownerOf, UNASSIGNED } from './owners';
 import { parse, reportQuerySchema, type ReportQuery } from './schemas';
 import { availableQty } from './stock';
 
@@ -57,6 +58,14 @@ export interface ReportSummary {
   hint?: string;
 }
 
+/** A2: one line of a report's totals by collection owner. */
+export interface OwnerTotalRow {
+  owner: string;
+  count: number;
+  amount: number;
+  overdue: number | null;
+}
+
 export interface Report<R = Record<string, unknown>> {
   id: ReportId;
   title: string;
@@ -71,6 +80,8 @@ export interface Report<R = Record<string, unknown>> {
   totals: Partial<Record<keyof R & string, number>>;
   summary: ReportSummary[];
   notes: string[];
+  /** A2 (collections register, receivables ageing): totals per collection owner, with their column labels. */
+  byOwner?: { labels: [string, string, string | null]; rows: OwnerTotalRow[] };
 }
 
 const sum = <T>(xs: T[], f: (x: T) => number) => round2(xs.reduce((s, x) => s + f(x), 0));
@@ -260,9 +271,12 @@ export interface CollectionRow {
   total: number;
   reference: string;
   receivedBy: string;
+  /** A2: the customer's collection owner. */
+  owner: string;
   receiptId: string;
   orderId: string | null;
   customerId: string;
+  ownerId: string | null;
   contextKey: Receipt['context'];
 }
 
@@ -281,6 +295,7 @@ export const COLLECTION_COLUMNS: ReportColumn<CollectionRow>[] = [
   { key: 'total', label: 'Total', kind: 'money', total: true },
   { key: 'reference', label: 'Reference', csvOnly: true },
   { key: 'receivedBy', label: 'Received by' },
+  { key: 'owner', label: 'Collection owner' },
 ];
 
 export function collectionsRegister(db: Database, from: string, to: string): CollectionRow[] {
@@ -290,10 +305,11 @@ export function collectionsRegister(db: Database, from: string, to: string): Col
     .map((r) => {
       const mode = (m: TenderMode) => sum(r.components.filter((c) => c.mode === m), (c) => c.amount);
       const order = r.orderId ? db.orders.find((o) => o.id === r.orderId) : undefined;
+      const customer = db.customers.find((c) => c.id === r.customerId);
       return {
         date: dayOf(r.createdAt),
         receiptNo: r.receiptNo,
-        customer: db.customers.find((c) => c.id === r.customerId)?.name ?? '',
+        customer: customer?.name ?? '',
         context: RECEIPT_CONTEXT_LABEL[r.context],
         against: r.allocations.length ? r.allocations.map((a) => a.ref).join(', ') : order?.invoiceNo ?? '',
         cash: mode('CASH'),
@@ -308,9 +324,11 @@ export function collectionsRegister(db: Database, from: string, to: string): Col
         total: r.total,
         reference: r.components.map((c) => c.reference).filter(Boolean).join(', '),
         receivedBy: userName(db, r.createdBy),
+        owner: customer?.sisterCompany ? '' : ownerLabel(customer ? ownerOf(db, customer) : null),
         receiptId: r.id,
         orderId: r.orderId,
         customerId: r.customerId,
+        ownerId: customer?.ownerId ?? null,
         contextKey: r.context,
       };
     });
@@ -322,6 +340,8 @@ export function collectionsRegister(db: Database, from: string, to: string): Col
 
 export interface AgeingRow {
   customer: string;
+  /** A2: collection owner. */
+  owner: string;
   customerType: CustomerType;
   creditLimit: number;
   creditDays: number;
@@ -336,10 +356,12 @@ export interface AgeingRow {
   openBills: number;
   lastReceipt: string;
   customerId: string;
+  ownerId: string | null;
 }
 
 export const AGEING_COLUMNS: ReportColumn<AgeingRow>[] = [
   { key: 'customer', label: 'Customer' },
+  { key: 'owner', label: 'Collection owner' },
   { key: 'customerType', label: 'Customer type', csvOnly: true },
   { key: 'creditLimit', label: 'Credit limit', kind: 'money', csvOnly: true },
   { key: 'creditDays', label: 'Credit days', kind: 'int', csvOnly: true },
@@ -363,6 +385,7 @@ export function receivablesAgeing(db: Database, now = new Date()): AgeingRow[] {
       const b = Object.fromEntries(r.buckets.map((x) => [x.key, x.amount])) as Record<(typeof AGE_BUCKETS)[number]['key'], number>;
       return {
         customer: r.customer.name,
+        owner: r.customer.sisterCompany ? '' : ownerLabel(r.customer.owner),
         customerType: r.customer.customerType,
         creditLimit: r.customer.creditLimit,
         creditDays: r.customer.creditDays,
@@ -377,6 +400,7 @@ export function receivablesAgeing(db: Database, now = new Date()): AgeingRow[] {
         openBills: r.openBills,
         lastReceipt: r.lastReceiptAt ? dayOf(r.lastReceiptAt) : '',
         customerId: r.customer.id,
+        ownerId: r.customer.ownerId ?? null,
       };
     })
     .sort((a, b) => b.overdue - a.overdue || b.outstanding - a.outstanding);
@@ -920,6 +944,18 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
   const base = { id, title: meta.title, description: meta.description, snapshot: meta.snapshot, from, to, asOf: now.toISOString() };
   const make = <R>(columns: ReportColumn<R>[], rows: R[], summary: ReportSummary[], notes: string[]) =>
     ({ ...base, columns, rows, totals: totalsOf(columns, rows), summary, notes }) as unknown as Report;
+  // A2: one collection owner's customers, and totals per owner (Unassigned last; the sister company left out).
+  const owner = query.owner ?? '';
+  const ownerMatch = (r: { ownerId: string | null; owner: string }) => !owner || (owner === UNASSIGNED ? !r.ownerId && !!r.owner : r.ownerId === owner);
+  const withOwners = (report: Report, labels: [string, string, string | null], lines: { ownerId: string | null; sister: boolean; amount: number; overdue: number }[]) => {
+    const ids = [...(db.owners ?? []).map((o) => o.id as string | null), null].filter((id) => !owner || (owner === UNASSIGNED ? id === null : id === owner));
+    const rows = ids.map((id) => {
+      const mine = lines.filter((l) => !l.sister && (l.ownerId ?? null) === id);
+      return { owner: ownerLabel(id ? db.owners.find((o) => o.id === id) : null), count: mine.length, amount: sum(mine, (l) => l.amount), overdue: labels[2] ? sum(mine, (l) => l.overdue) : null };
+    });
+    if (owner) report.notes.push(`Showing ${rows[0]?.owner ?? 'one owner'}'s customers only.`);
+    return { ...report, byOwner: { labels, rows } };
+  };
 
   switch (id) {
     case 'SALES': {
@@ -955,8 +991,8 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
       );
     }
     case 'COLLECTIONS': {
-      const rows = collectionsRegister(db, from, to);
-      return make(
+      const rows = collectionsRegister(db, from, to).filter((r) => ownerMatch(r));
+      return withOwners(make(
         COLLECTION_COLUMNS,
         rows,
         [
@@ -967,11 +1003,11 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
           const rs = rows.filter((r) => r.contextKey === c);
           return `${RECEIPT_CONTEXT_LABEL[c]}: ${rs.length} receipt(s), ${inr(sum(rs, (r) => r.total))}`;
         }),
-      );
+      ), ['Receipts', 'Collected', null], rows.map((r) => ({ ownerId: r.ownerId, sister: !r.owner, amount: r.total, overdue: 0 })));
     }
     case 'AGEING': {
-      const rows = receivablesAgeing(db, now);
-      return make(
+      const rows = receivablesAgeing(db, now).filter((r) => ownerMatch(r));
+      return withOwners(make(
         AGEING_COLUMNS,
         rows,
         [
@@ -980,7 +1016,7 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
           { label: '30+ days', value: sum(rows, (r) => r.d30plus), kind: 'money' },
         ],
         ['As of now: open bills are aged by days past their due date (credit days after the bill date). The date range does not apply.'],
-      );
+      ), ['Customers', 'Outstanding', 'Overdue'], rows.map((r) => ({ ownerId: r.ownerId, sister: !r.owner, amount: r.outstanding, overdue: r.overdue })));
     }
     case 'STOCK': {
       const rows = stockPosition(db, now);
@@ -1094,11 +1130,17 @@ export const runReport = (query: ReportQuery) => buildReport(getDb(), query);
 
 const DECIMALS: Record<ColumnKind, number | null> = { text: 2, date: 2, money: 2, qty: null, int: 0, pct: null };
 
-/** The report as CSV: every column (including CSV-only ones), then a totals row. */
+/** The report as CSV: every column (including CSV-only ones), then a totals row, then (A2) the totals by owner. */
 export function reportCsv(report: Report) {
   const cols = report.columns;
   const rows: CsvCell[][] = report.rows.map((r) => cols.map((c) => r[c.key] as CsvCell));
   if (cols.some((c) => c.total)) rows.push(cols.map((c, i) => (i === 0 ? 'TOTAL' : c.total ? (report.totals[c.key] ?? 0) : null)));
+  if (report.byOwner) {
+    const [count, amount, overdue] = report.byOwner.labels;
+    rows.push(cols.map(() => null), cols.map((_, i) => ['TOTALS BY COLLECTION OWNER', count, amount, overdue][i] ?? null));
+    // Formatted here: these lines do not follow the main table's column formats.
+    for (const o of report.byOwner.rows) rows.push(cols.map((_, i) => [o.owner, String(o.count), o.amount.toFixed(2), o.overdue?.toFixed(2)][i] ?? null));
+  }
   return toCsv(
     cols.map((c) => c.label),
     rows,

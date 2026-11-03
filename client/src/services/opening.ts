@@ -12,6 +12,7 @@ import { requireAdmin } from './company';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict } from './errors';
 import { addDays, audit, inr, localDate } from './orders';
+import { isWmGodown } from './worldMarket';
 
 export const OPENING_KIND_LABEL: Record<OpeningKind, string> = {
   STOCK: 'Opening stock',
@@ -53,9 +54,13 @@ const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 const money = (s: string) => Number(s.replace(/[₹,\s]/g, ''));
 const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(new Date(s).getTime());
 
-function findItem(db: Readonly<Database>, ref: string): StockItem | null {
+/** A2: also by the WM- stock item name (World Market stock of the product); `wm` says the row named the WM- item. */
+function findItem(db: Readonly<Database>, ref: string): { item: StockItem; wm: boolean } | null {
   const k = norm(ref);
-  return db.items.find((i) => norm(i.sku) === k) ?? db.items.find((i) => norm(i.tallyName ?? '') === k) ?? db.items.find((i) => norm(i.name) === k) ?? null;
+  const plain = db.items.find((i) => norm(i.sku) === k) ?? db.items.find((i) => norm(i.tallyName ?? '') === k) ?? db.items.find((i) => norm(i.name) === k);
+  if (plain) return { item: plain, wm: false };
+  const wm = db.items.find((i) => i.wmTallyName && norm(i.wmTallyName) === k);
+  return wm ? { item: wm, wm: true } : null;
 }
 function findGodown(db: Readonly<Database>, ref: string): Godown | null {
   const k = norm(ref);
@@ -125,12 +130,15 @@ function parseFile(db: Readonly<Database>, kind: OpeningKind, text: string): Par
     if (kind === 'STOCK') {
       const [itemRef, godownRef, qtyRaw, rateRaw, batchRaw, expiryRaw] = COLUMNS.STOCK.map((c) => col(r, c));
       const cells = [itemRef, godownRef, qtyRaw, rateRaw, batchRaw || 'OPENING', expiryRaw || '—'];
-      const item = findItem(db, itemRef);
+      const found = findItem(db, itemRef);
+      const item = found?.item;
       const godown = findGodown(db, godownRef);
       const qty = money(qtyRaw);
       const rate = money(rateRaw || '0');
       if (!item) return fail(`Unknown item “${itemRef}” (use the SKU or the Tally name)`, cells);
       if (!godown) return fail(`Unknown godown “${godownRef}” (use ${db.godowns.filter((g) => g.active !== false).map((g) => g.code).join(' or ')})`, cells);
+      // A2: a WM- item is World Market stock; a World Market-only product has no Main Location item.
+      if ((found!.wm || item.wmLink === 'WM_ONLY') && !isWmGodown(godown)) return fail(`${item.wmTallyName} is World Market stock: use the World Market godown`, cells);
       if (!Number.isFinite(qty) || qty <= 0) return fail('Quantity must be above 0', cells);
       if (Number(qty.toFixed(item.uomPrecision)) !== qty) return fail(`${item.primaryUom} takes at most ${item.uomPrecision} decimal(s)`, cells);
       if (!Number.isFinite(rate) || rate < 0) return fail('Rate must be 0 or more', cells);

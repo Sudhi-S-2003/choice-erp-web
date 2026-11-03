@@ -48,6 +48,9 @@ export const useNumbering = () => useQuery({ queryKey: ['numbering'], queryFn: a
 export const useManageGodowns = () => useQuery({ queryKey: ['manage-godowns'], queryFn: api.manageGodowns });
 export const useIncoming = () => useQuery({ queryKey: ['incoming'], queryFn: api.incoming });
 export const useOpeningStatus = () => useQuery({ queryKey: ['opening'], queryFn: api.openingStatus });
+// A2: collection owners and World Market items.
+export const useOwners = () => useQuery({ queryKey: ['owners'], queryFn: api.owners });
+export const useWorldMarketLinks = () => useQuery({ queryKey: ['world-market-links'], queryFn: api.worldMarketLinks });
 export const useDriverTrips = (driverId: string) =>
   useQuery({ queryKey: ['driver-trips', driverId], queryFn: () => api.driverTrips(driverId) });
 export const useReceivables = () => useQuery({ queryKey: ['receivables'], queryFn: api.receivables });
