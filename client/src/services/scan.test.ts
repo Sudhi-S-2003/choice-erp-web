@@ -221,7 +221,7 @@ describe('new products from unmatched lines', () => {
     expect(() => scan.approveProduct(req.id, { purchaseRate: 300, sellingPrice: 285 }, DIVYA)).toThrow(/selling price is below the purchase rate/);
     const { item: created } = scan.approveProduct(req.id, { purchaseRate: 240, sellingPrice: 285, mrp: 290, note: 'Customer orders it weekly' }, DIVYA);
     expect(created).toMatchObject({ sku: 'CTL1003', id: 'item-ctl1003', shortCode: 'ABT', primaryUom: 'Nos', gstRate: 12, hsnCode: '0405', lastPurchaseRate: 240, mrp: 290, reorderLevel: 0 });
-    expect(db().prices.filter((p) => p.itemId === created.id).map((p) => p.unitPrice)).toEqual([285, 285, 285]);
+    expect(db().prices.filter((p) => p.itemId === created.id).map((p) => p.unitPrice)).toEqual([285, 285, 285, 285]); // A3: the Lulu list too
     expect(line(id, 6)).toMatchObject({ itemId: created.id, how: 'NEW_PRODUCT', state: 'MATCHED', rate: 285, qty: 10 });
     expect(lastEvent()).toMatchObject({ action: 'PRODUCT_APPROVED', userId: DIVYA, refs: { productRequestId: req.id, scanId: id } });
     expect(() => scan.approveProduct(req.id, { purchaseRate: 240, sellingPrice: 285 }, ADMIN)).toThrow(/already approved/);

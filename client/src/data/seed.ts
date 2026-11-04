@@ -8,7 +8,7 @@
 // numbering the demo script uses (CW / CR). FS is Food Solutions: Main (Pettah), a smaller DEMO book with its
 // own customers, suppliers, stock and FW / FR numbering. Users are the same in both; each has the other as a ledger.
 import { newSeries } from '../services/numbering';
-import type { CollectionOwner, CompanyCode, Customer, CustomerBill, Database, DbMeta, EmailSettings, ItemBatch, ItemPrice, OpeningState, PurchaseBill, StockItem, Supplier, User } from '../types';
+import type { CollectionOwner, CompanyCode, Customer, CustomerBill, CustomerPrice, Database, DbMeta, EmailSettings, ItemBatch, ItemPrice, OpeningState, PurchaseBill, Settings, StockItem, Supplier, User } from '../types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -17,8 +17,23 @@ interface SeedItem extends Omit<StockItem, 'id'> {
   batches: { godownId: string; batchNumber: string; expiryDate: string; qtyPhysical: number }[];
 }
 
-/** A1: storage schema of the per-company books (12 = A1, 13 = A2). A book saved under an older schema is rebuilt. */
-export const SCHEMA_VERSION = 13;
+/** A1: storage schema of the per-company books (12 = A1, 13 = A2, 14 = A3). A book saved under an older schema is rebuilt. */
+export const SCHEMA_VERSION = 14;
+
+/**
+ * A3: the price guards and Tally ledgers per company. Billing may cut a rate up to 5% below the price that applies and
+ * give a discount up to ₹500 and 2% of the invoice without approval; a margin under 3% warns. CTL posts the discount to
+ * Trade Discount and freight to CARRIAGE OUTWARDS; FS has no CARRIAGE OUTWARDS ledger, so its freight goes to PACKING AND
+ * FORWARDING (the research mapping) and its discount to DISCOUNT ALLOWED. The supervisor can change all of them.
+ */
+export const priceGuards = (company: CompanyCode): Pick<Settings, 'rateCutHoldPct' | 'minMarginPct' | 'discountLimitAmount' | 'discountLimitPct' | 'discountLedger' | 'freightLedger'> => ({
+  rateCutHoldPct: 5,
+  minMarginPct: 3,
+  discountLimitAmount: 500,
+  discountLimitPct: 2,
+  discountLedger: company === 'FS' ? 'DISCOUNT ALLOWED' : 'Trade Discount',
+  freightLedger: company === 'FS' ? 'PACKING AND FORWARDING' : 'CARRIAGE OUTWARDS',
+});
 
 /** A1: one company's book. CTL is the default, so the tests' `buildSeed()` is the CTL demo book. */
 export function buildSeed(now: Date = new Date(), company: CompanyCode = 'CTL'): Database {
@@ -166,7 +181,7 @@ function baseSeed(now: Date): Database {
   const seedItems: SeedItem[] = [
     {
       sku: 'CTL1001', shortCode: 'CBB', group: 'Frozen chicken', brand: 'CHOICE FARMS', category: 'FROZEN MEAT PRODUCTS', name: 'Chicken Breast Boneless 2kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '0207', gstRate: 5, mrp: 650, lastPurchaseRate: 512, reorderLevel: 20,
-      prices: [{ level: 'INSTITUTIONAL', price: 580 }, { level: 'Cash & Carry', price: 620 }, { level: 'Retail', price: 640 }],
+      prices: [{ level: 'INSTITUTIONAL', price: 580 }, { level: 'Cash & Carry', price: 620 }, { level: 'Retail', price: 640 }, { level: 'Lulu', price: 600 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'B-2610-CHK', expiryDate: '2027-08-31', qtyPhysical: 12 },
         { godownId: 'gdn-ptt', batchNumber: 'B-2610-PTT', expiryDate: '2027-08-31', qtyPhysical: 5 },
@@ -174,7 +189,7 @@ function baseSeed(now: Date): Database {
     },
     {
       sku: 'CTL1002', shortCode: 'CNG', group: 'Frozen chicken', brand: 'CHOICE FARMS', category: 'FROZEN MEAT PRODUCTS', name: 'Chicken Nuggets 1kg', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '1602', gstRate: 5, mrp: 340, lastPurchaseRate: 252, reorderLevel: 25,
-      prices: [{ level: 'INSTITUTIONAL', price: 290 }, { level: 'Cash & Carry', price: 310 }, { level: 'Retail', price: 325 }],
+      prices: [{ level: 'INSTITUTIONAL', price: 290 }, { level: 'Cash & Carry', price: 310 }, { level: 'Retail', price: 325 }, { level: 'Lulu', price: 300 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'NGT-101', expiryDate: '2027-06-30', qtyPhysical: 26 },
         { godownId: 'gdn-ptt', batchNumber: 'NGT-102', expiryDate: '2027-06-30', qtyPhysical: 14 },
@@ -182,7 +197,7 @@ function baseSeed(now: Date): Database {
     },
     {
       sku: 'MCC-9MM', shortCode: 'MFF', group: 'Frozen fries & veg', brand: 'MCCAIN', category: 'FROZEN POTATO', wmTallyName: 'WM-MCCAIN FRENCH FRIES 9 MM-KG', wmLink: 'EXACT', name: 'MCCAIN FRENCH FRIES 9 MM-KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2004', gstRate: 5, mrp: 155, lastPurchaseRate: 117.5, reorderLevel: 300,
-      prices: [{ level: 'INSTITUTIONAL', price: 135 }, { level: 'Cash & Carry', price: 141 }, { level: 'Retail', price: 148 }],
+      prices: [{ level: 'INSTITUTIONAL', price: 135 }, { level: 'Cash & Carry', price: 141 }, { level: 'Retail', price: 148 }, { level: 'Lulu', price: 138 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'MC-881', expiryDate: '2027-10-31', qtyPhysical: 600 },
         { godownId: 'gdn-ptt', batchNumber: 'MC-882', expiryDate: '2027-10-31', qtyPhysical: 340 },
@@ -190,7 +205,7 @@ function baseSeed(now: Date): Database {
     },
     {
       sku: 'MILK-UHT', shortCode: 'MMC', group: 'Dairy', brand: 'MILKY MIST', category: 'DAIRY PRODUCTS', name: 'MILKY MIST UHT CREAM 1LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '0401', gstRate: 5, mrp: 270, lastPurchaseRate: 214, reorderLevel: 60,
-      prices: [{ level: 'INSTITUTIONAL', price: 245 }, { level: 'Cash & Carry', price: 259.2 }, { level: 'Retail', price: 265 }],
+      prices: [{ level: 'INSTITUTIONAL', price: 245 }, { level: 'Cash & Carry', price: 259.2 }, { level: 'Retail', price: 265 }, { level: 'Lulu', price: 252 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'MM-551', expiryDate: '2027-04-30', qtyPhysical: 80 },
         { godownId: 'gdn-ptt', batchNumber: 'MM-552', expiryDate: '2027-04-30', qtyPhysical: 45 },
@@ -198,7 +213,7 @@ function baseSeed(now: Date): Database {
     },
     {
       sku: 'FORT-SUN', shortCode: 'FFS', group: 'Oils', brand: 'FORTUNE', category: null, wmTallyName: 'WM-FORTUNE FRYOLA SUN 1 LTR', wmLink: 'EXACT', name: 'FORTUNE FRYOLA SUN 1 LTR', primaryUom: 'Nos', uomPrecision: 0, hsnCode: '1512', gstRate: 5, mrp: 195, lastPurchaseRate: 151, reorderLevel: 80,
-      prices: [{ level: 'INSTITUTIONAL', price: 172 }, { level: 'Cash & Carry', price: 180 }, { level: 'Retail', price: 190 }],
+      prices: [{ level: 'INSTITUTIONAL', price: 172 }, { level: 'Cash & Carry', price: 180 }, { level: 'Retail', price: 190 }, { level: 'Lulu', price: 180 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'FT-901', expiryDate: '2027-07-31', qtyPhysical: 120 },
         { godownId: 'gdn-ptt', batchNumber: 'FT-902', expiryDate: '2027-07-31', qtyPhysical: 60 },
@@ -206,7 +221,7 @@ function baseSeed(now: Date): Database {
     },
     {
       sku: 'FRUIT-88', shortCode: 'FSC', group: 'Sauces & mayo', brand: 'FRUITOMAN', category: 'SAUCES', wmTallyName: "WM-FRUITOMAN'S 8X8 SAUCE - 200 GM", wmLink: 'NORMALISED', wmCheck: true, name: "FRUITOMAN'S 8X8 SAUCE-200 GM", primaryUom: 'Nos', uomPrecision: 0, hsnCode: '2103', gstRate: 12, mrp: 36, lastPurchaseRate: 22.4, reorderLevel: 100,
-      prices: [{ level: 'INSTITUTIONAL', price: 26.5 }, { level: 'Cash & Carry', price: 28.8 }, { level: 'Retail', price: 32 }],
+      prices: [{ level: 'INSTITUTIONAL', price: 26.5 }, { level: 'Cash & Carry', price: 28.8 }, { level: 'Retail', price: 32 }, { level: 'Lulu', price: 27.5 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'FM-110', expiryDate: '2027-05-15', qtyPhysical: 150 },
         { godownId: 'gdn-ptt', batchNumber: 'FM-111', expiryDate: '2027-05-15', qtyPhysical: 90 },
@@ -214,7 +229,7 @@ function baseSeed(now: Date): Database {
     },
     {
       sku: 'CUIS-MAYO', shortCode: 'CVM', group: 'Sauces & mayo', brand: 'CUISINARY', category: 'SAUCES', name: 'CUISINARY VALUE MAYO REGULAR 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '2103', gstRate: 12, mrp: 145, lastPurchaseRate: 103, reorderLevel: 40,
-      prices: [{ level: 'INSTITUTIONAL', price: 120 }, { level: 'Cash & Carry', price: 126.68 }, { level: 'Retail', price: 135 }],
+      prices: [{ level: 'INSTITUTIONAL', price: 120 }, { level: 'Cash & Carry', price: 126.68 }, { level: 'Retail', price: 135 }, { level: 'Lulu', price: 123 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: 'CS-441', expiryDate: '2027-03-31', qtyPhysical: 45 },
         { godownId: 'gdn-ptt', batchNumber: 'CS-442', expiryDate: '2027-03-31', qtyPhysical: 30 },
@@ -222,7 +237,7 @@ function baseSeed(now: Date): Database {
     },
     {
       sku: '2M-WHITE', shortCode: 'WCC', group: 'Bakery & confectionery', brand: '2 M', category: 'COCOA PRODUCTS', name: '2M WHITE COMPOUND CHIPS 1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '1806', gstRate: 18, mrp: 290, lastPurchaseRate: 214, reorderLevel: 40,
-      prices: [{ level: 'INSTITUTIONAL', price: 245 }, { level: 'Cash & Carry', price: 257.14 }, { level: 'Retail', price: 275 }],
+      prices: [{ level: 'INSTITUTIONAL', price: 245 }, { level: 'Cash & Carry', price: 257.14 }, { level: 'Retail', price: 275 }, { level: 'Lulu', price: 250 }],
       batches: [
         { godownId: 'gdn-chk', batchNumber: '2M-771', expiryDate: '2027-09-30', qtyPhysical: 35 },
         { godownId: 'gdn-ptt', batchNumber: '2M-772', expiryDate: '2027-09-30', qtyPhysical: 20 },
@@ -230,7 +245,7 @@ function baseSeed(now: Date): Database {
     },
     {
       sku: 'EXP-TEST', shortCode: 'PGP', group: 'Frozen fries & veg', brand: 'PAGRO', category: 'VEGETABLES-PRESERVED', name: 'PAGRO GREEN PEAS-1KG (Near-Expiry Alert)', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '0710', gstRate: 5, mrp: 120, lastPurchaseRate: 84, reorderLevel: 10,
-      prices: [{ level: 'INSTITUTIONAL', price: 100 }, { level: 'Cash & Carry', price: 107.95 }, { level: 'Retail', price: 115 }],
+      prices: [{ level: 'INSTITUTIONAL', price: 100 }, { level: 'Cash & Carry', price: 107.95 }, { level: 'Retail', price: 115 }, { level: 'Lulu', price: 104 }],
       batches: [
         // Expiring in 10 days, relative to seed time
         { godownId: 'gdn-chk', batchNumber: 'EXP-BATCH-09', expiryDate: new Date(now.getTime() + 10 * DAY_MS).toISOString().slice(0, 10), qtyPhysical: 8 },
@@ -241,8 +256,15 @@ function baseSeed(now: Date): Database {
       // real data, where some twins differ beyond spacing). The supervisor links it by hand (World Market items).
       sku: 'WM-PEAS', shortCode: 'GPF', group: 'Frozen fries & veg', brand: 'PAGRO', category: 'VEGETABLES-PRESERVED', name: 'GREEN PEAS FROZEN/PAGRO/1KG', primaryUom: 'Kg', uomPrecision: 3, hsnCode: '0710', gstRate: 5, mrp: 120, lastPurchaseRate: 84, reorderLevel: 0,
       tallyName: null, wmTallyName: 'WM-GREEN PEAS FROZEN/PAGRO/1KG', wmLink: 'WM_ONLY',
-      prices: [{ level: 'INSTITUTIONAL', price: 100 }, { level: 'Cash & Carry', price: 107.95 }, { level: 'Retail', price: 115 }],
+      prices: [{ level: 'INSTITUTIONAL', price: 100 }, { level: 'Cash & Carry', price: 107.95 }, { level: 'Retail', price: 115 }, { level: 'Lulu', price: 104 }],
       batches: [{ godownId: 'gdn-ptt', batchNumber: 'GPW-301', expiryDate: '2027-06-30', qtyPhysical: 24 }],
+    },
+    {
+      // A3: list prices close to cost (₹190), so the margin warning and the below-cost hold can be shown: 2.6% margin at
+      // Institutional (under the 3% minimum), 3.6% at Cash & Carry; any rate under ₹190 is below cost. Invented item.
+      sku: 'SAUS-500', shortCode: 'CSG', group: 'Frozen chicken', brand: 'CHOICE FARMS', category: 'FROZEN MEAT PRODUCTS', name: 'Chicken Sausages 500g', primaryUom: 'Pack', uomPrecision: 0, hsnCode: '1601', gstRate: 12, mrp: 230, lastPurchaseRate: 190, reorderLevel: 10,
+      prices: [{ level: 'INSTITUTIONAL', price: 195 }, { level: 'Cash & Carry', price: 197 }, { level: 'Retail', price: 210 }, { level: 'Lulu', price: 194 }],
+      batches: [{ godownId: 'gdn-chk', batchNumber: 'SSG-201', expiryDate: '2027-02-28', qtyPhysical: 30 }],
     },
   ];
 
@@ -253,7 +275,7 @@ function baseSeed(now: Date): Database {
     const id = `item-${item.sku.toLowerCase()}`;
     items.push({ id, ...item });
     for (const price of p) {
-      prices.push({ id: `${id}-${price.level}`, itemId: id, priceLevel: price.level, unitPrice: price.price });
+      prices.push({ id: `${id}-${price.level}`, itemId: id, priceLevel: price.level, unitPrice: price.price, source: 'SEED' });
     }
     for (const batch of b) {
       batches.push({
@@ -306,6 +328,11 @@ function baseSeed(now: Date): Database {
     bills,
     items,
     prices,
+    // A3: DEMO customer prices on pairs the scripted scenarios do not bill (so their figures stay as they were).
+    customerPrices: CTL_CUSTOMER_PRICES.map(([customerId, itemId, unitPrice]): CustomerPrice => ({
+      id: `cpr-${customerId}-${itemId}`, customerId, itemId, unitPrice, source: 'SEED', sampleCount: null, lastDate: null, levelLabel: null, updatedBy: null, updatedAt: at(30),
+    })),
+    priceChanges: [],
     batches,
     vehicles,
     // D: parking yards with placeholder names (the supervisor renames them); Yard 4 starts empty.
@@ -343,7 +370,7 @@ function baseSeed(now: Date): Database {
     // E: purchase orders above ₹50,000 need the supervisor's approval before they are sent.
     settings: {
       creditWarnPct: 80, overdueGraceDays: 30, ewayThreshold: 0, companyStateCode: '32', invoicingCompanyCode: 'CTL', nearExpiryDays: 30,
-      changeFloat: 4000, poApprovalLimit: 50000,
+      changeFloat: 4000, poApprovalLimit: 50000, ...priceGuards('CTL'),
     },
     // Next numbers to mint: ORD-2026-0001, TRIP-2026-0045, CW-05696/26-27, CR-03009/26-27, RCT-00001/26-27,
     // DC-00001/26-27; e-Invoice Ack and e-Way Bill numbers are DEMO series. The supervisor raises the series
@@ -361,6 +388,13 @@ function baseSeed(now: Date): Database {
  * A2: DEMO collection owners (invented names, standing in for the Tally Sundry Debtors sub-groups). Divya is
  * linked to the demo persona Divya R, who gets "My customers"; customers without an owner are Unassigned.
  */
+/** A3: DEMO customer prices (CTL): ABC Food Services' mayo, Cape Comorin's cream and Lulu's compound chips. */
+const CTL_CUSTOMER_PRICES: [string, string, number][] = [
+  ['cust-002', 'item-cuis-mayo', 122],
+  ['cust-008', 'item-milk-uht', 250],
+  ['cust-004', 'item-2m-white', 248],
+];
+
 const CTL_OWNERS: CollectionOwner[] = [
   { id: 'own-counter', name: 'Billing counter', title: null, tallyGroup: 'BILLING', staffUserId: null },
   { id: 'own-divya', name: 'Divya', title: null, tallyGroup: 'DIVYA', staffUserId: 'usr-divya' },
@@ -486,6 +520,8 @@ function fsBook(base: Database, now: Date): Database {
     bills,
     suppliers,
     purchaseBills: base.purchaseBills.filter((b) => suppliers.some((s) => s.id === b.supplierId)),
+    // A3: FS keeps the same demo lists; one customer price of its own (Hotel Kovalam Sands' cream).
+    customerPrices: [{ id: 'cpr-cust-101-item-milk-uht', customerId: 'cust-101', itemId: 'item-milk-uht', unitPrice: 252, source: 'SEED', sampleCount: null, lastDate: null, levelLabel: null, updatedBy: null, updatedAt: thirtyDaysAgo(now) }],
     emailSettings: {
       ...base.emailSettings,
       senderName: 'Food Solutions',
@@ -493,7 +529,7 @@ function fsBook(base: Database, now: Date): Database {
       replyTo: 'accounts@foodsolutions.demo',
       footer: 'This is an automated message from Food Solutions, Pettah, Thiruvananthapuram. Please do not reply to this address: write to the reply-to address or call 0471 247 0100.',
     },
-    settings: { ...base.settings, invoicingCompanyCode: 'FS' },
+    settings: { ...base.settings, invoicingCompanyCode: 'FS', ...priceGuards('FS') },
     // DEMO starts for FS (the real book continues from Tally's last numbers).
     series: newSeries('FS', { INST: 1201, RET: 801 }, now),
     meta: demoMeta('FS'),

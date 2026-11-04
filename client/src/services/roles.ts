@@ -33,6 +33,9 @@ export function setActingRole(role: UserRole | null) {
   actingRole = role;
 }
 
+/** A3: the role the signed-in person acts as (null in tests unless set). */
+export const currentActingRole = () => actingRole;
+
 /** Called by `transact` at the start of every write, so a gate's role never leaks into the next request. */
 export function resetGateRole() {
   gateRole = null;

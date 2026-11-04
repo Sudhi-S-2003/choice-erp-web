@@ -32,6 +32,8 @@ import {
   Vault,
   Wallet,
   Warehouse,
+  BadgePercent,
+  Tags,
 } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
@@ -140,6 +142,8 @@ function DesktopShell() {
   const { role, user } = useActor();
   const { data: flagged = [] } = useOrders(['DISCREPANCY_FLAGGED']);
   const { data: holds = [] } = useOrders(['CREDIT_HOLD']);
+  // A3: orders waiting for the supervisor's price approval.
+  const { data: priceHolds = [] } = useOrders(['PRICE_HOLD']);
   // E: the supervisor's purchase approvals and stock-take adjustments waiting.
   const { data: poApprovals = [] } = usePurchaseOrders(['AWAITING_APPROVAL']);
   const { data: bills = [] } = useSupplierBills();
@@ -175,6 +179,7 @@ function DesktopShell() {
       { to: '/purchase/bills', label: 'Supplier bills', icon: <FileCheck2 className={icon} /> },
       { to: '/purchase/scan', label: 'Scan bill', icon: <ScanLine className={icon} />, count: openScans(billScans), tone: 'amber' },
       { to: '/purchase/new-products', label: 'New products', icon: <PackagePlus className={icon} />, count: pendingProducts, tone: 'amber' },
+      { to: '/purchase/prices', label: 'Price lists', icon: <Tags className={icon} /> },
       { to: '/purchase/payments', label: 'Supplier payments', icon: <Wallet className={icon} /> },
       { to: '/purchase/suppliers', label: 'Suppliers', icon: <Truck className={icon} /> },
       ...(role === 'PURCHASE' ? [{ to: '/purchase/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} /> }] : []),
@@ -204,6 +209,7 @@ function DesktopShell() {
       title: 'Supervisor',
       items: [
         { to: '/admin/overrides', label: 'Credit approvals', icon: <ShieldCheck className={icon} />, count: holds.length },
+        { to: '/admin/price-approvals', label: 'Price approvals', icon: <BadgePercent className={icon} />, count: priceHolds.length },
         ...(role === 'ADMIN'
           ? [
               { to: '/admin/purchase-approvals', label: 'Purchase approvals', icon: <ShieldCheck className={icon} />, count: poApprovals.length + billApprovals, tone: 'amber' as const },

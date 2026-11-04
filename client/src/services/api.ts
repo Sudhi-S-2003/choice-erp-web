@@ -1,11 +1,13 @@
 // Async facade over the in-memory services, shaped like the REST client the app will use
 // once the Express backend lands. Swap these bodies for fetch() calls; hooks stay unchanged.
-import type { CompanyCode, EmailEvent, OpeningKind, OrderStatus, PoStatus, ScanKind } from '../types';
+import type { CompanyCode, Database, EmailEvent, OpeningKind, OrderStatus, PoStatus, SalesOrder, ScanKind } from '../types';
 import * as activity from './activity';
 import * as alerts from './alerts';
 import * as channels from './channels';
 import * as collections from './collections';
 import * as company from './company';
+import * as compliance from './compliance';
+import { getDb } from './db';
 import * as counter from './counter';
 import * as crew from './crew';
 import * as dashboard from './dashboard';
@@ -24,6 +26,7 @@ import * as overrides from './overrides';
 import * as owners from './owners';
 import * as overviewSvc from './overview';
 import * as payables from './payables';
+import * as pricing from './pricing';
 import * as purchase from './purchase';
 import * as reorder from './reorder';
 import * as reports from './reports';
@@ -217,7 +220,7 @@ export const api = {
   receiveIncoming: (id: string, body: intercompany.ReceiveIncomingInput, actorId: string) => call(() => intercompany.receiveIncoming(id, body, actorId)),
   billIncoming: (id: string, note: string | undefined, actorId: string) => call(() => intercompany.billIncoming(id, { note }, actorId)),
   openingStatus: () => call(opening.openingStatus),
-  openingTemplate: (kind: OpeningKind) => call(() => opening.openingTemplate(kind)),
+  openingSample: (kind: OpeningKind) => call(() => opening.openingSample(kind)),
   previewOpening: (kind: OpeningKind, text: string) => call(() => opening.previewOpening(kind, text)),
   postOpening: (kind: OpeningKind, text: string, replace: boolean, actorId: string) => call(() => opening.postOpening(kind, text, { replace }, actorId)),
   markGoLive: (actorId: string) => call(() => opening.markGoLive(actorId)),
@@ -232,4 +235,22 @@ export const api = {
   unlinkWm: (itemId: string, reason: string, actorId: string) => call(() => worldMarket.unlinkWm(itemId, { reason }, actorId)),
   linkWm: (wmItemId: string, targetItemId: string, actorId: string) => call(() => worldMarket.linkWm(wmItemId, { targetItemId }, actorId)),
   setItemDormant: (itemId: string, dormant: boolean, reason: string | undefined, actorId: string) => call(() => itemMaster.setItemDormant(itemId, { dormant, reason }, actorId)),
+
+  // A3: price lists, customer prices, the price check and hold, margin.
+  priceLists: (q: pricing.PriceListQuery) => call(() => pricing.priceLists(q)),
+  setListPrice: (body: unknown, actorId: string) => call(() => pricing.setListPrice(body, actorId)),
+  cancelScheduledPrice: (body: unknown, actorId: string) => call(() => pricing.cancelScheduledPrice(body, actorId)),
+  priceHistory: (itemId: string) => call(() => pricing.priceHistory(itemId)),
+  exportPriceCsv: () => call(pricing.exportPriceCsv),
+  priceSampleCsv: () => call(pricing.priceSampleCsv),
+  previewPriceCsv: (text: string) => call(() => pricing.previewPriceCsv(text)),
+  importPriceCsv: (text: string, reason: string, actorId: string) => call(() => pricing.importPriceCsv(text, { reason }, actorId)),
+  customerPrices: (customerId: string) => call(() => pricing.customerPrices(customerId)),
+  setCustomerPrice: (body: unknown, actorId: string) => call(() => pricing.setCustomerPrice(body, actorId)),
+  removeCustomerPrice: (body: unknown, actorId: string) => call(() => pricing.removeCustomerPrice(body, actorId)),
+  pricePreview: (input: pricing.PriceCheckInput, actorId: string) => call(() => pricing.pricePreview(input, actorId)),
+  priceReview: (orderId: string, actorId: string) => call(() => pricing.priceReview(orderId, actorId)),
+  approvePrice: (id: string, note: string, actorId: string) => call(() => orders.approvePriceHold(id, { note }, actorId)),
+  rejectPrice: (id: string, note: string, actorId: string) => call(() => orders.rejectPriceHold(id, { note }, actorId)),
+  einvoiceJson: (orderId: string) => call(() => compliance.einvoiceJson(getDb() as Database, getDb().orders.find((o) => o.id === orderId)! as SalesOrder)),
 };

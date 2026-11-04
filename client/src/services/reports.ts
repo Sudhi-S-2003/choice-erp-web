@@ -17,12 +17,13 @@ import { getDb } from './db';
 import { inr, localDate } from './orders';
 import { ownerLabel, ownerOf, UNASSIGNED } from './owners';
 import { parse, reportQuerySchema, type ReportQuery } from './schemas';
+import { assertCostViewer, marginRows, type MarginBy, type MarginRow } from './pricing';
 import { availableQty } from './stock';
 
-export type ReportId = 'SALES' | 'HSN' | 'COLLECTIONS' | 'AGEING' | 'STOCK' | 'DAMAGE' | 'PO_LEDGER' | 'PURCHASES' | 'PAYABLES' | 'SUPPLIER_PAYMENTS' | 'STOCK_VARIANCE';
+export type ReportId = 'SALES' | 'HSN' | 'COLLECTIONS' | 'AGEING' | 'STOCK' | 'DAMAGE' | 'PO_LEDGER' | 'PURCHASES' | 'PAYABLES' | 'SUPPLIER_PAYMENTS' | 'STOCK_VARIANCE' | 'MARGIN';
 
 export const REPORTS: { id: ReportId; title: string; description: string; snapshot: boolean; roles: UserRole[] }[] = [
-  { id: 'SALES', title: 'Sales register', description: 'Invoice-wise: taxable value, CGST / SGST / IGST, round-off, total and payment mode.', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
+  { id: 'SALES', title: 'Sales register', description: 'Invoice-wise: taxable value, CGST / SGST / IGST, discount after tax, round-off, total and payment mode.', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
   { id: 'HSN', title: 'HSN-wise tax summary', description: 'Quantity, taxable value and tax per HSN code and GST rate (GSTR-1 table 12).', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
   { id: 'COLLECTIONS', title: 'Collections register', description: 'Every receipt, split by mode: counter, on delivery and against old bills.', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
   { id: 'AGEING', title: 'Receivables ageing', description: 'Open bills per customer by days past due: 0–7, 8–15, 16–30, 30+.', snapshot: true, roles: ['ADMIN', 'MANAGEMENT'] },
@@ -34,6 +35,8 @@ export const REPORTS: { id: ReportId; title: string; description: string; snapsh
   { id: 'PAYABLES', title: 'Payables ageing', description: 'Open supplier bills by days past due: not due, 0–7, 8–15, 16–30, 30+.', snapshot: true, roles: ['PURCHASE', 'ADMIN', 'MANAGEMENT'] },
   { id: 'SUPPLIER_PAYMENTS', title: 'Supplier payments register', description: 'Every payment voucher by mode: cash from the counter, bank and cheque.', snapshot: false, roles: ['PURCHASE', 'ADMIN', 'MANAGEMENT'] },
   { id: 'STOCK_VARIANCE', title: 'Stock variance register', description: 'Blind-count variances against physical stock, at cost, with the supervisor decision.', snapshot: false, roles: ['ADMIN', 'MANAGEMENT'] },
+  // A3: cost and margin — the supervisor, the MD and purchase only (never billing).
+  { id: 'MARGIN', title: 'Margin by item, brand or customer', description: 'Taxable value against cost (the last purchase rate) for invoices in the range, lowest margin first.', snapshot: false, roles: ['ADMIN', 'MANAGEMENT', 'PURCHASE'] },
 ];
 
 export const reportsFor = (role: UserRole) => REPORTS.filter((r) => r.roles.includes(role));
@@ -132,6 +135,8 @@ export interface SalesRow {
   sgst: number;
   igst: number;
   freight: number;
+  /** A3: the invoice discount after tax (Trade Discount / DISCOUNT ALLOWED). */
+  discount: number;
   roundOff: number;
   total: number;
   paymentMode: string;
@@ -154,6 +159,7 @@ export const SALES_COLUMNS: ReportColumn<SalesRow>[] = [
   { key: 'sgst', label: 'SGST', kind: 'money', total: true },
   { key: 'igst', label: 'IGST', kind: 'money', total: true },
   { key: 'freight', label: 'Freight', kind: 'money', total: true, csvOnly: true },
+  { key: 'discount', label: 'Discount (after tax)', kind: 'money', total: true },
   { key: 'roundOff', label: 'Round-off', kind: 'money', total: true },
   { key: 'total', label: 'Invoice total', kind: 'money', total: true },
   { key: 'paymentMode', label: 'Payment mode' },
@@ -181,6 +187,7 @@ export function salesRegister(db: Database, from: string, to: string): SalesRow[
       sgst: o.sgstAmount,
       igst: o.igstAmount,
       freight: o.extraCharges,
+      discount: o.discountAmount ?? 0,
       roundOff: o.roundOff,
       total: o.grandTotal,
       paymentMode: o.paymentMode ? PAYMENT_MODE_LABEL[o.paymentMode] : '',
@@ -970,13 +977,17 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
           { label: 'GST', value: tax, kind: 'money', hint: `incl. IGST ${inr(sum(rows, (r) => r.igst))}` },
           { label: 'Sales incl. GST', value: sum(rows, (r) => r.total), kind: 'money', hint: 'Matches the MD dashboard for the same dates' },
         ],
-        ['Invoices are dated when they are minted: at dispatch for deliveries, at payment for counter sales. Cancelled orders never carry an invoice.'],
+        [
+          'Invoices are dated when they are minted: at dispatch for deliveries, at payment for counter sales. Cancelled orders never carry an invoice.',
+          'Each row: taxable value + GST + freight − discount + round-off = invoice total. The discount comes after tax (GST is on the full taxable value), as Tally books it.',
+        ],
       );
     }
     case 'HSN': {
       const rows = hsnSummaryReport(db, from, to);
       const sales = salesRegister(db, from, to);
       const freight = sum(sales, (r) => r.freight);
+      const discount = sum(sales, (r) => r.discount);
       const roundOff = sum(sales, (r) => r.roundOff);
       return make(
         HSN_COLUMNS,
@@ -985,9 +996,12 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
           { label: 'HSN lines', value: rows.length, kind: 'int' },
           { label: 'Taxable value', value: sum(rows, (r) => r.taxable), kind: 'money' },
           { label: 'Total tax', value: sum(rows, (r) => r.totalTax), kind: 'money' },
-          { label: 'Freight + round-off', value: round2(freight + roundOff), kind: 'money', hint: 'Outside HSN; adds up to the sales register total' },
+          { label: 'Freight − discount + round-off', value: round2(freight - discount + roundOff), kind: 'money', hint: 'Outside HSN; adds up to the sales register total' },
         ],
-        [`HSN value ${inr(sum(rows, (r) => r.value))} + freight ${inr(freight)} + round-off ${inr(roundOff)} = sales register ${inr(sum(sales, (r) => r.total))}.`],
+        [
+          `HSN value ${inr(sum(rows, (r) => r.value))} + freight ${inr(freight)}${discount ? ` − discount ${inr(discount)}` : ''} + round-off ${inr(roundOff)} = sales register ${inr(sum(sales, (r) => r.total))}.`,
+          'The invoice discount is after tax: it never lowers the taxable value or the GST in this summary.',
+        ],
       );
     }
     case 'COLLECTIONS': {
@@ -1105,6 +1119,37 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
           { label: 'Cheque', value: sum(rows, (r) => r.cheque), kind: 'money' },
         ],
         ['Cash payments come out of the billing counter drawer and appear as expense lines, with their voucher, in that day’s counter closing.'],
+      );
+    }
+    case 'MARGIN': {
+      assertCostViewer(db, query.actorId);
+      const by: MarginBy = query.marginBy ?? 'ITEM';
+      const rows = marginRows(db, invoicesIn(db, from, to), by);
+      const revenue = sum(rows, (r) => r.revenue);
+      const margin = sum(rows, (r) => r.margin);
+      const columns: ReportColumn<MarginRow>[] = [
+        { key: 'label', label: by === 'ITEM' ? 'Item' : by === 'BRAND' ? 'Brand' : 'Customer' },
+        ...(by === 'ITEM' ? [{ key: 'qty' as const, label: 'Quantity', kind: 'qty' as const, total: true }] : []),
+        { key: 'revenue', label: 'Taxable value', kind: 'money', total: true },
+        { key: 'cost', label: 'Cost', kind: 'money', total: true },
+        { key: 'margin', label: 'Margin', kind: 'money', total: true },
+        { key: 'pct', label: 'Margin %', kind: 'pct' },
+        { key: 'belowCost', label: 'Lines below cost', kind: 'int', total: true },
+        ...(by === 'CUSTOMER' ? [{ key: 'discounts' as const, label: 'Discounts (after tax)', kind: 'money' as const, total: true }] : []),
+      ];
+      return make(
+        columns,
+        rows,
+        [
+          { label: 'Taxable value', value: revenue, kind: 'money', hint: `${invoicesIn(db, from, to).length} invoice(s)` },
+          { label: 'Cost', value: sum(rows, (r) => r.cost), kind: 'money', hint: 'Last purchase rate × quantity' },
+          { label: 'Gross margin', value: margin, kind: 'money', hint: revenue > 0 ? `${round2((margin / revenue) * 100)}% · matches the MD dashboard` : 'No sales in the range' },
+          { label: 'Lines below cost', value: rows.reduce((s, r) => s + r.belowCost, 0), kind: 'int' },
+        ],
+        [
+          'Cost is the last purchase rate in the book (a supplier bill or an accepted receiving note), else the item’s purchase rate. GST, freight and the after-tax discount are left out of the margin, as on the MD dashboard.',
+          'For the supervisor, the MD and purchase only: billing never sees cost or margin.',
+        ],
       );
     }
     case 'STOCK_VARIANCE': {

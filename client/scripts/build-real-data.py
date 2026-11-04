@@ -19,8 +19,15 @@ A2 (dataset version 2):
     (majority), else a Tally group or name hint, else INSTITUTIONAL; and their collection owner = the Sundry
     Debtors sub-group they sit under (none = unassigned). `owners` lists the sub-groups with tidied names.
 
-Interim rules (A3 replaces them; the app labels them):
-  - Price = the most recent sampled sales rate per item (ex-GST), else blank (billing types it).
+A3 (dataset version 3):
+  - Price lists: each item carries the latest sampled rate per Tally price-level label (`levelRates`:
+    INSTITUTIONAL, Cash & Carry, S = Lulu) and the latest at any level (`rate`, `rateDate`); twins are merged
+    (latest wins). Tally keeps no lists: the app starts each list from these and leaves never-sampled items blank.
+  - Customer prices: each customer carries, per product, their most frequent sampled rate with its count, the
+    last date at that rate and the price-level label (`rates`: [product index, rate, count, last date, label]).
+  - A customer billed mostly under the "S" label gets the Lulu price level.
+
+Interim rules (the app labels them):
   - Customer type and price level = what the sampled invoices show (retail / Lulu / institutional).
   - Opening stock is ESTIMATED: about 10 days of sampled sales velocity per item.
   - Balances are zero: the exports carry no opening stock or balances (the opening balances import sets them).
@@ -155,6 +162,11 @@ def norm(s):
     return re.sub(r'\s+', ' ', (s or '').strip().upper())
 
 
+def iso_day(d):
+    """Tally YYYYMMDD -> YYYY-MM-DD."""
+    return f'{d[:4]}-{d[4:6]}-{d[6:8]}' if d and len(d) == 8 else None
+
+
 # A2: World Market twins (the research matcher's rules): `WM-X`, `WM- X`, `wm -X` all strip to X.
 WM_RE = re.compile(r'^\s*WM\s*-\s*', re.I)
 NO_BRAND = {'', 'Primary', 'WOLRD MARKET', 'WORLD MARKET'}
@@ -234,6 +246,9 @@ def build(company, root, last_numbers):
     last_buy = {}
     party_series = collections.defaultdict(collections.Counter)
     party_level = collections.defaultdict(collections.Counter)
+    # A3: latest sampled rate per item and price-level label; per customer and item, how often each rate was billed.
+    level_last = collections.defaultdict(dict)  # item -> label -> (date, rate)
+    party_rates = collections.defaultdict(lambda: collections.defaultdict(dict))  # party -> item -> rate -> [count, last date, Counter(label)]
     seen = set()  # A2: items on any sampled voucher (sales, purchase, journals, notes): not dormant
     sample_vouchers = 0
     for f in days:
@@ -263,6 +278,15 @@ def build(company, root, last_numbers):
                     sold[item] += abs(q)
                     if r and r > 0 and (item not in last_sale or date >= last_sale[item][0]):
                         last_sale[item] = (date, r)
+                    if r and r > 0:
+                        r = round(r, 2)
+                        if level and (level not in level_last[item] or date >= level_last[item][level][0]):
+                            level_last[item][level] = (date, r)
+                        slot = party_rates[party][item].setdefault(r, [0, '', collections.Counter()])
+                        slot[0] += 1
+                        slot[1] = max(slot[1], date)
+                        if level:
+                            slot[2][level] += 1
             elif vt == 'Purchase':
                 for ie in invs:
                     item = v(ie, 'STOCKITEMNAME')
@@ -289,6 +313,8 @@ def build(company, root, last_numbers):
             'group': parent if parent not in ('', 'Primary') else 'Other',
             'brand': None if parent in NO_BRAND else parent, 'category': None if category in NO_CATEGORY else category,
             'rate': last_sale[name][1] if name in last_sale else None,
+            'rateDate': iso_day(last_sale[name][0]) if name in last_sale else None,
+            'levelRates': {lbl: [rr, iso_day(dd)] for lbl, (dd, rr) in level_last.get(name, {}).items()},
             'purchaseRate': last_buy[name][1] if name in last_buy else None,
             'mrp': mrp, 'estQty': est, 'seen': name in seen,
         })
@@ -327,9 +353,16 @@ def build(company, root, last_numbers):
             items.append({**r, 'wmTallyName': None, 'wmLink': None, 'wmNote': None, 'estQtyWm': 0, 'dormant': not r['seen'] and r['estQty'] <= 0})
             continue
         w, how = twin
+        # A3: the twins' sampled rates merge: per label (and overall) the latest date wins.
+        merged_levels = dict(r['levelRates'])
+        for lbl, (rr, dd) in w['levelRates'].items():
+            if lbl not in merged_levels or (dd or '') > (merged_levels[lbl][1] or ''):
+                merged_levels[lbl] = [rr, dd]
+        newest = max([x for x in (r, w) if x['rate'] is not None], key=lambda x: x['rateDate'] or '', default=r)
         items.append({
             **r, 'wmTallyName': w['tallyName'], 'wmLink': how, 'wmNote': None, 'estQtyWm': w['estQty'],
-            'rate': r['rate'] if r['rate'] is not None else w['rate'], 'purchaseRate': r['purchaseRate'] if r['purchaseRate'] is not None else w['purchaseRate'],
+            'rate': newest['rate'], 'rateDate': newest['rateDate'], 'levelRates': merged_levels,
+            'purchaseRate': r['purchaseRate'] if r['purchaseRate'] is not None else w['purchaseRate'],
             'mrp': r['mrp'] or w['mrp'], 'category': r['category'] or w['category'], 'brand': r['brand'] or w['brand'],
             'seen': r['seen'] or w['seen'], 'dormant': not (r['seen'] or w['seen']) and r['estQty'] <= 0 and w['estQty'] <= 0,
         })
@@ -345,6 +378,30 @@ def build(company, root, last_numbers):
     for r in items:
         r.pop('seen', None)
     items.sort(key=lambda r: norm(r['name']))
+    # A3: product index (the app's item-r<n>) of every Tally stock item name, the WM- twin included.
+    product_of = {}
+    for i, r in enumerate(items):
+        for n in (r['tallyName'], r['wmTallyName']):
+            if n:
+                product_of[n] = i
+
+    def customer_rates(ledger):
+        """Most frequent sampled rate per product (ties: the most recent), with its count, last date and label."""
+        per_product = collections.defaultdict(dict)
+        for item, rates in party_rates.get(ledger, {}).items():
+            idx = product_of.get(item)
+            if idx is None:
+                continue
+            for rate, (count, last, labels) in rates.items():
+                cur = per_product[idx].setdefault(rate, [0, '', collections.Counter()])
+                cur[0] += count
+                cur[1] = max(cur[1], last)
+                cur[2].update(labels)
+        out = []
+        for idx, rates in sorted(per_product.items()):
+            rate, (count, last, labels) = max(rates.items(), key=lambda kv: (kv[1][0], kv[1][1]))
+            out.append([idx, rate, count, iso_day(last), labels.most_common(1)[0][0] if labels else None])
+        return out
 
     # ---- customers (Sundry Debtors tree) and suppliers (Sundry Creditors tree); the sister company apart
     def party(l):
@@ -383,7 +440,9 @@ def build(company, root, last_numbers):
             cash = 'CASH SALES' in norm(l.get('NAME'))
             top = series.most_common(1)[0][0] if series else None
             p['customerType'] = 'WALKIN' if cash else 'RETAIL' if top == 'RET' else 'SUPERMARKET' if top == 'LULU' else 'HORECA'
-            p['priceLevel'] = 'INSTITUTIONAL' if levels and levels.most_common(1)[0][0].upper() == 'INSTITUTIONAL' else 'Cash & Carry'
+            top_level = levels.most_common(1)[0][0].upper() if levels else ''
+            p['priceLevel'] = 'INSTITUTIONAL' if top_level == 'INSTITUTIONAL' else 'Lulu' if top_level == 'S' else 'Cash & Carry'
+            p['rates'] = customer_rates(l.get('NAME'))
             p['seenInSamples'] = bool(series)
             p['ownerGroup'] = next((g for g in ch if g in owner_groups), None)
             p['channel'], p['channelSource'] = infer_channel(series, l.get('NAME'), p['ownerGroup'])
@@ -401,7 +460,7 @@ def build(company, root, last_numbers):
         series[key] = {'voucherType': vt, 'last': int(r['Highest number']) if r else 0, 'lastNo': r['Last no.'] if r else None, 'lastDate': r['Last date'] if r else None}
 
     return {
-        'marker': MARKER, 'version': 2, 'builtAt': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+        'marker': MARKER, 'version': 3, 'builtAt': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
         'company': company_master, 'sister': {'code': cfg['sister'], 'ledger': sister_ledger},
         'godowns': cfg['godowns'], 'series': series, 'units': units, 'items': items, 'customers': customers, 'suppliers': suppliers, 'owners': owners,
         'samples': {'days': len(days), 'from': days[0][3:11] if days else None, 'to': days[-1][3:11] if days else None, 'salesVouchers': sample_vouchers, 'estimateDays': ESTIMATE_DAYS},
@@ -422,11 +481,14 @@ def main():
             json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
         its, cus = data['items'], data['customers']
         priced = sum(1 for i in its if i['rate'] is not None)
+        cust_prices = sum(len(c['rates']) for c in cus)
+        by_label = collections.Counter(lbl for i in its for lbl in i['levelRates'])
         stocked = sum(1 for i in its if i['estQty'] > 0 or i['estQtyWm'] > 0)
         links = collections.Counter(i['wmLink'] for i in its if i['wmLink'])
         channels = collections.Counter(c['channel'] for c in cus)
         sources = collections.Counter(c['channelSource'] for c in cus)
-        print(f"{company}: {len(its)} products ({priced} priced, {stocked} with estimated stock, {sum(1 for i in its if i['dormant'])} dormant), "
+        print(f"{company}: {len(its)} products ({priced} priced; by label {dict(by_label)}; {stocked} with estimated stock, {sum(1 for i in its if i['dormant'])} dormant), "
+              f"{cust_prices} customer prices on {sum(1 for c in cus if c['rates'])} customers, "
               f"WM- links {dict(links) or 'none'} ({sum(1 for i in its if i['wmNote'])} twins not linked), "
               f"{len(cus)} customers (channels {dict(channels)}, from {dict(sources)}; {sum(1 for c in cus if c['ownerGroup'])} with an owner of {len(data['owners'])}), "
               f"{len(data['suppliers'])} suppliers, sister ledger {'found' if data['sister']['ledger'] else 'MISSING'}, "

@@ -20,7 +20,8 @@ import {
 } from './schemas';
 import { queueSisterInvoice } from './intercompany';
 import { fiscalYear, mintNo } from './numbering';
-import { auditRole } from './roles';
+import { DISCOUNT_REASON_LABEL, LEVEL_LABEL, RATE_REASON_LABEL, applicablePrice, approvalCovers, checkOrder, type PriceCheck } from './pricing';
+import { auditRole, requireRole } from './roles';
 import { allocateFefo, billLine, releaseLine, reserve, sellDirect } from './stock';
 import { toOrderView, toReceiptView } from './views';
 
@@ -69,7 +70,7 @@ export function assertStatus(order: SalesOrder, allowed: OrderStatus[], action: 
 }
 
 export function applyTotals(order: SalesOrder) {
-  Object.assign(order, orderTotals(order.items, order.extraCharges));
+  Object.assign(order, orderTotals(order.items, order.extraCharges, order.discountAmount ?? 0));
   order.updatedAt = nowIso();
 }
 
@@ -82,6 +83,7 @@ function placeOfSupply(db: Database, customer: Customer) {
 
 function buildLines(db: Database, order: SalesOrder, inputs: CreateOrderInput['items']): OrderItem[] {
   return inputs.map((l) => {
+    const applies = db.items.some((i) => i.id === l.itemId) ? applicablePrice(db, order.customerId, db.items.find((i) => i.id === l.itemId)!, order.priceLevel) : null;
     const item = db.items.find((i) => i.id === l.itemId);
     if (!item) throw notFound(`Item ${l.itemId}`);
     if (!db.godowns.some((g) => g.id === l.godownId)) throw notFound(`Godown ${l.godownId}`);
@@ -105,8 +107,74 @@ function buildLines(db: Database, order: SalesOrder, inputs: CreateOrderInput['i
       discrepancyNotes: null,
       reservedQty: 0,
       loaded: false,
+      // A3: the price that applied, and billing's reason for a different rate (checked at submit).
+      listPrice: applies?.price ?? null,
+      priceSource: applies?.source ?? 'NONE',
+      rateReason: l.rateReason ?? null,
+      rateNote: l.rateNote?.trim() || null,
     };
   });
+}
+
+// ---------------------------------------------------------------------------
+// A3: price rules at submit — reasons, the price hold, line audits
+// ---------------------------------------------------------------------------
+
+/**
+ * Refuses the order while a reason is missing (a rate other than the price that applies, a discount) and audits each
+ * line billed at another rate once per order (rate, price that applied, reason — never a cost). Returns the check.
+ */
+function enforcePriceRules(db: Database, order: SalesOrder, actorId: string): PriceCheck {
+  const check = checkOrder(db, order);
+  if (check.missing.length) throw badRequest('PRICE_REASON', `${order.orderNo}: ${check.missing.join('; ')}.`);
+  const logged = new Set(db.audit.filter((e) => e.orderId === order.id && e.action === 'RATE_OVERRIDE').map((e) => e.detail));
+  const seen = new Set<string>();
+  for (const l of check.lines) {
+    if (!l.needsReason) continue;
+    const line = order.items[l.index];
+    const why = `${RATE_REASON_LABEL[line.rateReason!]}${line.rateNote ? `: ${line.rateNote}` : ''}`;
+    const detail =
+      l.listPrice == null
+        ? `${l.name}: ${inr(l.rate)} typed (no list price) — ${why}`
+        : `${l.name}: ${inr(l.rate)} instead of the ${l.source === 'CUSTOMER' ? 'customer' : LEVEL_LABEL[order.priceLevel]} price ${inr(l.listPrice)} (${l.deviationPct! > 0 ? '+' : ''}${l.deviationPct}%) — ${why}`;
+    if (seen.has(detail) || logged.has(detail)) continue;
+    seen.add(detail);
+    audit(db, actorId, order.id, 'RATE_OVERRIDE', detail);
+  }
+  return check;
+}
+
+/** A3: an order whose prices need the supervisor waits in PRICE_HOLD (stock stays reserved). */
+function holdForPrice(db: Database, order: SalesOrder, check: PriceCheck, actorId: string, refs?: AuditRefs) {
+  order.status = 'PRICE_HOLD';
+  order.priceHoldReasons = check.holdReasons;
+  order.updatedAt = nowIso();
+  audit(db, actorId, order.id, 'PRICE_HOLD', `Held for supervisor price approval: ${check.holdReasons.join('; ')}`, refs);
+}
+
+/** True (and the order held) when its rates or discount need an approval it does not have. */
+function priceGate(db: Database, order: SalesOrder, actorId: string, refs?: AuditRefs) {
+  const check = enforcePriceRules(db, order, actorId);
+  if (check.needsApproval && !approvalCovers(order.priceApproval, check)) {
+    holdForPrice(db, order, check, actorId, refs);
+    return true;
+  }
+  return false;
+}
+
+/** A3: records a changed invoice discount (amount and reason) on the audit trail. */
+function setDiscount(order: SalesOrder, body: { discountAmount?: number; discountReason?: SalesOrder['discountReason']; discountNote?: string }) {
+  const amount = round2(body.discountAmount ?? 0);
+  const reason = amount > 0 ? body.discountReason ?? null : null;
+  const note = amount > 0 ? body.discountNote?.trim() || null : null;
+  const before = { amount: order.discountAmount ?? 0, reason: order.discountReason ?? null, note: order.discountNote ?? null };
+  order.discountAmount = amount;
+  order.discountReason = reason;
+  order.discountNote = note;
+  if (before.amount === amount && before.reason === reason && before.note === note) return null;
+  return amount > 0
+    ? `discount ${inr(before.amount)} → ${inr(amount)} after tax (${reason ? DISCOUNT_REASON_LABEL[reason] : 'no reason'}${note ? `: ${note}` : ''})`
+    : `discount ${inr(before.amount)} removed`;
 }
 
 export function releaseOrder(db: Database, order: SalesOrder) {
@@ -173,11 +241,17 @@ function runCreditCheck(db: Database, order: SalesOrder): CreditCheck {
 
 const creditBlockedDetail = (check: CreditCheck) => `Credit blocked (${check.reasons.join('; ')}); held for supervisor approval`;
 
-/** Locks stock in qty_reserved_in_progress, then routes to inventory or the credit hold queue. */
-function submit(db: Database, order: SalesOrder, actorId: string): CreditCheck {
+/**
+ * Locks stock in qty_reserved_in_progress, then routes to inventory or the credit hold queue. A3: rates and a
+ * discount that need the supervisor go to the price hold first (credit is checked once they are approved).
+ */
+function submit(db: Database, order: SalesOrder, actorId: string): CreditCheck | null {
   releaseOrder(db, order);
   allocateLines(db, order, (batchId, qty) => reserve(db, batchId, qty));
   for (const line of order.items) line.reservedQty = line.requestedQty;
+  order.discrepancyNote = null;
+  order.discrepancyFlaggedAt = null;
+  if (priceGate(db, order, actorId)) return null;
   const check = runCreditCheck(db, order);
   order.status = check.overrideRequired ? 'CREDIT_HOLD' : 'PENDING_INVENTORY';
   if (check.overrideRequired) emailCreditHold(db, order, check.reasons, actorId); // F: the customer hears it is on hold
@@ -379,6 +453,11 @@ function newOrder(db: Database, body: CreateOrderInput, actorId: string): SalesO
     pickerId: null,
     einvoice: null,
     ewayBill: null,
+    discountAmount: 0,
+    discountReason: null,
+    discountNote: null,
+    priceHoldReasons: [],
+    priceApproval: null,
     items: [],
     createdAt: now,
     updatedAt: now,
@@ -411,8 +490,10 @@ function upsertDraft(db: Database, body: CreateOrderInput, actorId: string) {
     creditRequestNote: body.creditRequestNote?.trim() || order.creditRequestNote,
     ...placeOfSupply(db, customer),
   });
+  const discountChange = setDiscount(order, body);
   order.items = buildLines(db, order, body.items);
   applyTotals(order);
+  if (discountChange) audit(db, actorId, order.id, 'DISCOUNT_SET', `${order.orderNo}: ${discountChange}`);
   // A2: billing chose another channel than the customer's for this order (the series follows it).
   if (channel.reason && channelChanged) {
     audit(db, actorId, order.id, 'ORDER_CHANNEL_SET', `${order.orderNo}: billed as ${CHANNEL_LABEL[channel.channel]} (series ${db.series.prefix[CHANNEL_SERIES[channel.channel]]}) instead of ${CHANNEL_LABEL[channelOf(customer)]}: ${channel.reason}`, { customerId: customer.id });
@@ -456,6 +537,11 @@ export function createCounterSale(input: unknown, paymentInput: CounterPaymentIn
   const body = parse(createOrderSchema, input);
   return transact((db) => {
     const order = upsertDraft(db, { ...body, deliveryRequired: false, paymentMode: 'CASH', wantedBy: localDate() }, actorId);
+    // A3: an instant sale cannot wait for the supervisor: rates or a discount that need approval go through a counter pickup.
+    const price = enforcePriceRules(db, order, actorId);
+    if (price.needsApproval) {
+      throw conflict('PRICE_APPROVAL_NEEDED', `This sale needs the supervisor's price approval (${price.holdReasons.join('; ')}). Submit it as a counter pickup instead; it is billed at the counter once approved.`);
+    }
     allocateLines(db, order, (batchId, qty) => sellDirect(db, batchId, qty));
     for (const line of order.items) line.verifiedQty = line.requestedQty;
     mintInvoice(db, order);
@@ -499,7 +585,7 @@ export function counterComplete(orderId: string, paymentInput: CounterPaymentInp
 // ---------------------------------------------------------------------------
 
 /** Statuses billing can still edit: everything before release (a counter pickup: before payment). */
-export const EDITABLE_STATUSES: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED', 'RECHECK', 'LOADING', 'LOAD_CHECKED'];
+export const EDITABLE_STATUSES: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'PRICE_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED', 'RECHECK', 'LOADING', 'LOAD_CHECKED'];
 /** A trip whose load can still change: assigned, not yet released by billing. */
 export const LOADING_TRIP: TripStatus[] = ['LOADING', 'LOAD_CHECKED'];
 /** A recheck can be asked for once the godown has verified, until release. */
@@ -604,11 +690,14 @@ function applyLineEdits(db: Database, order: SalesOrder, inputs: CreateOrderInpu
     }
     const sameQty = old.requestedQty === input.quantity;
     const rate = old.unitPrice !== input.unitPrice ? `rate ${inr(old.unitPrice)} → ${inr(input.unitPrice)}` : '';
+    // A3: a kept line takes the price that applies now and billing's reason from the edit.
+    const priced = { listPrice: fresh.listPrice, priceSource: fresh.priceSource, rateReason: fresh.rateReason, rateNote: fresh.rateNote };
     if (sameQty && !old.isDiscrepancy && !!old.batchId && old.reservedQty === old.requestedQty) {
       if (rate) {
         changes.push(`${item.name}: ${rate}`);
         Object.assign(old, { unitPrice: input.unitPrice }, lineAmounts(old.requestedQty, input.unitPrice, old.gstRate, order.isInterState));
       }
+      Object.assign(old, priced);
       next.push(old);
       continue;
     }
@@ -639,6 +728,11 @@ function routeAfterEdit(db: Database, order: SalesOrder, prev: OrderStatus, opts
   const trip = order.deliveryTripId ? db.trips.find((t) => t.id === order.deliveryTripId) : undefined;
   const tripRef = trip ? { tripId: trip.id } : undefined;
   if (trip && opts.contentChanged) for (const l of order.items) l.loaded = false; // security re-checks the whole order
+  // A3: a rate cut, a line below cost or a discount over the limit that the last approval does not cover.
+  if (priceGate(db, order, actorId, tripRef)) {
+    syncTripStatus(db, order.deliveryTripId, actorId, opts.contentChanged);
+    return null;
+  }
   let check: CreditCheck | null = null;
   if (opts.checkCredit) {
     check = runCreditCheck(db, order);
@@ -681,6 +775,7 @@ function routeAfterEdit(db: Database, order: SalesOrder, prev: OrderStatus, opts
 
 const EDIT_MESSAGES: Partial<Record<OrderStatus, string>> = {
   CREDIT_HOLD: 'Order adjusted but credit is blocked; sent for supervisor approval.',
+  PRICE_HOLD: 'Order adjusted; its prices need the supervisor’s approval first.',
   PENDING_INVENTORY: 'Order adjusted; the changed lines are in the godown picking queue.',
   RECHECK: 'Order adjusted; the godown recheck covers every line.',
   LOADING: 'Order adjusted; security must re-check it on the truck.',
@@ -704,15 +799,19 @@ export function adjustOrder(orderId: string, input: unknown, actorId: string) {
     const levelChange = body.priceLevel && body.priceLevel !== order.priceLevel ? `price level ${order.priceLevel} → ${body.priceLevel}` : null;
     if (body.priceLevel) order.priceLevel = body.priceLevel;
     if (body.creditRequestNote?.trim()) order.creditRequestNote = body.creditRequestNote.trim();
+    // A3: the discount is part of the edit (absent = unchanged, for older callers).
+    const discountChange = body.discountAmount !== undefined ? setDiscount(order, body) : null;
     let creditCheck: CreditCheck | null = null;
     if (prev === 'DRAFT') {
       order.items = buildLines(db, order, body.adjustedItems);
       applyTotals(order);
       audit(db, actorId, order.id, 'ADJUSTED', `Lines adjusted; new total ₹${order.grandTotal}`);
+      if (discountChange) audit(db, actorId, order.id, 'DISCOUNT_SET', `${order.orderNo}: ${discountChange}`);
       if (body.resubmitToInventory) creditCheck = submit(db, order, actorId);
     } else {
       const { changes, contentChanged } = applyLineEdits(db, order, body.adjustedItems);
       if (levelChange) changes.unshift(levelChange);
+      if (discountChange) changes.push(discountChange);
       if (changes.length === 0) throw badRequest('NO_CHANGES', `Nothing on ${order.orderNo} was changed.`);
       audit(
         db,
@@ -806,7 +905,7 @@ export function revokeFromTrip(orderId: string, input: unknown, actorId: string)
 export function cancelOrder(orderId: string, reason: string, actorId: string) {
   return transact((db) => {
     const order = findOrder(db, orderId);
-    assertStatus(order, ['DRAFT', 'CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED'], 'cancel');
+    assertStatus(order, ['DRAFT', 'CREDIT_HOLD', 'PRICE_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED'], 'cancel');
     releaseOrder(db, order);
     const tripId = detachFromTrip(order);
     order.status = 'CANCELLED';
@@ -855,6 +954,60 @@ export function rejectCreditOverride(orderId: string, input: unknown, adminId: s
     order.status = 'DRAFT';
     order.updatedAt = nowIso();
     audit(db, adminId, order.id, 'CREDIT_OVERRIDE_REJECTED', tripId ? `${note} (taken off its truck)` : note, tripId ? { tripId } : undefined);
+    syncTripStatus(db, tripId, adminId, true);
+    return toOrderView(db, order);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// A3: the supervisor's price approval (like the credit hold)
+// ---------------------------------------------------------------------------
+
+/** POST /api/orders/:id/price-approve — approves the rates and discount as they stand; then the credit check runs. */
+export function approvePriceHold(orderId: string, input: unknown, adminId: string) {
+  const { note } = parse(creditDecisionSchema, input);
+  return transact((db) => {
+    requireRole(db, adminId, ['ADMIN'], 'Only the supervisor can approve prices');
+    const order = findOrder(db, orderId);
+    assertStatus(order, ['PRICE_HOLD'], 'approve prices');
+    const check = checkOrder(db, order);
+    order.priceApproval = {
+      by: adminId, at: nowIso(), note,
+      lines: check.lines.filter((l) => l.cutHold || l.belowCost).map((l) => ({ itemId: l.itemId, rate: l.rate })),
+      discount: order.discountAmount ?? 0,
+    };
+    const refs = order.deliveryTripId ? { tripId: order.deliveryTripId } : undefined;
+    audit(db, adminId, order.id, 'PRICE_APPROVED', `${(order.priceHoldReasons ?? []).join('; ')} — approved: ${note}`, refs);
+    // A first hold goes on to the credit check and the godown; a hold raised by an edit after picking returns to its truck or to staging.
+    const credit = runCreditCheck(db, order);
+    if (credit.overrideRequired) {
+      order.status = 'CREDIT_HOLD';
+      emailCreditHold(db, order, credit.reasons, adminId);
+      audit(db, adminId, order.id, 'SUBMITTED', creditBlockedDetail(credit), refs);
+    } else if (order.items.some((l) => l.verifiedQty == null)) {
+      order.status = 'PENDING_INVENTORY';
+      audit(db, adminId, order.id, 'SUBMITTED', `Submitted to inventory after price approval; stock reserved${order.creditStatus === 'WARNED' ? ` — credit warning: ${credit.reasons.join('; ')}` : ''}`, refs);
+    } else {
+      order.status = order.deliveryTripId ? 'LOADING' : 'VERIFIED';
+    }
+    order.updatedAt = nowIso();
+    syncTripStatus(db, order.deliveryTripId, adminId);
+    return toOrderView(db, order);
+  });
+}
+
+/** POST /api/orders/:id/price-reject — back to billing as a draft; stock released. */
+export function rejectPriceHold(orderId: string, input: unknown, adminId: string) {
+  const { note } = parse(creditDecisionSchema, input);
+  return transact((db) => {
+    requireRole(db, adminId, ['ADMIN'], 'Only the supervisor can reject prices');
+    const order = findOrder(db, orderId);
+    assertStatus(order, ['PRICE_HOLD'], 'reject prices');
+    releaseOrder(db, order);
+    const tripId = detachFromTrip(order);
+    order.status = 'DRAFT';
+    order.updatedAt = nowIso();
+    audit(db, adminId, order.id, 'PRICE_REJECTED', `${note}${tripId ? ' (taken off its truck)' : ''}`, tripId ? { tripId } : undefined);
     syncTripStatus(db, tripId, adminId, true);
     return toOrderView(db, order);
   });

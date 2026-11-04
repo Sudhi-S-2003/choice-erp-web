@@ -1848,7 +1848,7 @@ Institutional vs retail still follows the customer type (HoReCa / supermarket �
 
 **Sister-company goods.** Each book has the other company as a customer (`SIS-FS` / `SIS-CTL`, institutional series, Cash & Carry, ₹10,00,000 limit in the demo) and a supplier (`SIS-…`, 30 days). A sale to it is an ordinary invoice (IRN + e-Way Bill). When it commits, an `IncomingInvoice` is recorded for the buyer, whose Purchase → **Incoming (sister)** lists it pre-filled. **Receive** (purchase / supervisor) matches each line to the buyer's item (same SKU, else the same Tally / item name, else purchase chooses) and creates a PO from the sister (already invoiced: status `SENT`, no approval; `incomingId` set) and a receiving note for the whole invoice (`INCOMING_RECEIVED`). The godown inspects it as usual. **Enter bill from this invoice** runs the ordinary bill service with the invoice number, date, lines, rates, GST and printed total (duplicate check, 3-way check, acceptance; `INCOMING_BILLED`). No stock or ledger moves in either book automatically. Sister ledgers get no statements or notices.
 
-**Opening balances import** (supervisor, per company; Rules & settings → **Opening balances**). CSV templates: `item,godown,qty,rate,batch,expiry` · `customer,bill_ref,bill_date,due_date,amount` · `supplier,bill_no,bill_date,due_date,amount` · `account,kind,amount`. Items match by SKU, Tally name or name; parties by code, Tally ledger name or name; godowns by code or name. Any refused row (unknown item / party / godown, bad number, future date, duplicate, a bill ref already invoiced) blocks the whole file. Posting writes **OPENING** entries: stock batches (`source OPENING`, expiry `2099-12-31` when none) **replacing** the estimated and earlier opening batches; `CustomerBill.opening` bills (outstandings adjusted); `PurchaseBill` `OPENING` bills (`openingBalance` re-summed); cash and bank lines. A re-import replaces the kind's earlier entries after a typed confirmation, only before **go-live** (`GO_LIVE_MARKED`), and not once collections or payments touched the old entries or open orders reserve the old stock. Audited as `OPENING_IMPORTED`.
+**Opening balances import** (supervisor, per company; Rules & settings → **Opening balances**). **Download sample CSV** gives example rows from the book's own masters, each one valid. Columns: `item,godown,qty,rate,batch,expiry` · `customer,bill_ref,bill_date,due_date,amount` · `supplier,bill_no,bill_date,due_date,amount` · `account,kind,amount`. Items match by SKU, Tally name or name; parties by code, Tally ledger name or name; godowns by code or name. Any refused row (unknown item / party / godown, bad number, future date, duplicate, a bill ref already invoiced) blocks the whole file. Posting writes **OPENING** entries: stock batches (`source OPENING`, expiry `2099-12-31` when none) **replacing** the estimated and earlier opening batches; `CustomerBill.opening` bills (outstandings adjusted); `PurchaseBill` `OPENING` bills (`openingBalance` re-summed); cash and bank lines. A re-import replaces the kind's earlier entries after a typed confirmation, only before **go-live** (`GO_LIVE_MARKED`), and not once collections or payments touched the old entries or open orders reserve the old stock. Audited as `OPENING_IMPORTED`.
 
 **Demo seed (A1).** `buildSeed(now, company)`:
 * **CTL** = the earlier seed: the CTL company only; godowns `gdn-chk` *Main (Chackai)* and `gdn-wm` *World Market* (`GDN-WM`, 695029, WM_ITEMS), which holds the stock that sat at Pettah (batch `B-2610-PTT` is now `B-2610-WM`); customers CUST-001…008 + `cust-sister-fs`; opening bills renumbered `FW-…` → `CW-…`, `FR-…` → `CR-…`; suppliers SUP-001…005 + `sup-sister-fs`; the 30-day sales and purchase history (World Market where Pettah was).
@@ -1920,3 +1920,90 @@ model StockItem {
 * **Channels:** CUST-004 Lulu Hypermarket → Lulu; CUST-003 and CUST-006, FSC-103 and FSC-104 → Retail; the rest (and the sister ledgers) → Institutional. Next numbers unchanged: CW-05696, CR-03009, **CLU-00001**, FW-01201, FR-00801, FLU-00001.
 * **Demo history:** Lulu's history invoices are `CLU-H0001/26-27`… (H marker); the rest stay CW / CR below the demo starts. Lulu's opening bills keep their CW numbers (carried in before the channel rule).
 * **Storage:** schema 13; books saved under 12 are rebuilt on first open. Real dataset version 2 (`DATASET_VERSION`); a version-1 file is refused with a *rebuild* message.
+
+### 3.15 A3: price lists, customer prices, rate reasons, the price hold, margin guard, invoice discount, freight, rounding (3 Nov)
+
+Batch A3 of *Option A* (confirmed 3 Nov). Tally keeps no price lists — every sales invoice carries a price-level label (UDF `_UDF_788535242`: `Cash & Carry`, `INSTITUTIONAL`, `S` = Lulu) and a typed rate — so the app keeps the lists, and checks every rate against them.
+
+```prisma
+enum PriceLevel     { INSTITUTIONAL CASH_AND_CARRY RETAIL LULU MRP }   // MRP = the item's MRP, not a list
+enum PriceSource    { CUSTOMER LEVEL NONE }                            // which price a line's rate was checked against
+enum RateReason     { CUSTOMER_AGREED COMPETITOR BULK CLEARANCE DAMAGED_PACK LIST_OUTDATED SCHEME NO_LIST_PRICE OTHER }
+enum DiscountReason { PROMPT_PAYMENT CUSTOMER_AGREED SHORT_OR_DAMAGED ROUNDING SCHEME OTHER }
+enum OrderStatus    { /* … */ PRICE_HOLD }                             // after DRAFT / before the credit check
+
+model ItemPrice {                     // one row per item, list and effective date
+  id            String  @id
+  itemId        String
+  priceLevel    PriceLevel            // not MRP
+  unitPrice     Decimal               // before GST
+  effectiveFrom DateTime? @db.Date    // null = always; the row in force is the latest on or before the day; later rows are scheduled
+  source        String?               // SEED | SAMPLES (real data) | MANUAL | CSV
+  sampledAt     DateTime? @db.Date    // real data: the date of the sampled rate the row started from
+  @@unique([itemId, priceLevel, effectiveFrom])
+}
+
+model CustomerPrice {                 // overrides the level price on that customer's orders
+  id          String  @id
+  customerId  String
+  itemId      String
+  unitPrice   Decimal
+  source      String                  // SEED | SAMPLES | MANUAL
+  sampleCount Int?                    // real data: invoice lines at the customer's most frequent sampled rate …
+  lastDate    DateTime? @db.Date      // … the last of them …
+  levelLabel  String?                 // … and their Tally price-level label
+  updatedBy   String?
+  updatedAt   DateTime
+  @@unique([customerId, itemId])
+}
+
+model PriceChange {                   // the per-item history (lists and customer prices)
+  id String @id  itemId String  priceLevel PriceLevel?  customerId String?
+  oldPrice Decimal?  newPrice Decimal?  effectiveFrom DateTime? @db.Date  reason String?  source String  by String  at DateTime
+}
+
+model OrderItem {
+  /* … */
+  listPrice   Decimal?                // the price that applied when the line was priced (null = none)
+  priceSource PriceSource?
+  rateReason  RateReason?             // required when unitPrice differs from listPrice (or there is none)
+  rateNote    String?                 // required for OTHER
+}
+
+model SalesOrder {
+  /* … */
+  discountAmount   Decimal @default(0) // invoice discount AFTER tax (GST on the full value)
+  discountReason   DiscountReason?
+  discountNote     String?
+  priceHoldReasons String[]            // why it is / was held — wording billing may read, never a cost
+  priceApproval    Json?               // { by, at, note, lines: [{ itemId, rate }], discount } — covers the same or higher rates, the same or a lower discount
+  // extraCharges = the freight line (posted to Settings.freightLedger, untaxed)
+}
+
+model Settings {
+  /* … */
+  rateCutHoldPct      Decimal @default(5)   // a rate more than this % below the price that applies → PRICE_HOLD
+  minMarginPct        Decimal @default(3)   // below → warning only; below cost → PRICE_HOLD
+  discountLimitAmount Decimal @default(500) // billing's discount limit: an amount …
+  discountLimitPct    Decimal @default(2)   // … and a % of the invoice (taxable + GST + freight); 0 = not used; the lower applies
+  discountLedger      String                // CTL "Trade Discount", FS "DISCOUNT ALLOWED"
+  freightLedger       String                // CTL "CARRIAGE OUTWARDS", FS "PACKING AND FORWARDING" (FS has no CARRIAGE OUTWARDS)
+}
+```
+
+**Totals.** `taxable = Σ round2(qty × rate)`; CGST / SGST per line (IGST inter-state) as before; `raw = taxable + GST + freight − discount`; `grandTotal = Math.round(raw)`; `roundOff = grandTotal − raw`. `round2(n) = Math.round(Number((n × 100).toPrecision(12))) / 100` (Tally rounds the decimal value: 175.80 × 2.5% = 4.395 → 4.40).
+
+**Rules at submit** (and on every edit before release; drafts may be saved without them):
+1. Every line whose rate differs from the price that applies (the customer's price, else the order's level, else none) needs `rateReason` (`OTHER` with a note of 3+ characters); a discount needs `discountReason`. Missing → 400 `PRICE_REASON`. Each such line is audited once per order as `RATE_OVERRIDE` (rate, price, %, reason).
+2. `PRICE_HOLD` when any line is more than `rateCutHoldPct` below its price, or below cost, or the discount exceeds billing's limit — unless `priceApproval` covers it. Stock stays reserved. `POST /orders/:id/price-approve` (supervisor, note) stores the approval and runs the credit check (→ `CREDIT_HOLD`, `PENDING_INVENTORY`, or back to `LOADING` / `VERIFIED` after an edit); `…/price-reject` returns it to `DRAFT` and releases the stock. An instant counter sale that needs approval is refused (409 `PRICE_APPROVAL_NEEDED`).
+3. Below `minMarginPct` (margin = (rate − cost) / rate) is a warning only.
+
+**Cost** = the latest purchase rate in the book (supplier bill lines, not OPENING / CANCELLED; accepted receiving-note lines at their PO rate), else `StockItem.lastPurchaseRate`. Only `ADMIN`, `MANAGEMENT` and `PURCHASE` read it — by the role a person acts as when they hold several (Divya R as Billing sees none). Order views omit `lastPurchaseRate` from their items.
+
+**Compliance values.** e-Invoice `ValDtls`: `AssVal` = taxable, `Discount` = the invoice discount, `OthChrg` = freight, `RndOffAmt`, `TotInvVal` = grand total (items' `AssAmt` = their taxable value; item `Discount` 0). e-Way Bill: taxable and tax as the invoice, `otherValue` = freight − discount + round-off, `totInvValue` = grand total.
+
+**Real data (dataset version 3).** The builder reads the sampled sales vouchers (`exports/<CO>/vouchers/db_*.xml`): per stock item the latest rate per price-level label (`levelRates`) and overall (`rate`, `rateDate`), twins merged (latest wins); per customer ledger and product the most frequent rate (ties: the most recent) with its count, last date and label (`rates`). Lists: Institutional ← `INSTITUTIONAL`, Cash & Carry ← `Cash & Carry`, Lulu ← `S`, each else the latest at any level; Retail ← the latest at any level; never-sampled items blank. A customer mostly billed under `S` gets the Lulu level. CTL: 590 / 3,067 products priced; 2,263 customer prices on 153 customers. FS: 376 / 3,375; 1,336 on 167. A version-2 file is refused (*built before A3*).
+
+**Demo seed (A3).** Lulu prices on every item (FORTUNE FRYOLA SUN ₹180). Customer prices: `cust-002` × `item-cuis-mayo` ₹122, `cust-008` × `item-milk-uht` ₹250, `cust-004` × `item-2m-white` ₹248 (FS: `cust-101` × `item-milk-uht` ₹252). New item `item-saus-500` *Chicken Sausages 500g* (`SAUS-500`, `CSG`, CHOICE FARMS, FROZEN MEAT PRODUCTS, Frozen chicken, Pack, HSN 1601, GST 12%, MRP ₹230, cost ₹190, reorder 10; ₹195 / ₹197 / ₹210 / ₹194; batch `SSG-201` 30 packs at `gdn-chk`, expiry 2027-02-28; invented; FS gets the item without stock). Settings as above per company.
+
+* **Storage:** schema 14; books saved under 13 are rebuilt on first open. The A2 Lulu default (the customer's level) is replaced by the Lulu list.

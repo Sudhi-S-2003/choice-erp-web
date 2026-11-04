@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { QrCode } from '../../components/QrCode';
 import { shortName } from '../../components/RoleSwitcherBar';
 import { hsnSummary } from '../../lib/calc';
+import { ewayValues } from '../../services/compliance';
 import { formatDate, formatDateTime, formatExpiry, formatINR, formatQty } from '../../lib/format';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
 import { unitsSummary } from '../../lib/units';
@@ -154,6 +155,7 @@ export function EInvoiceSheet({ order }: { order: OrderView }) {
               <th>IGST</th>
               <th>Cess</th>
               <th>Other charges</th>
+              <th>Discount</th>
               <th>Round off</th>
               <th>Total inv. amt</th>
             </tr>
@@ -166,6 +168,7 @@ export function EInvoiceSheet({ order }: { order: OrderView }) {
               <td>{inter ? order.igstAmount.toFixed(2) : '0.00'}</td>
               <td>0.00</td>
               <td>{order.extraCharges.toFixed(2)}</td>
+              <td>{(order.discountAmount ?? 0).toFixed(2)}</td>
               <td>{order.roundOff.toFixed(2)}</td>
               <td className="font-bold">{order.grandTotal.toFixed(2)}</td>
             </tr>
@@ -206,6 +209,8 @@ export interface EwayDoc {
   cgst: number;
   sgst: number;
   igst: number;
+  /** A3: freight − the after-tax discount + round-off (the EWB's "other value"), so the parts add up to the total. */
+  other: number;
   goods: { name: string; hsn: string; qty: string; taxable: number; rate: string }[];
   enteredBy: string;
 }
@@ -231,6 +236,7 @@ export function ewayDocFromOrder(o: OrderView): EwayDoc | null {
     cgst: o.isInterState ? 0 : o.cgstAmount,
     sgst: o.isInterState ? 0 : o.sgstAmount,
     igst: o.isInterState ? o.igstAmount : 0,
+    other: ewayValues(o).otherValue,
     goods: hsnSummary(o.items.map((l) => ({ ...l, hsnCode: l.item.hsnCode }))).map((h) => ({
       name: o.items.filter((l) => l.item.hsnCode === h.hsnCode && l.gstRate === h.gstRate).map((l) => l.item.name).join(', '),
       hsn: h.hsnCode,
@@ -262,6 +268,7 @@ export function ewayDocFromTransfer(t: TransferView): EwayDoc | null {
     transactionType: 'Regular',
     value: t.totalValue,
     taxable: t.totalValue,
+    other: 0,
     cgst: 0,
     sgst: 0,
     igst: 0,
@@ -366,6 +373,7 @@ export function EwayBillSheet({ doc: d }: { doc: EwayDoc }) {
           <span>CGST {d.cgst.toFixed(2)}</span>
           <span>SGST {d.sgst.toFixed(2)}</span>
           <span>IGST {d.igst.toFixed(2)}</span>
+          {d.other !== 0 && <span>Other {d.other.toFixed(2)}</span>}
           <span className="font-bold text-slate-900">Total {d.value.toFixed(2)}</span>
         </div>
       </Section>

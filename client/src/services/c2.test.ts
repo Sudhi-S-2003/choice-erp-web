@@ -452,8 +452,8 @@ describe('responsibility handover (C2 E, point 16)', () => {
 describe('3-letter product shorthands (C2 F, point 17)', () => {
   it('seeds a unique 3-letter code for every product', () => {
     const codes = buildSeed().items.map((i) => i.shortCode);
-    // A2 adds GPF: the World Market-only demo product (GREEN PEAS FROZEN/PAGRO/1KG).
-    expect(codes).toEqual(['CBB', 'CNG', 'MFF', 'MMC', 'FFS', 'FSC', 'CVM', 'WCC', 'PGP', 'GPF']);
+    // A2 adds GPF: the World Market-only demo product (GREEN PEAS FROZEN/PAGRO/1KG). A3 adds CSG: the near-cost sausages.
+    expect(codes).toEqual(['CBB', 'CNG', 'MFF', 'MMC', 'FFS', 'FSC', 'CVM', 'WCC', 'PGP', 'GPF', 'CSG']);
     expect(new Set(codes).size).toBe(codes.length);
   });
 
@@ -485,10 +485,10 @@ describe('3-letter product shorthands (C2 F, point 17)', () => {
   it('finds a product by its code, with an exact code match first', () => {
     expect(searchItems('mff').map((i) => i.sku)).toEqual(['MCC-9MM']);
     expect(searchItems('MFF')[0].shortCode).toBe('MFF');
-    // "chi" matches both chicken items by name; once the chips carry CHI, they come first.
-    expect(searchItems('chi').map((i) => i.sku)).toEqual(['CTL1001', 'CTL1002', '2M-WHITE']);
+    // "chi" matches the chicken items by name (A3 adds the sausages); once the chips carry CHI, they come first.
+    expect(searchItems('chi').map((i) => i.sku)).toEqual(['CTL1001', 'CTL1002', '2M-WHITE', 'SAUS-500']);
     setShortCode('item-2m-white', { shortCode: 'CHI' }, BILLING);
-    expect(searchItems('chi').map((i) => i.sku)).toEqual(['2M-WHITE', 'CTL1001', 'CTL1002']);
+    expect(searchItems('chi').map((i) => i.sku)).toEqual(['2M-WHITE', 'CTL1001', 'CTL1002', 'SAUS-500']);
     expect(searchItems('fort sun').map((i) => i.sku)).toEqual(['FORT-SUN']); // names and SKUs still work
     expect(rankItems(db().items, '').length).toBe(db().items.length);
   });

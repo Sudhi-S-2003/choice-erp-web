@@ -1,7 +1,7 @@
 // A2: the sales channel decides the invoice series. Each customer has a default channel (Institutional, Retail or
 // Lulu), kept apart from the customer type; billing may change it on one order, with a reason, and billing or the
 // supervisor may change a customer's default on the customer ledger. Both are audited. The channel also sets the
-// order's default price level: real price lists come in A3, so this stays a default only.
+// order's default price level (A3: Lulu → the Lulu list).
 import { z } from 'zod';
 import type { Channel, ChannelSource, Customer, Database, InvoiceSeriesKey, PriceLevel } from '../types';
 import { transact } from './db';
@@ -35,10 +35,10 @@ export const channelOf = (c: Pick<Customer, 'customerType' | 'name' | 'channel'>
 
 /**
  * Default price level for a channel: Institutional → the customer's own level (Institutional or Cash & Carry);
- * Retail → Cash & Carry; Lulu → the customer's level, as there is no Lulu ("S") price list until A3.
+ * Retail → Cash & Carry; Lulu → the Lulu list (A3; Tally's "S" label).
  */
 export function channelPriceLevel(c: Pick<Customer, 'defaultPriceLevel'>, channel: Channel): PriceLevel {
-  return channel === 'RETAIL' ? 'Cash & Carry' : c.defaultPriceLevel;
+  return channel === 'RETAIL' ? 'Cash & Carry' : channel === 'LULU' ? 'Lulu' : c.defaultPriceLevel;
 }
 
 /** Invoice series for an order: its own channel, else the customer's. */

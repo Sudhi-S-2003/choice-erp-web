@@ -97,3 +97,71 @@ export function dispatchGodownFor(order: SalesOrder) {
 
 /** "1a2b3c4d…9f0e" for audit lines. */
 export const shortIrn = (irn: string) => `${irn.slice(0, 8)}…${irn.slice(-4)}`;
+
+// ---------------------------------------------------------------------------
+// A3: invoice values as the IRP and the EWB portal take them (discount after tax, freight)
+// ---------------------------------------------------------------------------
+
+type InvoiceTotals = Pick<SalesOrder, 'subtotal' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'extraCharges' | 'discountAmount' | 'roundOff' | 'grandTotal' | 'isInterState'>;
+
+const r2 = (n: number) => Math.round(Number((n * 100).toPrecision(12))) / 100;
+
+/**
+ * e-Invoice (INV-01) `ValDtls`. The invoice discount is after tax, so it goes to `Discount` (invoice level), never into
+ * the items' assessable value: GST stays on the full taxable value, as Tally books it. Freight is `OthChrg` (untaxed).
+ * The IRP's check holds: AssVal + CGST + SGST + IGST + Cess + OthChrg − Discount + RndOffAmt = TotInvVal.
+ */
+export function einvoiceValues(o: InvoiceTotals) {
+  return {
+    AssVal: o.subtotal,
+    CgstVal: o.isInterState ? 0 : o.cgstAmount,
+    SgstVal: o.isInterState ? 0 : o.sgstAmount,
+    IgstVal: o.isInterState ? o.igstAmount : 0,
+    CesVal: 0,
+    StCesVal: 0,
+    Discount: o.discountAmount ?? 0,
+    OthChrg: o.extraCharges,
+    RndOffAmt: o.roundOff,
+    TotInvVal: o.grandTotal,
+  };
+}
+
+/**
+ * e-Way Bill values. The taxable value and the tax are the invoice's (the discount is after tax); `otherValue` carries
+ * freight − discount + round-off, so `totInvValue` equals the invoice total.
+ */
+export function ewayValues(o: InvoiceTotals) {
+  return {
+    totalValue: o.subtotal,
+    cgstValue: o.isInterState ? 0 : o.cgstAmount,
+    sgstValue: o.isInterState ? 0 : o.sgstAmount,
+    igstValue: o.isInterState ? o.igstAmount : 0,
+    cessValue: 0,
+    otherValue: r2(o.extraCharges - (o.discountAmount ?? 0) + o.roundOff),
+    totInvValue: o.grandTotal,
+  };
+}
+
+/** A3: the INV-01 JSON for an invoiced B2B order (what the GSP call will send in Phase 2). */
+export function einvoiceJson(db: Database, order: SalesOrder) {
+  const s = invoicingCompany(db);
+  const b = db.customers.find((c) => c.id === order.customerId)!;
+  const at = new Date(order.invoicedAt ?? Date.now());
+  return {
+    Version: '1.1',
+    TranDtls: { TaxSch: 'GST', SupTyp: 'B2B', RegRev: 'N', IgstOnIntra: 'N' },
+    DocDtls: { Typ: 'INV', No: order.invoiceNo, Dt: ddmmyyyy(at) },
+    SellerDtls: { Gstin: s.gstin, LglNm: s.name, Addr1: s.address, Loc: s.city, Stcd: s.stateCode },
+    BuyerDtls: { Gstin: b.gstin, LglNm: b.name, Pos: order.placeOfSupply, Addr1: b.address, Loc: b.area, Pin: Number(b.pincode) || null, Stcd: b.stateCode },
+    ItemList: order.items.map((l, i) => {
+      const item = db.items.find((x) => x.id === l.itemId)!;
+      return {
+        SlNo: String(i + 1), PrdDesc: item.name, IsServc: 'N', HsnCd: item.hsnCode, Qty: l.requestedQty, Unit: item.primaryUom.toUpperCase(),
+        UnitPrice: l.unitPrice, TotAmt: l.taxableAmount, Discount: 0, AssAmt: l.taxableAmount, GstRt: l.gstRate,
+        CgstAmt: l.cgstAmount, SgstAmt: l.sgstAmount, IgstAmt: l.igstAmount, TotItemVal: l.lineTotal,
+      };
+    }),
+    ValDtls: einvoiceValues(order),
+    ...(order.ewayBill && { EwbDtls: { Distance: order.ewayBill.distanceKm, TransMode: '1', VehNo: order.ewayBill.vehicleNo, VehType: 'R' } }),
+  };
+}

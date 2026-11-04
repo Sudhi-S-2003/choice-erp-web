@@ -1,14 +1,14 @@
 // Screen B.1: High-Speed Order Intake & Line Items (prd-requirements.md §2, frontend-ui-spec.md §4.1)
-import { AlertTriangle, Banknote, Copy, Flame, Globe2, Save, Send, Split, Trash2, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Banknote, BadgePercent, Copy, Flame, Globe2, Save, Send, Split, Trash2, X } from 'lucide-react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Combobox, tokenMatch } from '../../components/Combobox';
 import { DormantBadge, ItemFilters } from '../../components/ItemFilters';
 import { Badge, Button, CodeChip, CreditStageBadge, Modal, Segmented, StatusBadge, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useCustomers, useGodowns, useItems, useNumbering, useOrder, useOrders, useSettings } from '../../hooks/useApi';
-import { lineAmounts, orderTotals, round3 } from '../../lib/calc';
-import { formatDateTime, formatINR, formatLedger, formatQty, formatSigned } from '../../lib/format';
+import { useAction, useCustomerPrices, useCustomers, useGodowns, useItems, useNumbering, useOrder, useOrders, usePricePreview, useSettings } from '../../hooks/useApi';
+import { lineAmounts, orderTotals, round2, round3 } from '../../lib/calc';
+import { formatDate, formatDateTime, formatINR, formatLedger, formatQty, formatSigned } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
 import { api } from '../../services/api';
@@ -17,13 +17,14 @@ import { assessCredit } from '../../services/credit';
 import { filterItems, type ItemFilter } from '../../services/itemMaster';
 import { rankItems } from '../../services/lookups';
 import type { CreditCheck } from '../../services/orders';
+import { DISCOUNT_REASONS, DISCOUNT_REASON_LABEL, LEVEL_LABEL, RATE_REASONS, RATE_REASON_LABEL, limitText, type LineCheck, type PriceCheckInput } from '../../services/pricing';
 import type { CustomerView, ItemView, OrderView } from '../../services/views';
 import { useDraftOrder, type DraftLine } from '../../store/draftOrder';
 import { toast } from '../../store/toast';
-import type { Channel, PaymentMode, PriceLevel } from '../../types';
+import type { Channel, DiscountReason, PaymentMode, PriceLevel, RateReason } from '../../types';
 import { CreditPanel, InvoiceModal, NearExpiryChip, PaymentModal, StockGlance, TotalsBlock, type CounterPayment } from './shared';
 
-const PRICE_LEVELS: PriceLevel[] = ['INSTITUTIONAL', 'Cash & Carry', 'Retail', 'MRP'];
+const PRICE_LEVELS: PriceLevel[] = ['INSTITUTIONAL', 'Cash & Carry', 'Retail', 'Lulu', 'MRP'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 const isoDay = (offset = 0) => new Date(Date.now() + offset * DAY_MS).toLocaleDateString('en-CA');
 
@@ -95,13 +96,38 @@ export default function OrderEntry() {
   }, [draft.lines, itemById, interState, ownReserved]);
 
   const validLines = lines.filter((l) => l.item && l.qty > 0);
-  const totals = orderTotals(validLines.map((l) => l.amounts!));
+  // A3: the invoice discount comes after tax (GST stays on the full taxable value).
+  const discount = round2(Math.max(0, Number(draft.discountAmount) || 0));
+  const totals = orderTotals(validLines.map((l) => l.amounts!), 0, discount);
   const stockBlocked = validLines.some((l) => l.overBy > 0);
+  // A3: customer prices for this customer, and the server's live check of every rate and the discount (reasons
+  // needed, holds, margin warnings). Billing gets flags only; cost and margin % come back only for those roles.
+  const { data: customerPriceRows = [] } = useCustomerPrices(draft.customerId);
+  const customerPrice = useMemo(() => new Map(customerPriceRows.map((p) => [p.itemId, p.unitPrice])), [customerPriceRows]);
+  const previewInput: PriceCheckInput | null = useMemo(
+    () =>
+      customer && validLines.length
+        ? {
+            customerId: customer.id,
+            priceLevel: draft.priceLevel,
+            items: validLines.map((l) => ({ lineId: l.key, itemId: l.itemId!, quantity: l.qty, unitPrice: l.price, rateReason: l.rateReason ?? null, rateNote: l.rateNote ?? null })),
+            discountAmount: discount,
+            discountReason: draft.discountReason,
+            discountNote: draft.discountNote,
+          }
+        : null,
+    [customer, validLines, draft.priceLevel, discount, draft.discountReason, draft.discountNote],
+  );
+  const { data: priceCheck } = usePricePreview(previewInput, actor.id, actor.role);
+  const lineCheck = (key: string): LineCheck | undefined => priceCheck?.lines.find((x) => x.lineId === key);
+  const pricesReady = !previewInput || (!!priceCheck && priceCheck.missing.length === 0);
+  // An edit already approved for these prices is not held again (the service checks the approval exactly).
+  const priceHold = !!previewInput && !!priceCheck?.needsApproval && !(editing && editedOrder?.priceApproval);
   const credit = customer && settings ? assessCredit(customer, customer.standing.bills, settings, totals.grandTotal, draft.paymentMode) : null;
   const coveredByOverride = !!editedOrder?.creditOverrideApproved && editedOrder.creditApprovedAmount != null && totals.grandTotal <= editedOrder.creditApprovedAmount;
   const creditRechecked = !editing || !editedOrder || totals.grandTotal > editedOrder.grandTotal || editedOrder.status === 'CREDIT_HOLD' || editedOrder.status === 'DISCREPANCY_FLAGGED';
   const willHold = !!credit && credit.applies && credit.stage === 'BLOCK' && validLines.length > 0 && creditRechecked && !coveredByOverride;
-  const canSubmit = !!customer && validLines.length > 0 && !stockBlocked && (!channelChanged || draft.channelReason.trim().length >= 3);
+  const canSubmit = !!customer && validLines.length > 0 && !stockBlocked && (!channelChanged || draft.channelReason.trim().length >= 3) && pricesReady;
 
   // Blueprint Module B: duplicate warning for the same customer & items inside 24 hours.
   const duplicate = useMemo(() => {
@@ -129,15 +155,25 @@ export default function OrderEntry() {
     }
   });
 
-  // A1 (real data, interim): an item with no sampled rate has no price — the field stays blank for billing to type.
-  const priceFor = useCallback((item: ItemView, level: PriceLevel) => {
-    const p = item.prices[level] ?? item.mrp;
-    return p ? String(p) : '';
-  }, []);
+  // A3: the price that applies — the customer's own price, else the order's level; an item with no price stays blank
+  // for billing to type (with a reason).
+  const priceFor = useCallback(
+    (item: ItemView, level: PriceLevel, own: Map<string, number> = customerPrice) => {
+      const p = own.get(item.id) ?? item.prices[level];
+      return p ? String(p) : '';
+    },
+    [customerPrice],
+  );
+  const repriced = (level: PriceLevel, own: Map<string, number> = customerPrice) =>
+    draft.lines.map((l) => {
+      const item = l.itemId ? itemById.get(l.itemId) : null;
+      return item ? { ...l, unitPrice: priceFor(item, level, own), rateReason: null, rateNote: '' } : l;
+    });
 
-  const selectCustomer = (c: CustomerView) => {
+  const selectCustomer = async (c: CustomerView) => {
     const delivery = c.customerType !== 'WALKIN';
     const level = channelPriceLevel(c, c.channel);
+    const own = new Map((await api.customerPrices(c.id)).map((p) => [p.itemId, p.unitPrice]));
     draft.set({
       customerId: c.id,
       channel: null,
@@ -146,26 +182,16 @@ export default function OrderEntry() {
       paymentMode: c.creditLimit > 0 ? 'CREDIT' : 'CASH',
       deliveryRequired: delivery,
       wantedBy: isoDay(delivery ? 1 : 0),
-      lines: draft.lines.map((l) => {
-        const item = l.itemId ? itemById.get(l.itemId) : null;
-        return item ? { ...l, unitPrice: priceFor(item, level) } : l;
-      }),
+      lines: repriced(level, own),
     });
     setRequestNote('');
     const first = draft.lines[0];
     if (first) setFocusNext(`${first.key}:item`);
   };
 
-  const changePriceLevel = (level: PriceLevel) =>
-    draft.set({
-      priceLevel: level,
-      lines: draft.lines.map((l) => {
-        const item = l.itemId ? itemById.get(l.itemId) : null;
-        return item ? { ...l, unitPrice: priceFor(item, level) } : l;
-      }),
-    });
+  const changePriceLevel = (level: PriceLevel) => draft.set({ priceLevel: level, lines: repriced(level) });
 
-  /** A2: another channel for this order resets the price level to that channel's default (a default only until A3). */
+  /** A2: another channel for this order resets the price level to that channel's default (A3: Lulu → the Lulu list). */
   const changeChannel = (next: Channel) => {
     if (!customer) return;
     const level = channelPriceLevel(customer, next);
@@ -173,10 +199,7 @@ export default function OrderEntry() {
       channel: next === customer.channel ? null : next,
       channelReason: next === customer.channel ? '' : draft.channelReason,
       priceLevel: level,
-      lines: draft.lines.map((l) => {
-        const item = l.itemId ? itemById.get(l.itemId) : null;
-        return item ? { ...l, unitPrice: priceFor(item, level) } : l;
-      }),
+      lines: repriced(level),
     });
   };
 
@@ -227,9 +250,18 @@ export default function OrderEntry() {
     priority: draft.priority,
     wantedBy,
     creditRequestNote: requestNote.trim() || undefined,
+    ...discountPayload(),
     submitToInventory,
-    items: validLines.map((l) => ({ itemId: l.itemId!, godownId: l.godownId, quantity: l.qty, unitPrice: l.price })),
+    items: validLines.map((l) => ({ itemId: l.itemId!, godownId: l.godownId, quantity: l.qty, unitPrice: l.price, ...reasonOf(l) })),
   });
+  /** A3: a line's rate reason travels only when its rate differs from the price that applies. */
+  function reasonOf(l: ComputedLine) {
+    const needs = lineCheck(l.key)?.needsReason ?? !!l.rateReason;
+    return needs ? { rateReason: l.rateReason ?? null, rateNote: l.rateNote?.trim() || null } : { rateReason: null, rateNote: null };
+  }
+  function discountPayload() {
+    return { discountAmount: discount, discountReason: discount > 0 ? draft.discountReason : null, discountNote: discount > 0 ? draft.discountNote.trim() || undefined : undefined };
+  }
 
   const submit = useAction((submitToInventory: boolean) => api.createOrder(payload(submitToInventory), actor.id));
   const saveEdit = useAction(() =>
@@ -239,7 +271,8 @@ export default function OrderEntry() {
         resubmitToInventory: true,
         priceLevel: draft.priceLevel,
         creditRequestNote: requestNote.trim() || undefined,
-        adjustedItems: validLines.map((l) => ({ ...(lineIds.has(l.key) && { lineId: l.key }), itemId: l.itemId!, godownId: l.godownId, quantity: l.qty, unitPrice: l.price })),
+        ...discountPayload(),
+        adjustedItems: validLines.map((l) => ({ ...(lineIds.has(l.key) && { lineId: l.key }), itemId: l.itemId!, godownId: l.godownId, quantity: l.qty, unitPrice: l.price, ...reasonOf(l) })),
       },
       actor.id,
     ),
@@ -249,7 +282,7 @@ export default function OrderEntry() {
     const no = draft.editOrderNo;
     saveEdit.mutate(undefined, {
       onSuccess: (r) => {
-        if (r.status === 'CREDIT_HOLD') toast.warning(`${no}: ${r.message}`);
+        if (r.status === 'CREDIT_HOLD' || r.status === 'PRICE_HOLD') toast.warning(`${no}: ${r.message}`);
         else toast.success(`${no}: ${r.message}`);
         setRequestNote('');
         draft.reset();
@@ -512,7 +545,8 @@ export default function OrderEntry() {
             </thead>
             <tbody>
               {lines.map((l, idx) => (
-                <tr key={l.key} className={cx('border-t border-slate-100 align-top', l.overBy > 0 && 'bg-amber-50/60')}>
+                <Fragment key={l.key}>
+                <tr className={cx('border-t border-slate-100 align-top', l.overBy > 0 && 'bg-amber-50/60')}>
                   <td className="px-4 py-3 text-slate-400">{idx + 1}</td>
                   <td className="px-2 py-2">
                     <Combobox<ItemView>
@@ -526,7 +560,7 @@ export default function OrderEntry() {
                       filter={(i, q) => tokenMatch(q, i.sku, i.name, i.shortCode)}
                       search={rankItems}
                       onSelect={(i) => {
-                        draft.updateLine(l.key, { itemId: i.id, unitPrice: priceFor(i, draft.priceLevel) });
+                        draft.updateLine(l.key, { itemId: i.id, unitPrice: priceFor(i, draft.priceLevel), rateReason: null, rateNote: '' });
                         setFocusNext(`${l.key}:qty`);
                       }}
                       onEnterClosed={() => l.item && setFocusNext(`${l.key}:qty`)}
@@ -610,6 +644,7 @@ export default function OrderEntry() {
                       }}
                       disabled={!l.item}
                     />
+                    {l.item && customer && <PriceSourceChip check={lineCheck(l.key)} level={draft.priceLevel} />}
                   </td>
                   <td className="px-2 py-3 text-center">{l.item && <Badge tone={interState ? 'violet' : 'slate'}>{l.item.gstRate}%</Badge>}</td>
                   <td className="px-2 py-3 text-right font-semibold tabular-nums">
@@ -622,6 +657,25 @@ export default function OrderEntry() {
                     </button>
                   </td>
                 </tr>
+                {(() => {
+                  const c = lineCheck(l.key);
+                  if (!l.item || !c || (!c.needsReason && !c.belowCost && !c.belowMinMargin)) return null;
+                  return (
+                    <tr className="bg-slate-50/70">
+                      <td />
+                      <td colSpan={9} className="px-2 pb-2.5">
+                        <RateNote
+                          check={c}
+                          reason={l.rateReason ?? null}
+                          note={l.rateNote ?? ''}
+                          onReason={(rateReason) => draft.updateLine(l.key, { rateReason })}
+                          onNote={(rateNote) => draft.updateLine(l.key, { rateNote })}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })()}
+              </Fragment>
               ))}
             </tbody>
           </table>
@@ -663,9 +717,41 @@ export default function OrderEntry() {
               One or more lines exceed available stock in their godown. Split across godowns or reduce the quantity before submitting.
             </Alert>
           )}
+          {priceHold && priceCheck && (
+            <Alert tone="rose" icon={<AlertTriangle className="h-4 w-4" />}>
+              <b>Prices need the supervisor — this order will wait in Price approval.</b> Stock is reserved meanwhile; the godown sees it once approved.
+              <ul className="mt-1 list-disc pl-5">
+                {priceCheck.holdReasons.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+              {!editing && <div className="mt-1 text-xs">An instant counter sale cannot wait for approval: submit it with Counter pickup instead.</div>}
+            </Alert>
+          )}
+          {priceCheck && priceCheck.warnings.length > 0 && (
+            <Alert tone="amber" icon={<AlertTriangle className="h-4 w-4" />}>
+              <b>Below the minimum margin.</b> {priceCheck.warnings.join(' · ')}. A warning only: the order is not held.
+            </Alert>
+          )}
+          {priceCheck && priceCheck.missing.length > 0 && (
+            <Alert tone="amber" icon={<AlertTriangle className="h-4 w-4" />}>
+              <b>Give a reason before submitting.</b> {priceCheck.missing.join(' · ')}.
+            </Alert>
+          )}
         </div>
         <div className="flex flex-col items-end gap-4">
-          <TotalsBlock order={totals} interState={interState} />
+          {customer && settings && (
+            <DiscountBox
+              amount={draft.discountAmount}
+              reason={draft.discountReason}
+              note={draft.discountNote}
+              check={priceCheck?.discount}
+              limit={limitText(settings)}
+              ledger={settings.discountLedger}
+              onChange={(patch) => draft.set(patch)}
+            />
+          )}
+          <TotalsBlock order={totals} interState={interState} ledgers={settings ? { freight: settings.freightLedger, discount: settings.discountLedger } : undefined} />
           {editing ? (
             <div className="flex flex-wrap justify-end gap-2">
               <Button variant="ghost" onClick={draft.reset}>
@@ -683,7 +769,7 @@ export default function OrderEntry() {
             <Button variant="secondary" offline="pause" onClick={onSaveDraft} disabled={!customer || validLines.length === 0 || submit.isPending}>
               <Save className="h-4 w-4" /> Save draft
             </Button>
-            <Button variant="success" onClick={() => setPayOpen(true)} disabled={!canSubmit}>
+            <Button variant="success" onClick={() => setPayOpen(true)} disabled={!canSubmit || priceHold} title={priceHold ? 'Needs the supervisor’s price approval: submit as a counter pickup' : undefined}>
               <Banknote className="h-4 w-4" /> Instant counter sale
             </Button>
             <Button onClick={onSubmit} disabled={!canSubmit || submit.isPending}>
@@ -717,7 +803,7 @@ export default function OrderEntry() {
       <Modal
         open={!!result}
         onClose={() => setResult(null)}
-        title={result?.status === 'CREDIT_HOLD' ? 'Order placed on credit hold' : 'Order sent to godown'}
+        title={result?.status === 'CREDIT_HOLD' ? 'Order placed on credit hold' : result?.status === 'PRICE_HOLD' ? 'Order held for price approval' : 'Order sent to godown'}
         size="sm"
         footer={
           <>
@@ -745,7 +831,11 @@ export default function OrderEntry() {
               {result.customer.name} · {formatINR(result.grandTotal)} · {result.items.length} line(s)
               {result.roundOff !== 0 && <span className="text-slate-400"> (round-off {formatSigned(result.roundOff)})</span>}
             </div>
-            {result.status === 'CREDIT_HOLD' && result.creditCheck ? (
+            {result.status === 'PRICE_HOLD' ? (
+              <Alert tone="rose">
+                {(result.priceHoldReasons ?? []).join(' · ')}. Stock is reserved; the supervisor approves the prices (then the credit check runs) or returns it to you as a draft.
+              </Alert>
+            ) : result.status === 'CREDIT_HOLD' && result.creditCheck ? (
               <Alert tone="rose">
                 {result.creditCheck.reasons.join(' · ')}. Stock is reserved; the order goes to the godown once the supervisor approves the override.
               </Alert>
@@ -757,6 +847,129 @@ export default function OrderEntry() {
           </div>
         )}
       </Modal>
+    </div>
+  );
+}
+
+/** A3: which price applies to the line — the customer's own, the order's level, or none yet. */
+function PriceSourceChip({ check, level }: { check: LineCheck | undefined; level: PriceLevel }) {
+  if (!check) return null;
+  const text =
+    check.source === 'CUSTOMER'
+      ? `Customer ${formatINR(check.listPrice!)}${check.customer?.sampleCount ? ` · ${check.customer.sampleCount}× to ${check.customer.lastDate ? formatDate(check.customer.lastDate) : ''}` : ''}`
+      : check.source === 'LEVEL'
+        ? `${LEVEL_LABEL[level]} ${formatINR(check.listPrice!)}`
+        : 'No list price';
+  return (
+    <div
+      className={cx('mt-1 truncate text-right text-[11px]', check.source === 'CUSTOMER' ? 'text-indigo-700' : check.source === 'NONE' ? 'text-amber-700' : 'text-slate-400')}
+      title={check.source === 'CUSTOMER' && check.customer?.sampleCount ? `The customer's most frequent sampled rate: ${check.customer.sampleCount} invoice line(s), last on ${check.customer.lastDate}` : undefined}
+    >
+      {text}
+    </div>
+  );
+}
+
+/** A3: a rate other than the price that applies — the reason (presets + note) and what it triggers. Never a cost. */
+function RateNote({ check: c, reason, note, onReason, onNote }: { check: LineCheck; reason: RateReason | null; note: string; onReason: (r: RateReason | null) => void; onNote: (n: string) => void }) {
+  const missing = c.reasonMissing;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      {c.listPrice != null && c.needsReason && (
+        <Badge tone={c.cutHold ? 'rose' : c.above ? 'indigo' : 'amber'}>
+          {c.deviationPct! > 0 ? '+' : ''}
+          {c.deviationPct}% vs {c.source === 'CUSTOMER' ? 'customer' : 'list'} {formatINR(c.listPrice)}
+        </Badge>
+      )}
+      {c.cutHold && <Badge tone="rose">more than the allowed cut · needs supervisor approval</Badge>}
+      {c.belowCost && <Badge tone="rose">below cost (needs supervisor approval)</Badge>}
+      {c.belowMinMargin && <Badge tone="amber">below minimum margin</Badge>}
+      {c.cost != null && <span className="text-slate-500">cost {formatINR(c.cost)} · margin {c.marginPct ?? '—'}%</span>}
+      {c.needsReason && (
+        <>
+          <select
+            aria-label="Reason for the rate"
+            className={cx('input h-8 w-auto py-0 text-xs', missing && !reason && 'border-amber-400')}
+            value={reason ?? ''}
+            onChange={(e) => onReason((e.target.value || null) as RateReason | null)}
+          >
+            <option value="">Reason for this rate…</option>
+            {RATE_REASONS.map((r) => (
+              <option key={r} value={r}>
+                {RATE_REASON_LABEL[r]}
+              </option>
+            ))}
+          </select>
+          <input
+            aria-label="Note on the rate"
+            className={cx('input h-8 min-w-[12rem] flex-1 py-0 text-xs', reason === 'OTHER' && note.trim().length < 3 && 'border-amber-400')}
+            placeholder={reason === 'OTHER' ? 'Note (required)' : 'Note (optional)'}
+            value={note}
+            onChange={(e) => onNote(e.target.value)}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+/** A3: one invoice discount after tax, with a reason; above billing's limit it waits for the supervisor. */
+function DiscountBox({
+  amount, reason, note, check, limit, ledger, onChange,
+}: {
+  amount: string;
+  reason: DiscountReason | null;
+  note: string;
+  check: { amount: number; allowed: number | null; over: boolean; pct: number | null; reasonMissing: boolean } | undefined;
+  limit: string;
+  ledger: string;
+  onChange: (patch: { discountAmount?: string; discountReason?: DiscountReason | null; discountNote?: string }) => void;
+}) {
+  const value = Number(amount) || 0;
+  return (
+    <div className="w-full space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-sm sm:w-72">
+      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+        <BadgePercent className="h-3.5 w-3.5" /> Discount after tax <span className="font-normal text-slate-400">· {ledger}</span>
+      </div>
+      <input
+        type="number"
+        min={0}
+        step="0.01"
+        aria-label="Discount amount"
+        className={cx('input h-9 text-right tabular-nums', check?.over && 'border-rose-400')}
+        placeholder="0.00"
+        value={amount}
+        onChange={(e) => onChange({ discountAmount: e.target.value })}
+      />
+      {value > 0 && (
+        <>
+          <select
+            aria-label="Reason for the discount"
+            className={cx('input h-8 py-0 text-xs', check?.reasonMissing && !reason && 'border-amber-400')}
+            value={reason ?? ''}
+            onChange={(e) => onChange({ discountReason: (e.target.value || null) as DiscountReason | null })}
+          >
+            <option value="">Reason for the discount…</option>
+            {DISCOUNT_REASONS.map((r) => (
+              <option key={r} value={r}>
+                {DISCOUNT_REASON_LABEL[r]}
+              </option>
+            ))}
+          </select>
+          <input
+            aria-label="Note on the discount"
+            className={cx('input h-8 py-0 text-xs', reason === 'OTHER' && note.trim().length < 3 && 'border-amber-400')}
+            placeholder={reason === 'OTHER' ? 'Note (required)' : 'Note (optional)'}
+            value={note}
+            onChange={(e) => onChange({ discountNote: e.target.value })}
+          />
+        </>
+      )}
+      <p className={cx('text-[11px]', check?.over ? 'font-semibold text-rose-700' : 'text-slate-500')}>
+        {check?.over
+          ? `${check.pct}% of the invoice: above your limit (${limit}) — needs supervisor approval.`
+          : `GST stays on the full value. Your limit: ${limit}${check?.allowed != null ? ` (up to ${formatINR(check.allowed)} here)` : ''}.`}
+      </p>
     </div>
   );
 }

@@ -43,7 +43,7 @@ export function incomingFromOrder(db: Readonly<Database>, orderId: string): Inco
         taxableAmount: l.taxableAmount, cgstAmount: l.cgstAmount, sgstAmount: l.sgstAmount, igstAmount: l.igstAmount, lineTotal: l.lineTotal,
       };
     }),
-    subtotal: o.subtotal, cgstAmount: o.cgstAmount, sgstAmount: o.sgstAmount, igstAmount: o.igstAmount, extraCharges: o.extraCharges, roundOff: o.roundOff, grandTotal: o.grandTotal,
+    subtotal: o.subtotal, cgstAmount: o.cgstAmount, sgstAmount: o.sgstAmount, igstAmount: o.igstAmount, extraCharges: o.extraCharges, discountAmount: o.discountAmount ?? 0, roundOff: o.roundOff, grandTotal: o.grandTotal,
     irn: o.einvoice?.irn ?? null,
     ewbNo: o.ewayBill?.ewbNo ?? null,
     vehicleNo: o.ewayBill?.vehicleNo ?? null,

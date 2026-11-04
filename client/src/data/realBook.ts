@@ -5,16 +5,19 @@
 // Tally names per godown; normalised matches flagged for the supervisor to check; WM-only items stocked only at
 // World Market); items carry brand, category and a dormant flag; customers carry a channel (and its source) and a
 // collection owner from the Tally Sundry Debtors sub-groups.
-// Interim rules until A3 refines them — the screens and docs label each one:
-//  - Price = the most recent sampled sales rate (all levels), else blank: billing types it.
+// A3 (dataset version 3): Tally keeps no price lists, so each list starts from the latest sampled rate for its level
+// (Tally's price-level label: INSTITUTIONAL, Cash & Carry, S = Lulu; Retail has none), else the latest sampled rate at
+// any level; items never sampled stay blank and billing types a rate (with a reason). A customer's price for an item
+// starts from their most frequent sampled rate (with its count and last date).
+// Interim rules — the screens and docs label each one:
 //  - Customer type and price level = what the sampled invoices show; credit limits only where Tally has one.
 //  - Opening stock is ESTIMATED (about 10 days of sampled sales), one batch per item without expiry.
 //  - Balances are zero: Opening balances (Rules & settings) imports the real ones and replaces the estimates.
 // Users, vehicles and yards are the demo ones (shared users; the fleet is not in Tally).
 import { newSeries } from '../services/numbering';
-import type { Channel, ChannelSource, CollectionOwner, CompanyCode, Customer, Database, Godown, ItemBatch, ItemPrice, PriceLevel, StockItem, Supplier } from '../types';
+import type { Channel, ChannelSource, CollectionOwner, CompanyCode, Customer, CustomerPrice, Database, Godown, ItemBatch, ItemPrice, ListLevel, PriceLevel, StockItem, Supplier } from '../types';
 import { realDataFiles } from './realDataFiles';
-import { SCHEMA_VERSION, buildSeed, emptyOpening } from './seed';
+import { SCHEMA_VERSION, buildSeed, emptyOpening, priceGuards } from './seed';
 
 /** Written into every dataset file; the production-build check looks for it in `dist` (spelled in two parts so the app never contains it). */
 export const REAL_MARKER = ['CHOICE-REAL-DATA', 'LOCAL-ONLY'].join('/');
@@ -48,6 +51,9 @@ export interface RealDataset {
   units: { name: string; decimals: number }[];
   items: {
     tallyName: string | null; name: string; unit: string; decimals: number; hsn: string; gstRate: number; group: string; rate: number | null; purchaseRate: number | null; mrp: number;
+    /** A3: the date of `rate` (the latest sampled rate at any level) and the latest per Tally price-level label. */
+    rateDate?: string | null;
+    levelRates?: Partial<Record<'INSTITUTIONAL' | 'Cash & Carry' | 'S', [number, string | null]>>;
     /** Estimated opening stock at Main (the plain item) and at World Market (the WM- item). */
     estQty: number; estQtyWm: number;
     wmTallyName: string | null; wmLink: 'EXACT' | 'NORMALISED' | 'WM_ONLY' | null; wmNote: string | null;
@@ -56,6 +62,8 @@ export interface RealDataset {
   customers: (RealParty & {
     customerType: Customer['customerType']; priceLevel: Exclude<PriceLevel, 'MRP'>; seenInSamples: boolean;
     channel: Channel; channelSource: Exclude<ChannelSource, 'MANUAL'>; ownerGroup: string | null;
+    /** A3: most frequent sampled rate per product: [product index, rate, count, last date, price-level label]. */
+    rates?: [number, number, number, string | null, string | null][];
   })[];
   suppliers: RealParty[];
   /** Collection owners: the Sundry Debtors sub-groups with tidied names. */
@@ -63,8 +71,11 @@ export interface RealDataset {
   samples: { days: number; from: string | null; to: string | null; salesVouchers: number; estimateDays: number };
 }
 
-/** A2: the dataset format this app reads (2 = WM- twins merged, brands, categories, channels, owners). */
-export const DATASET_VERSION = 2;
+/** The dataset format this app reads (2 = A2: WM- twins merged, brands, categories, channels, owners; 3 = A3: sampled rates per level and per customer). */
+export const DATASET_VERSION = 3;
+
+/** A3: the Tally price-level label each list starts from (Retail has none: it takes the latest at any level). */
+const LIST_SOURCE: Record<ListLevel, 'INSTITUTIONAL' | 'Cash & Carry' | 'S' | null> = { INSTITUTIONAL: 'INSTITUTIONAL', 'Cash & Carry': 'Cash & Carry', Retail: null, Lulu: 'S' };
 
 const fileFor = (company: CompanyCode) => `./real/${company.toLowerCase()}.json`;
 
@@ -76,9 +87,13 @@ export const anyRealData = () => Object.keys(realDataFiles).length > 0;
 export async function loadRealDataset(company: CompanyCode): Promise<RealDataset> {
   const load = realDataFiles[fileFor(company)];
   if (!load) throw new Error(`No real dataset for ${company}: run scripts/build-real-data.py first.`);
-  const ds = (await load()) as RealDataset;
+  return checkDataset((await load()) as RealDataset, company);
+}
+
+/** Refuses a file that is not this company's dataset, or one built before the current format (A3: version 3). */
+export function checkDataset(ds: RealDataset, company: CompanyCode): RealDataset {
   if (ds?.marker !== REAL_MARKER || ds.company?.code !== company) throw new Error(`src/data/real/${company.toLowerCase()}.json is not a real dataset for ${company}: rebuild it.`);
-  if ((ds.version ?? 1) < DATASET_VERSION) throw new Error(`src/data/real/${company.toLowerCase()}.json was built before A2: rebuild it (npm run build:real-data).`);
+  if ((ds.version ?? 1) < DATASET_VERSION) throw new Error(`src/data/real/${company.toLowerCase()}.json was built before A3: rebuild it (npm run build:real-data).`);
   return ds;
 }
 
@@ -114,7 +129,13 @@ export function buildRealBook(ds: RealDataset, now: Date = new Date()): Database
       lastPurchaseRate: r.purchaseRate ?? 0, reorderLevel: 0, shortCode: null, group: r.group, tallyName: r.tallyName,
       wmTallyName: r.wmTallyName, wmLink: r.wmLink, wmCheck: r.wmLink === 'NORMALISED', wmNote: r.wmNote, brand: r.brand, category: r.category, dormant: r.dormant,
     });
-    if (r.rate != null) for (const level of ['INSTITUTIONAL', 'Cash & Carry', 'Retail'] as const) prices.push({ id: `${id}-${level}`, itemId: id, priceLevel: level, unitPrice: r.rate });
+    // A3: each list from the latest sampled rate for its label, else the latest at any level; never sampled = blank.
+    if (r.rate != null)
+      for (const level of ['INSTITUTIONAL', 'Cash & Carry', 'Retail', 'Lulu'] as const) {
+        const label = LIST_SOURCE[level];
+        const [unitPrice, sampledAt] = (label && r.levelRates?.[label]) || [r.rate, r.rateDate ?? null];
+        prices.push({ id: `${id}-${level}`, itemId: id, priceLevel: level, unitPrice, source: 'SAMPLES', sampledAt });
+      }
     // A2: the estimate is split per godown — the plain item's at Main, the WM- item's at World Market.
     const estimate = (godownId: string, qty: number, suffix: string) =>
       batches.push({
@@ -142,6 +163,15 @@ export function buildRealBook(ds: RealDataset, now: Date = new Date()): Database
   const customers = ds.customers.map((c, i) =>
     customer(c, i + 1, { customerType: c.customerType, defaultPriceLevel: c.priceLevel, channel: c.channel, channelSource: c.channelSource, ownerId: ownerOf(c.ownerGroup) }),
   );
+  // A3: a customer's price for an item starts from their most frequent sampled rate (count and last date kept).
+  const customerPrices: CustomerPrice[] = ds.customers.flatMap((c, i) =>
+    (c.rates ?? [])
+      .filter(([idx]) => items[idx])
+      .map(([idx, unitPrice, sampleCount, lastDate, levelLabel]) => ({
+        id: `cpr-r${pad(i + 1)}-${pad(idx + 1)}`, customerId: `cust-r${pad(i + 1)}`, itemId: items[idx].id, unitPrice, source: 'SAMPLES' as const,
+        sampleCount, lastDate, levelLabel, updatedBy: null, updatedAt: ds.builtAt,
+      })),
+  );
   const suppliers = ds.suppliers.map((s, i) => supplier(s, i + 1, {}));
   const sisterLedger = ds.sister.ledger;
   if (sisterLedger) {
@@ -166,11 +196,13 @@ export function buildRealBook(ds: RealDataset, now: Date = new Date()): Database
     bills: [],
     items,
     prices,
+    customerPrices,
+    priceChanges: [],
     batches,
     suppliers,
     purchaseBills: [],
     emailSettings: { ...base.emailSettings, senderName: DISPLAY_NAME[code] },
-    settings: { ...base.settings, invoicingCompanyCode: code, companyStateCode: ds.company.stateCode },
+    settings: { ...base.settings, invoicingCompanyCode: code, companyStateCode: ds.company.stateCode, ...priceGuards(code) },
     series: newSeries(code, { INST: ds.series.INST.last + 1, RET: ds.series.RET.last + 1, LULU: ds.series.LULU.last + 1, CN: ds.series.CN.last + 1 }, now),
     meta: { company: code, mode: 'real', schema: SCHEMA_VERSION, source: 'REAL_DATASET', builtAt: ds.builtAt, units: ds.units },
     opening: { ...emptyOpening(), stockEstimated: true },

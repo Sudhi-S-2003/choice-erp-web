@@ -2,7 +2,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { mainGodownId } from '../services/lookups';
-import type { Channel, OrderPriority, OrderStatus, PaymentMode, PriceLevel } from '../types';
+import type { Channel, DiscountReason, OrderPriority, OrderStatus, PaymentMode, PriceLevel, RateReason } from '../types';
 
 export interface DraftLine {
   key: string;
@@ -10,6 +10,9 @@ export interface DraftLine {
   godownId: string;
   quantity: string;
   unitPrice: string;
+  /** A3: billing's reason when the rate differs from the price that applies. */
+  rateReason?: RateReason | null;
+  rateNote?: string;
 }
 
 interface DraftFields {
@@ -28,6 +31,10 @@ interface DraftFields {
   priority: OrderPriority;
   /** YYYY-MM-DD; empty means "default for the fulfilment type". */
   wantedBy: string;
+  /** A3: the invoice discount after tax (rupees, as typed) and its reason. */
+  discountAmount: string;
+  discountReason: DiscountReason | null;
+  discountNote: string;
   lines: DraftLine[];
 }
 
@@ -59,6 +66,9 @@ const initial = {
   paymentMode: 'CREDIT' as PaymentMode,
   priority: 'STANDARD' as OrderPriority,
   wantedBy: '',
+  discountAmount: '',
+  discountReason: null as DiscountReason | null,
+  discountNote: '',
 };
 
 export const useDraftOrder = create<DraftState>()(
@@ -86,6 +96,6 @@ export const useDraftOrder = create<DraftState>()(
         set({ ...initial, godownId, lines: [blankLine(godownId)] });
       },
     }),
-    { name: 'choice-erp-draft-order-v4' },
+    { name: 'choice-erp-draft-order-v5' },
   ),
 );

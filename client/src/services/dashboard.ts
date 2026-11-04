@@ -14,6 +14,7 @@ import { onOrderByItem } from './purchase';
 import { holds } from './roles';
 import { availableQty } from './stock';
 import { tripCash } from './views';
+import { costOf, marginRows } from './pricing';
 
 export type DashboardPeriod = 'TODAY' | 'MTD' | 'L30';
 
@@ -32,14 +33,17 @@ const since = (iso: string | null | undefined, from: string) => !!iso && dayOf(i
 
 export const isInvoiced = (o: SalesOrder) => !!o.invoiceNo && !!o.invoicedAt && o.status !== 'CANCELLED';
 
-/** Gross margin on taxable value (GST and freight excluded) against the estimated item cost. */
-export function marginOf(db: Pick<Database, 'items'>, orders: SalesOrder[]) {
+/**
+ * Gross margin on taxable value (GST, freight and the A3 after-tax discount excluded) against cost. A3: cost is the
+ * last purchase rate in the book (supplier bills, accepted receiving notes), else the item's purchase rate.
+ */
+export function marginOf(db: Readonly<Database>, orders: SalesOrder[]) {
   let revenue = 0;
   let cost = 0;
   for (const o of orders) {
     for (const l of o.items) {
       revenue += l.taxableAmount;
-      cost += l.requestedQty * (db.items.find((i) => i.id === l.itemId)?.lastPurchaseRate ?? 0);
+      cost += l.requestedQty * costOf(db, l.itemId);
     }
   }
   revenue = round2(revenue);
@@ -128,7 +132,7 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
   const from = periodStart(period, now);
   const monthStart = periodStart('MTD', now);
   const typeOf = new Map(db.customers.map((c) => [c.id, c.customerType]));
-  const costOf = (itemId: string) => db.items.find((i) => i.id === itemId)?.lastPurchaseRate ?? 0;
+  const rateOf = (itemId: string) => db.items.find((i) => i.id === itemId)?.lastPurchaseRate ?? 0;
   const userName = (id: string) => db.users.find((u) => u.id === id)?.fullName ?? id;
 
   // --- Sales, margin & collections -------------------------------------------------------
@@ -167,6 +171,9 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
     const os = periodInvoices.filter((o) => typeOf.get(o.customerId) === t);
     return { type: t, total: sumBy(os, (o) => o.grandTotal), invoices: os.length, margin: marginOf(db, os) };
   });
+  // A3: margin by item, brand and customer for the period (the MD and the supervisor; lowest margin first).
+  const marginViews = { ITEM: marginRows(db, periodInvoices, 'ITEM'), BRAND: marginRows(db, periodInvoices, 'BRAND'), CUSTOMER: marginRows(db, periodInvoices, 'CUSTOMER') };
+  const discountsGiven = { total: sumBy(periodInvoices, (o) => o.discountAmount ?? 0), invoices: periodInvoices.filter((o) => (o.discountAmount ?? 0) > 0).length };
 
   // --- Receivables ------------------------------------------------------------------------
   const ageing = ageingBuckets(aged);
@@ -190,9 +197,9 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
     const batches = db.batches.filter((b) => b.godownId === g.id);
     return {
       godown: g,
-      stockValue: sumBy(batches, (b) => b.qtyPhysical * costOf(b.itemId)),
-      quarantinedValue: sumBy(batches, (b) => b.qtyQuarantinedDamaged * costOf(b.itemId)),
-      nearExpiryValue: sumBy(batches.filter((b) => nearExpiry(b.expiryDate)), (b) => (b.qtyPhysical - b.qtyQuarantinedDamaged) * costOf(b.itemId)),
+      stockValue: sumBy(batches, (b) => b.qtyPhysical * rateOf(b.itemId)),
+      quarantinedValue: sumBy(batches, (b) => b.qtyQuarantinedDamaged * rateOf(b.itemId)),
+      nearExpiryValue: sumBy(batches.filter((b) => nearExpiry(b.expiryDate)), (b) => (b.qtyPhysical - b.qtyQuarantinedDamaged) * rateOf(b.itemId)),
       nearExpiryBatches: batches.filter((b) => nearExpiry(b.expiryDate) && b.qtyPhysical - b.qtyQuarantinedDamaged > 0).length,
     };
   });
@@ -269,11 +276,11 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
     creditHolds: byStatus.CREDIT_HOLD ?? 0,
     discrepancies: (['SHORTAGE', 'DAMAGED', 'EXPIRED', 'WRONG_BRAND_BATCH'] as DiscrepancyReason[]).map((reason) => {
       const ds = discrepancies.filter((d) => d.reason === reason);
-      return { reason, count: ds.length, value: sumBy(ds, (d) => (d.requestedQty - d.verifiedQty) * costOf(d.itemId)) };
+      return { reason, count: ds.length, value: sumBy(ds, (d) => (d.requestedQty - d.verifiedQty) * rateOf(d.itemId)) };
     }),
     damage: (['PEST_DAMAGE', 'CARTON_CRUSHED', 'LEAKING', 'SEAL_BROKEN', 'EXPIRED'] as DamageCategory[]).map((category) => {
       const ls = damage.filter((l) => l.category === category);
-      return { category, count: ls.length, value: sumBy(ls, (l) => l.quantity * costOf(batchItem(l.batchId))) };
+      return { category, count: ls.length, value: sumBy(ls, (l) => l.quantity * rateOf(batchItem(l.batchId))) };
     }),
     cashVariance: {
       closings: closings.length,
@@ -297,7 +304,7 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
     countsAwaitingApproval: db.stockCounts.filter((c) => c.status === 'AWAITING_APPROVAL').length,
   };
 
-  return { today, from, period, kpis, trend, typeSplit, ageing, topRisk, byOwner, flow, godowns, lowStock, fleet, staff, exceptions, purchase };
+  return { today, from, period, kpis, trend, typeSplit, marginViews, discountsGiven, ageing, topRisk, byOwner, flow, godowns, lowStock, fleet, staff, exceptions, purchase };
 }
 
 export type Dashboard = ReturnType<typeof buildDashboard>;

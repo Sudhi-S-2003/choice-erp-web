@@ -57,6 +57,7 @@ export type DataMode = 'demo' | 'real';
 export type OrderStatus =
   | 'DRAFT'
   | 'CREDIT_HOLD'
+  | 'PRICE_HOLD'
   | 'PENDING_INVENTORY'
   | 'DISCREPANCY_FLAGGED'
   | 'RECHECK'
@@ -87,7 +88,20 @@ export type PaymentMode = 'CASH' | 'UPI' | 'CARD' | 'BANK' | 'CHEQUE' | 'CREDIT'
 /** Modes that produce a receipt (blueprint Module D: every non-credit component). */
 export type TenderMode = 'CASH' | 'UPI' | 'CARD' | 'BANK' | 'CHEQUE';
 
-export type PriceLevel = 'INSTITUTIONAL' | 'Cash & Carry' | 'Retail' | 'MRP';
+/** A3: Lulu is Tally's "S" price-level label (the Lulu channel's default). MRP is the item's MRP, not a list. */
+export type PriceLevel = 'INSTITUTIONAL' | 'Cash & Carry' | 'Retail' | 'Lulu' | 'MRP';
+
+/** A3: the price lists kept per company (every level but MRP). */
+export type ListLevel = Exclude<PriceLevel, 'MRP'>;
+
+/** A3: which price a line's rate is checked against: the customer's own price, the order's level, or none yet. */
+export type PriceSource = 'CUSTOMER' | 'LEVEL' | 'NONE';
+
+/** A3: preset reasons for a rate other than the price that applies (OTHER needs a note). */
+export type RateReason = 'CUSTOMER_AGREED' | 'COMPETITOR' | 'BULK' | 'CLEARANCE' | 'DAMAGED_PACK' | 'LIST_OUTDATED' | 'SCHEME' | 'NO_LIST_PRICE' | 'OTHER';
+
+/** A3: preset reasons for an invoice discount (OTHER needs a note). */
+export type DiscountReason = 'PROMPT_PAYMENT' | 'CUSTOMER_AGREED' | 'SHORT_OR_DAMAGED' | 'ROUNDING' | 'SCHEME' | 'OTHER';
 
 /** PRD I.1: picking queue is sorted Urgent before Standard. */
 export type OrderPriority = 'URGENT' | 'STANDARD';
@@ -255,11 +269,53 @@ export interface StockItem {
   dormant?: boolean;
 }
 
+/**
+ * One price on a list. A3: an item and level can hold several rows with different `effectiveFrom` dates; the row
+ * in force is the latest one dated on or before the day (no date = from the start). A later row is a scheduled change.
+ */
 export interface ItemPrice {
   id: string;
   itemId: string;
-  priceLevel: Exclude<PriceLevel, 'MRP'>;
+  priceLevel: ListLevel;
   unitPrice: number;
+  /** A3: first business day (YYYY-MM-DD) the price applies; absent = always. */
+  effectiveFrom?: string;
+  /** A3: SAMPLES = real data, the latest sampled rate (`sampledAt` its date); else set by a person or the seed. */
+  source?: 'SEED' | 'SAMPLES' | 'MANUAL' | 'CSV';
+  sampledAt?: string | null;
+}
+
+/** A3: a customer's own price for an item; it overrides the level price on that customer's orders. */
+export interface CustomerPrice {
+  id: string;
+  customerId: string;
+  itemId: string;
+  unitPrice: number;
+  /** SAMPLES = real data: the customer's most frequent sampled rate (`sampleCount` invoice lines, last on `lastDate`). */
+  source: 'SEED' | 'SAMPLES' | 'MANUAL';
+  sampleCount: number | null;
+  lastDate: string | null;
+  /** The Tally price-level label on those invoices (Cash & Carry, INSTITUTIONAL, S). */
+  levelLabel: string | null;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+
+/** A3: one change to a price list or a customer price, kept for the per-item history. */
+export interface PriceChange {
+  id: string;
+  itemId: string;
+  /** The list (a level) or, for a customer price, null with `customerId` set. */
+  priceLevel: ListLevel | null;
+  customerId: string | null;
+  oldPrice: number | null;
+  /** Null = removed. */
+  newPrice: number | null;
+  effectiveFrom: string | null;
+  reason: string | null;
+  source: 'MANUAL' | 'CSV';
+  by: string;
+  at: string;
 }
 
 export interface ItemBatch {
@@ -297,6 +353,21 @@ export interface OrderItem {
   reservedQty: number;
   /** Security ticked this line as loaded on the truck (C1 load check). */
   loaded: boolean;
+  /** A3: the price that applied when the line was priced (null = none on the lists) and where it came from. */
+  listPrice?: number | null;
+  priceSource?: PriceSource;
+  /** A3: billing's reason for a rate other than the price that applies (audited per line). */
+  rateReason?: RateReason | null;
+  rateNote?: string | null;
+}
+
+/** A3: what the supervisor approved on a price hold: these rates (or higher) and this discount (or lower). */
+export interface PriceApproval {
+  by: string;
+  at: string;
+  note: string;
+  lines: { itemId: string; rate: number }[];
+  discount: number;
 }
 
 export interface SalesOrder {
@@ -368,6 +439,14 @@ export interface SalesOrder {
   channel?: Channel;
   /** A2: billing's reason when the order's channel differs from the customer's. */
   channelReason?: string | null;
+  /** A3: the invoice discount after tax (see `discountAmount` in the totals) and billing's reason for it. */
+  discountAmount: number;
+  discountReason?: DiscountReason | null;
+  discountNote?: string | null;
+  /** A3: why the order is (or was last) held for price approval — wording billing may read (never a cost). */
+  priceHoldReasons?: string[];
+  /** A3: the supervisor's latest price approval (covers the same or better rates and a discount up to it). */
+  priceApproval?: PriceApproval | null;
   items: OrderItem[];
   createdAt: string;
   updatedAt: string;
@@ -696,6 +775,8 @@ export interface AuditRefs {
   /** D: fleet and yards. */
   vehicleId?: string;
   yardId?: string;
+  /** A3: a price list or customer price change. */
+  itemId?: string;
   /** F: a scanned document, a new-product request, a customer notice, an outbox e-mail. */
   scanId?: string;
   productRequestId?: string;
@@ -721,6 +802,16 @@ export interface Settings {
   changeFloat: number;
   /** E: a purchase order with a total above this needs supervisor approval before it is sent (₹50,000). */
   poApprovalLimit: number;
+  /** A3: a rate more than this % below the price that applies holds the order for the supervisor (5). */
+  rateCutHoldPct: number;
+  /** A3: a margin below this % of the rate warns (3); below cost holds the order. */
+  minMarginPct: number;
+  /** A3: the largest invoice discount billing may give without approval: an amount and a % of the invoice (0 = not used). */
+  discountLimitAmount: number;
+  discountLimitPct: number;
+  /** A3: the Tally ledgers the discount and freight lines post to (CTL Trade Discount / CARRIAGE OUTWARDS). */
+  discountLedger: string;
+  freightLedger: string;
 }
 
 /**
@@ -1075,6 +1166,9 @@ export interface Database {
   bills: CustomerBill[];
   items: StockItem[];
   prices: ItemPrice[];
+  /** A3: customer prices and the change history of every price. */
+  customerPrices: CustomerPrice[];
+  priceChanges: PriceChange[];
   batches: ItemBatch[];
   vehicles: Vehicle[];
   /** D: parking yards and the supervisor's manual corrections of a vehicle's yard. */
@@ -1407,6 +1501,8 @@ export interface IncomingInvoice {
   sgstAmount: number;
   igstAmount: number;
   extraCharges: number;
+  /** A3: the seller's invoice discount after tax (absent on invoices before A3). */
+  discountAmount?: number;
   roundOff: number;
   grandTotal: number;
   irn: string | null;

@@ -2,8 +2,11 @@
 // with IGST for inter-state supplies (blueprint Module D: "CGST, SGST, and IGST based on HSN
 // codes and Place of Supply rules").
 
-export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
-export const round3 = (n: number) => Math.round((n + Number.EPSILON) * 1000) / 1000;
+// A3: Tally rounds the decimal value, so an exact half paisa goes up (175.80 × 2.5% = 4.395 → 4.40). Adding EPSILON
+// to the binary value gave 4.39 on 26 of 1,056 sampled CTL invoices; rounding the value to 12 significant digits
+// first matches Tally on all of them (the research PoC's verified calc).
+export const round2 = (n: number) => Math.round(Number((n * 100).toPrecision(12))) / 100;
+export const round3 = (n: number) => Math.round(Number((n * 1000).toPrecision(12))) / 1000;
 
 export interface LineAmounts {
   taxableAmount: number;
@@ -29,22 +32,35 @@ export interface OrderTotals {
   cgstAmount: number;
   sgstAmount: number;
   igstAmount: number;
+  /** Freight (A3: posted to the company's carriage ledger, CTL CARRIAGE OUTWARDS). Untaxed, as before. */
   extraCharges: number;
+  /** A3: the invoice-level discount, after tax (Tally's Trade Discount / DISCOUNT ALLOWED line). */
+  discountAmount: number;
   roundOff: number;
   grandTotal: number;
 }
 
-/** Sums line amounts and rounds the payable to the nearest rupee (Tally "ROUNDED OFF"). */
-export function orderTotals(lines: LineAmounts[], extraCharges = 0): OrderTotals {
+/**
+ * Sums line amounts and rounds the payable to the nearest rupee (Tally "ROUNDED OFF"). A3: the discount comes after
+ * tax, as Tally books it: GST stays on the full taxable value and the discount is its own negative line before the
+ * round-off.
+ */
+export function orderTotals(lines: LineAmounts[], extraCharges = 0, discountAmount = 0): OrderTotals {
   const sum = (f: (l: LineAmounts) => number) => round2(lines.reduce((s, l) => s + f(l), 0));
   const subtotal = sum((l) => l.taxableAmount);
   const cgstAmount = sum((l) => l.cgstAmount);
   const sgstAmount = sum((l) => l.sgstAmount);
   const igstAmount = sum((l) => l.igstAmount);
-  const raw = round2(subtotal + cgstAmount + sgstAmount + igstAmount + extraCharges);
+  const raw = round2(subtotal + cgstAmount + sgstAmount + igstAmount + extraCharges - discountAmount);
   const grandTotal = Math.round(raw);
-  return { subtotal, cgstAmount, sgstAmount, igstAmount, extraCharges: round2(extraCharges), roundOff: round2(grandTotal - raw), grandTotal };
+  return {
+    subtotal, cgstAmount, sgstAmount, igstAmount, extraCharges: round2(extraCharges), discountAmount: round2(discountAmount), roundOff: round2(grandTotal - raw), grandTotal,
+  };
 }
+
+/** A3: what a discount is measured against: taxable value + GST + freight, before the discount. */
+export const grossBeforeDiscount = (t: Pick<OrderTotals, 'subtotal' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'extraCharges'>) =>
+  round2(t.subtotal + t.cgstAmount + t.sgstAmount + t.igstAmount + t.extraCharges);
 
 /** HSN-wise tax summary printed under GST invoices. */
 export function hsnSummary(lines: { hsnCode: string; gstRate: number; taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number }[]) {

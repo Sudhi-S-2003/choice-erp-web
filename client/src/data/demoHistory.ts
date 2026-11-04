@@ -144,7 +144,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
       id, orderNo: '', invoiceNo: null, customerId: c.id, billingAgentId: opts.agent, inventoryCheckerId: null, priceLevel: level, status: 'DRAFT',
       priority: opts.delivery && chance(0.15) ? 'URGENT' : 'STANDARD', wantedBy: opts.wantedBy, deliveryRequired: opts.delivery,
       deliveryTripId: null, tripStopPriority: null, placeOfSupply: c.stateCode, isInterState: c.stateCode !== db.settings.companyStateCode,
-      subtotal: 0, cgstAmount: 0, sgstAmount: 0, igstAmount: 0, extraCharges: 0, roundOff: 0, grandTotal: 0,
+      subtotal: 0, cgstAmount: 0, sgstAmount: 0, igstAmount: 0, extraCharges: 0, discountAmount: 0, roundOff: 0, grandTotal: 0,
       paymentMode: opts.paymentMode, paymentReference: null, amountReceived: 0, creditAmount: 0, receiptIds: [],
       creditStatus: null, creditReasons: [], creditRequestNote: null, creditOverrideApproved: false, creditOverrideBy: null, creditOverrideNote: null,
       creditApprovedAmount: null, invoicedAt: null, dueDate: null, podPhotoUrl: null, podReceiverName: null, podNotes: null, podGeo: null,
@@ -152,7 +152,7 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
     };
   }
 
-  const finish = (o: SalesOrder) => Object.assign(o, orderTotals(o.items, o.extraCharges));
+  const finish = (o: SalesOrder) => Object.assign(o, orderTotals(o.items, o.extraCharges, o.discountAmount));
 
   /** Cash, UPI, card or a cash + UPI split, as the counter and drivers see them. */
   function tenderFor(total: number, allowCard: boolean): { tender: PaymentComponent[]; change: number } {

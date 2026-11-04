@@ -25,7 +25,7 @@ import {
   Wallet,
   Warehouse,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
 import { Badge, Button, CreditStageBadge, KpiTile, ORDER_STATUS, PageHeader, SectionTitle, Segmented, cx } from '../../components/ui';
@@ -33,6 +33,7 @@ import { useActor } from '../../hooks/useActor';
 import { useDashboard, useFleetBoard } from '../../hooks/useApi';
 import { formatDate, formatINR, formatINRCompact, formatKm, formatMinutes, formatQty } from '../../lib/format';
 import type { DashboardPeriod } from '../../services/dashboard';
+import type { MarginBy, MarginRow } from '../../services/pricing';
 import { DISCREPANCY_LABELS } from '../../services/inventory';
 import { useSession } from '../../store/session';
 import type { CustomerType, OrderStatus } from '../../types';
@@ -48,7 +49,7 @@ const TYPE_SERIES: Series[] = [
   { key: 'WALKIN', label: CUSTOMER_TYPE_LABEL.WALKIN, color: '#eda100' },
 ];
 
-const FLOW: OrderStatus[] = ['CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'RECHECK', 'VERIFIED', 'LOADING', 'LOAD_CHECKED', 'ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'RETURNED_TO_DEPOT'];
+const FLOW: OrderStatus[] = ['CREDIT_HOLD', 'PRICE_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'RECHECK', 'VERIFIED', 'LOADING', 'LOAD_CHECKED', 'ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'RETURNED_TO_DEPOT'];
 
 const PERIOD_LABEL: Record<DashboardPeriod, string> = { TODAY: 'today', MTD: 'month to date', L30: 'last 30 days' };
 
@@ -257,6 +258,9 @@ export default function Dashboard() {
           )}
         </Card>
       </div>
+
+      {/* A3: margin by item, brand or customer for the period (lowest first), and the after-tax discounts given. */}
+      <MarginCard views={d.marginViews} discounts={d.discountsGiven} periodLabel={PERIOD_LABEL[period]} onReport={() => navigate(`/reports?report=MARGIN&from=${d.from}&to=${d.today}`)} />
 
       {/* A2: receivables and overdue per collection owner (Tally Sundry Debtors sub-group). */}
       <Card title="Receivables by collection owner" action={<DrillLink onClick={() => navigate('/billing/customers')}>Customers & dues</DrillLink>}>
@@ -589,6 +593,68 @@ function FleetYardsCard({ mismatches, periodLabel, onOpen }: { mismatches: numbe
       <div className={cx('mt-3 flex items-center gap-1.5 text-xs', mismatches ? 'font-semibold text-rose-700' : 'text-slate-500')}>
         <AlertTriangle className="h-3.5 w-3.5" /> {mismatches} location mismatch(es) · {periodLabel}
       </div>
+    </Card>
+  );
+}
+
+function MarginCard({
+  views, discounts, periodLabel, onReport,
+}: {
+  views: Record<MarginBy, MarginRow[]>;
+  discounts: { total: number; invoices: number };
+  periodLabel: string;
+  onReport: () => void;
+}) {
+  const [by, setBy] = useState<MarginBy>('ITEM');
+  const rows = views[by].slice(0, 8);
+  return (
+    <Card title={`Margin by ${by === 'ITEM' ? 'item' : by === 'BRAND' ? 'brand' : 'customer'} · ${periodLabel}`} action={<DrillLink onClick={onReport}>Margin report</DrillLink>}>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <Segmented<MarginBy>
+          value={by}
+          onChange={setBy}
+          options={[
+            { value: 'ITEM', label: 'Item' },
+            { value: 'BRAND', label: 'Brand' },
+            { value: 'CUSTOMER', label: 'Customer' },
+          ]}
+        />
+        <span className="text-xs text-slate-500">
+          Discounts after tax {formatINR(discounts.total)} on {discounts.invoices} invoice(s)
+        </span>
+      </div>
+      {rows.length === 0 ? (
+        <p className="text-sm text-slate-500">No invoices in the period.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[520px] text-sm tabular-nums">
+            <thead className="text-left text-xs text-slate-500">
+              <tr>
+                <th className="py-1.5">{by === 'ITEM' ? 'Item' : by === 'BRAND' ? 'Brand' : 'Customer'}</th>
+                <th className="text-right">Taxable</th>
+                <th className="text-right">Cost</th>
+                <th className="text-right">Margin</th>
+                <th className="text-right">%</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.key} className="border-t border-slate-100">
+                  <td className="max-w-[16rem] truncate py-1.5 pr-2 text-slate-800">
+                    {r.label}
+                    {r.belowCost > 0 && <Badge tone="rose" className="ml-1.5">{r.belowCost} below cost</Badge>}
+                  </td>
+                  <td className="text-right">{formatINR(r.revenue)}</td>
+                  <td className="text-right text-slate-500">{formatINR(r.cost)}</td>
+                  <td className={cx('text-right font-semibold', r.margin < 0 ? 'text-rose-700' : 'text-slate-900')}>{formatINR(r.margin)}</td>
+                  <td className={cx('text-right', (r.pct ?? 0) < 3 ? 'text-amber-700' : 'text-slate-600')}>{r.pct == null ? '—' : `${r.pct}%`}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="mt-2 text-xs text-slate-400">Lowest margin first. Cost = the last purchase rate in the book; GST, freight and the after-tax discount are left out. Only the supervisor, the MD and purchase see this.</p>
     </Card>
   );
 }

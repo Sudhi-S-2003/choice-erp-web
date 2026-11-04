@@ -382,3 +382,55 @@ Clears the *check* flag of a normalised link (`409 NOT_FLAGGED` otherwise). Audi
 
 ### `PUT /api/items/:id/dormant` (supervisor)
 * **Body:** `{ "dormant": true, "reason": "Season over" }`. Audit `ITEM_MARKED_DORMANT` / `ITEM_MARKED_ACTIVE`. Billing search hides dormant items unless *Show dormant* is ticked (a client-side filter over `GET /api/items`).
+
+---
+
+## 7. A3 additions: price lists, customer prices, rate reasons, the price hold, margin, discount, freight (3 Nov)
+
+Same conventions as §6 (`403` wrong role, `400` bad body, `409` state conflict; every write audited). Cost and margin % are returned only to `ADMIN`, `MANAGEMENT` and `PURCHASE` — by the role the caller acts as when they hold several (the acting-role header); everyone else gets the same shapes without `cost` / `marginPct`.
+
+### Changed shapes
+* **Price levels:** `INSTITUTIONAL` | `Cash & Carry` | `Retail` | `Lulu` | `MRP` (`Lulu` = Tally's `S`; the Lulu channel's default).
+* `GET /api/items` — `prices` holds the price **in force today** per list (a scheduled change waits for its date), plus `MRP`.
+* `POST /api/orders`, `PUT /api/orders/:id/adjust`, the counter sale — each line may carry `rateReason` (`CUSTOMER_AGREED` | `COMPETITOR` | `BULK` | `CLEARANCE` | `DAMAGED_PACK` | `LIST_OUTDATED` | `SCHEME` | `NO_LIST_PRICE` | `OTHER`) and `rateNote`; the order may carry `discountAmount` (rupees, after tax), `discountReason` (`PROMPT_PAYMENT` | `CUSTOMER_AGREED` | `SHORT_OR_DAMAGED` | `ROUNDING` | `SCHEME` | `OTHER`) and `discountNote` (absent on adjust = unchanged). At submit / edit: a line whose rate differs from the price that applies (customer, else the level, else none) without a reason, or a discount without one → `400 PRICE_REASON`. A cut more than `rateCutHoldPct` below the price, a line below cost or a discount over billing's limit → status `PRICE_HOLD` (stock reserved), unless the order's `priceApproval` covers it. The instant counter sale refuses an order that needs approval: `409 PRICE_APPROVAL_NEEDED`.
+* Orders return `discountAmount`, `discountReason`, `discountNote`, `priceHoldReasons` (wording billing may read) and `priceApproval` (`{ by, at, note, lines: [{ itemId, rate }], discount }`); each line returns `listPrice`, `priceSource` (`CUSTOMER` | `LEVEL` | `NONE`), `rateReason`, `rateNote`; the embedded `item` has **no** `lastPurchaseRate`.
+* Totals: `grandTotal = round(subtotal + CGST + SGST + IGST + extraCharges − discountAmount)`; `extraCharges` is the freight line (Settings `freightLedger`), `discountAmount` the discount line (`discountLedger`).
+* `GET /api/reports/:id` — `SALES` rows add `discount`; new report `MARGIN` with `marginBy=ITEM|BRAND|CUSTOMER` and the caller (`actorId`; supervisor, MD, purchase only — else `403`): rows `{ key, label, qty|null, revenue, cost, margin, pct, belowCost, discounts }`, lowest margin first.
+* `GET /api/management/dashboard` — adds `marginViews: { ITEM, BRAND, CUSTOMER }` (rows as the margin report) and `discountsGiven: { total, invoices }` for the period.
+* `GET /api/settings`, `PUT /api/settings` (supervisor only from A3) — adds `rateCutHoldPct`, `minMarginPct`, `discountLimitAmount`, `discountLimitPct`, `discountLedger`, `freightLedger`.
+
+### `POST /api/pricing/preview` (order entry's live check; no writes)
+* **Body:** `{ customerId, priceLevel, items: [{ lineId?, itemId, quantity, unitPrice, rateReason?, rateNote? }], discountAmount?, discountReason?, discountNote? }`.
+* **Response:** `{ lines: [{ index, lineId, itemId, name, rate, listPrice, source, customer: { source, sampleCount, lastDate, levelLabel } | null, deviationPct, needsReason, reasonMissing, cutHold, above, belowCost, belowMinMargin, cost?, marginPct? }], discount: { amount, reason, note, gross, pct, limitAmount, limitPct, allowed, over, reasonMissing }, needsApproval, holdReasons, warnings, missing, rules: { rateCutHoldPct, minMarginPct } }`.
+
+### `GET /api/orders/:id/price-review` (supervisor, MD, purchase)
+* **Response:** `{ check (as the preview, with cost and marginPct), approval, holdReasons }`. Anyone else `403`.
+
+### `POST /api/orders/:id/price-approve` · `POST /api/orders/:id/price-reject` (supervisor)
+* **Body:** `{ "note": "Clearance agreed with the MD" }` (required). Approve stores `priceApproval` (the held lines' rates and the discount) and runs the credit check: `CREDIT_HOLD`, `PENDING_INVENTORY`, or back to `LOADING` / `VERIFIED` after an edit. Reject → `DRAFT`, stock released, taken off an unreleased truck. Audit `PRICE_APPROVED` / `PRICE_REJECTED`; the hold itself is `PRICE_HOLD`, each other-rate line `RATE_OVERRIDE`, a discount change `DISCOUNT_SET`.
+
+### `GET /api/price-lists?search=&brand=&category=&blankOn=`
+* **Response:** `{ rows: [{ item, levels: { <level>: { price, effectiveFrom, source, sampledAt, scheduled: { price, effectiveFrom } | null } }, customerPrices }], total, blank: { <level>: n }, date }`.
+
+### `PUT /api/price-lists/:itemId` (supervisor, purchase)
+* **Body:** `{ "level": "Cash & Carry", "price": 185, "effectiveFrom": "2026-11-04", "reason": "Supplier increase" }`. `effectiveFrom` today or later (`400 PAST_DATE`); a row for the same date is replaced. Audit `PRICE_CHANGED`; a `PriceChange` row.
+
+### `DELETE /api/price-lists/:itemId/scheduled` (supervisor, purchase)
+* **Body:** `{ "level", "effectiveFrom" }` — a change not in force yet (`400 IN_FORCE` otherwise). Audit `PRICE_SCHEDULE_CANCELLED`.
+
+### `GET /api/price-lists/:itemId/history`
+* **Response:** `{ item, origins: [{ level, price, source, sampledAt }], changes: [{ priceLevel|null, customerId|null, customerName, oldPrice, newPrice, effectiveFrom, reason, source, by, byName, at }] }`, newest first.
+
+### `GET /api/price-lists.csv` · `GET /api/price-lists/sample.csv` · `POST /api/price-lists/import/preview` · `POST /api/price-lists/import` (import: supervisor, purchase)
+* **CSV:** `sku,tally_name,item,brand,category,unit,institutional,cash_and_carry,retail,lulu,effective_from` (BOM, CRLF; blank = no price). Import matches items by SKU, Tally name (or WM- name) or name; blank price cells change nothing; `effective_from` optional (today or later).
+* **Sample:** the same columns with three example rows from the company's items (one price from today; every list from tomorrow; an item named without a SKU). Every row passes the import; prices are examples, never from cost.
+* **Preview response:** `{ rows: [{ line, ok, error, itemId, item, changes: [{ level, old, price, effectiveFrom }] }], valid, invalid, changes, unchanged }`.
+* **Import body:** the file text and `{ "reason": "November revision" }`. Any refused row → `400 ROWS_REFUSED`; nothing to change → `400 NO_CHANGES`. One audit entry `PRICE_LIST_IMPORTED`, a `PriceChange` row per change.
+
+### `GET /api/customers/:id/prices` · `PUT /api/customers/:id/prices/:itemId` · `DELETE /api/customers/:id/prices/:itemId` (writes: supervisor)
+* **GET:** `[{ id, itemId, unitPrice, source, sampleCount, lastDate, levelLabel, updatedAt, item, levelPrice, level }]`.
+* **PUT body:** `{ "price": 122, "reason": "Annual contract" }`; **DELETE body:** `{ "reason": "Contract ended" }`. Audit `CUSTOMER_PRICE_SET` / `CUSTOMER_PRICE_REMOVED`.
+
+### e-Invoice and e-Way Bill values
+* `GET /api/orders/:id/einvoice.json` — the INV-01 payload: `ItemList[].AssAmt` = the line's taxable value (item `Discount` 0); `ValDtls` = `{ AssVal, CgstVal, SgstVal, IgstVal, CesVal, StCesVal, Discount (the after-tax invoice discount), OthChrg (freight), RndOffAmt, TotInvVal }` with `AssVal + taxes + OthChrg − Discount + RndOffAmt = TotInvVal`.
+* e-Way Bill: `totalValue` = taxable, the taxes as invoiced, `otherValue` = freight − discount + round-off, `totInvValue` = the invoice total.

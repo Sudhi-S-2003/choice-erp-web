@@ -9,7 +9,7 @@
 // (BroadcastChannel). Users are shared by both companies and live in a shared store per mode
 // (`choice-erp-shared-<mode>`), together with invoices one company issued to the other (Incoming).
 import { buildDemoSeed } from '../data/demoHistory';
-import { SCHEMA_VERSION, emptyOpening, sisterLedgers } from '../data/seed';
+import { SCHEMA_VERSION, emptyOpening, priceGuards, sisterLedgers } from '../data/seed';
 import type { CompanyCode, DataMode, Database, GodownMove, IncomingInvoice, User } from '../types';
 import { ApiError } from './errors';
 import { idbGet, idbPut } from './idb';
@@ -42,6 +42,9 @@ import { resetGateRole } from './roles';
 // v13 (schema 13): A2 — WM- twins merged into one product with Tally names per godown, brands, categories and
 //      dormant items; customer channels (series + default price level) and collection owners. A book saved under
 //      schema 12 is rebuilt (demo: the seed; real: the dataset, which must be rebuilt as version 2).
+// v14 (schema 14): A3 — price lists per level with dated changes (Lulu added), customer prices and the price history;
+//      rate reasons, the price hold (PRICE_HOLD), the invoice discount after tax and the price-guard settings. A book
+//      saved under schema 13 is rebuilt (real: the dataset must be rebuilt as version 3).
 const LEGACY_V11_KEY = 'choice-erp-mvp-db-v11';
 
 export interface BookKey {
@@ -362,7 +365,10 @@ export function migrateV11(old: LegacyV11, now: Date = new Date()): Database {
     owners: old.owners ?? [],
     suppliers: sister && !old.suppliers.some((x) => x.sisterCompany) ? [...old.suppliers, sister.supplier] : old.suppliers,
     bills: old.bills.map((b) => (b.orderId ? b : { ...b, opening: true })),
-    settings: { ...old.settings, invoicingCompanyCode: 'CTL' },
+    customerPrices: old.customerPrices ?? [],
+    priceChanges: old.priceChanges ?? [],
+    orders: old.orders.map((o) => ({ ...o, discountAmount: o.discountAmount ?? 0 })),
+    settings: { ...priceGuards('CTL'), ...old.settings, invoicingCompanyCode: 'CTL' },
     series: newSeries('CTL', { ...rest, INST: FW ?? 1, RET: FR ?? 1 }, now),
     meta: { company: 'CTL', mode: 'demo', schema: SCHEMA_VERSION, source: 'MIGRATED_V11', builtAt: null, units: [{ name: 'Kg', decimals: 3 }, { name: 'Nos', decimals: 0 }, { name: 'Pack', decimals: 0 }] },
     opening: emptyOpening(),

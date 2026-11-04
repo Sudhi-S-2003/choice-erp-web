@@ -14,6 +14,7 @@ import { BOM } from '../lib/csv';
 import { createOutbox } from '../lib/outbox';
 import type { Database } from '../types';
 import { activeBook, getDb, incomingFor, migrateV11, pendingGodownMoves, resetDb } from './db';
+import { previewPriceCsv, priceSampleCsv } from './pricing';
 import * as godowns from './godowns';
 import * as intercompany from './intercompany';
 import { fiscalYear, formatNo, istDate, mintNo, rollFinancialYear } from './numbering';
@@ -46,8 +47,8 @@ describe('two companies, two books', () => {
   it('cuts a CTL book (Main + World Market) and an FS book (Main) with their own masters and the same users', () => {
     const ctl = buildSeed(undefined, 'CTL');
     const fs = buildSeed(undefined, 'FS');
-    expect(ctl.meta).toMatchObject({ company: 'CTL', mode: 'demo', schema: 13 });
-    expect(fs.meta).toMatchObject({ company: 'FS', mode: 'demo', schema: 13 });
+    expect(ctl.meta).toMatchObject({ company: 'CTL', mode: 'demo', schema: 14 });
+    expect(fs.meta).toMatchObject({ company: 'FS', mode: 'demo', schema: 14 });
     expect(ctl.companies.map((c) => c.code)).toEqual(['CTL']);
     expect(fs.companies.map((c) => [c.code, c.tallyName])).toEqual([['FS', 'FOOD SOLUTIONS']]);
     expect(ctl.godowns.map((g) => [g.id, g.name, g.tallyPosting])).toEqual([['gdn-chk', 'Main (Chackai)', 'MAIN_LOCATION'], ['gdn-wm', 'World Market', 'WM_ITEMS']]);
@@ -217,8 +218,24 @@ describe('opening balances import', () => {
     expect(db.audit.find((e) => e.action === 'OPENING_IMPORTED')).toMatchObject({ companyCode: 'FS', detail: expect.stringMatching(/2 bill\(s\) for 2 customer\(s\)/) });
   });
 
+  it('offers a sample CSV for each kind whose rows pass the import, in either company and in a real book', () => {
+    const kinds = ['STOCK', 'CUSTOMER_BILLS', 'SUPPLIER_BILLS', 'CASH_BANK'] as const;
+    const refused = () => kinds.map((k) => opening.previewOpening(k, opening.openingSample(k)).invalid);
+    resetDb(buildSeed());
+    expect(refused()).toEqual([0, 0, 0, 0]);
+    expect(opening.previewOpening('STOCK', opening.openingSample('STOCK')).valid).toBe(3); // with a World Market row
+    resetDb(buildSeed(undefined, 'FS'));
+    expect(refused()).toEqual([0, 0, 0, 0]);
+    expect(opening.previewOpening('STOCK', opening.openingSample('STOCK')).valid).toBe(2); // FS has no World Market
+    expect(opening.previewOpening('CUSTOMER_BILLS', opening.openingSample('CUSTOMER_BILLS'))).toMatchObject({ valid: 2, total: 17300.5 });
+    resetDb(buildRealBook(syntheticDataset(), new Date('2026-11-03T06:00:00Z')));
+    expect(refused()).toEqual([0, 0, 0, 0]);
+    expect(previewPriceCsv(priceSampleCsv())).toMatchObject({ valid: 2, invalid: 0 }); // one item has no price yet
+    expect(opening.postOpening('CASH_BANK', opening.openingSample('CASH_BANK'), {}, ARUN)).toMatchObject({ valid: 3, total: 125000 });
+  });
+
   it('imports stock (replacing estimates), supplier payables and cash/bank; go-live locks them', () => {
-    expect(opening.openingTemplate('STOCK').split('\r\n')[0]).toBe(`${BOM}item,godown,qty,rate,batch,expiry`);
+    expect(opening.openingSample('STOCK').split('\r\n')[0]).toBe(`${BOM}item,godown,qty,rate,batch,expiry`);
     const stock = 'item,godown,qty,rate,batch,expiry\nFRUIT-88,GDN-PTT,120,22.40,FM-OPEN,2027-05-15\nFORTUNE FRYOLA SUN 1 LTR,Main (Pettah),30,151,,';
     expect(opening.postOpening('STOCK', stock, {}, ARUN)).toMatchObject({ valid: 2, total: 7218 });
     expect(getDb().batches.filter((b) => b.source === 'OPENING').map((b) => [b.batchNumber, b.qtyPhysical, b.expiryDate])).toEqual([['FM-OPEN', 120, '2027-05-15'], ['OPENING', 30, NO_EXPIRY]]);
@@ -245,7 +262,7 @@ function syntheticDataset(): RealDataset {
   const party = (name: string, gstin = '') => ({ tallyName: name, name, group: 'Sundry Debtors', gstin, stateCode: '32', address: 'Test Road', area: 'Test', pincode: '695001', phone: '', email: '', creditDays: 15, creditLimit: 0 });
   return {
     marker: ['CHOICE-REAL-DATA', 'LOCAL-ONLY'].join('/'),
-    version: 2,
+    version: 3, // A3: the dataset format moved to 3 (sampled rates per level and per customer); the extra fields are optional
     builtAt: '2026-11-03T10:00:00+00:00',
     company: { code: 'CTL', tallyName: 'TEST CO', name: 'TEST CO', gstin: '32AACCC9988L1Z1', pan: 'AACCC9988L', stateCode: '32', address: '', city: '', pincode: '695001', phone: '1', email: 'a@b.test', bankName: 'Bank', bankBranch: 'Br', bankAccount: '1234567890', bankIfsc: 'TEST0000001' },
     sister: { code: 'FS', ledger: { ...party('SISTER LEDGER'), group: 'Sundry Creditors for Purchases' } },
@@ -277,7 +294,7 @@ describe('real-data book builder (synthetic dataset)', () => {
     expect(db.series).toMatchObject({ INST: 101, RET: 21, LULU: 6, CN: 10, fy: '26-27', prefix: { INST: 'CW' } });
     // A2: one product for the twin pair (its WM- item holds the World Market stock); see a2.test.ts for the rest.
     expect(db.items.map((i) => [i.name, i.wmLink, i.uomPrecision, i.reorderLevel])).toEqual([['ALPHA OIL 1L', 'EXACT', 3, 0], ['BETA RICE', null, 3, 0]]);
-    expect(db.prices.filter((p) => p.itemId === db.items[0].id).map((p) => p.unitPrice)).toEqual([150, 150, 150]);
+    expect(db.prices.filter((p) => p.itemId === db.items[0].id).map((p) => p.unitPrice)).toEqual([150, 150, 150, 150]); // A3: + the Lulu list (no level rates in the synthetic set: the latest rate everywhere)
     expect(db.prices.some((p) => p.itemId === db.items[1].id)).toBe(false); // no sampled rate: billing types it
     expect(db.batches.map((b) => [b.godownId, b.qtyPhysical, b.source])).toEqual([['gdn-main', 12, 'ESTIMATE'], ['gdn-wm', 4, 'ESTIMATE']]);
     expect(db.opening.stockEstimated).toBe(true);
@@ -313,7 +330,7 @@ describe('v11 migration', () => {
       series: { orderNo: 3, tripNo: 46, FW: 5698, FR: 3011, RCT: 4, ACK: 2, EWB: 2, DC: 1, PO: 1, GRN: 1, PB: 1, PAY: 1, SC: 1, SCN: 1, NPR: 1, NTC: 1 },
     };
     const db = migrateV11(legacy);
-    expect(db.meta).toMatchObject({ company: 'CTL', mode: 'demo', schema: 13, source: 'MIGRATED_V11' });
+    expect(db.meta).toMatchObject({ company: 'CTL', mode: 'demo', schema: 14, source: 'MIGRATED_V11' });
     expect(db.companies.map((c) => c.code)).toEqual(['CTL']);
     expect(db.godowns.map((g) => [g.id, g.name, g.companyId, g.tallyPosting])).toEqual([['gdn-chk', 'Main (Chackai)', 'co-ctl', 'MAIN_LOCATION'], ['gdn-ptt', 'World Market', 'co-ctl', 'WM_ITEMS']]);
     expect(db.series).toMatchObject({ INST: 5698, RET: 3011, RCT: 4, tripNo: 46, prefix: { INST: 'CW', RET: 'CR' } });

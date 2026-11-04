@@ -57,7 +57,7 @@ describe('demo seed (A2)', () => {
   it('gives demo items brands and categories, WM- links (2 exact, 1 flagged, 1 WM-only) in CTL only', () => {
     const ctl = buildSeed(undefined, 'CTL');
     const fs = buildSeed(undefined, 'FS');
-    expect(ctl.meta.schema).toBe(13);
+    expect(ctl.meta.schema).toBe(14); // A3
     expect(itemFacets(ctl.items)).toMatchObject({ dormant: 0 });
     expect(itemFacets(ctl.items).brands.map((b) => b.value)).toEqual(['2 M', 'CHOICE FARMS', 'CUISINARY', 'FORTUNE', 'FRUITOMAN', 'MCCAIN', 'MILKY MIST', 'PAGRO']);
     expect(itemFacets(ctl.items).brands.find((b) => b.value === 'PAGRO')).toEqual({ value: 'PAGRO', n: 2 });
@@ -142,10 +142,10 @@ describe('the channel picks the invoice series', () => {
     expect(() => setCustomerChannel('cust-sister-fs', { channel: 'RETAIL', reason: 'test reason' }, ARUN)).toThrow(/always billed on the institutional series/);
   });
 
-  it('sets the default price level from the channel (a default only until A3)', () => {
+  it('sets the default price level from the channel (A3: Lulu → the Lulu list)', () => {
     expect(channelPriceLevel({ defaultPriceLevel: 'INSTITUTIONAL' }, 'INSTITUTIONAL')).toBe('INSTITUTIONAL');
     expect(channelPriceLevel({ defaultPriceLevel: 'INSTITUTIONAL' }, 'RETAIL')).toBe('Cash & Carry');
-    expect(channelPriceLevel({ defaultPriceLevel: 'Cash & Carry' }, 'LULU')).toBe('Cash & Carry');
+    expect(channelPriceLevel({ defaultPriceLevel: 'Cash & Carry' }, 'LULU')).toBe('Lulu');
     expect(CHANNEL_SERIES).toEqual({ INSTITUTIONAL: 'INST', RETAIL: 'RET', LULU: 'LULU' });
   });
 
@@ -280,7 +280,7 @@ describe('World Market items', () => {
     expect(db().batches.filter((b) => b.itemId === p.id).map((b) => [b.godownId, b.qtyPhysical])).toEqual([['gdn-wm', 340]]);
     expect(db().batches.filter((b) => b.itemId === 'item-mcc-9mm').map((b) => b.godownId)).toEqual(['gdn-chk']);
     expect(item('item-mcc-9mm')).toMatchObject({ wmTallyName: null, wmLink: null });
-    expect(db().prices.filter((x) => x.itemId === p.id).map((x) => x.unitPrice)).toEqual([135, 141, 148]);
+    expect(db().prices.filter((x) => x.itemId === p.id).map((x) => x.unitPrice)).toEqual([135, 141, 148, 138]); // A3: + Lulu
     expect(lastEvent('WM_LINK_REMOVED').detail).toMatch(/is now a World Market-only product with the World Market stock; Different pack size/);
 
     // FORT-SUN's World Market stock is on an order: it can no longer be unlinked.
@@ -346,7 +346,7 @@ describe('item master: brands, categories, dormant items', () => {
     setItemDormant('item-exp-test', { dormant: true, reason: 'Season over' }, ARUN);
     expect(lastEvent('ITEM_MARKED_DORMANT').detail).toBe('PAGRO GREEN PEAS-1KG (Near-Expiry Alert) (EXP-TEST) marked dormant: hidden from billing search: Season over');
     const items = db().items;
-    expect(filterItems(items, { brand: 'CHOICE FARMS' }).map((i) => i.sku)).toEqual(['CTL1001', 'CTL1002']);
+    expect(filterItems(items, { brand: 'CHOICE FARMS' }).map((i) => i.sku)).toEqual(['CTL1001', 'CTL1002', 'SAUS-500']); // A3: + the sausages
     expect(filterItems(items, { category: 'SAUCES' }).map((i) => i.sku)).toEqual(['FRUIT-88', 'CUIS-MAYO']);
     expect(filterItems(items, { showDormant: false }).some((i) => i.sku === 'EXP-TEST')).toBe(false);
     expect(filterItems(items, { showDormant: true }).some((i) => i.sku === 'EXP-TEST')).toBe(true);

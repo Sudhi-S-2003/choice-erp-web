@@ -18,9 +18,10 @@ import { toast } from '../../store/toast';
 import type { OrderStatus } from '../../types';
 import { InvoiceModal, PaymentModal, TotalsBlock, tenderLabel, tenderRef, type CounterPayment } from './shared';
 import { CHANNEL_LABEL, channelOf } from '../../services/channels';
+import { DISCOUNT_REASON_LABEL, RATE_REASON_LABEL } from '../../services/pricing';
 import { askNote } from '../../store/noteDialog';
 
-const CANCELLABLE: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED'];
+const CANCELLABLE: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'PRICE_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED'];
 /** C1: a recheck can be asked for from the godown's verification until release. */
 const RECHECKABLE: OrderStatus[] = ['VERIFIED', 'LOADING', 'LOAD_CHECKED'];
 
@@ -40,7 +41,11 @@ export function loadDraftIntoEntry(o: OrderView) {
     paymentMode: o.paymentMode === 'CASH' || o.paymentMode === 'UPI' ? o.paymentMode : 'CREDIT',
     priority: o.priority,
     wantedBy: o.wantedBy >= today ? o.wantedBy : '',
-    lines: o.items.map((l) => ({ key: l.id, itemId: l.itemId, godownId: l.godownId, quantity: String(l.requestedQty), unitPrice: String(l.unitPrice) })),
+    lines: o.items.map((l) => ({ key: l.id, itemId: l.itemId, godownId: l.godownId, quantity: String(l.requestedQty), unitPrice: String(l.unitPrice), rateReason: l.rateReason ?? null, rateNote: l.rateNote ?? '' })),
+    // A3: the invoice discount and its reason.
+    discountAmount: o.discountAmount ? String(o.discountAmount) : '',
+    discountReason: o.discountReason ?? null,
+    discountNote: o.discountNote ?? '',
   });
 }
 
@@ -143,6 +148,21 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                   <Banknote className="h-4 w-4" /> Collect payment & invoice
                 </Button>
               )}
+              {order.einvoice && (
+                <Button
+                  variant="ghost"
+                  offline="ok"
+                  onClick={async () => {
+                    const json = await api.einvoiceJson(order.id);
+                    const url = URL.createObjectURL(new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' }));
+                    const a = Object.assign(document.createElement('a'), { href: url, download: `einvoice-${order.invoiceNo!.replace(/\//g, '-')}.json` });
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                >
+                  <FileText className="h-4 w-4" /> e-Invoice JSON
+                </Button>
+              )}
               {order.invoiceNo && (
                 <Button variant="secondary" onClick={() => setInvoice(order)}>
                   <FileText className="h-4 w-4" /> Invoice & receipts
@@ -240,6 +260,22 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
               </div>
             )}
 
+            {/* A3: the price hold and the supervisor's decision; the discount and its reason. Never a cost. */}
+            {(order.status === 'PRICE_HOLD' || order.priceApproval) && (
+              <div className={cx('rounded-xl border px-3.5 py-2.5 text-sm', order.status === 'PRICE_HOLD' ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-violet-200 bg-violet-50 text-violet-900')}>
+                {order.status === 'PRICE_HOLD' ? <b>Waiting for the supervisor's price approval.</b> : <b>Prices approved by the supervisor.</b>}
+                {(order.priceHoldReasons ?? []).length > 0 && <div className="mt-0.5">{order.priceHoldReasons!.join(' · ')}</div>}
+                {order.priceApproval && <div className="mt-0.5">Note: “{order.priceApproval.note}” · {formatDateTime(order.priceApproval.at)}</div>}
+              </div>
+            )}
+            {(order.discountAmount ?? 0) > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-700">
+                Discount after tax <b>{formatINR(order.discountAmount)}</b>
+                {order.discountReason && ` · ${DISCOUNT_REASON_LABEL[order.discountReason]}`}
+                {order.discountNote && `: ${order.discountNote}`}
+              </div>
+            )}
+
             <div className="overflow-x-auto rounded-xl border border-slate-200/80">
               <table className="w-full min-w-[720px]">
                 <thead className="table-head">
@@ -275,7 +311,16 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                         {formatQty(l.requestedQty, l.item.uomPrecision)} {l.item.primaryUom}
                       </td>
                       <td className="px-2 py-2 text-right tabular-nums">{l.verifiedQty == null ? '—' : formatQty(l.verifiedQty, l.item.uomPrecision)}</td>
-                      <td className="px-2 py-2 text-right tabular-nums">{l.unitPrice.toFixed(2)}</td>
+                      <td className="px-2 py-2 text-right tabular-nums">
+                        {l.unitPrice.toFixed(2)}
+                        {l.rateReason && (
+                          <div className="text-[11px] text-amber-800" title={l.rateNote ?? undefined}>
+                            {l.listPrice != null ? `${l.priceSource === 'CUSTOMER' ? 'customer' : 'list'} ${l.listPrice.toFixed(2)} · ` : 'no list price · '}
+                            {RATE_REASON_LABEL[l.rateReason]}
+                            {l.rateNote ? `: ${l.rateNote}` : ''}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-2 py-2 text-right">
                         {l.gstRate}%{order.isInterState && <div className="text-[11px] text-violet-600">IGST</div>}
                       </td>

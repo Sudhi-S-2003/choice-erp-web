@@ -34,7 +34,7 @@ function findGodown(db: Readonly<Database>, id: string) {
   return g;
 }
 
-const OPEN_ORDER = ['DRAFT', 'CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'RECHECK', 'VERIFIED', 'LOADING', 'LOAD_CHECKED'];
+const OPEN_ORDER = ['DRAFT', 'CREDIT_HOLD', 'PRICE_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'RECHECK', 'VERIFIED', 'LOADING', 'LOAD_CHECKED'];
 
 /** Why a godown cannot be emptied out of this book (deactivated or moved), or null. */
 export function blockers(db: Readonly<Database>, id: string): string[] {

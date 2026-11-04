@@ -11,6 +11,8 @@
 >
 > **A1 (3 Nov): two companies.** Sign-in now offers **CHOICE TRADE LINKS (CTL)** and **FOOD SOLUTIONS (FS)**, each its own book with its own customers, items, suppliers, godowns, numbering and documents; people and roles are shared. **Scenarios 1–18 run in the CTL demo book**, which keeps every figure they quote with two changes: CTL's invoice series are **CW / CR** (so `FW-05696` is now `CW-05696`, `FR-03009` is `CR-03009`), and the second godown is **World Market** (it holds the stock that sat at Pettah; Chackai is CTL **Main**). FS is a smaller demo book on **Main (Pettah)**. Two demo customers were renamed because their old names are real Tally ledgers: CUST-001 is now **SEABREEZE CAFE - UD** and CUST-003 **THE JADE WOK** (same codes, figures and phones). Scenario 19 covers A1: both companies, a sister-company sale, the World Market transfer, opening balances, outbox tagging, Reset per company and (locally) real data.
 >
+> **A3 (3 Nov): price lists, rate reasons, the price hold, margin, discount, freight, Tally's rounding.** Every rate is checked against the price that applies (a customer price, else the order's level): another rate needs a reason, and a cut beyond 5%, a line below cost or a discount above billing's limit waits in **Price approval**. The scripted rates are list prices, so **Scenarios 1–20 keep every figure** (the new rounding moves none of them). The demo adds a near-cost item, **Chicken Sausages 500g** (30 packs at Chackai), so the stock position is **₹2,05,799.20** (Chackai ₹1,32,229.20, World Market ₹73,570.00). Scenario 21 (§15g) shows A3.
+>
 > **E (23 Oct):** purchase and stock-take. **Divya R** now holds **Billing + Purchase**; the persona bar has a 🧾 **Purchase** desk. Scenario 16 runs a purchase order through approval, two-step receiving (arrival, then the godown's inspection), a supplier bill with a 3-way check and a cheque payment, then a blind stock count. No earlier figure changes.
 
 ---
@@ -429,7 +431,7 @@ Run it right after Scenario 9.
    * Buckets: not yet due `₹17,79,455.00`, 0–7 days `₹4,00,849.00`, 8–15 days `₹2,35,400.00`, 16–30 days `₹0.00`, 30+ days `₹0.00`.
    * Saatvik now shows only `₹35,400.00` in 8–15 days, oldest 9 days.
 6. **Stock position** (live): one row per godown × batch, with physical, reserved, quarantined, available, expiry status and value at estimated cost.
-   * Chackai `₹1,26,529.20`, World Market `₹71,554.00`.
+   * Chackai `₹1,32,229.20`, World Market `₹73,570.00` (A2 added the World Market-only green peas, ₹2,016; A3 the sausages at Chackai, ₹5,700): **`₹2,05,799.20`** in all.
    * Quarantined `₹1,192.00`.
    * Near expiry `₹504.00`: the 6 kg of peas left in EXP-BATCH-09.
 7. **Damage & quarantine register.** Two rows, `₹1,192.00` in all:
@@ -749,7 +751,7 @@ Start with **Reset demo** in both companies (switch to each in the header and re
 
 ### Step 5: Opening balances (FS, supervisor)
 1. **FS, Arun → Rules & settings → Opening balances.** ✅ Four counts: Opening stock 0, **Customer outstandings 4 entries ₹1,06,820.00**, **Supplier payables 2 entries ₹63,500.00**, Cash and bank 0.
-2. **Customer outstandings → Download template.** Fill in `FSC-101,FW-01001/26-27,2026-10-01,,5000` and `Nobody Ltd,X-1,2026-10-01,,100` → **Upload CSV**. ✅ **1 ready · 1 refused**, line 3 *Unknown customer “Nobody Ltd” (use the code or the Tally ledger name)*; **Post** is disabled.
+2. **Customer outstandings → Download sample CSV.** ✅ `opening-customer-bills-sample.csv` with two example rows. Replace them with `FSC-101,FW-01001/26-27,2026-10-01,,5000` and `Nobody Ltd,X-1,2026-10-01,,100` → **Upload CSV**. ✅ **1 ready · 1 refused**, line 3 *Unknown customer “Nobody Ltd” (use the code or the Tally ledger name)*; **Post** is disabled.
 3. Replace the bad row with `FSC-102,FW-01002/26-27,2026-10-20,,1250.50` and upload again. ✅ **2 ready**, total **₹6,250.50**, *Replaces 4 earlier entries*; FSC-101's due date fills in as bill date + 21 days (`2026-10-22`).
 4. **Post 2 row(s) as opening** → type `REPLACE` → **Replace and post**. ✅ *Imports: Customer outstandings · 2 row(s) · replaced earlier entries*; Hotel Kovalam Sands' outstanding is now ₹5,000.00; the activity log has *Opening balances imported* (company FS).
 5. Optional: **Opening stock** with `FRUIT-88,GDN-PTT,120,22.40,FM-OPEN,2027-05-15` and **Cash and bank** with `CASH IN HAND - OFFICE,CASH,15000`. **Mark go-live** (type `GO LIVE`) locks them: a later upload is refused.
@@ -838,6 +840,70 @@ Needs the dataset rebuilt for A2 (`npm run build:real-data`; a dataset built bef
 
 ---
 
+## 15g. Scenario 21: Price Lists, Customer Prices, Rate Reasons, the Price Hold, Margin, Discount and Freight (A3)
+
+**Goal:** Show batch A3. Each company keeps one price list per level (Lulu added) with dated changes, history and CSV; a customer price overrides the level; a rate other than the price that applies needs a reason; a deep cut, a line below cost or a large discount waits in **Price approval**; billing never sees cost; the invoice discount comes after tax; freight posts to its ledger.
+
+> Run it on its own: **Reset demo** in CTL first. It mints ORD-2026-0001…0004, CR-03009, RCT-00001, CW-05696 and TRIP-2026-0045. Desktop at full width, plus a 375 px window for Step 12.
+
+### Step 1: Price lists (Arun)
+1. **Arun → Rules & settings → Price lists.** ✅ Tiles *Institutional · Tally "INSTITUTIONAL"*, *Cash & Carry*, *Retail*, *Lulu (S) · Tally "S"*: each **11 priced · 0 blank**. The table has a **Lulu (S)** column: FORTUNE FRYOLA SUN 1 LTR `172.00 · 180.00 · 190.00 · 180.00`; **Chicken Sausages 500g** `195.00 · 197.00 · 210.00 · 194.00`; MILKY MIST shows *1 customer price(s)*.
+2. FORTUNE → **Edit**: list *Cash & Carry*, new price `186`, effective from **tomorrow**, reason `Supplier increase` → **Save price**. ✅ The row shows `180.00` with *→ 186.00 from <tomorrow>*; **History** lists *Cash & Carry: ₹180.00 → ₹186.00 from <tomorrow> · edit by Arun Varma — Supplier increase*. **Cancel change** → ✅ the scheduled line goes. A back-dated price is refused (*cannot be back-dated*).
+3. **Export CSV** → ✅ `price-lists_<today>.csv`: `sku,tally_name,item,brand,category,unit,institutional,cash_and_carry,retail,lulu,effective_from`, one row per item. **Import CSV → Download sample CSV** → ✅ `price-lists-sample.csv`; choosing that file unchanged shows ✅ *3 row(s) read · 0 refused · 6 price change(s)* (close without confirming). **Import CSV** with a row for an unknown SKU → ✅ *1 refused · Unknown item "…"*, **Confirm import** stays disabled.
+4. **Customer prices** tab → ABC Food Services. ✅ CUISINARY VALUE MAYO REGULAR 1KG `122.00` against the Cash & Carry list `126.68`, *Demo seed*. **Mohan** sees both tabs read-only (no Edit, no Import, no form).
+
+### Step 2: The price that applies (Anjali)
+1. **Anjali → New order → ABC Food Services**, `cvm` qty `2`. ✅ The rate fills **122.00** with **Customer ₹122.00** under it (the customer price, not the list).
+2. Type `126.68`. ✅ A row under the line: **+3.84% vs customer ₹122.00**, a **Reason for this rate…** picker and a note; the footer says *Give a reason before submitting*; **Submit** and **Instant counter sale** are disabled. Pick **Rate agreed with the customer** → ✅ enabled. **Clear** (nothing is saved).
+
+### Step 3: Below cost → Price approval (Anjali → Arun)
+1. **New order → Hotel Sea Pearl** (Credit, route delivery), `csg` qty `3`. ✅ Rate **197.00**, *Cash & Carry ₹197.00*. Type `188`. ✅ **-4.57% vs list ₹197.00** (inside the 5% cut) and **below cost (needs supervisor approval)** — no cost figure anywhere on Anjali's screen. The footer: **Prices need the supervisor — this order will wait in Price approval** · *Chicken Sausages 500g: ₹188.00 is below cost*; *Instant counter sale* is disabled.
+2. Reason **Matching a competitor** → **Submit to inventory**. ✅ **Order held for price approval**, **ORD-2026-0001**, ₹632.00 (round-off +₹0.32). The sidebar shows **Price approvals 1**; the godown queue does not show it; its 3 packs are reserved.
+3. **Arun → Price approvals.** ✅ The card: *Chicken Sausages 500g · 3 Pack*, price **₹197.00 (list)**, rate **₹188.00 -4.57%**, cost **₹190.00**, margin **−1.06% below cost**, billing's reason *Matching a competitor*. Note `Matching the competitor this week` → **Approve prices**. ✅ *ORD-2026-0001 prices approved*; the order is **Pending Inventory** (*Credit OK*).
+4. **Orders → ORD-2026-0001:** ✅ *Prices approved by the supervisor* with the reason and the note; the rate cell reads *list 197.00 · Matching a competitor*. **Activity log → Prices & discounts:** ✅ *Rate other than the price* (*…₹188.00 instead of the Cash & Carry price ₹197.00 (-4.57%) — Matching a competitor*), *Held for price approval*, *Prices approved*.
+
+### Step 4: A cut beyond 5%, rejected (Anjali → Arun)
+1. **New order → Hotel Sea Pearl**, `ffs` qty `4`, rate `170`, reason **Short expiry / clearance**. ✅ **-5.56% vs list ₹180.00** and *more than the allowed cut · needs supervisor approval* → **Submit**. ✅ **ORD-2026-0002** in Price approval: *FORTUNE FRYOLA SUN 1 LTR: ₹170.00 is 5.56% below the list price ₹180.00 (more than 5%)*.
+2. **Arun → Price approvals → Reject to draft** with `Not below ₹175` → ✅ *returned to billing as a draft; stock released*. ORD-2026-0002 is a **Draft**; FT-901 has nothing reserved for it.
+
+### Step 5: Below the minimum margin (Anjali)
+1. **New order → Hotel Sea Pearl**, price level **INSTITUTIONAL**, `csg` qty `2` → ✅ rate **195.00** (*Institutional ₹195.00*), a **below minimum margin** badge and the footer *Below the minimum margin … A warning only*. **Submit** → ✅ **ORD-2026-0003** goes straight to **Pending Inventory**.
+
+### Step 6: The discount, after tax (Anjali)
+1. **New order → CASH SALES (Counter)**, Counter pickup, `ffs` qty `10` (₹180). In **Discount after tax · Trade Discount** type `30`, reason **Prompt payment**. ✅ *Your limit: ₹500.00 and 2% of the invoice (up to ₹37.80 here)*. Totals: taxable **₹1,800.00**, CGST **₹45.00**, SGST **₹45.00** (GST on the full value), **Less discount (Trade Discount) −₹30.00**, **Grand total ₹1,860.00**.
+2. **Instant counter sale**, Cash `1860` → **Finalize**. ✅ **RETAIL INVOICE CR-03009/26-27** (ORD-2026-0004) with *Less discount (after tax) −₹30.00* above the round-off, receipt **RCT-00001/26-27** ₹1,860.00.
+3. Same basket again with discount `40`. ✅ *2.12% of the invoice: above your limit (₹500.00 and 2% of the invoice) — needs supervisor approval*; the hold alert lists *Discount ₹40.00 (2.12% of the invoice) is above billing's limit…*; *Instant counter sale* is disabled (it would go through a counter pickup and the supervisor). **Clear**.
+
+### Step 7: Freight and the e-Invoice values (Manoj, Anjali, Vinod)
+1. **Manoj → Pick queue → ORD-2026-0001** → confirm all. **Anjali → Dispatch:** ORD-2026-0001, freight `100`, KL-01-BR-7567, Suresh → assign; **Vinod** ticks and signs off; **Anjali → Release**. ✅ **CW-05696/26-27** on **TRIP-2026-0045**: taxable **₹564.00**, CGST/SGST **₹33.84** each, **Freight ₹100.00**, round-off **+₹0.32**, total **₹732.00** (freight untaxed, posted to CARRIAGE OUTWARDS).
+2. **Orders → ORD-2026-0001 → e-Invoice JSON.** ✅ `ValDtls`: `AssVal 564`, `CgstVal 33.84`, `SgstVal 33.84`, `Discount 0`, `OthChrg 100`, `RndOffAmt 0.32`, `TotInvVal 732`; the e-Way Bill print shows *Other 100.32* and *Total 732.00*.
+
+### Step 8: Margin views (Mohan, Arun, Divya, Anjali)
+1. **Mohan → MD dashboard → Margin by item · month to date.** ✅ First row **Chicken Sausages 500g** with *1 below cost*, taxable ₹564.00, cost ₹570.00, margin **−₹6.00**, **−1.06%**; *Discounts after tax ₹30.00 on 1 invoice(s)*. **Brand** and **Customer** switch the grouping.
+2. **Reports → Margin by item, brand or customer**, **Today**. ✅ By item: sausages ₹564.00 / ₹570.00 / −₹6.00 / −1.06% (1 line below cost), FORTUNE ₹1,800.00 / ₹1,510.00 / ₹290.00 / 16.11%; **Gross margin ₹284.00 · 12.01%**. **By customer:** CASH SALES (Counter) shows *Discounts (after tax)* ₹30.00. **Download CSV** ✅.
+3. **Divya R** acting as **Purchase → Reports** ✅ has the margin report; acting as **Billing** on New order ✅ sees *below cost* but no cost. **Anjali → Reports** ✅ lists only Sales register (with the new *Discount (after tax)* column), HSN summary and Collections.
+
+### Step 9: Rules (Arun)
+1. **Rules & settings → Credit & compliance.** ✅ *Rate cut held for approval above* **5**, *Minimum margin* **3**, *Billing's discount limit* **500** ₹ and **2** %, *Discount ledger* **Trade Discount**, *Freight ledger* **CARRIAGE OUTWARDS**. Changes are audited (*Rules changed*).
+2. **FS · Food Solutions demo:** ✅ *DISCOUNT ALLOWED* and *PACKING AND FORWARDING* (FS has no CARRIAGE OUTWARDS ledger).
+
+### Step 10: Purchase edits prices (Divya)
+1. **Divya R → Purchase → Price lists:** ✅ the same lists, **Edit** and **Import CSV** available; **Customer prices** read-only (*Only the supervisor adds, edits or removes customer prices*).
+
+### Step 11: Customer price by the supervisor (Arun)
+1. **Price lists → Customer prices → Hotel Sea Pearl:** item FORTUNE, price `175`, reason `Season contract` → **Save**. ✅ The row; **Edit** fills the form; the trash icon removes it with a reason. Each is in the activity log (*Customer price set / removed*) and the item's history.
+
+### Step 12: Phone width
+1. **375 px:** ✅ Price lists (tiles two-up, the table scrolls inside its card), Price approvals and New order (the reason row under a line, the discount box) fit without sideways scrolling.
+
+### Step 13: Real data (local PC only)
+Rebuild the dataset for A3 first (`npm run build:real-data`; a dataset built before A3 is refused with *built before A3: rebuild it*). Never on the public site.
+1. **CTL → Real data (local) → Price lists:** ✅ every list **590 priced · 2,477 blank**; *No … price* filters the blank ones; prices show *sampled dd mmm*.
+2. **Customer prices** for a customer billed in the sample: ✅ *Most frequent sampled rate: n×, last dd mmm (Cash & Carry)*. **New order** for that customer: ✅ the rate fills from it with *Customer ₹… · n× to <date>*; an item never sampled shows *No list price* and needs a reason (*No list price yet*).
+3. **FS real:** ✅ **376 priced · 2,999 blank**.
+
+---
+
 ## 16. Automated Verification
 
 ```bash
@@ -845,7 +911,7 @@ cd client
 npm test
 ```
 
-| Area | What the 287 tests assert |
+| Area | What the 307 tests assert |
 | :--- | :--- |
 | Calculation engine | The API spec's `17 × ₹580 @ 5%` = `₹10,353.00`; counter sale `₹368.00`; IGST `10 × ₹135 @ 5%` = `₹67.50`; amount in Indian words |
 | Seed integrity | For every customer, the bill-wise balances add up to `currentOutstanding` |
@@ -916,6 +982,12 @@ npm test
 | A2 collection owners | Demo owners and Unassigned customers; supervisor-only single and bulk assign with a reason, one audit entry per customer and the pending Tally group; totals by owner equal the receivables and the MD dashboard; ageing and collections reports filter by owner and add totals by owner to the CSV; one staff member per owner |
 | A2 channels | Demo channels; Lulu → CLU-00001 while CW / CR stay as the script expects; FLU in FS; an order on another channel needs a reason, is audited and its series follows; a customer's default channel changes with a reason (never the sister's); default price level per channel; Lulu history numbered CLU-H… |
 | A2 item master and real data | Brand / category filters and dormant items (supervisor, audited); the v2 synthetic dataset: one product per twin with the estimate split per godown, normalised links flagged, WM-only products, dormant items, channels with their source, owners from the Sundry Debtors sub-groups, CLU continuing from Tally |
+| A3 price lists | Four lists per company (Lulu added; the Lulu channel defaults to it); a customer price overrides the level, else the level, else none; supervisor or purchase edit a list from a date (never back-dated), a later date waits, a scheduled change can be cancelled, each change audited and in the item's history; CSV export and an import that refuses the whole file for one bad row, then applies as one audit entry; customer prices supervisor-only and audited |
+| Sample CSVs | Each opening-balance kind and the price lists offer a sample whose rows all pass the import, in CTL, FS and a real book; previewing one saves nothing |
+| A3 rate reasons and the hold | Another rate needs a reason (Other needs a note), audited once per line; above the price: a reason only; more than 5% below, or below cost: Price approval with stock reserved; approve → credit check → godown (or back to staging after picking), reject → Draft and stock released; an approval covers the same or higher rates only; an instant counter sale needing approval is refused |
+| A3 margin guard | Cost = the latest supplier bill or accepted receiving-note rate, else the item's purchase rate; below the minimum margin warns only; billing (and Divya acting as Billing) never gets cost: not in the preview, the order view's items, the hold reasons or the audit text; the supervisor, the MD and purchase see cost and margin; the margin report by item / brand / customer is refused to billing and agrees with the MD dashboard |
+| A3 discount, freight and rounding | The discount is after tax (GST on the full value, its own line before the round-off) and needs a reason; above ₹500 / 2% of the invoice it is held; e-Invoice `AssVal + taxes + OthChrg − Discount + RndOffAmt = TotInvVal`; the e-Way Bill's other value makes its parts add up; the sales register carries freight and discount; 175.80 @ 5% gives CGST 4.40 (Tally), not 4.39 |
+| A3 real data | The v3 synthetic dataset: each list from the latest sampled rate for its label (else any level), never-sampled items blank, customer prices with count, last date and label, the Lulu level from S; a dataset built before A3 is refused |
 
 > The REST endpoints in `API_SPECIFICATION.md` arrive with the Phase 2 backend. The mock API in `client/src/services/` uses the same request and response shapes.
 

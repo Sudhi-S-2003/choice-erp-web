@@ -85,6 +85,7 @@ export function Badge({ tone = 'slate', children, className, dot }: { tone?: Ton
 export const ORDER_STATUS: Record<OrderStatus, { label: string; tone: Tone }> = {
   DRAFT: { label: 'Draft', tone: 'slate' },
   CREDIT_HOLD: { label: 'Credit Hold', tone: 'rose' },
+  PRICE_HOLD: { label: 'Price approval', tone: 'rose' },
   PENDING_INVENTORY: { label: 'Pending Inventory', tone: 'blue' },
   DISCREPANCY_FLAGGED: { label: 'Discrepancy', tone: 'amber' },
   RECHECK: { label: 'Recheck', tone: 'amber' },

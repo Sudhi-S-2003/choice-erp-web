@@ -1,4 +1,4 @@
-// A1: Rules & settings → Opening balances (supervisor, per company). Download a template, fill it in, upload it:
+// A1: Rules & settings → Opening balances (supervisor, per company). Download the sample, put your rows in, upload it:
 // every row is checked and previewed with totals, then posted as OPENING entries (audited). Opening stock
 // replaces the real-data estimate. Re-importing replaces a kind's earlier entries, with a confirmation, until
 // go-live is marked.
@@ -50,7 +50,11 @@ function OpeningScreen() {
     setPreview(null);
   };
 
-  const template = async () => downloadCsv(`${FILE_NAME[kind]}-template.csv`, await api.openingTemplate(kind));
+  const sample = async () => {
+    const name = `${FILE_NAME[kind]}-sample.csv`;
+    downloadCsv(name, await api.openingSample(kind));
+    toast.success(`${name} downloaded.`);
+  };
 
   const load = async (f: File | undefined) => {
     if (!f) return;
@@ -145,8 +149,8 @@ function OpeningScreen() {
           <b>Columns:</b> {HINT[kind]}
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button variant="secondary" offline="ok" onClick={() => void template()}>
-            <Download className="h-4 w-4" /> Download template
+          <Button variant="secondary" offline="ok" onClick={() => void sample()}>
+            <Download className="h-4 w-4" /> Download sample CSV
           </Button>
           <Button variant="secondary" offline="ok" disabled={locked} onClick={() => input.current?.click()}>
             <FileUp className="h-4 w-4" /> Upload CSV
@@ -154,6 +158,7 @@ function OpeningScreen() {
           <input ref={input} type="file" accept=".csv,text/csv" className="hidden" aria-label="Opening balances CSV" onChange={(e) => void load(e.target.files?.[0])} />
           {file && <span className="self-center text-xs text-slate-500">{file.name}</span>}
         </div>
+        <p className="mt-2 text-xs text-slate-500">The sample uses this book's own names, with example quantities and amounts. Replace its rows with your figures before uploading.</p>
 
         {preview && (
           <div className="mt-4">

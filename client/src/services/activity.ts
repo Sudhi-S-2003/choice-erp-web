@@ -27,6 +27,7 @@ export type ActivityArea =
   | 'EMAIL'
   | 'STAFF'
   | 'SETTINGS'
+  | 'PRICING'
   | 'OTHER';
 
 export const AREAS: { key: ActivityArea; label: string }[] = [
@@ -46,6 +47,7 @@ export const AREAS: { key: ActivityArea; label: string }[] = [
   { key: 'EMAIL', label: 'Customer e-mail' },
   { key: 'STAFF', label: 'Staff & handovers' },
   { key: 'SETTINGS', label: 'Rules & settings' },
+  { key: 'PRICING', label: 'Prices & discounts' },
   { key: 'OTHER', label: 'Other' },
 ];
 
@@ -167,6 +169,18 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   WM_LINK_ADDED: { label: 'World Market item linked', area: 'SETTINGS' },
   ITEM_MARKED_DORMANT: { label: 'Item marked dormant', area: 'SETTINGS' },
   ITEM_MARKED_ACTIVE: { label: 'Item marked active', area: 'SETTINGS' },
+  // A3: price lists, customer prices, rates other than the price that applies, discounts and the price hold. No entry
+  // names a cost: billing reads the order's trail.
+  PRICE_CHANGED: { label: 'List price changed', area: 'PRICING' },
+  PRICE_SCHEDULE_CANCELLED: { label: 'Scheduled price cancelled', area: 'PRICING' },
+  PRICE_LIST_IMPORTED: { label: 'Price list imported (CSV)', area: 'PRICING' },
+  CUSTOMER_PRICE_SET: { label: 'Customer price set', area: 'PRICING' },
+  CUSTOMER_PRICE_REMOVED: { label: 'Customer price removed', area: 'PRICING' },
+  RATE_OVERRIDE: { label: 'Rate other than the price', area: 'PRICING' },
+  DISCOUNT_SET: { label: 'Invoice discount set', area: 'PRICING' },
+  PRICE_HOLD: { label: 'Held for price approval', area: 'PRICING' },
+  PRICE_APPROVED: { label: 'Prices approved', area: 'PRICING' },
+  PRICE_REJECTED: { label: 'Prices rejected', area: 'PRICING' },
 };
 
 export const actionMeta = (action: string) =>
@@ -181,7 +195,10 @@ export function statusAfter(e: Pick<AuditEvent, 'action' | 'detail' | 'status'>)
   switch (e.action) {
     case 'DRAFT_SAVED':
     case 'CREDIT_OVERRIDE_REJECTED':
+    case 'PRICE_REJECTED':
       return 'DRAFT';
+    case 'PRICE_HOLD':
+      return 'PRICE_HOLD';
     case 'SUBMITTED':
       return e.detail.startsWith('Credit blocked') ? 'CREDIT_HOLD' : 'PENDING_INVENTORY';
     case 'CREDIT_OVERRIDE_APPROVED':

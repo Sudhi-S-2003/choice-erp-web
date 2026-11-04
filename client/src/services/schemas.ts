@@ -5,7 +5,10 @@ import { badRequest } from './errors';
 
 const qty = z.number().finite().positive('Quantity must be greater than zero');
 
-export const priceLevelSchema = z.enum(['INSTITUTIONAL', 'Cash & Carry', 'Retail', 'MRP']);
+export const priceLevelSchema = z.enum(['INSTITUTIONAL', 'Cash & Carry', 'Retail', 'Lulu', 'MRP']);
+/** A3: preset reasons for a rate other than the price that applies, and for an invoice discount. */
+export const rateReasonSchema = z.enum(['CUSTOMER_AGREED', 'COMPETITOR', 'BULK', 'CLEARANCE', 'DAMAGED_PACK', 'LIST_OUTDATED', 'SCHEME', 'NO_LIST_PRICE', 'OTHER']);
+export const discountReasonSchema = z.enum(['PROMPT_PAYMENT', 'CUSTOMER_AGREED', 'SHORT_OR_DAMAGED', 'ROUNDING', 'SCHEME', 'OTHER']);
 /** Terms chosen when the order is raised; counter sales settle through `counterPaymentSchema`. */
 export const paymentModeSchema = z.enum(['CASH', 'UPI', 'CREDIT']);
 export const tenderModeSchema = z.enum(['CASH', 'UPI', 'CARD', 'BANK', 'CHEQUE']);
@@ -18,7 +21,17 @@ export const orderLineInput = z.object({
   godownId: z.string().min(1),
   quantity: qty,
   unitPrice: z.number().finite().nonnegative(),
+  /** A3: billing's reason for a rate other than the price that applies (required at submit), with a note. */
+  rateReason: rateReasonSchema.nullable().optional(),
+  rateNote: z.string().nullable().optional(),
 });
+
+/** A3: the invoice discount after tax, with billing's reason (absent = none). */
+const discountFields = {
+  discountAmount: z.number().finite().nonnegative('The discount cannot be negative').optional(),
+  discountReason: discountReasonSchema.nullable().optional(),
+  discountNote: z.string().optional(),
+};
 
 export const createOrderSchema = z.object({
   orderId: z.string().optional(), // re-saving an existing DRAFT
@@ -33,6 +46,7 @@ export const createOrderSchema = z.object({
   /** A2: the order's channel (picks the invoice series); a channel other than the customer's needs `channelReason`. */
   channel: z.enum(['INSTITUTIONAL', 'RETAIL', 'LULU']).optional(),
   channelReason: z.string().optional(),
+  ...discountFields,
   submitToInventory: z.boolean(),
   items: z.array(orderLineInput).min(1, 'Add at least one line item'),
 });
@@ -49,6 +63,7 @@ export const adjustOrderSchema = z.object({
   priceLevel: priceLevelSchema.optional(),
   /** Billing's reason for the supervisor, should a raised total land the order on credit hold. */
   creditRequestNote: z.string().optional(),
+  ...discountFields,
 });
 export type AdjustOrderInput = z.infer<typeof adjustOrderSchema>;
 
@@ -178,6 +193,13 @@ export const settingsSchema = z.object({
   changeFloat: z.number().int('The float is a whole number of rupees').min(0).max(100000).optional(),
   /** E: POs above this total need supervisor approval before they are sent. Optional for older callers. */
   poApprovalLimit: z.number().min(0).max(100000000).optional(),
+  /** A3: price guards and the ledgers the discount and freight lines post to. Optional for older callers. */
+  rateCutHoldPct: z.number().min(0, 'Use 0–100%').max(100, 'Use 0–100%').optional(),
+  minMarginPct: z.number().min(0, 'Use 0–100%').max(100, 'Use 0–100%').optional(),
+  discountLimitAmount: z.number().min(0).max(10000000).optional(),
+  discountLimitPct: z.number().min(0, 'Use 0–100%').max(100, 'Use 0–100%').optional(),
+  discountLedger: z.string().trim().min(2, 'Name the Tally ledger').max(60).optional(),
+  freightLedger: z.string().trim().min(2, 'Name the Tally ledger').max(60).optional(),
 });
 
 /** Payment against bill-wise outstanding (blueprint Module H collections). Amount = Σ components. */
@@ -260,11 +282,14 @@ const fromBeforeTo = (r: { from?: string; to?: string }) => !r.from || !r.to || 
 /** GET /api/reports/:id?from=&to= (blueprint Module K). Snapshot reports ignore the range. */
 export const reportQuerySchema = z
   .object({
-    report: z.enum(['SALES', 'HSN', 'COLLECTIONS', 'AGEING', 'STOCK', 'DAMAGE', 'PO_LEDGER', 'PURCHASES', 'PAYABLES', 'SUPPLIER_PAYMENTS', 'STOCK_VARIANCE']),
+    report: z.enum(['SALES', 'HSN', 'COLLECTIONS', 'AGEING', 'STOCK', 'DAMAGE', 'PO_LEDGER', 'PURCHASES', 'PAYABLES', 'SUPPLIER_PAYMENTS', 'STOCK_VARIANCE', 'MARGIN']),
     from: isoDate,
     to: isoDate,
     /** A2: collections register and receivables ageing — one collection owner's customers (an owner id or UNASSIGNED). */
     owner: z.string().optional(),
+    /** A3: the margin report's grouping, and who asks (cost is for the supervisor, the MD and purchase only). */
+    marginBy: z.enum(['ITEM', 'BRAND', 'CUSTOMER']).optional(),
+    actorId: z.string().optional(),
   })
   .refine(fromBeforeTo, { message: 'The start date must be on or before the end date' });
 export type ReportQuery = z.input<typeof reportQuerySchema>;

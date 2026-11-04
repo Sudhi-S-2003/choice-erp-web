@@ -1,5 +1,5 @@
 // A1: opening balances import (supervisor, per company) — what the real app needs at go-live. Four CSV files,
-// each with a downloadable template: opening stock per item and godown, customer bill-wise outstandings,
+// each with a downloadable sample: opening stock per item and godown, customer bill-wise outstandings,
 // supplier bill-wise payables, and cash and bank balances. Every row is validated (unknown items, godowns or
 // parties are listed and the file is refused until fixed), previewed with totals, then posted as OPENING
 // entries and audited. Stock replaces the real-data estimate. Re-importing a kind replaces its earlier opening
@@ -116,7 +116,7 @@ interface Parsed {
 function parseFile(db: Readonly<Database>, kind: OpeningKind, text: string): Parsed {
   const out: Parsed = { preview: { kind, columns: COLUMNS[kind], rows: [], valid: 0, invalid: 0, total: 0, replaces: existing(db, kind).length, blocked: blockedReason(db, kind) }, stock: [], customerBills: [], supplierBills: [], cashBank: [] };
   const grid = parseCsv(text);
-  if (!grid.length) throw badRequest('EMPTY_FILE', 'The file is empty: download the template, fill it in and upload it again.');
+  if (!grid.length) throw badRequest('EMPTY_FILE', 'The file is empty: download the sample CSV, replace its rows with yours and upload it again.');
   const header = grid[0].map((h) => norm(h).replace(/[\s-]+/g, '_'));
   const missing = COLUMNS[kind].filter((c, i) => !(kind === 'STOCK' && i >= 4) && !(c === 'due_date') && !header.includes(c));
   if (missing.length) throw badRequest('BAD_HEADER', `${OPENING_KIND_LABEL[kind]}: the first row must name the columns ${COLUMNS[kind].join(', ')} (missing ${missing.join(', ')}).`);
@@ -194,19 +194,49 @@ function parseFile(db: Readonly<Database>, kind: OpeningKind, text: string): Par
 /** POST /api/opening/:kind/preview — validates every row; nothing is saved. */
 export const previewOpening = (kind: OpeningKind, text: string) => parseFile(getDb(), kind, text).preview;
 
-/** GET /api/opening/:kind/template — the CSV to fill in, with one example row from this book's masters. */
-export function openingTemplate(kind: OpeningKind) {
+/**
+ * GET /api/opening/:kind/sample — a CSV to copy: example rows from this book's masters, showing each way a row may
+ * be written (a code or a name; optional cells filled or blank). Every row passes the import's checks; the
+ * quantities and amounts are examples, to be replaced before uploading.
+ */
+export function openingSample(kind: OpeningKind) {
   const db = getDb();
-  const item = db.items.find((i) => i.tallyName) ?? db.items[0];
-  const godown = db.godowns.find((g) => g.active !== false) ?? db.godowns[0];
-  const customer = db.customers.find((c) => !c.sisterCompany && c.customerType !== 'WALKIN') ?? db.customers[0];
-  const supplier = db.suppliers.find((s) => !s.sisterCompany) ?? db.suppliers[0];
   const today = localDate();
+  const billDate = addDays(today, -30);
+  const [year, month] = today.split('-').map(Number);
+  const fyStart = month >= 4 ? year : year - 1;
+  const fy = `${String(fyStart).slice(2)}-${String(fyStart + 1).slice(2)}`;
+
+  const active = db.godowns.filter((g) => g.active !== false);
+  const main = active.find((g) => !isWmGodown(g)) ?? active[0];
+  const wmGodown = active.find((g) => isWmGodown(g));
+  const plainItems = db.items.filter((i) => i.wmLink !== 'WM_ONLY');
+  const [item1, item2 = item1] = plainItems;
+  const wmItem = db.items.find((i) => i.wmTallyName);
+  const customers = db.customers.filter((c) => !c.sisterCompany && c.customerType !== 'WALKIN');
+  const [customer1 = db.customers[0], customer2 = customer1] = customers;
+  const suppliers = db.suppliers.filter((s) => !s.sisterCompany);
+  const [supplier1 = db.suppliers[0], supplier2 = supplier1] = suppliers;
+
   const rows: Record<OpeningKind, (string | number)[][]> = {
-    STOCK: [[item?.sku ?? '', godown?.code ?? '', 10, item?.lastPurchaseRate ?? 0, '', '']],
-    CUSTOMER_BILLS: [[customer?.code ?? '', `${db.series.prefix.INST}-00001/${today.slice(2, 4)}-${String(Number(today.slice(2, 4)) + 1).padStart(2, '0')}`, today, '', 1000]],
-    SUPPLIER_BILLS: [[supplier?.code ?? '', 'INV-123', today, '', 1000]],
-    CASH_BANK: [['CASH IN HAND - OFFICE', 'CASH', 0], ['Bank account (Tally ledger name)', 'BANK', 0]],
+    STOCK: [
+      [item1?.sku ?? '', main?.code ?? '', 10, item1?.lastPurchaseRate ?? 0, 'SAMPLE-01', addDays(today, 180)],
+      [item2?.tallyName ?? item2?.name ?? '', main?.name ?? '', 25, item2?.lastPurchaseRate ?? 0, '', ''],
+      ...(wmItem && wmGodown ? [[wmItem.wmTallyName!, wmGodown.code, 5, wmItem.lastPurchaseRate ?? 0, '', '']] : []),
+    ],
+    CUSTOMER_BILLS: [
+      [customer1?.code ?? '', `${db.series.prefix.INST}-90001/${fy}`, billDate, addDays(billDate, 30), 12500],
+      [customer2?.tallyName ?? customer2?.name ?? '', `${db.series.prefix.INST}-90002/${fy}`, billDate, '', 4800.5],
+    ],
+    SUPPLIER_BILLS: [
+      [supplier1?.code ?? '', 'SUP-1001', billDate, addDays(billDate, 30), 25000],
+      [supplier2?.tallyName ?? supplier2?.name ?? '', 'SUP-1002', billDate, '', 9750.75],
+    ],
+    CASH_BANK: [
+      ['CASH IN HAND - OFFICE', 'CASH', 25000],
+      ['Bank account (Tally ledger name)', 'BANK', 150000],
+      ['Overdraft account (Tally ledger name)', 'BANK', -50000],
+    ],
   };
   return toCsv(COLUMNS[kind], rows[kind], kind === 'STOCK' ? [null, null, null, 2, null, null] : []);
 }

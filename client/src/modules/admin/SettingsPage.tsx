@@ -1,5 +1,5 @@
 // Blueprint Module M: configurable credit / compliance rules, editable by the supervisor.
-import { Building2, Hash, Save, Settings2, SlidersHorizontal, Store, Upload, UsersRound, Warehouse } from 'lucide-react';
+import { Building2, Hash, Save, Settings2, SlidersHorizontal, Store, Tags, Upload, UsersRound, Warehouse } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Navigate, NavLink } from 'react-router-dom';
 import { Button, cx, PageHeader } from '../../components/ui';
@@ -16,6 +16,13 @@ const FIELDS = [
   { key: 'nearExpiryDays', label: 'Near-expiry alert', unit: 'days', hint: 'Batches expiring within this window are flagged at billing and in the godown.' },
   { key: 'changeFloat', label: 'Counter change float', unit: '₹ in the drawer', hint: 'Counted at opening and set aside at closing; kept out of the books. Takes effect from the next opening.' },
   { key: 'poApprovalLimit', label: 'Purchase order approval limit', unit: '₹ PO total', hint: 'A purchase order with a total above this needs the supervisor’s approval before it can be sent.' },
+  // A3: price guards and the Tally ledgers of the invoice's discount and freight lines.
+  { key: 'rateCutHoldPct', label: 'Rate cut held for approval above', unit: '% below the price', hint: 'A line rate more than this % below the price that applies (customer or list) holds the order for you. Any other rate needs billing’s reason only.' },
+  { key: 'minMarginPct', label: 'Minimum margin', unit: '% of the rate', hint: 'A rate whose margin over cost is below this warns (no hold). Below cost always holds the order for you.' },
+  { key: 'discountLimitAmount', label: 'Billing’s discount limit', unit: '₹ per invoice', hint: 'The largest invoice discount (after tax) billing may give without approval. 0 = no amount limit.' },
+  { key: 'discountLimitPct', label: 'Billing’s discount limit', unit: '% of the invoice', hint: 'Also capped at this % of the invoice value (taxable + GST + freight). 0 = no % limit. With both set, the lower one applies.' },
+  { key: 'discountLedger', label: 'Discount ledger (Tally)', unit: 'ledger name', hint: 'The after-tax discount line posts to this ledger (CTL: Trade Discount; FS: DISCOUNT ALLOWED).', text: true },
+  { key: 'freightLedger', label: 'Freight ledger (Tally)', unit: 'ledger name', hint: 'The freight line posts to this ledger, untaxed (CTL: CARRIAGE OUTWARDS; FS has none, so PACKING AND FORWARDING).', text: true },
 ] as const;
 
 type Key = (typeof FIELDS)[number]['key'];
@@ -29,17 +36,19 @@ const TABS = [
   // A2: WM- links (CTL; the tab says when a company has no World Market) and collection owners.
   { to: '/admin/settings/world-market', label: 'World Market items', icon: Store, roles: ['ADMIN', 'MANAGEMENT'] },
   { to: '/admin/settings/owners', label: 'Collection owners', icon: UsersRound, roles: ['ADMIN', 'MANAGEMENT'] },
+  // A3: price lists per level and customer prices (purchase edits them from its own desk).
+  { to: '/admin/settings/prices', label: 'Price lists', icon: Tags, roles: ['ADMIN', 'MANAGEMENT'] },
 ] as const;
 
 /** Page frame shared by the Rules & settings screens; the MD only sees the company master. */
-export function SettingsShell({ subtitle, children }: { subtitle: ReactNode; children: ReactNode }) {
+export function SettingsShell({ subtitle, children, wide, title = 'Rules & settings' }: { subtitle: ReactNode; children: ReactNode; wide?: boolean; title?: string }) {
   const { role } = useActor();
   const tabs = TABS.filter((t) => (t.roles as readonly string[]).includes(role));
   return (
-    <div className="max-w-3xl">
-      <PageHeader eyebrow="Supervisor" title="Rules & settings" subtitle={subtitle} />
+    <div className={wide ? undefined : 'max-w-3xl'}>
+      <PageHeader eyebrow="Supervisor" title={title} subtitle={subtitle} />
       {tabs.length > 1 && (
-        <nav className="-mx-1 mb-5 flex gap-1 overflow-x-auto px-1 pb-1 scrollbar-none">
+        <nav className="mb-5 flex flex-wrap gap-1.5">
           {tabs.map((t) => (
             <NavLink
               key={t.to}
@@ -79,31 +88,11 @@ export default function SettingsPage() {
 function RulesForm() {
   const { data: settings } = useSettings();
   const actor = useActor();
-  const [form, setForm] = useState<Record<Key, string>>({ creditWarnPct: '', overdueGraceDays: '', ewayThreshold: '', nearExpiryDays: '', changeFloat: '', poApprovalLimit: '' });
+  const [form, setForm] = useState<Record<Key, string>>(() => Object.fromEntries(FIELDS.map((f) => [f.key, ''])) as Record<Key, string>);
   useEffect(() => {
-    if (settings)
-      setForm({
-        creditWarnPct: String(settings.creditWarnPct),
-        overdueGraceDays: String(settings.overdueGraceDays),
-        ewayThreshold: String(settings.ewayThreshold),
-        nearExpiryDays: String(settings.nearExpiryDays),
-        changeFloat: String(settings.changeFloat),
-        poApprovalLimit: String(settings.poApprovalLimit),
-      });
+    if (settings) setForm(Object.fromEntries(FIELDS.map((f) => [f.key, String(settings[f.key] ?? '')])) as Record<Key, string>);
   }, [settings]);
-  const save = useAction(() =>
-    api.updateSettings(
-      {
-        creditWarnPct: Number(form.creditWarnPct),
-        overdueGraceDays: Number(form.overdueGraceDays),
-        ewayThreshold: Number(form.ewayThreshold),
-        nearExpiryDays: Number(form.nearExpiryDays),
-        changeFloat: Number(form.changeFloat),
-        poApprovalLimit: Number(form.poApprovalLimit),
-      },
-      actor.id,
-    ),
-  );
+  const save = useAction(() => api.updateSettings(Object.fromEntries(FIELDS.map((f) => [f.key, 'text' in f ? form[f.key].trim() : Number(form[f.key])])), actor.id));
 
   return (
     <SettingsShell subtitle="Changes apply immediately to every desk and are written to the audit log.">
@@ -115,7 +104,7 @@ function RulesForm() {
               <span className="mt-0.5 block text-xs text-slate-500">{f.hint}</span>
             </span>
             <span className="flex items-center gap-2">
-              <input type="number" min={0} className="input text-right font-semibold" value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
+              <input type={'text' in f ? 'text' : 'number'} min={0} className={cx('input font-semibold', !('text' in f) && 'text-right')} value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
               <span className="w-28 shrink-0 text-xs text-slate-500">{f.unit}</span>
             </span>
           </label>

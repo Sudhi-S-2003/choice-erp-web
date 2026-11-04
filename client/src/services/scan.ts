@@ -18,6 +18,7 @@ import { badRequest, conflict, forbidden, notFound } from './errors';
 import { AUTO_ACCEPT, canonUnit, docKey, matchItem, matchParty, normaliseQty, words, type Candidate, type PartyMatch } from './matching';
 import { mintNo } from './numbering';
 import { audit, findCustomer, inr, saveDraftInTx } from './orders';
+import { applicablePrice, levelPrice } from './pricing';
 import { billExpectation, enterBillInTx, type ExpectedLine } from './payables';
 import { findSupplier, PURCHASE_ROLES } from './purchase';
 import { requireRole } from './roles';
@@ -158,9 +159,11 @@ function suggestProduct(db: Readonly<Database>, kind: ScanKind, line: ExtractedL
   };
 }
 
-export function priceAt(db: Readonly<Database>, itemId: string, level: PriceLevel): number | null {
-  if (level === 'MRP') return db.items.find((i) => i.id === itemId)?.mrp ?? null;
-  return db.prices.find((p) => p.itemId === itemId && p.priceLevel === level)?.unitPrice ?? null;
+/** A3: the price in force on the list (MRP = the item's MRP); with a customer, their own price comes first. */
+export function priceAt(db: Readonly<Database>, itemId: string, level: PriceLevel, customerId?: string | null): number | null {
+  const item = db.items.find((i) => i.id === itemId);
+  if (!item) return null;
+  return customerId ? applicablePrice(db, customerId, item, level).price : levelPrice(db, item, level);
 }
 
 /** The godown with the most free stock of the item (the draft's starting point; billing can change it). */
@@ -250,7 +253,7 @@ export function analyseScan(db: Readonly<Database>, scan: ScannedDocument, ov: S
     let expectedQty: number | null = null;
     let expectedRate: number | null = null;
     if (isOrder && item && priceLevel) {
-      const price = priceAt(db, item.id, priceLevel);
+      const price = priceAt(db, item.id, priceLevel, customer?.id);
       rate = price ?? line.rate;
       if (price != null && line.rate != null && Math.abs(line.rate - price) > price * 0.005)
         rateNote = `Written ${inr(line.rate)}; ${priceLevel} price is ${inr(price)}. The order uses ${inr(price)} unless you change it.`;
@@ -590,8 +593,8 @@ export function approveProduct(id: string, input: unknown, actorId: string) {
       group: req.group,
     };
     db.items.push(item);
-    // One selling price to start with; billing can still choose another rate per order.
-    for (const level of ['INSTITUTIONAL', 'Cash & Carry', 'Retail'] as const) db.prices.push({ id: `${item.id}-${level}`, itemId: item.id, priceLevel: level, unitPrice: round2(body.sellingPrice) });
+    // One selling price to start with, on every list (A3: Lulu too); purchase or the supervisor refine them in Price lists.
+    for (const level of ['INSTITUTIONAL', 'Cash & Carry', 'Retail', 'Lulu'] as const) db.prices.push({ id: `${item.id}-${level}`, itemId: item.id, priceLevel: level, unitPrice: round2(body.sellingPrice), source: 'MANUAL' });
     Object.assign(req, { status: 'APPROVED', decidedBy: actorId, decidedAt: nowIso(), decisionNote: body.note?.trim() || null, itemId: item.id, purchaseRate: item.lastPurchaseRate, sellingPrice: round2(body.sellingPrice), mrp: item.mrp });
     audit(
       db,

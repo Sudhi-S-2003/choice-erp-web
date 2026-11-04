@@ -22,10 +22,12 @@ import type {
 } from '../types';
 import { CHANNEL_SERIES, channelOf } from './channels';
 import { assessCredit, type CreditAssessment } from './credit';
+import { pricesInForce } from './pricing';
 import { godownStock, rowsByItem, type GodownStock } from './stock';
 
 export interface OrderLineView extends OrderItem {
-  item: StockItem;
+  /** A3: the item without its cost — order views reach billing, who never sees the purchase rate. */
+  item: Omit<StockItem, 'lastPurchaseRate'>;
   godown: Godown;
   batch: ItemBatch | null;
 }
@@ -163,7 +165,7 @@ export function toOrderView(db: Database, o: SalesOrder): OrderView {
     vehicle: trip ? db.vehicles.find((v) => v.id === trip.vehicleId) ?? null : null,
     items: o.items.map((line) => ({
       ...line,
-      item: db.items.find((i) => i.id === line.itemId)!,
+      item: withoutCost(db.items.find((i) => i.id === line.itemId)!),
       godown: db.godowns.find((g) => g.id === line.godownId)!,
       batch: line.batchId ? db.batches.find((b) => b.id === line.batchId) ?? null : null,
     })),
@@ -181,7 +183,13 @@ export function toOrderView(db: Database, o: SalesOrder): OrderView {
 }
 
 /** Same list as orders.EDITABLE_STATUSES (kept here so the read models do not import the order services). */
-const EDITABLE: SalesOrder['status'][] = ['DRAFT', 'CREDIT_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED', 'RECHECK', 'LOADING', 'LOAD_CHECKED'];
+const EDITABLE: SalesOrder['status'][] = ['DRAFT', 'CREDIT_HOLD', 'PRICE_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED', 'RECHECK', 'LOADING', 'LOAD_CHECKED'];
+
+/** A3: an item as billing may see it (no purchase rate). */
+export function withoutCost(item: StockItem): Omit<StockItem, 'lastPurchaseRate'> {
+  const { lastPurchaseRate: _cost, ...rest } = item;
+  return rest;
+}
 
 /** Cheques on the delivery receipts of one trip. */
 export function tripCheques(db: Database, tripId: string): TripCheque[] {
@@ -267,8 +275,8 @@ export function toCustomerView(db: Database, c: Customer): CustomerView {
 }
 
 export function toItemView(db: Database, item: StockItem): ItemView {
-  const prices: Record<string, number> = { MRP: item.mrp };
-  for (const p of rowsByItem(db.prices).get(item.id) ?? []) prices[p.priceLevel] = p.unitPrice;
+  // A3: the price in force today on each list (a scheduled change waits for its date).
+  const prices = pricesInForce(db, item);
   const stock = godownStock(db, item.id);
   const batches = [...(rowsByItem(db.batches).get(item.id) ?? [])];
   const live = batches

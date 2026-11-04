@@ -42,6 +42,7 @@ const FILTERS: (OrderStatus | 'ALL')[] = [
   'ALL',
   'DRAFT',
   'CREDIT_HOLD',
+  'PRICE_HOLD',
   'PENDING_INVENTORY',
   'DISCREPANCY_FLAGGED',
   'RECHECK',

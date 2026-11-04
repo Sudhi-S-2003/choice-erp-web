@@ -523,7 +523,7 @@ describe('Phase B demo script (testing-and-demo-script.md §11–§13) on the de
     expect(log.rows).toHaveLength(55);
     // E adds the Purchase and Stock-take areas, F Scanned documents and Customer e-mail (nothing in them today:
     // automatic e-mails are recorded in the outbox, not the activity log).
-    expect(log.byArea).toEqual({ ORDERS: 9, CREDIT: 2, PICKING: 4, DAMAGE: 1, SALES: 1, LOADING: 10, DISPATCH: 11, DELIVERY: 10, COLLECTIONS: 1, CASH: 4, PURCHASE: 0, STOCKTAKE: 0, SCAN: 0, EMAIL: 0, STAFF: 0, SETTINGS: 2, OTHER: 0 });
+    expect(log.byArea).toEqual({ ORDERS: 9, CREDIT: 2, PICKING: 4, DAMAGE: 1, SALES: 1, LOADING: 10, DISPATCH: 11, DELIVERY: 10, COLLECTIONS: 1, CASH: 4, PURCHASE: 0, STOCKTAKE: 0, SCAN: 0, EMAIL: 0, STAFF: 0, SETTINGS: 2, PRICING: 0, OTHER: 0 }); // A3 adds Prices & discounts (nothing today)
     const trail = filterActivity(activityRows(db()), { q: 'CW-05696' }).reverse();
     expect(trail.map((r) => [r.action, r.statusFrom, r.statusTo, r.user?.name])).toEqual([
       ['SUBMITTED', null, 'CREDIT_HOLD', 'Anjali M'],
@@ -552,7 +552,7 @@ describe('Phase B demo script (testing-and-demo-script.md §11–§13) on the de
     const run = (id: ReportId) => buildReport(db(), { report: id, from: today, to: today });
     const dash = buildDashboard(db(), 'TODAY');
     const sales = run('SALES');
-    expect(sales.totals).toEqual({ taxable: 12824.74, cgst: 304.1, sgst: 304.1, igst: 70.5, freight: 0, roundOff: 0.56, total: 13504 });
+    expect(sales.totals).toEqual({ taxable: 12824.74, cgst: 304.1, sgst: 304.1, igst: 70.5, freight: 0, discount: 0, roundOff: 0.56, total: 13504 });
     expect(sales.totals.total).toBe(dash.kpis.salesToday);
     expect(salesRegister(db(), today, today).map((r) => [r.invoiceNo, r.total, r.paymentMode, r.placeOfSupply])).toEqual([
       ['CW-05696/26-27', 9765, 'Credit (on account)', '32-Kerala'],
@@ -582,8 +582,9 @@ describe('Phase B demo script (testing-and-demo-script.md §11–§13) on the de
     expect(ageing.rows.find((r) => r.customerId === 'cust-007')).toMatchObject({ d8_15: 35400, outstanding: 35400, oldestDays: 9 });
     const stock = run('STOCK');
     // A2: + 24 kg × ₹84 of the World Market-only green peas (₹2,016) at World Market.
-    expect(stock.totals).toEqual({ value: 200099.2, quarantinedValue: 1192 });
-    expect(stock.summary.map((s) => s.value)).toEqual([126529.2, 73570, 1192, 504]);
+    // A3: + 30 packs × ₹190 of the near-cost sausages (₹5,700) at Main (Chackai).
+    expect(stock.totals).toEqual({ value: 205799.2, quarantinedValue: 1192 });
+    expect(stock.summary.map((s) => s.value)).toEqual([132229.2, 73570, 1192, 504]);
     const damage = run('DAMAGE');
     expect(damage.rows.map((r) => [r.source, r.reason, r.quantity, r.value])).toEqual([
       ['Pick discrepancy', 'Damaged at pick', 2, 1024],

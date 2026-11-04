@@ -74,7 +74,8 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
         resubmitToInventory: true,
         adjustedItems: lines
           .filter((l) => Number(l.quantity) > 0)
-          .map((l) => ({ ...(l.origin && { lineId: l.origin.id }), itemId: l.itemId, godownId: l.godownId, quantity: Number(l.quantity), unitPrice: l.unitPrice })),
+          // A3: a kept line keeps billing's reason for its rate; a substitute is priced at the order's level.
+          .map((l) => ({ ...(l.origin && { lineId: l.origin.id, rateReason: l.origin.rateReason ?? null, rateNote: l.origin.rateNote ?? null }), itemId: l.itemId, godownId: l.godownId, quantity: Number(l.quantity), unitPrice: l.unitPrice })),
       },
       actor.id,
     ),
@@ -93,7 +94,7 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
   for (const l of lines) demand.set(`${l.itemId}|${l.godownId}`, round3((demand.get(`${l.itemId}|${l.godownId}`) ?? 0) + (Number(l.quantity) || 0)));
 
   const valid = lines.filter((l) => Number(l.quantity) > 0 && itemById.has(l.itemId));
-  const totals = orderTotals(valid.map((l) => lineAmounts(Number(l.quantity), l.unitPrice, itemById.get(l.itemId)!.gstRate, order.isInterState)));
+  const totals = orderTotals(valid.map((l) => lineAmounts(Number(l.quantity), l.unitPrice, itemById.get(l.itemId)!.gstRate, order.isInterState)), 0, order.discountAmount ?? 0);
   const overStock = lines.some((l) => (demand.get(`${l.itemId}|${l.godownId}`) ?? 0) > availableFor(l.itemId, l.godownId));
   const unresolved = lines.some((l) => !l.resolved);
   const customer = order.customer;

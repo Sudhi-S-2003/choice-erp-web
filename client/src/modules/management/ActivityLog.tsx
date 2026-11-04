@@ -36,6 +36,7 @@ export const AREA_TONE: Record<ActivityArea, Tone> = {
   EMAIL: 'teal',
   STAFF: 'violet',
   SETTINGS: 'slate',
+  PRICING: 'violet',
   OTHER: 'slate',
 };
 

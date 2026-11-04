@@ -12,6 +12,7 @@ import { tenderLabel } from './shared';
 const PIPELINE: OrderStatus[] = [
   'DRAFT',
   'CREDIT_HOLD',
+  'PRICE_HOLD',
   'PENDING_INVENTORY',
   'DISCREPANCY_FLAGGED',
   'RECHECK',
@@ -45,6 +46,7 @@ export default function Overview() {
   const maxCollection = Math.max(1, ...Object.values(data.collections));
   const attention = [
     { n: data.byStatus.CREDIT_HOLD ?? 0, label: 'on credit hold', to: '/admin/overrides', tone: 'rose' },
+    { n: data.byStatus.PRICE_HOLD ?? 0, label: 'waiting for price approval', to: '/admin/price-approvals', tone: 'rose' },
     { n: data.byStatus.DISCREPANCY_FLAGGED ?? 0, label: 'flagged by godown', to: '/billing/discrepancies', tone: 'amber' },
     { n: data.byStatus.VERIFIED ?? 0, label: 'verified, awaiting dispatch / pickup', to: '/billing/dispatch', tone: 'emerald' },
   ].filter((a) => a.n > 0);

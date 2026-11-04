@@ -19,6 +19,8 @@ import FleetBoard from './modules/admin/FleetBoard';
 import PurchaseApprovals from './modules/admin/PurchaseApprovals';
 import StockTake from './modules/admin/StockTake';
 import SettingsPage from './modules/admin/SettingsPage';
+import PriceLists from './modules/admin/PriceLists';
+import PriceApprovals from './modules/admin/PriceApprovals';
 import CounterClosing from './modules/billing/CounterClosing';
 import CustomerLedger from './modules/billing/CustomerLedger';
 import Customers from './modules/billing/Customers';
@@ -133,6 +135,7 @@ export default function App() {
           <Route path="/purchase/scan" element={<ScanDesk kind="SUPPLIER_BILL" />} />
           <Route path="/purchase/scan/:id" element={<ScanReviewPage kind="SUPPLIER_BILL" />} />
           <Route path="/purchase/new-products" element={<NewProducts />} />
+          <Route path="/purchase/prices" element={<PriceLists />} />
         </Route>
         <Route element={<ManagementLayout />}>
           <Route path="/management" element={<Navigate to="/management/dashboard" replace />} />
@@ -178,6 +181,8 @@ export default function App() {
           <Route path="/admin/settings/godowns" element={<Godowns />} />
           <Route path="/admin/settings/opening" element={<OpeningBalances />} />
           <Route path="/admin/settings/world-market" element={<WorldMarketItems />} />
+          <Route path="/admin/settings/prices" element={<PriceLists inSettings />} />
+          <Route path="/admin/price-approvals" element={<PriceApprovals />} />
           <Route path="/admin/settings/owners" element={<CollectionOwners />} />
           <Route path="/admin/activity" element={<ActivityLog />} />
           <Route path="/admin/fleet" element={<FleetBoard />} />

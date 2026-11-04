@@ -18,7 +18,7 @@ export const DUTY_ROLE: Record<DutyKind, UserRole> = { ORDER_BILLING: 'BILLING',
 export const DUTY_LABEL: Record<DutyKind, string> = { ORDER_BILLING: 'Billing', PICK: 'Pick / recheck', LOAD_CHECK: 'Load check', TRIP: 'Trip (driver)' };
 
 /** Statuses where an order is with billing. */
-export const BILLING_STAGES: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'DISCREPANCY_FLAGGED', 'VERIFIED'];
+export const BILLING_STAGES: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'PRICE_HOLD', 'DISCREPANCY_FLAGGED', 'VERIFIED'];
 export const PICK_STAGES: OrderStatus[] = ['PENDING_INVENTORY', 'RECHECK'];
 /** A trip's driver can change only before the trip starts. */
 const BEFORE_START = ['LOADING', 'LOAD_CHECKED', 'STAGED'];

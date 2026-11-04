@@ -7,6 +7,7 @@ import type { ActivityQuery, ReportQuery } from '../services/schemas';
 import { toast } from '../store/toast';
 import type { OutboxQuery } from '../services/email';
 import type { ScanOverrides } from '../services/scan';
+import type { PriceCheckInput, PriceListQuery } from '../services/pricing';
 import type { OrderStatus, PoStatus, ScanKind } from '../types';
 
 /** Any committed write (this tab or another) refreshes every query. */
@@ -51,6 +52,15 @@ export const useOpeningStatus = () => useQuery({ queryKey: ['opening'], queryFn:
 // A2: collection owners and World Market items.
 export const useOwners = () => useQuery({ queryKey: ['owners'], queryFn: api.owners });
 export const useWorldMarketLinks = () => useQuery({ queryKey: ['world-market-links'], queryFn: api.worldMarketLinks });
+// A3: price lists, customer prices, the live price check on order entry, the supervisor's price review.
+export const usePriceLists = (q: PriceListQuery) => useQuery({ queryKey: ['price-lists', q], queryFn: () => api.priceLists(q) });
+export const usePriceHistory = (itemId: string | null) => useQuery({ queryKey: ['price-history', itemId], queryFn: () => api.priceHistory(itemId!), enabled: !!itemId });
+export const useCustomerPrices = (customerId: string | null | undefined) =>
+  useQuery({ queryKey: ['customer-prices', customerId], queryFn: () => api.customerPrices(customerId!), enabled: !!customerId });
+// The acting role is part of the key: cost comes back only while acting as the supervisor, the MD or purchase.
+export const usePricePreview = (input: PriceCheckInput | null, actorId: string, role?: string) =>
+  useQuery({ queryKey: ['price-preview', input, actorId, role], queryFn: () => api.pricePreview(input!, actorId), enabled: !!input, placeholderData: (prev) => prev, retry: false });
+export const usePriceReview = (orderId: string, actorId: string, role?: string) => useQuery({ queryKey: ['price-review', orderId, actorId, role], queryFn: () => api.priceReview(orderId, actorId), retry: false });
 export const useDriverTrips = (driverId: string) =>
   useQuery({ queryKey: ['driver-trips', driverId], queryFn: () => api.driverTrips(driverId) });
 export const useReceivables = () => useQuery({ queryKey: ['receivables'], queryFn: api.receivables });

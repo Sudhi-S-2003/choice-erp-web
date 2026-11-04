@@ -3,7 +3,8 @@
 // register, HSN summary and collections; purchase (E) the PO ledger, purchase register, payables ageing
 // and supplier payments. URL: /reports?report=SALES&from=YYYY-MM-DD&to=YYYY-MM-DD (/purchase/reports for purchase).
 // A2: the collections register and the receivables ageing take &owner=<id>|UNASSIGNED and show totals by owner.
-import { AlertTriangle, Boxes, CalendarRange, ClipboardList, Download, FileCheck2, FileSpreadsheet, Hourglass, Landmark, PackageX, ReceiptIndianRupee, Scale, Truck, Wallet } from 'lucide-react';
+// A3: the margin report (&by=ITEM|BRAND|CUSTOMER) is for the supervisor, the MD and purchase; the service refuses anyone else.
+import { AlertTriangle, BadgePercent, Boxes, CalendarRange, ClipboardList, Download, FileCheck2, FileSpreadsheet, Hourglass, Landmark, PackageX, ReceiptIndianRupee, Scale, Truck, Wallet } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Badge, Button, PageHeader, Segmented, cx } from '../../components/ui';
@@ -13,6 +14,7 @@ import { csvFileName, downloadCsv } from '../../lib/csv';
 import { formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
 import { periodStart, type DashboardPeriod } from '../../services/dashboard';
 import { localDate } from '../../services/orders';
+import type { MarginBy } from '../../services/pricing';
 import { ownerLabel, UNASSIGNED } from '../../services/owners';
 import { reportCsv, reportsFor, type ColumnKind, type Report, type ReportColumn, type ReportId } from '../../services/reports';
 import { toast } from '../../store/toast';
@@ -31,6 +33,7 @@ const ICONS: Record<ReportId, ReactNode> = {
   PAYABLES: <Truck className="h-4 w-4" />,
   SUPPLIER_PAYMENTS: <Wallet className="h-4 w-4" />,
   STOCK_VARIANCE: <Scale className="h-4 w-4" />,
+  MARGIN: <BadgePercent className="h-4 w-4" />,
 };
 
 type Preset = DashboardPeriod | 'CUSTOM';
@@ -65,7 +68,7 @@ const EXPIRY_TONE = { Expired: 'rose', 'Near expiry': 'amber', OK: 'emerald' } a
 const WRAPS = new Set(['customer', 'item', 'description', 'reference', 'against', 'godown', 'supplier']);
 
 export default function Reports() {
-  const { role } = useActor();
+  const { role, id: actorId } = useActor();
   const available = reportsFor(role);
   const [params, setParams] = useSearchParams();
   const today = localDate();
@@ -78,7 +81,8 @@ export default function Reports() {
   const owner = byOwnerReport ? params.get('owner') ?? '' : '';
   const { data: ownerData } = useOwners();
   const owners = ownerData?.owners ?? [];
-  const { data: report, error, isFetching } = useReport({ report: id, from, to, ...(owner && { owner }) });
+  const marginBy = (params.get('by') as MarginBy | null) ?? 'ITEM';
+  const { data: report, error, isFetching } = useReport({ report: id, from, to, ...(owner && { owner }), ...(id === 'MARGIN' && { marginBy, actorId }) });
   const meta = available.find((r) => r.id === id)!;
 
   const set = (next: Record<string, string>) =>
@@ -158,6 +162,17 @@ export default function Reports() {
             ))}
             <option value={UNASSIGNED}>Unassigned</option>
           </select>
+        )}
+        {id === 'MARGIN' && (
+          <Segmented<MarginBy>
+            value={marginBy}
+            onChange={(v) => set({ by: v })}
+            options={[
+              { value: 'ITEM', label: 'By item' },
+              { value: 'BRAND', label: 'By brand' },
+              { value: 'CUSTOMER', label: 'By customer' },
+            ]}
+          />
         )}
         {meta.snapshot ? (
           <Badge tone="indigo">

@@ -12,6 +12,7 @@ export const getSettings = () => getDb().settings;
 export function updateSettings(input: unknown, actorId: string) {
   const body = parse(settingsSchema, input);
   return transact((db) => {
+    requireAdmin(db, actorId, 'rules & settings'); // A3: the price guards live here too
     const before = { ...db.settings };
     Object.assign(db.settings, body);
     const changed = (Object.keys(body) as (keyof typeof body)[]).filter((k) => before[k] !== body[k]);

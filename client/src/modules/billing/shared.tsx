@@ -390,9 +390,12 @@ export function PaymentModal({
 export function TotalsBlock({
   order,
   interState,
+  ledgers,
 }: {
-  order: Pick<OrderView, 'subtotal' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'extraCharges' | 'roundOff' | 'grandTotal'>;
+  order: Pick<OrderView, 'subtotal' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'extraCharges' | 'roundOff' | 'grandTotal'> & { discountAmount?: number };
   interState?: boolean;
+  /** A3: the Tally ledgers the freight and discount lines post to (shown on screen, not on the printed invoice). */
+  ledgers?: { freight: string; discount: string };
 }) {
   return (
     <div className="w-full space-y-1 text-sm tabular-nums sm:w-72">
@@ -405,7 +408,9 @@ export function TotalsBlock({
           <Row label="SGST" value={formatINR(order.sgstAmount)} />
         </>
       )}
-      {order.extraCharges > 0 && <Row label="Freight / handling" value={formatINR(order.extraCharges)} />}
+      {order.extraCharges > 0 && <Row label={ledgers ? `Freight (${ledgers.freight})` : 'Freight'} value={formatINR(order.extraCharges)} />}
+      {/* A3: the discount comes after tax: GST above is on the full taxable value. */}
+      {(order.discountAmount ?? 0) > 0 && <Row label={ledgers ? `Less discount (${ledgers.discount})` : 'Less discount (after tax)'} value={`−${formatINR(order.discountAmount!)}`} />}
       <Row label="Rounded off" value={formatSigned(order.roundOff)} />
       <div className="mt-1 flex items-baseline justify-between border-t border-slate-200 pt-2">
         <span className="text-sm font-semibold text-slate-900">Grand total</span>

@@ -28,7 +28,8 @@ const order = (id: string) => orders.getOrder(id);
 const trip = (id: string) => dispatch.getTrip(id);
 const batch = (id: string) => db().batches.find((b) => b.id === id)!;
 const line = (itemId: string, quantity: number, unitPrice: number, godownId = 'gdn-chk', lineId?: string) => ({ itemId, godownId, quantity, unitPrice, ...(lineId && { lineId }) });
-const asLines = (id: string) => order(id).items.map((l) => line(l.itemId, l.requestedQty, l.unitPrice, l.godownId, l.id));
+// A3: an edit carries each line's rate reason along (a rate other than the list price needs one).
+const asLines = (id: string) => order(id).items.map((l) => ({ ...line(l.itemId, l.requestedQty, l.unitPrice, l.godownId, l.id), rateReason: l.rateReason, rateNote: l.rateNote }));
 
 /** Picks whatever the godown still has to verify (all of it on a first pick). */
 const pick = (id: string) =>
@@ -172,7 +173,8 @@ describe('edits until release', () => {
     pick(id);
     expect(order(id).status).toBe('VERIFIED');
     // A rate-only change re-prices the line without sending it back.
-    orders.adjustOrder(id, { resubmitToInventory: true, adjustedItems: [line('item-fort-sun', 6, 175, 'gdn-chk', oil.id), ...asLines(id).slice(1)] }, BILLING);
+    // A3: ₹175 is 2.8% under the ₹180 list price: a reason, no approval.
+    orders.adjustOrder(id, { resubmitToInventory: true, adjustedItems: [{ ...line('item-fort-sun', 6, 175, 'gdn-chk', oil.id), rateReason: 'COMPETITOR' }, ...asLines(id).slice(1)] }, BILLING);
     expect(order(id)).toMatchObject({ status: 'VERIFIED' });
     expect(order(id).items[0]).toMatchObject({ unitPrice: 175, verifiedQty: 6, taxableAmount: 1050 });
     expect(() => orders.adjustOrder(id, { resubmitToInventory: true, adjustedItems: asLines(id) }, BILLING)).toThrow(/Nothing/);
@@ -222,7 +224,7 @@ describe('edits until release', () => {
     pick(id);
     expect(order(id).status).toBe('LOADING');
     // Lowering the total within what was approved needs no new decision.
-    orders.adjustOrder(id, { resubmitToInventory: true, adjustedItems: asLines(id).map((l) => (l.itemId === 'item-ctl1001' ? { ...l, unitPrice: 600 } : l)) }, BILLING);
+    orders.adjustOrder(id, { resubmitToInventory: true, adjustedItems: asLines(id).map((l) => (l.itemId === 'item-ctl1001' ? { ...l, unitPrice: 600, rateReason: 'BULK' as const } : l)) }, BILLING);
     expect(order(id)).toMatchObject({ status: 'LOADING', creditStatus: 'OVERRIDDEN' });
   });
 });
