@@ -10,7 +10,7 @@ for real `fetch` calls without touching screens or hooks.
 ```bash
 npm install
 npm run dev      # http://localhost:3000
-npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, C2 roles / collectors / float / handovers / crew board / codes, E purchase / receiving / supplier bills / payments / stock-take, D trip overrides / yards / outbox, F scan matching / scanned orders and bills / new products / customer e-mail, A1 two companies / numbering / godowns / sister goods / opening balances / real-data guards, A2 World Market links / collection owners / channels and series / brands, categories and dormant items, A3 price lists / customer prices / rate reasons / price hold / margin guard / discount / freight / rounding, demo scenarios)
+npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, C2 roles / collectors / float / handovers / crew board / codes, E purchase / receiving / supplier bills / payments / stock-take, D trip overrides / yards / outbox, F scan matching / scanned orders and bills / new products / customer e-mail, A1 two companies / numbering / godowns / sister goods / opening balances / real-data guards, A2 World Market links / collection owners / channels and series / brands, categories and dormant items, A3 price lists / customer prices / rate reasons / price hold / margin guard / discount / freight / rounding, A4 credit notes / return inspection / stock documents / office cash / petty cash, demo scenarios)
 npm run build    # also writes dist/sw.js (D) and checks dist holds no real data (A1)
 npm run preview  # the production build, where the service worker and "Install" work
 ```
@@ -122,7 +122,7 @@ otherwise.
   - Record a payment against old bills, oldest first or against the bills you tick, through the same split-payment dialog as the counter. It issues an `RCT-` receipt (with the bills it settled), lowers each bill's pending and the outstanding, and the credit standing recomputes at once.
   - Advances (paying more than is owed) are refused for now.
 - **Counter closing and driver cash handover (Module H)**, `/billing/counter`.
-  - Expected cash = opening float + counter cash receipts (sales and old-bill collections) + driver cash handed over − cash expenses. The float is carried forward from the last closing (`settings.counterOpeningFloat`, ₹2,000, when there is none).
+  - Expected cash = opening float + counter cash receipts (sales and old-bill collections) + driver cash handed over − cash expenses (*since C2 the float is outside the books; since A4 only E's supplier cash comes off, because expenses are petty cash vouchers from office cash*). The float is carried forward from the last closing (`settings.counterOpeningFloat`, ₹2,000, when there is none).
   - The cashier counts ₹500 … ₹1; physical cash = Σ(count × denomination) and variance = physical − expected. A variance needs a note and is written to the audit log as `CASH_VARIANCE`. One closing per day.
   - Drivers hand over cash once their trip is closed. The counter receives it (a different amount needs a note), and the driver's run sheet shows the cash as pending until then.
 - **Staff for the demo**: a second counter clerk (Divya R) and godown checker (Biju Thomas) are seeded so the staff tables compare people; the persona bar still acts as Anjali and Manoj.
@@ -477,6 +477,56 @@ Batch A3 of *Option A*, confirmed 3 Nov. Out of scope (later batches): credit no
 
 **Tests:** `a3.test.ts` (19); 307 in all. Adjusted where A3 really changes them: the schema number (13 → 14) in a1 / a2; the Lulu default level and the Lulu list price in a2 and a1's synthetic real book; the sausages in the product-code list, the *chi* search, the CHOICE FARMS brand filter and the stock position (phaseB); two C1 edits that cut a rate now give a reason (and the edit helper carries each line's reason); phaseB's activity areas and sales totals include the new *Prices & discounts* area and *discount* column; a1's synthetic dataset is version 3.
 
+## A4: credit notes, stock adjustments, write-offs, office cash, petty cash (5 Nov)
+
+Batch A4 of *Option A*, with the user's four decisions: credit notes above a limit go to the supervisor; returned goods move only after godown inspection; the supervisor approves manual stock documents and each one shows on the MD dashboard; closing cash goes to office cash. Out of scope: debit notes and supplier returns, journals, payroll, bad debts, bank-paid expenses, the sync console (A5).
+
+**1. Credit notes** (Sales desk → **Credit notes**; *Credit note* buttons on a delivered invoice and on the customer ledger).
+- **Kinds:** *Goods returned* (choose invoice lines: quantity up to invoiced less earlier returns; rate and GST from the invoice), *Price correction* (value only per invoice line, GST at the invoice rate, no stock), *On account* (a customer, no invoice; an item on every line as Tally does, goods optional). A reason is always required (presets; *Other* needs a note). An invoice can take a note once it reached the customer: delivered or a counter sale.
+- **Approval:** billing issues a note alone up to **₹5,000** (setting *Billing's credit note limit*, incl. GST). Above it the note waits in **Cash & stock approvals**; the supervisor approves or rejects with a note. Cash refunds always wait. **A note gets its number only when issued**, so a rejected note leaves no gap in the series (Tally's has none).
+- **Number and GST:** `CTL/CN-n/yy-yy`, `FS/CN-n/yy-yy`, not zero-filled; real mode continues at **CN-281** and **CN-49**. **Document numbering** now edits this series like the others. GST customers get a simulated IRN (document type CRN). **No e-Way Bill** is generated by default: vehicle numbers are on only about 11% of Tally's credit notes, so returns normally have no real one. A printable **credit note PDF** downloads from the note.
+- **Money:** the credit reduces the invoice's open bill (`Agst Ref`); anything left sits on the customer's account (`New Ref`) and **Set against bills** moves it onto open bills later. `currentOutstanding` = open bills − credit on account, so credit checks and the ledger use it at once; the customer ledger, statements and the receivables ageing (*Credit on account* column) show it. Overdue follows the bills, so credit on account lowers it only once set off.
+- **Cash refund:** only for a cash sale, up to the cash received on the invoice, with the supervisor's approval, paid from office cash (the note and its refund both show on the ledger, so the balance does not move).
+- **Discount:** a goods return gives back only its share of an after-tax invoice discount, so a full return nets to the invoice total.
+- **Sister company:** a sale to the sister gets an ordinary credit note in the seller's book, with no automatic link to the buyer's book (the form says so). The buyer books its own side.
+
+**2. Returned goods: after godown inspection** (godown phone → **Returns**, badge, 375 px, 48 px targets, works offline like other godown work). The customer's credit does not wait for it, only for approval if the limit applies. Per line the godown records **good** (back to stock in the chosen batch, or a new batch), **damaged** (quarantine) and **not received** (flagged to billing and the supervisor, who note what they did). They must add up to the note. **Stock moves only at this sign-off.** Stock returning to World Market posts to the WM- name; a World Market-only product cannot go to Main. Tally posts returned goods to Main Location, Primary Batch with no good / damaged split: that split lives in the app.
+
+**3. Stock documents** (godown phone → **Write-offs**; supervisor → **Cash & stock approvals**; Tally: Stock Journal).
+- **Stock adjustment `ADJ-`:** automatic and posted at once for a picking shortage and for an approved stock count (they have their own checks). The godown can raise one by hand (take off or add), refused if it would cut into reserved or quarantined stock.
+- **Write-off `WO-`:** clears quarantined stock: physical and quarantined both fall. **Valued at cost** (the last purchase rate), fixed at posting. A loss-ledger journal is left for later.
+- **Release `REL-`:** stock quarantined by mistake goes back on sale: quarantined falls, physical stays.
+- Manual documents, write-offs and releases **wait for the supervisor**; a quantity already on a waiting document cannot be asked for twice. Every one shows on the **MD dashboard**, and the MD stays view-only.
+- **Cost:** only the supervisor, the MD and purchase read values. The godown's list and billing's reports carry none, and no stock-document audit entry names a cost.
+
+**4. Office cash** (Sales desk → **Office cash**; one book per company).
+- **Counter closing no longer hands everything to the MD.** The counted collected cash moves into the office cash book, with a dated ledger and running balance (`cashHandedToMd` became `cashToOffice`). The float stays outside the books.
+- Everything else draws on the book and **refuses to take it below zero**: **Cash to the MD** (`CMD-`, any time, any amount; a Payment to CASH TAKEN BY MD from CASH IN HAND - OFFICE; both ledgers are settings), **Contra** (`CTR-`: cash deposited to a bank, cash withdrawn from a bank, bank to bank, which moves no office cash), petty cash and credit note refunds. Billing and the supervisor record cash to the MD and Contra. Bank balances are not kept.
+- **Banks** per company: Rules & settings → **Banks & expense heads**. Demo names are invented; real names come from the local dataset only (they can hold account numbers, so `check-dist` looks for them too).
+- **Opening balance:** the opening balances import's CASH rows are the book's opening lines (a re-import replaces them, unless more was already paid out). Real mode starts at ₹0 until then.
+
+**5. Petty cash vouchers** (`PCV-`, on the Office cash screen): expense head, paid-to name, amount, note. Billing pays up to **₹2,000 per voucher** (a setting); above that the supervisor approves or rejects. Vouchers draw on office cash and **replace the free-text expense lines of the counter closing**. Expected collected cash = counter cash + collections + driver cash − E's supplier cash from the drawer. Cash only. **Expense heads** per company: real mode takes every ledger under Tally's expense groups (CTL 112, FS 69), most used in the sampled cash payments first; the demo has generic ones.
+
+**6. Reports and activity.**
+- **New reports with CSV:** *Credit notes register*, *Office cash book* (brought forward, running balance), *Petty cash by head* (billing, supervisor, MD), *Stock adjustments & write-offs* (supervisor, MD; refused for anyone else).
+- **Netted:** the sales register (a credit note is a negative row; tiles *Gross invoiced*, *Returns*, *Net sales*), the HSN summary, the margin report and the dashboard's margin views (goods take value and cost out, goods not received keep their cost, a value-only note takes value only).
+- **Damage register:** adds damaged returns, write-offs and releases, with a *Written off at cost* column.
+- **MD dashboard:** *Net sales* tiles, **Sales, returns & net**, **Cash position** (office, drawer, drivers, collectors; closings, MD, bank, petty, refunds for the period), **Stock adjustments & write-offs** (every manual document). The trend and type split are net.
+- **Activity log:** new areas *Credit notes & returns*, *Stock adjustments & write-offs*, *Office cash*.
+- **Stock ledger:** movements add returns, manual adjustments, write-offs and releases.
+
+**Demo seed.** Office cash opens at **₹10,000.00** in both demo books (invented). The CTL history pays its old petty expenses as `PCV-H` vouchers, moves each closing into the book, and the MD takes cash on about 6 days in 10 (`CMD-H`), the last leaving exactly ₹10,000.00 so the script has a stable start; its picking shortages get `ADJ-H` documents. No credit notes in the history, so scenario sales figures are untouched. Banks: CTL *Anantha Demo Bank, Malabar Demo Bank, Kerala Demo Co-op Bank*; FS *Pettah Demo Bank, Kovalam Demo Co-op Bank*. Ten generic expense heads.
+
+**Numbers that moved.**
+- **Scenario 9 (§10):** the ₹120 tea is voucher **PCV-00001** from office cash, not a closing line, so the drawer keeps it: expected **₹31,048 → ₹31,168**, counted **₹30,948 → ₹31,068** (add ₹100 × 1, ₹20 × 1), variance still −₹100. The closing card reads *Moved to office cash*. Office cash ₹10,000 → ₹9,880 → **₹40,948**.
+- **Phase B activity log (§11):** **55 → 56** entries today (Office cash 1).
+- **Labels:** sales register *Invoice no* → *Document no*, *Invoice total* → *Total*, new *Document*; *Sales incl. GST* → *Net sales incl. GST*; MD tiles *Net sales today / month to date*; *Damage written off* → *Damage logged* (the logger only quarantines; A4's write-offs are the real ones); damage register *Value at cost* → *Quarantined at cost*.
+- **Demo history:** daily closings are higher by that day's old expense lines (expected and counted move together; each variance is unchanged). No other figure in the demo script, the checklist or the tests moved: invoices, receipts, trips, stock and receivables are as before.
+
+**Storage and the dataset.** Books are schema **15**: a book saved under A3 (14) is rebuilt on first open. The real dataset format is **version 4** (banks and expense heads); a version-3 dataset is refused with *built before A4: rebuild it* — run `npm run build:real-data` once after pulling A4. Real data stays local exactly as before (git-ignored, stubbed out of production builds, `check-dist` at the end of `npm run build`).
+
+**Tests:** `a4.test.ts` (47, including the Scenario 22 replay); 354 in all. Adjusted where A4 really changes them: the schema number (14 → 15) and dataset version (3 → 4) in a1 / a2 / a3, the synthetic datasets add banks and heads; the numbering order and CN no longer read-only (a1); `cashHandedToMd` → `cashToOffice` and the closing's audit line (c1, c2, phaseA); the tea and the expected figures (phaseA, phaseB); phaseB's activity count and areas.
+
 ## Where the specs disagreed, and what the MVP does
 
 - **Credit control** uses the `CREDIT_HOLD` queue from `frontend-ui-spec.md` §4.9, not the PIN modal in the PRD.
@@ -502,6 +552,8 @@ Batch A3 of *Option A*, confirmed 3 Nov. Out of scope (later batches): credit no
   - Purchase returns and debit notes for goods not accepted (E records them on the receiving note only).
   - A count of a batch that is not on the system (stock found with no batch), and hiding the godown's own Stock tab during a count.
   - Item weight, so there's no load-capacity bar.
-  - Advance receipts and unallocated credit.
+  - Advance receipts (A4: a credit note's credit can sit on account and be set against bills; a receipt cannot).
+  - A credit note on an invoice that has not reached the customer, including one returned to the depot on a trip (A4 refuses it; deliver it first).
+  - Bank balances, bank-paid expenses, journals, payroll, bad debts (A4: cash only).
   - Freight is added untaxed (A3: posted to the freight ledger, CTL CARRIAGE OUTWARDS; whether it should be taxed is still tally-mapping Q4).
   - The damage-photo attachment.

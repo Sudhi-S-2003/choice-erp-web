@@ -8,6 +8,7 @@ import { assertClaim } from './duties';
 import { assertStatus, audit, findOrder, syncTripStatus } from './orders';
 import { damageLogSchema, parse, verifySchema } from './schemas';
 import { availableQty, batchById, releaseLine } from './stock';
+import { postShortageDoc } from './stockDocs';
 import { toItemView, toOrderView } from './views';
 
 export const DISCREPANCY_LABELS: Record<DiscrepancyReason, string> = {
@@ -38,7 +39,7 @@ export function pickingQueue() {
  *
  * Shortfall handling per reason (the units no longer sold on this order):
  *  - DAMAGED / EXPIRED     → moved to qty_quarantined_damaged (never sellable)
- *  - SHORTAGE              → qty_physical corrected down to what is on the rack
+ *  - SHORTAGE              → qty_physical corrected down to what is on the rack, with a numbered stock adjustment (A4)
  *  - WRONG_BRAND_BATCH     → reservation released only; stock count is not in question
  */
 export function verifyOrder(orderId: string, input: unknown, actorId: string) {
@@ -114,7 +115,9 @@ export function verifyOrder(orderId: string, input: unknown, actorId: string) {
       if (line.discrepancyReason === 'DAMAGED' || line.discrepancyReason === 'EXPIRED') {
         batch.qtyQuarantinedDamaged = round3(batch.qtyQuarantinedDamaged + shortfall);
       } else if (line.discrepancyReason === 'SHORTAGE') {
-        batch.qtyPhysical = round3(Math.max(0, batch.qtyPhysical - shortfall));
+        const before = batch.qtyPhysical;
+        batch.qtyPhysical = round3(Math.max(0, before - shortfall));
+        postShortageDoc(db, actorId, order.id, order.orderNo, batch, before, batch.qtyPhysical);
       }
     }
 

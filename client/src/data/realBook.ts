@@ -9,6 +9,9 @@
 // (Tally's price-level label: INSTITUTIONAL, Cash & Carry, S = Lulu; Retail has none), else the latest sampled rate at
 // any level; items never sampled stay blank and billing types a rate (with a reason). A customer's price for an item
 // starts from their most frequent sampled rate (with its count and last date).
+// A4 (dataset version 4): banks (Tally bank ledgers, whose names can hold account numbers: local only) and expense heads
+// (the ledgers under Tally's expense groups, most-used in the sampled cash payments first). Office cash starts at zero until the
+// opening balances import brings the cash balance; the credit-note series continues from Tally (CN-281, CN-49).
 // Interim rules — the screens and docs label each one:
 //  - Customer type and price level = what the sampled invoices show; credit limits only where Tally has one.
 //  - Opening stock is ESTIMATED (about 10 days of sampled sales), one batch per item without expiry.
@@ -17,7 +20,7 @@
 import { newSeries } from '../services/numbering';
 import type { Channel, ChannelSource, CollectionOwner, CompanyCode, Customer, CustomerPrice, Database, Godown, ItemBatch, ItemPrice, ListLevel, PriceLevel, StockItem, Supplier } from '../types';
 import { realDataFiles } from './realDataFiles';
-import { SCHEMA_VERSION, buildSeed, emptyOpening, priceGuards } from './seed';
+import { SCHEMA_VERSION, buildSeed, cashGuards, emptyOpening, priceGuards } from './seed';
 
 /** Written into every dataset file; the production-build check looks for it in `dist` (spelled in two parts so the app never contains it). */
 export const REAL_MARKER = ['CHOICE-REAL-DATA', 'LOCAL-ONLY'].join('/');
@@ -68,11 +71,14 @@ export interface RealDataset {
   suppliers: RealParty[];
   /** Collection owners: the Sundry Debtors sub-groups with tidied names. */
   owners: { tallyGroup: string; name: string; title: string | null }[];
+  /** A4: Tally's bank ledgers, and the ledgers under its expense groups with how often sampled cash payments used them. */
+  banks: { tallyName: string }[];
+  expenseHeads: { tallyName: string; group: string; sampledCount: number }[];
   samples: { days: number; from: string | null; to: string | null; salesVouchers: number; estimateDays: number };
 }
 
-/** The dataset format this app reads (2 = A2: WM- twins merged, brands, categories, channels, owners; 3 = A3: sampled rates per level and per customer). */
-export const DATASET_VERSION = 3;
+/** The dataset format this app reads (2 = A2: WM- twins merged, brands, categories, channels, owners; 3 = A3: sampled rates per level and per customer; 4 = A4: banks and expense heads). */
+export const DATASET_VERSION = 4;
 
 /** A3: the Tally price-level label each list starts from (Retail has none: it takes the latest at any level). */
 const LIST_SOURCE: Record<ListLevel, 'INSTITUTIONAL' | 'Cash & Carry' | 'S' | null> = { INSTITUTIONAL: 'INSTITUTIONAL', 'Cash & Carry': 'Cash & Carry', Retail: null, Lulu: 'S' };
@@ -90,10 +96,10 @@ export async function loadRealDataset(company: CompanyCode): Promise<RealDataset
   return checkDataset((await load()) as RealDataset, company);
 }
 
-/** Refuses a file that is not this company's dataset, or one built before the current format (A3: version 3). */
+/** Refuses a file that is not this company's dataset, or one built before the current format (A4: version 4). */
 export function checkDataset(ds: RealDataset, company: CompanyCode): RealDataset {
   if (ds?.marker !== REAL_MARKER || ds.company?.code !== company) throw new Error(`src/data/real/${company.toLowerCase()}.json is not a real dataset for ${company}: rebuild it.`);
-  if ((ds.version ?? 1) < DATASET_VERSION) throw new Error(`src/data/real/${company.toLowerCase()}.json was built before A3: rebuild it (npm run build:real-data).`);
+  if ((ds.version ?? 1) < DATASET_VERSION) throw new Error(`src/data/real/${company.toLowerCase()}.json was built before A4: rebuild it (npm run build:real-data).`);
   return ds;
 }
 
@@ -201,8 +207,11 @@ export function buildRealBook(ds: RealDataset, now: Date = new Date()): Database
     batches,
     suppliers,
     purchaseBills: [],
+    officeCash: [],
+    bankAccounts: (ds.banks ?? []).map((b, i) => ({ id: `bank-r${pad(i + 1, 2)}`, name: b.tallyName, tallyName: b.tallyName, active: true })),
+    expenseHeads: (ds.expenseHeads ?? []).map((h, i) => ({ id: `head-r${pad(i + 1, 3)}`, name: h.tallyName, tallyName: h.tallyName, group: h.group, sampledCount: h.sampledCount, active: true })),
     emailSettings: { ...base.emailSettings, senderName: DISPLAY_NAME[code] },
-    settings: { ...base.settings, invoicingCompanyCode: code, companyStateCode: ds.company.stateCode, ...priceGuards(code) },
+    settings: { ...base.settings, invoicingCompanyCode: code, companyStateCode: ds.company.stateCode, ...priceGuards(code), ...cashGuards() },
     series: newSeries(code, { INST: ds.series.INST.last + 1, RET: ds.series.RET.last + 1, LULU: ds.series.LULU.last + 1, CN: ds.series.CN.last + 1 }, now),
     meta: { company: code, mode: 'real', schema: SCHEMA_VERSION, source: 'REAL_DATASET', builtAt: ds.builtAt, units: ds.units },
     opening: { ...emptyOpening(), stockEstimated: true },

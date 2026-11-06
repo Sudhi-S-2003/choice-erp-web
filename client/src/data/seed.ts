@@ -8,7 +8,7 @@
 // numbering the demo script uses (CW / CR). FS is Food Solutions: Main (Pettah), a smaller DEMO book with its
 // own customers, suppliers, stock and FW / FR numbering. Users are the same in both; each has the other as a ledger.
 import { newSeries } from '../services/numbering';
-import type { CollectionOwner, CompanyCode, Customer, CustomerBill, CustomerPrice, Database, DbMeta, EmailSettings, ItemBatch, ItemPrice, OpeningState, PurchaseBill, Settings, StockItem, Supplier, User } from '../types';
+import type { BankAccount, CollectionOwner, CompanyCode, Customer, CustomerBill, CustomerPrice, Database, DbMeta, EmailSettings, ExpenseHead, ItemBatch, ItemPrice, OfficeCashEntry, OpeningState, PurchaseBill, Settings, StockItem, Supplier, User } from '../types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -17,8 +17,8 @@ interface SeedItem extends Omit<StockItem, 'id'> {
   batches: { godownId: string; batchNumber: string; expiryDate: string; qtyPhysical: number }[];
 }
 
-/** A1: storage schema of the per-company books (12 = A1, 13 = A2, 14 = A3). A book saved under an older schema is rebuilt. */
-export const SCHEMA_VERSION = 14;
+/** A1: storage schema of the per-company books (12 = A1, 13 = A2, 14 = A3, 15 = A4). A book saved under an older schema is rebuilt. */
+export const SCHEMA_VERSION = 15;
 
 /**
  * A3: the price guards and Tally ledgers per company. Billing may cut a rate up to 5% below the price that applies and
@@ -34,6 +34,27 @@ export const priceGuards = (company: CompanyCode): Pick<Settings, 'rateCutHoldPc
   discountLedger: company === 'FS' ? 'DISCOUNT ALLOWED' : 'Trade Discount',
   freightLedger: company === 'FS' ? 'PACKING AND FORWARDING' : 'CARRIAGE OUTWARDS',
 });
+
+/**
+ * A4: billing's limits and the Tally ledgers of the cash vouchers. Billing issues a credit note alone up to ₹5,000 and pays a
+ * petty cash voucher alone up to ₹2,000; above either the supervisor approves. Both companies use the same two ledgers.
+ */
+export const cashGuards = (): Pick<Settings, 'creditNoteLimit' | 'pettyCashLimit' | 'officeCashLedger' | 'mdCashLedger'> => ({
+  creditNoteLimit: 5000,
+  pettyCashLimit: 2000,
+  officeCashLedger: 'CASH IN HAND - OFFICE',
+  mdCashLedger: 'CASH TAKEN BY MD',
+});
+
+/** A4: DEMO banks (invented names and no account numbers); real mode takes them from the local dataset. */
+export const defaultBanks = (company: CompanyCode): BankAccount[] =>
+  (company === 'FS' ? ['Pettah Demo Bank', 'Kovalam Demo Co-op Bank'] : ['Anantha Demo Bank', 'Malabar Demo Bank', 'Kerala Demo Co-op Bank']).map((name, i) => ({ id: `bank-${i + 1}`, name, tallyName: null, active: true }));
+
+/** A4: DEMO expense heads (generic); real mode takes them from the Tally ledgers under expense groups. */
+export const defaultExpenseHeads = (): ExpenseHead[] =>
+  ['Loading and unloading', 'Local conveyance', 'Delivery expenses', 'Travel', 'Tea and snacks', 'Office expenses', 'Staff welfare', 'Courier', 'Stationery', 'Miscellaneous'].map((name, i) => ({
+    id: `head-${String(i + 1).padStart(2, '0')}`, name, tallyName: null, group: null, sampledCount: 0, active: true,
+  }));
 
 /** A1: one company's book. CTL is the default, so the tests' `buildSeed()` is the CTL demo book. */
 export function buildSeed(now: Date = new Date(), company: CompanyCode = 'CTL'): Database {
@@ -361,6 +382,15 @@ function baseSeed(now: Date): Database {
     emailTemplates: [],
     notices: [],
     emailOutbox: [],
+    creditNotes: [],
+    returnInspections: [],
+    stockDocs: [],
+    officeCash: [],
+    mdCashVouchers: [],
+    contraVouchers: [],
+    pettyVouchers: [],
+    bankAccounts: defaultBanks('CTL'),
+    expenseHeads: defaultExpenseHeads(),
     audit: [],
     // Blueprint Module M rules. 80% matches the UI spec's red-balance threshold; 30 days is the
     // grace shown in frontend-ui-spec.md §4.9. e-Way Bill threshold 0: every dispatched bill gets one
@@ -370,7 +400,7 @@ function baseSeed(now: Date): Database {
     // E: purchase orders above ₹50,000 need the supervisor's approval before they are sent.
     settings: {
       creditWarnPct: 80, overdueGraceDays: 30, ewayThreshold: 0, companyStateCode: '32', invoicingCompanyCode: 'CTL', nearExpiryDays: 30,
-      changeFloat: 4000, poApprovalLimit: 50000, ...priceGuards('CTL'),
+      changeFloat: 4000, poApprovalLimit: 50000, ...priceGuards('CTL'), ...cashGuards(),
     },
     // Next numbers to mint: ORD-2026-0001, TRIP-2026-0045, CW-05696/26-27, CR-03009/26-27, RCT-00001/26-27,
     // DC-00001/26-27; e-Invoice Ack and e-Way Bill numbers are DEMO series. The supervisor raises the series
@@ -458,6 +488,7 @@ function ctlBook(base: Database, now: Date): Database {
       return { ...b, ref, id: `bill-${ref.slice(0, 8).toLowerCase()}`, opening: true };
     }),
     suppliers: [...base.suppliers, sister.supplier],
+    officeCash: [demoOpeningCash(now)],
     settings: { ...base.settings, invoicingCompanyCode: 'CTL' },
   };
 }
@@ -522,6 +553,8 @@ function fsBook(base: Database, now: Date): Database {
     purchaseBills: base.purchaseBills.filter((b) => suppliers.some((s) => s.id === b.supplierId)),
     // A3: FS keeps the same demo lists; one customer price of its own (Hotel Kovalam Sands' cream).
     customerPrices: [{ id: 'cpr-cust-101-item-milk-uht', customerId: 'cust-101', itemId: 'item-milk-uht', unitPrice: 252, source: 'SEED', sampleCount: null, lastDate: null, levelLabel: null, updatedBy: null, updatedAt: thirtyDaysAgo(now) }],
+    bankAccounts: defaultBanks('FS'),
+    officeCash: [demoOpeningCash(now)],
     emailSettings: {
       ...base.emailSettings,
       senderName: 'Food Solutions',
@@ -535,6 +568,13 @@ function fsBook(base: Database, now: Date): Database {
     meta: demoMeta('FS'),
   };
 }
+
+/** A4: the DEMO office cash balance each book starts from (invented), so vouchers work before the first closing. */
+export const DEMO_OFFICE_CASH = 10000;
+const demoOpeningCash = (now: Date): OfficeCashEntry => {
+  const at = new Date(now.getTime() - 40 * DAY_MS);
+  return { id: 'ofc-opening', at: at.toISOString(), date: at.toLocaleDateString('en-CA'), kind: 'OPENING', ref: 'OPENING', cashIn: DEMO_OFFICE_CASH, cashOut: 0, narration: 'Opening balance (DEMO)', by: 'usr-arun' };
+};
 
 /**
  * F: customer e-mail settings. Every event is on; delivery itself is not configured yet (the outbox

@@ -321,8 +321,8 @@ describe('driver cheques', () => {
     expect(counterDay()).toMatchObject({ changeFloat: 4000, driverCash: 223 });
     openToday();
     // C2: the float is set aside; only the ₹223 cash is collected cash — the ₹2,000 cheque never is.
-    const closing = closeCounter({ floatDenominations: FLOAT, denominations: { 200: 1, 20: 1, 2: 1, 1: 1 }, expenses: [] }, BILLING);
-    expect(closing).toMatchObject({ expectedCash: 223, countedCash: 223, variance: 0, cashHandedToMd: 223 });
+    const closing = closeCounter({ floatDenominations: FLOAT, denominations: { 200: 1, 20: 1, 2: 1, 1: 1 } }, BILLING);
+    expect(closing).toMatchObject({ expectedCash: 223, countedCash: 223, variance: 0, cashToOffice: 223 });
   });
 
   it('lets a cheque-only trip hand over with no cash', () => {

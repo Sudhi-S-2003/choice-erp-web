@@ -1,14 +1,15 @@
 // Item movement history for the Stock ledger: every change to an item's physical stock, read from the
 // records that made it — goods accepted on a receiving note, sales invoices, pick shortages, transfers
 // out and in, and approved stock-count adjustments. Damage moves stock into quarantine (physical stays,
-// available drops), so it is listed in its own column. The opening balance is worked back from today's
+// available drops), so it is listed in its own column. A4 adds returns at the godown's sign-off and manual adjustments,
+// write-offs and releases once the supervisor approves them. The opening balance is worked back from today's
 // physical stock, so the running balance always closes at what is on the shelf now.
 import { round3 } from '../lib/calc';
 import type { Database } from '../types';
 import { getDb } from './db';
 import { notFound } from './errors';
 
-export type MovementKind = 'RECEIVED' | 'SOLD' | 'SHORTAGE' | 'DAMAGED' | 'TRANSFER_OUT' | 'TRANSFER_IN' | 'COUNT_ADJUSTED';
+export type MovementKind = 'RECEIVED' | 'SOLD' | 'SHORTAGE' | 'DAMAGED' | 'TRANSFER_OUT' | 'TRANSFER_IN' | 'COUNT_ADJUSTED' | 'RETURNED' | 'ADJUSTED' | 'WRITTEN_OFF' | 'RELEASED';
 
 export const MOVEMENT_LABEL: Record<MovementKind, string> = {
   RECEIVED: 'Received (purchase)',
@@ -18,6 +19,10 @@ export const MOVEMENT_LABEL: Record<MovementKind, string> = {
   TRANSFER_OUT: 'Transferred out',
   TRANSFER_IN: 'Transferred in',
   COUNT_ADJUSTED: 'Stock count adjustment',
+  RETURNED: 'Returned by the customer',
+  ADJUSTED: 'Stock adjustment',
+  WRITTEN_OFF: 'Written off from quarantine',
+  RELEASED: 'Released from quarantine',
 };
 
 export interface StockMovement {
@@ -29,7 +34,7 @@ export interface StockMovement {
   batchNumber: string;
   /** Signed change to physical stock. */
   qty: number;
-  /** Quantity moved into quarantine (physical unchanged). */
+  /** Quantity moved into quarantine (negative = out of it). */
   quarantined: number;
   by: string | null;
   note: string | null;
@@ -67,7 +72,10 @@ export function itemMovements(itemId: string, godownId: string | null = null, db
     if (short <= 0 || !d.batchId) continue;
     const order = db.orders.find((o) => o.id === d.orderId);
     const base = { at: d.at, docNo: order?.orderNo ?? '', godownId: d.godownId, batchNumber: batch(d.batchId)?.batchNumber ?? '', by: userName(d.checkerId) };
-    if (d.reason === 'SHORTAGE') add({ ...base, kind: 'SHORTAGE', qty: -short, quarantined: 0, note: 'Not found on the shelf' });
+    if (d.reason === 'SHORTAGE') {
+      const doc = db.stockDocs.find((x) => x.source === 'PICK_SHORTAGE' && x.orderId === d.orderId && x.lines.some((l) => l.batchId === d.batchId));
+      add({ ...base, kind: 'SHORTAGE', qty: -short, quarantined: 0, note: doc ? `Not found on the shelf · ${doc.docNo}` : 'Not found on the shelf' });
+    }
     else if (d.reason === 'DAMAGED' || d.reason === 'EXPIRED') add({ ...base, kind: 'DAMAGED', qty: 0, quarantined: short, note: d.reason === 'EXPIRED' ? 'Expired, found at picking' : 'Damaged, found at picking' });
   }
 
@@ -91,6 +99,27 @@ export function itemMovements(itemId: string, godownId: string | null = null, db
     for (const l of c.lines) {
       if (l.itemId !== itemId || !l.variance) continue;
       add({ at: c.decidedAt, kind: 'COUNT_ADJUSTED', docNo: c.countNo, godownId: c.godownId, batchNumber: batch(l.batchId)?.batchNumber ?? '', qty: l.variance, quarantined: 0, by: userName(c.decidedBy), note: `counted ${l.countedQty}, system ${l.systemQty}` });
+    }
+  }
+
+  for (const r of db.returnInspections) {
+    if (r.status !== 'INSPECTED') continue;
+    for (const l of r.lines) {
+      const came = round3((l.goodQty ?? 0) + (l.damagedQty ?? 0));
+      if (l.itemId !== itemId || came <= 0 || !l.godownId) continue;
+      add({ at: r.inspectedAt!, kind: 'RETURNED', docNo: r.cnNo, godownId: l.godownId, batchNumber: batch(l.batchId)?.batchNumber ?? '', qty: came, quarantined: l.damagedQty ?? 0, by: userName(r.inspectedBy), note: l.note });
+    }
+  }
+
+  // Automatic adjustments are already listed above (the shortage and the count that made them).
+  for (const d of db.stockDocs) {
+    if (d.status !== 'POSTED' || d.source !== 'MANUAL') continue;
+    for (const l of d.lines) {
+      if (l.itemId !== itemId) continue;
+      const base = { at: d.postedAt!, docNo: d.docNo, godownId: d.godownId, batchNumber: batch(l.batchId)?.batchNumber ?? '', by: userName(d.decidedBy), note: d.note };
+      if (d.kind === 'ADJUSTMENT') add({ ...base, kind: 'ADJUSTED', qty: l.qty, quarantined: 0 });
+      else if (d.kind === 'WRITE_OFF') add({ ...base, kind: 'WRITTEN_OFF', qty: -l.qty, quarantined: -l.qty });
+      else add({ ...base, kind: 'RELEASED', qty: 0, quarantined: -l.qty });
     }
   }
 

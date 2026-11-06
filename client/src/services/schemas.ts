@@ -193,6 +193,11 @@ export const settingsSchema = z.object({
   changeFloat: z.number().int('The float is a whole number of rupees').min(0).max(100000).optional(),
   /** E: POs above this total need supervisor approval before they are sent. Optional for older callers. */
   poApprovalLimit: z.number().min(0).max(100000000).optional(),
+  /** A4: billing's limits on credit notes and petty cash, and the ledgers cash vouchers post to. Optional for older callers. */
+  creditNoteLimit: z.number().min(0).max(100000000).optional(),
+  pettyCashLimit: z.number().min(0).max(100000000).optional(),
+  officeCashLedger: z.string().trim().min(1, 'Enter the ledger name').optional(),
+  mdCashLedger: z.string().trim().min(1, 'Enter the ledger name').optional(),
   /** A3: price guards and the ledgers the discount and freight lines post to. Optional for older callers. */
   rateCutHoldPct: z.number().min(0, 'Use 0–100%').max(100, 'Use 0–100%').optional(),
   minMarginPct: z.number().min(0, 'Use 0–100%').max(100, 'Use 0–100%').optional(),
@@ -238,7 +243,6 @@ export const counterClosingSchema = z.object({
   date: isoDate.optional(),
   floatDenominations: denominationCounts,
   denominations: denominationCounts,
-  expenses: z.array(z.object({ note: z.string().trim().min(1, 'Describe each cash expense'), amount: z.number().finite().positive('Expense amount must be above zero') })).default([]),
   notes: z.string().optional(),
 });
 export type CounterClosingInput = z.input<typeof counterClosingSchema>;
@@ -282,7 +286,7 @@ const fromBeforeTo = (r: { from?: string; to?: string }) => !r.from || !r.to || 
 /** GET /api/reports/:id?from=&to= (blueprint Module K). Snapshot reports ignore the range. */
 export const reportQuerySchema = z
   .object({
-    report: z.enum(['SALES', 'HSN', 'COLLECTIONS', 'AGEING', 'STOCK', 'DAMAGE', 'PO_LEDGER', 'PURCHASES', 'PAYABLES', 'SUPPLIER_PAYMENTS', 'STOCK_VARIANCE', 'MARGIN']),
+    report: z.enum(['SALES', 'HSN', 'COLLECTIONS', 'AGEING', 'STOCK', 'DAMAGE', 'PO_LEDGER', 'PURCHASES', 'PAYABLES', 'SUPPLIER_PAYMENTS', 'STOCK_VARIANCE', 'MARGIN', 'CREDIT_NOTES', 'OFFICE_CASH', 'PETTY_CASH', 'STOCK_DOCS']),
     from: isoDate,
     to: isoDate,
     /** A2: collections register and receivables ageing — one collection owner's customers (an owner id or UNASSIGNED). */
@@ -399,12 +403,12 @@ export function companyInputSchema(current: { gstin: string; pan: string; bankAc
 export type CompanyInput = z.input<ReturnType<typeof companyInputSchema>>;
 
 /** The editable invoice / receipt / challan series (Tally keeps billing until cut-over), plus the E purchase series. A1: per company (INST = CW/FW, RET = CR/FR, LULU = CLU/FLU). */
-export const EDITABLE_SERIES = ['INST', 'RET', 'LULU', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY'] as const;
+export const EDITABLE_SERIES = ['INST', 'RET', 'LULU', 'CN', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY'] as const;
 export type EditableSeries = (typeof EDITABLE_SERIES)[number];
 
 const nextNumber = z.number().int('Use a whole number').min(1, 'Numbers start at 1').max(99999, 'Numbers are at most 5 digits');
 export const numberingSchema = z
-  .object({ INST: nextNumber, RET: nextNumber, LULU: nextNumber, RCT: nextNumber, DC: nextNumber, PO: nextNumber, GRN: nextNumber, PB: nextNumber, PAY: nextNumber })
+  .object({ INST: nextNumber, RET: nextNumber, LULU: nextNumber, CN: nextNumber, RCT: nextNumber, DC: nextNumber, PO: nextNumber, GRN: nextNumber, PB: nextNumber, PAY: nextNumber })
   .partial()
   .refine((b) => Object.keys(b).length > 0, 'Change at least one series');
 export type NumberingInput = z.input<typeof numberingSchema>;
@@ -691,3 +695,85 @@ export const scanToBillSchema = z.object({
   skipped: z.array(scanSkip).default([]),
 });
 export type ScanToBillInput = z.input<typeof scanToBillSchema>;
+
+// ---------------------------------------------------------------------------
+// A4: credit notes, returns, stock documents, office cash, petty cash
+// ---------------------------------------------------------------------------
+
+export const creditNoteReasonSchema = z.enum(['GOODS_RETURNED', 'DAMAGED_IN_TRANSIT', 'NEAR_EXPIRY', 'WRONG_ITEM', 'RATE_CORRECTION', 'SCHEME', 'SHORT_SUPPLY', 'OTHER']);
+
+/**
+ * POST /api/credit-notes. Goods returned: lines of `orderItemId` + `qty`. Price correction: `orderItemId` + `value` (taxable,
+ * no stock). On account: `customerId`, lines of `itemId` + either `qty` + `rate` (goods) or `value`.
+ */
+export const creditNoteSchema = z.object({
+  kind: z.enum(['GOODS_RETURN', 'PRICE_CORRECTION', 'ON_ACCOUNT']),
+  orderId: z.string().optional(),
+  customerId: z.string().optional(),
+  reason: creditNoteReasonSchema,
+  note: z.string().optional(),
+  /** Pay the credit back from office cash (a cash sale only; the supervisor always approves). */
+  refundCash: z.boolean().optional(),
+  lines: z
+    .array(
+      z.object({
+        orderItemId: z.string().optional(),
+        itemId: z.string().optional(),
+        qty: z.number().finite().nullable().optional(),
+        rate: z.number().finite().nullable().optional(),
+        value: z.number().finite().nullable().optional(),
+      }),
+    )
+    .min(1, 'Add at least one line'),
+});
+export type CreditNoteInput = z.infer<typeof creditNoteSchema>;
+
+export const creditSetOffSchema = z.object({ amount: z.number().finite().positive().optional(), billIds: z.array(z.string()).optional() });
+
+/** POST /api/returns/:id/inspect: per line what came back, and where the goods went (a batch, or a new batch number and expiry). */
+export const returnInspectionSchema = z.object({
+  lines: z
+    .array(
+      z.object({
+        lineId: z.string().min(1),
+        goodQty: z.number().finite().nonnegative(),
+        damagedQty: z.number().finite().nonnegative(),
+        notReceivedQty: z.number().finite().nonnegative(),
+        godownId: z.string().optional(),
+        batchId: z.string().optional(),
+        batchNumber: z.string().optional(),
+        expiryDate: isoDate.optional(),
+        note: z.string().optional(),
+      }),
+    )
+    .min(1, 'Record what came back'),
+});
+export type ReturnInspectionInput = z.infer<typeof returnInspectionSchema>;
+
+/** POST /api/stock-docs. An adjustment's `qty` is signed; a write-off's or release's is the quantity leaving quarantine. */
+export const stockDocSchema = z.object({
+  kind: z.enum(['ADJUSTMENT', 'WRITE_OFF', 'RELEASE']),
+  reason: z.enum(['SHORT_FOUND', 'EXCESS_FOUND', 'BATCH_CORRECTION', 'DAMAGED', 'EXPIRED', 'PEST', 'WRONGLY_QUARANTINED', 'REPACKED', 'OTHER']),
+  note: z.string().optional(),
+  lines: z.array(z.object({ batchId: z.string().min(1), qty: z.number().finite() })).min(1, 'Add at least one batch'),
+});
+export type StockDocInput = z.infer<typeof stockDocSchema>;
+
+const cashAmount = z.number().finite().positive('Enter an amount above zero');
+export const cashToMdSchema = z.object({ amount: cashAmount, note: z.string().optional() });
+export const contraSchema = z.object({
+  type: z.enum(['DEPOSIT', 'WITHDRAWAL', 'BANK_TO_BANK']),
+  amount: cashAmount,
+  fromBankId: z.string().nullable().optional(),
+  toBankId: z.string().nullable().optional(),
+  reference: z.string().optional(),
+  note: z.string().optional(),
+});
+export const pettyVoucherSchema = z.object({
+  headId: z.string().min(1, 'Choose an expense head'),
+  paidTo: z.string().trim().min(1, 'Enter who was paid'),
+  amount: cashAmount,
+  note: z.string().optional(),
+});
+export const bankAccountSchema = z.object({ id: z.string().optional(), name: z.string().trim().min(1, 'Enter the bank name'), active: z.boolean().optional() });
+export const expenseHeadSchema = z.object({ id: z.string().optional(), name: z.string().trim().min(1, 'Enter the expense head'), active: z.boolean().optional() });

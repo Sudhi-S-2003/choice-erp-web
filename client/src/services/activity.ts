@@ -28,6 +28,9 @@ export type ActivityArea =
   | 'STAFF'
   | 'SETTINGS'
   | 'PRICING'
+  | 'CREDIT_NOTES'
+  | 'STOCK_DOCS'
+  | 'OFFICE_CASH'
   | 'OTHER';
 
 export const AREAS: { key: ActivityArea; label: string }[] = [
@@ -48,6 +51,9 @@ export const AREAS: { key: ActivityArea; label: string }[] = [
   { key: 'STAFF', label: 'Staff & handovers' },
   { key: 'SETTINGS', label: 'Rules & settings' },
   { key: 'PRICING', label: 'Prices & discounts' },
+  { key: 'CREDIT_NOTES', label: 'Credit notes & returns' },
+  { key: 'STOCK_DOCS', label: 'Stock adjustments & write-offs' },
+  { key: 'OFFICE_CASH', label: 'Office cash' },
   { key: 'OTHER', label: 'Other' },
 ];
 
@@ -181,6 +187,28 @@ export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
   PRICE_HOLD: { label: 'Held for price approval', area: 'PRICING' },
   PRICE_APPROVED: { label: 'Prices approved', area: 'PRICING' },
   PRICE_REJECTED: { label: 'Prices rejected', area: 'PRICING' },
+  // A4: credit notes and returned goods. No entry names a cost.
+  CREDIT_NOTE_RAISED: { label: 'Credit note waiting for approval', area: 'CREDIT_NOTES' },
+  CREDIT_NOTE_ISSUED: { label: 'Credit note issued', area: 'CREDIT_NOTES' },
+  CREDIT_NOTE_APPROVED: { label: 'Credit note approved', area: 'CREDIT_NOTES' },
+  CREDIT_NOTE_REJECTED: { label: 'Credit note rejected', area: 'CREDIT_NOTES' },
+  CREDIT_NOTE_SET_OFF: { label: 'Credit set against bills', area: 'CREDIT_NOTES' },
+  RETURN_INSPECTED: { label: 'Returned goods signed off', area: 'CREDIT_NOTES' },
+  RETURN_NOT_RECEIVED: { label: 'Credited goods not received', area: 'CREDIT_NOTES' },
+  RETURN_FLAG_ACKNOWLEDGED: { label: 'Goods not received acknowledged', area: 'CREDIT_NOTES' },
+  // A4: stock documents.
+  STOCK_DOC_POSTED: { label: 'Stock adjustment posted', area: 'STOCK_DOCS' },
+  STOCK_DOC_RAISED: { label: 'Stock document raised', area: 'STOCK_DOCS' },
+  STOCK_DOC_APPROVED: { label: 'Stock document approved', area: 'STOCK_DOCS' },
+  STOCK_DOC_REJECTED: { label: 'Stock document rejected', area: 'STOCK_DOCS' },
+  // A4: the office cash book and its vouchers (the closing's own line stays under Cash & counter).
+  CASH_TO_MD: { label: 'Cash to the MD', area: 'OFFICE_CASH' },
+  CONTRA: { label: 'Contra (cash and bank)', area: 'OFFICE_CASH' },
+  PETTY_RAISED: { label: 'Petty cash waiting for approval', area: 'OFFICE_CASH' },
+  PETTY_PAID: { label: 'Petty cash paid', area: 'OFFICE_CASH' },
+  PETTY_REJECTED: { label: 'Petty cash rejected', area: 'OFFICE_CASH' },
+  BANK_LIST_CHANGED: { label: 'Bank list changed', area: 'SETTINGS' },
+  EXPENSE_HEAD_CHANGED: { label: 'Expense heads changed', area: 'SETTINGS' },
 };
 
 export const actionMeta = (action: string) =>
@@ -264,7 +292,7 @@ export interface ActivityRow {
   closing: { id: string; date: string; opening?: true } | null;
   /** E: the supplier, and the purchase or stock-take document the entry is about. */
   supplier: { id: string; name: string } | null;
-  doc: { kind: 'PO' | 'GRN' | 'BILL' | 'PAYMENT' | 'COUNT' | 'SCHEDULE' | 'SCAN_ORDER' | 'SCAN_BILL' | 'PRODUCT' | 'NOTICE'; id: string; no: string } | null;
+  doc: { kind: 'PO' | 'GRN' | 'BILL' | 'PAYMENT' | 'COUNT' | 'SCHEDULE' | 'SCAN_ORDER' | 'SCAN_BILL' | 'PRODUCT' | 'NOTICE' | 'CREDIT_NOTE' | 'STOCK_DOC' | 'VOUCHER'; id: string; no: string } | null;
   /** D: the vehicle (fleet board) and, for a moved stop, the trip it came from. */
   vehicle: { id: string; regNumber: string } | null;
   fromTrip: { id: string; tripNumber: string } | null;
@@ -295,9 +323,15 @@ export function activityRows(db: Database): ActivityRow[] {
   const scans = new Map(db.scannedDocuments.map((s) => [s.id, s]));
   const requests = new Map(db.productRequests.map((r) => [r.id, r.requestNo]));
   const notices = new Map(db.notices.map((n) => [n.id, n.noticeNo]));
+  const creditNotes = new Map(db.creditNotes.map((n) => [n.id, n.cnNo ?? 'Credit note (not issued)']));
+  const stockDocs = new Map(db.stockDocs.map((d) => [d.id, d.docNo]));
+  const vouchers = new Map([...db.mdCashVouchers, ...db.contraVouchers, ...db.pettyVouchers].map((v) => [v.id, v.voucherNo]));
   /** The most specific document an entry touched. */
   const docOf = (r: AuditEvent['refs']): ActivityRow['doc'] => {
     if (!r) return null;
+    if (r.creditNoteId && creditNotes.has(r.creditNoteId)) return { kind: 'CREDIT_NOTE', id: r.creditNoteId, no: creditNotes.get(r.creditNoteId)! };
+    if (r.stockDocId && stockDocs.has(r.stockDocId)) return { kind: 'STOCK_DOC', id: r.stockDocId, no: stockDocs.get(r.stockDocId)! };
+    if (r.voucherId && vouchers.has(r.voucherId)) return { kind: 'VOUCHER', id: r.voucherId, no: vouchers.get(r.voucherId)! };
     // F: a new-product request, a notice, or the scanned document an entry is about.
     if (r.productRequestId && requests.has(r.productRequestId)) return { kind: 'PRODUCT', id: r.productRequestId, no: requests.get(r.productRequestId)! };
     if (r.noticeId && notices.has(r.noticeId)) return { kind: 'NOTICE', id: r.noticeId, no: notices.get(r.noticeId)! };

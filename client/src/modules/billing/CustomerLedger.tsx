@@ -1,8 +1,8 @@
 // Customer ledger & collections (blueprint Module H; Tally "Bill-wise Details"): open bills with
 // ageing, the running Dr/Cr ledger, and payments against old bills through the split-payment dialog.
-import { ArrowLeft, HandCoins, Mail, Truck } from 'lucide-react';
+import { ArrowLeft, FileMinus2, HandCoins, Mail, Truck } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Badge, Button, EmptyState, KpiTile, PageHeader, Segmented, SectionTitle, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useCustomerLedger, useReceipts } from '../../hooks/useApi';
@@ -27,6 +27,9 @@ export default function CustomerLedger() {
   const { data } = useCustomerLedger(id);
   const { data: receipts = [] } = useReceipts();
   const actor = useActor();
+  const navigate = useNavigate();
+  const canSetOff = actor.role === 'BILLING' || actor.role === 'ADMIN';
+  const setOff = useAction((noteId: string) => api.setOffCredit(noteId, {}, actor.id));
   const [mode, setMode] = useState<Mode>('OLDEST_FIRST');
   const [amount, setAmount] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
@@ -71,7 +74,8 @@ export default function CustomerLedger() {
     });
 
   const openEntry = (e: LedgerEntry) => {
-    if (e.kind === 'INVOICE' || (e.kind === 'RECEIPT' && e.orderId)) setOrderId(e.orderId);
+    if (e.creditNoteId) navigate(`/billing/credit-notes?note=${e.creditNoteId}`);
+    else if (e.kind === 'INVOICE' || (e.kind === 'RECEIPT' && e.orderId)) setOrderId(e.orderId);
     else if (e.kind === 'RECEIPT') setReceipt(receipts.find((r) => r.id === e.receiptId) ?? null);
   };
 
@@ -91,6 +95,11 @@ export default function CustomerLedger() {
             <Mail className="h-4 w-4 text-slate-400" />
             {c.email ?? <span className="text-slate-400">No e-mail address</span>}
             <CustomerEmailButton customerId={c.id} name={c.name} email={c.email} />
+            {actor.role === 'BILLING' && (
+              <Button size="sm" variant="secondary" onClick={() => navigate(`/billing/credit-notes/new?customer=${c.id}`)}>
+                <FileMinus2 className="h-4 w-4" /> Credit note
+              </Button>
+            )}
           </span>
         }
       />
@@ -109,6 +118,39 @@ export default function CustomerLedger() {
           sub="Invoiced, collected on delivery — not on account"
         />
       </div>
+
+      {/* A4: credit on account (New Ref) until it is set against bills. */}
+      {data.credits.length > 0 && (
+        <section className="card tint-cash p-5">
+          <SectionTitle action={<span className="text-xs text-slate-500">Outstanding is already net of this credit.</span>}>Credit on account · {formatINR(data.creditOnAccount)}</SectionTitle>
+          <ul className="divide-y divide-slate-100 text-sm tabular-nums">
+            {data.credits.map((n) => (
+              <li key={n.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span>
+                  <button type="button" className="font-mono text-xs font-semibold text-brand-700 hover:underline" onClick={() => navigate(`/billing/credit-notes?note=${n.id}`)}>
+                    {n.cnNo}
+                  </button>
+                  <span className="ml-2 text-xs text-slate-500">{formatDateTime(n.issuedAt)} · {formatINR(n.total)} issued</span>
+                </span>
+                <span className="flex items-center gap-2">
+                  <b>{formatINR(n.onAccount)}</b>
+                  {canSetOff && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={setOff.isPending || data.openBills.length === 0}
+                      title={data.openBills.length === 0 ? 'No open bills to set it against' : undefined}
+                      onClick={() => setOff.mutate(n.id, { onSuccess: (r) => toast.success(`${r.cnNo}: set against open bills; ${formatINR(r.onAccount)} left on account.`) })}
+                    >
+                      Set against bills
+                    </Button>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)] [&>*]:min-w-0">
         <section className="card p-5">

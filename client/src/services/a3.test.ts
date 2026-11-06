@@ -354,6 +354,8 @@ describe('real data (synthetic v3 dataset)', () => {
       ],
       suppliers: [],
       owners: [],
+      banks: [],
+      expenseHeads: [],
       samples: { days: 17, from: '20260401', to: '20261002', salesVouchers: 3, estimateDays: 10 },
     };
   }
@@ -377,10 +379,10 @@ describe('real data (synthetic v3 dataset)', () => {
     expect(preview.missing).toEqual(['GAMMA NEVER SOLD: no list price — choose a reason for the rate typed']);
   });
 
-  it('refuses a dataset built before A3', () => {
-    expect(DATASET_VERSION).toBe(3);
-    expect(() => checkDataset({ ...dataset(), version: 2 }, 'CTL')).toThrow(/built before A3: rebuild it/);
+  it('refuses a dataset built before the current format', () => {
+    expect(DATASET_VERSION).toBe(4); // A4
+    expect(() => checkDataset({ ...dataset(), version: 3 }, 'CTL')).toThrow(/built before A4: rebuild it/);
     expect(() => checkDataset(dataset(), 'FS')).toThrow(/not a real dataset for FS/);
-    expect(checkDataset(dataset(), 'CTL').version).toBe(3);
+    expect(checkDataset(dataset(), 'CTL').version).toBe(4);
   });
 });

@@ -9,8 +9,8 @@
 // (BroadcastChannel). Users are shared by both companies and live in a shared store per mode
 // (`choice-erp-shared-<mode>`), together with invoices one company issued to the other (Incoming).
 import { buildDemoSeed } from '../data/demoHistory';
-import { SCHEMA_VERSION, emptyOpening, priceGuards, sisterLedgers } from '../data/seed';
-import type { CompanyCode, DataMode, Database, GodownMove, IncomingInvoice, User } from '../types';
+import { SCHEMA_VERSION, cashGuards, defaultBanks, defaultExpenseHeads, emptyOpening, priceGuards, sisterLedgers } from '../data/seed';
+import type { CompanyCode, CounterClosing, DataMode, Database, GodownMove, IncomingInvoice, User } from '../types';
 import { ApiError } from './errors';
 import { idbGet, idbPut } from './idb';
 import { newSeries } from './numbering';
@@ -45,6 +45,10 @@ import { resetGateRole } from './roles';
 // v14 (schema 14): A3 — price lists per level with dated changes (Lulu added), customer prices and the price history;
 //      rate reasons, the price hold (PRICE_HOLD), the invoice discount after tax and the price-guard settings. A book
 //      saved under schema 13 is rebuilt (real: the dataset must be rebuilt as version 3).
+// v15 (schema 15): A4 — credit notes and return inspections, stock documents (adjustments, write-offs, releases), the office
+//      cash book with cash-to-MD, Contra and petty vouchers, banks and expense heads; a closing's `cashHandedToMd` became
+//      `cashToOffice` and its free-text expenses became petty vouchers. A book saved under schema 14 is rebuilt (real: the
+//      dataset must be rebuilt as version 4, which adds the banks and expense heads).
 const LEGACY_V11_KEY = 'choice-erp-mvp-db-v11';
 
 export interface BookKey {
@@ -211,6 +215,7 @@ let inTx = false;
 const COMPANY_TABLES = [
   'orders', 'receipts', 'trips', 'transfers', 'damageLogs', 'bills', 'purchaseOrders', 'goodsReceipts', 'purchaseBills',
   'supplierPayments', 'stockCounts', 'scannedDocuments', 'notices', 'emailOutbox', 'audit',
+  'creditNotes', 'returnInspections', 'stockDocs', 'officeCash', 'mdCashVouchers', 'contraVouchers', 'pettyVouchers',
 ] as const satisfies readonly (keyof Database)[];
 
 export function stampCompany(d: Database) {
@@ -340,7 +345,8 @@ const legacyStorage = (): Storage | null => {
   }
 };
 
-type LegacyV11 = Omit<Database, 'meta' | 'opening' | 'series'> & { series: Record<string, number> };
+type A4Tables = 'creditNotes' | 'returnInspections' | 'stockDocs' | 'officeCash' | 'mdCashVouchers' | 'contraVouchers' | 'pettyVouchers' | 'bankAccounts' | 'expenseHeads';
+type LegacyV11 = Omit<Database, 'meta' | 'opening' | 'series' | A4Tables> & { series: Record<string, number> };
 
 /**
  * Keeps everything in the v11 demo. Its second godown (Pettah) becomes World Market, so every stock,
@@ -368,7 +374,18 @@ export function migrateV11(old: LegacyV11, now: Date = new Date()): Database {
     customerPrices: old.customerPrices ?? [],
     priceChanges: old.priceChanges ?? [],
     orders: old.orders.map((o) => ({ ...o, discountAmount: o.discountAmount ?? 0 })),
-    settings: { ...priceGuards('CTL'), ...old.settings, invoicingCompanyCode: 'CTL' },
+    // A4: a v11 closing's cash went to the MD, so it is not in the office cash book, which starts empty.
+    counterClosings: (old.counterClosings as (CounterClosing & { cashHandedToMd?: number })[]).map(({ cashHandedToMd, ...c }) => ({ ...c, cashToOffice: c.cashToOffice ?? cashHandedToMd ?? c.countedCash })),
+    creditNotes: [],
+    returnInspections: [],
+    stockDocs: [],
+    officeCash: [],
+    mdCashVouchers: [],
+    contraVouchers: [],
+    pettyVouchers: [],
+    bankAccounts: defaultBanks('CTL'),
+    expenseHeads: defaultExpenseHeads(),
+    settings: { ...priceGuards('CTL'), ...cashGuards(), ...old.settings, invoicingCompanyCode: 'CTL' },
     series: newSeries('CTL', { ...rest, INST: FW ?? 1, RET: FR ?? 1 }, now),
     meta: { company: 'CTL', mode: 'demo', schema: SCHEMA_VERSION, source: 'MIGRATED_V11', builtAt: null, units: [{ name: 'Kg', decimals: 3 }, { name: 'Nos', decimals: 0 }, { name: 'Pack', decimals: 0 }] },
     opening: emptyOpening(),

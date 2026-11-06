@@ -2,9 +2,10 @@
 //   C2: the change float (settings.changeFloat, ₹4,000) is kept out of the books. It is counted by
 //   denomination when the counter opens and set aside by denomination when it closes; it never
 //   enters expected cash, variance, reports or the dashboard.
-//   Expected cash = counter cash sales + old-bill collection cash + driver cash billing received − cash expenses
+//   Expected cash = counter cash sales + old-bill collection cash + driver cash billing received − supplier cash (E)
 //   Counted cash  = Σ(count × denomination) of everything except the float;  Variance = Counted − Expected
-//   Handed to MD  = counted cash (the float stays in the drawer for tomorrow)
+//   To office cash = counted cash (the float stays in the drawer for tomorrow). A4: it moves into the office cash book;
+//   the MD takes cash from there by voucher, and petty cash draws on the book, not on the drawer.
 // Driver cash (C2 point 10): each trip has a collector, billing (the counter) by default. A collector
 // who is not billing receives the cash from the driver, holds it (custody), and hands it to billing,
 // who confirms receipt. Only then does it count in the counter closing. Cheques (C1) travel with the
@@ -16,6 +17,7 @@ import { DENOMINATIONS, countCash, denominationText } from '../lib/denominations
 import type { CashExpense, CashHandover, CounterClosing, CounterOpening, Database, Receipt } from '../types';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, forbidden, notFound } from './errors';
+import { officeCashBalance, postOfficeCash } from './officeCash';
 import { audit, inr, localDate } from './orders';
 import { requireRole } from './roles';
 import { counterClosingSchema, counterOpeningSchema, handoverSchema, parse } from './schemas';
@@ -71,9 +73,16 @@ export function supplierCashLines(db: Readonly<Database>, date: string): CashExp
     .map((p) => ({ note: `Supplier payment ${p.voucherNo} · ${db.suppliers.find((s) => s.id === p.supplierId)?.name ?? ''}`, amount: p.amount, paymentId: p.id }));
 }
 
-/** Collected cash the books expect. The change float is excluded by design (C2). */
-export function expectedCash(f: { cashSales: number; cashCollections: number; driverCash: number }, expenses: number) {
-  return round2(f.cashSales + f.cashCollections + f.driverCash - expenses);
+/** Collected cash the books expect. The change float is excluded by design (C2). `paidOut` is E's cash paid to suppliers from the drawer. */
+export function expectedCash(f: { cashSales: number; cashCollections: number; driverCash: number }, paidOut: number) {
+  return round2(f.cashSales + f.cashCollections + f.driverCash - paidOut);
+}
+
+/** A4: collected cash sitting in the drawer on a day not closed yet (0 once closed: it has moved to office cash). */
+export function drawerExpected(db: Readonly<Database>, date: string) {
+  if (db.counterClosings.some((c) => c.date === date)) return 0;
+  const f = dayFigures(db as Database, date);
+  return expectedCash(f, f.supplierCash);
 }
 
 /** Closed or on-the-road trips whose driver still has cash or cheques no one has received yet. */
@@ -110,6 +119,9 @@ export function counterDay(date = localDate()) {
     /** Cash a collector received from a driver and still holds: billing confirms receipt from them. */
     fromCollectors: db.cashHandovers.filter((h) => h.collectorId && !h.billingAt).map((h) => handoverView(db, h)),
     closing: db.counterClosings.find((c) => c.date === date) ?? null,
+    /** A4: what the office holds; the day's petty vouchers draw on it, so they are not in the expected figure. */
+    officeCash: officeCashBalance(db),
+    pettyToday: db.officeCash.filter((e) => e.kind === 'PETTY_CASH' && e.date === date).map((e) => ({ id: e.id, ref: e.ref, narration: e.narration, amount: e.cashOut })),
     history: [...db.counterClosings].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 14),
   };
 }
@@ -261,7 +273,7 @@ export function myCash(userId: string) {
 /**
  * POST /api/counter/close — one closing per business day, after the opening float count. The clerk
  * sets the float aside by denomination (it must total the day's float) and counts the rest as
- * collected cash; a variance needs an explanation. All the collected cash goes to the MD.
+ * collected cash; a variance needs an explanation. A4: all the counted cash moves into the office cash book.
  */
 export function closeCounter(input: unknown, actorId: string) {
   const body = parse(counterClosingSchema, input);
@@ -278,9 +290,10 @@ export function closeCounter(input: unknown, actorId: string) {
     if (!f.opening) throw conflict('NOT_OPENED', `Count the ${inr(db.settings.changeFloat)} change float to open the counter for ${date} first.`);
     const floatCounted = countCash(body.floatDenominations);
     if (floatCounted !== f.changeFloat) throw badRequest('FLOAT_MISMATCH', `Set aside exactly the ${inr(f.changeFloat)} change float; ${inr(floatCounted)} is counted as float.`);
-    // E: the day's cash supplier payments are added as expense lines, labelled with their vouchers.
-    const expenses: CashExpense[] = [...body.expenses.map((e) => ({ note: e.note.trim(), amount: round2(e.amount) })), ...f.supplierPayments];
-    const expected = expectedCash(f, expenses.reduce((s, e) => s + e.amount, 0));
+    // E: the day's cash supplier payments left the drawer: lines the closing adds, labelled with their vouchers.
+    // A4: other expenses are petty cash vouchers, paid from office cash, so they are not on the closing.
+    const expenses: CashExpense[] = f.supplierPayments;
+    const expected = expectedCash(f, f.supplierCash);
     const { counted, variance } = cashVariance(body.denominations, expected);
     const notes = body.notes?.trim() || null;
     if (variance !== 0 && !notes) throw badRequest('NOTE_REQUIRED', `Collected cash is ${variance < 0 ? 'short' : 'in excess'} by ${inr(Math.abs(variance))}; add a closing note before submitting.`);
@@ -301,16 +314,17 @@ export function closeCounter(input: unknown, actorId: string) {
       denominations: nonZero(body.denominations),
       countedCash: counted,
       variance,
-      cashHandedToMd: counted,
+      cashToOffice: counted,
       notes,
     };
     db.counterClosings.push(closing);
+    if (counted > 0) postOfficeCash(db, { kind: 'COUNTER_CLOSING', ref: date, cashIn: counted, date, narration: `Counter closing ${date}: counted collected cash`, by: actorId, closingId: closing.id });
     audit(
       db,
       actorId,
       null,
       'COUNTER_CLOSED',
-      `${date}: expected ${inr(expected)}, counted ${inr(counted)}; ${inr(counted)} handed to MD; change float ${inr(f.changeFloat)} set aside (not in the books)`,
+      `${date}: expected ${inr(expected)}, counted ${inr(counted)}; ${inr(counted)} moved to office cash (now ${inr(officeCashBalance(db))}); change float ${inr(f.changeFloat)} set aside (not in the books)`,
       { closingId: closing.id },
     );
     if (variance !== 0) audit(db, actorId, null, 'CASH_VARIANCE', `${variance < 0 ? 'Shortage' : 'Excess'} of ${inr(Math.abs(variance))} in collected cash at ${COUNTER_ID} on ${date} — ${notes}`, { closingId: closing.id });

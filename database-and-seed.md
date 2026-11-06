@@ -1039,7 +1039,7 @@ model CounterClosing {
   denominations   Json     // { "500": 65, "200": 2, … }
   countedCash     Decimal  @db.Decimal(12, 2)  // Σ(count × denomination)
   variance        Decimal  @db.Decimal(12, 2)  // counted − expected (+ excess / − shortage)
-  cashHandedToMd  Decimal  @db.Decimal(12, 2)
+  cashHandedToMd  Decimal  @db.Decimal(12, 2)  // A4: renamed cashToOffice (§3.16)
   carryForward    Decimal  @db.Decimal(12, 2)  // counted − handed to MD = tomorrow's float
   notes           String?  // required when variance ≠ 0
   @@unique([counterId, date])
@@ -2007,3 +2007,143 @@ model Settings {
 **Demo seed (A3).** Lulu prices on every item (FORTUNE FRYOLA SUN ₹180). Customer prices: `cust-002` × `item-cuis-mayo` ₹122, `cust-008` × `item-milk-uht` ₹250, `cust-004` × `item-2m-white` ₹248 (FS: `cust-101` × `item-milk-uht` ₹252). New item `item-saus-500` *Chicken Sausages 500g* (`SAUS-500`, `CSG`, CHOICE FARMS, FROZEN MEAT PRODUCTS, Frozen chicken, Pack, HSN 1601, GST 12%, MRP ₹230, cost ₹190, reorder 10; ₹195 / ₹197 / ₹210 / ₹194; batch `SSG-201` 30 packs at `gdn-chk`, expiry 2027-02-28; invented; FS gets the item without stock). Settings as above per company.
 
 * **Storage:** schema 14; books saved under 13 are rebuilt on first open. The A2 Lulu default (the customer's level) is replaced by the Lulu list.
+
+### 3.16 A4: credit notes, return inspections, stock documents, office cash, petty cash (5 Nov)
+
+Batch A4 of *Option A* (confirmed 5 Nov). From the 17 sampled Tally days: 28 CTL and 2 FS `Credit Note` vouchers (Item Invoice view, item lines to `GST SALES`, CGST / SGST, `ROUNDED OFF`), about 11% of lines without a quantity, 17 of 30 `Agst Ref` and 13 `New Ref`, 26 of 30 with an IRN, a vehicle number on about 11%; returned goods post to Main Location, Primary Batch with no good / damaged split. Cash-paid expenses come from `CASH IN HAND - OFFICE`; `Payment` to `CASH TAKEN BY MD` about 10 times in 17 days in CTL and 9 in FS, so not daily; `Contra` for cash and bank; a Stock Journal for shortages, variances and write-offs.
+
+```prisma
+enum CreditNoteKind   { GOODS_RETURN PRICE_CORRECTION ON_ACCOUNT }
+enum CreditNoteStatus { AWAITING_APPROVAL ISSUED REJECTED }
+enum CreditNoteReason { GOODS_RETURNED DAMAGED_IN_TRANSIT NEAR_EXPIRY WRONG_ITEM SHORT_SUPPLY RATE_CORRECTION SCHEME OTHER }
+
+model CreditNote {
+  id           String   @id
+  cnNo         String?  @unique        // CTL/CN-281/26-27; null until issued, so a rejected note leaves no gap
+  kind         CreditNoteKind
+  status       CreditNoteStatus
+  customerId   String
+  orderId      String?                 // null = on account
+  invoiceNo    String?
+  reason       CreditNoteReason
+  note         String?                 // required when reason = OTHER
+  isInterState Boolean
+  placeOfSupply String
+  subtotal     Decimal
+  cgstAmount   Decimal
+  sgstAmount   Decimal
+  igstAmount   Decimal
+  discountAmount Decimal               // the invoice's after-tax discount, pro rata on goods
+  roundOff     Decimal
+  total        Decimal                 // rounded to the rupee, as Tally
+  allocations  Json                    // [{ billId, ref, amount }]: Agst Ref, at issue and by later set-offs
+  onAccount    Decimal                 // New Ref still unallocated. customer.currentOutstanding = Σ open bills − Σ onAccount
+  refundCash   Boolean                 // cash sale only; the supervisor always approves
+  cashRefunded Decimal
+  approvalReasons Json                 // empty = billing issued it alone
+  inspectionId String?
+  einvoice     Json?                   // simulated IRN, document type CRN, for GST customers. No e-Way Bill by default
+  createdBy    String
+  createdAt    DateTime
+  decidedBy    String?
+  decidedAt    DateTime?
+  decisionNote String?
+  issuedAt     DateTime?
+  lines        CreditNoteLine[]
+}
+
+model CreditNoteLine {
+  id           String  @id
+  itemId       String                  // Tally lists an item on every line
+  orderItemId  String?                 // the invoice line (null on account)
+  qty          Decimal?                // null = value only: no stock
+  rate         Decimal?                // from the invoice; typed on an on-account note
+  gstRate      Decimal
+  hsnCode      String
+  taxableAmount Decimal
+  cgstAmount   Decimal
+  sgstAmount   Decimal
+  igstAmount   Decimal
+  lineTotal    Decimal
+  godownId     String?                 // where the goods left from (null on account)
+  batchId      String?
+  goodQty      Decimal?                // filled at the return inspection
+  damagedQty   Decimal?
+  notReceivedQty Decimal?
+}
+
+model ReturnInspection {               // one per note with goods; stock moves only when it is signed off
+  id           String  @id
+  creditNoteId String
+  cnNo         String
+  customerId   String
+  status       String                  // AWAITING_INSPECTION | INSPECTED
+  notReceivedQty Decimal
+  inspectedBy  String?
+  inspectedAt  DateTime?
+  flagAckBy    String?                 // billing or the supervisor, for goods not received
+  flagAckAt    DateTime?
+  flagAckNote  String?
+  lines        Json   // [{ id, creditNoteLineId, itemId, returnedQty, godownId, batchId, goodQty, damagedQty, notReceivedQty, note, tallyStockItem }]
+}                     // tallyStockItem: the WM- name at World Market
+
+enum StockDocKind   { ADJUSTMENT WRITE_OFF RELEASE }   // ADJ- / WO- / REL-, Tally Stock Journal
+enum StockDocSource { PICK_SHORTAGE STOCK_COUNT MANUAL } // the first two post at once; MANUAL waits for the supervisor
+enum StockDocStatus { AWAITING_APPROVAL POSTED REJECTED }
+enum StockDocReason { PICK_SHORTAGE COUNT_VARIANCE SHORT_FOUND EXCESS_FOUND BATCH_CORRECTION DAMAGED EXPIRED PEST WRONGLY_QUARANTINED REPACKED OTHER }
+
+model StockDoc {
+  id       String @id
+  docNo    String @unique
+  kind     StockDocKind
+  source   StockDocSource
+  status   StockDocStatus
+  reason   StockDocReason
+  note     String?
+  godownId String
+  orderId  String?                       // a picking shortage
+  countId  String?                       // a stock count
+  createdBy String
+  createdAt DateTime
+  decidedBy String?
+  decidedAt DateTime?
+  decisionNote String?
+  postedAt DateTime?
+  lines    Json  // [{ id, batchId, itemId, godownId, qty, physicalBefore, physicalAfter, quarantinedBefore, quarantinedAfter, costRate, value, tallyStockItem }]
+}              // ADJUSTMENT: signed qty on physical. WRITE_OFF: physical and quarantined fall. RELEASE: quarantined falls.
+               // costRate and value are fixed at posting and read only by the supervisor, the MD and purchase.
+
+enum OfficeCashKind { OPENING COUNTER_CLOSING CASH_TO_MD BANK_DEPOSIT BANK_WITHDRAWAL PETTY_CASH CREDIT_NOTE_REFUND }
+
+model OfficeCashEntry {                // one company's book; the running balance is worked out on read and never goes below zero
+  id        String @id
+  at        DateTime
+  date      DateTime @db.Date
+  kind      OfficeCashKind
+  ref       String                      // a closing's date, a voucher number, a credit note number
+  cashIn    Decimal
+  cashOut   Decimal
+  narration String
+  by        String
+  closingId String?
+  voucherId String?
+  creditNoteId String?
+}
+
+model MdCashVoucher { id String @id; voucherNo String @unique; amount Decimal; note String?; debitLedger String; creditLedger String; createdBy String; createdAt DateTime }
+model ContraVoucher { id String @id; voucherNo String @unique; type String /* DEPOSIT | WITHDRAWAL | BANK_TO_BANK */; fromBankId String?; toBankId String?; amount Decimal; reference String?; note String?; createdBy String; createdAt DateTime }
+model PettyVoucher  { id String @id; voucherNo String @unique; headId String; paidTo String; amount Decimal; note String?; status String /* AWAITING_APPROVAL | PAID | REJECTED */; createdBy String; createdAt DateTime; decidedBy String?; decidedAt DateTime?; decisionNote String?; paidAt DateTime? }
+model BankAccount   { id String @id; name String; tallyName String?; active Boolean }
+model ExpenseHead   { id String @id; name String; tallyName String?; group String?; sampledCount Int; active Boolean }
+```
+
+* **`CounterClosing`:** `cashHandedToMd` is now `cashToOffice` (always the counted cash; it posts a `COUNTER_CLOSING` line). `expenses` holds only E's cash supplier payments; the free-text lines are gone. `expectedCash` = sales + collections + driver cash − supplier cash.
+* **`Settings`** adds `creditNoteLimit` (5000), `pettyCashLimit` (2000), `officeCashLedger` (`CASH IN HAND - OFFICE`), `mdCashLedger` (`CASH TAKEN BY MD`).
+* **`NumberSeries`** adds the yearly counters `ADJ`, `WO`, `REL`, `CMD`, `CTR`, `PCV` (internal, not on the numbering screen). `CN` now issues numbers and is editable there, like the other go-live series.
+* **`AuditRefs`** adds `creditNoteId`, `inspectionId`, `stockDocId`, `voucherId`. New actions: `CREDIT_NOTE_RAISED / _ISSUED / _APPROVED / _REJECTED / _SET_OFF`, `RETURN_INSPECTED`, `RETURN_NOT_RECEIVED`, `RETURN_FLAG_ACKNOWLEDGED`, `STOCK_DOC_POSTED / _RAISED / _APPROVED / _REJECTED`, `CASH_TO_MD`, `CONTRA`, `PETTY_RAISED / _PAID / _REJECTED`, `BANK_LIST_CHANGED`, `EXPENSE_HEAD_CHANGED`.
+* **Storage:** schema **15**. **Real dataset version 4** adds `banks: [{ tallyName }]` (ledgers under Bank Accounts, Bank OD A/c, Bank OCC A/c; names can hold account numbers, so they stay in the git-ignored dataset and `check-dist` looks for them in `dist`) and `expenseHeads: [{ tallyName, group, sampledCount }]` (ledgers under Indirect and Direct Expenses, most used in the sampled cash `Payment` vouchers first).
+
+**Demo additions.** Office cash opens at ₹10,000.00 in CTL and FS (invented `OPENING` line). The CTL history: each closing's cash comes in, its old expense lines are paid `PCV-H` vouchers under generic heads, `CMD-H` vouchers on 3 days in 5 with the last leaving exactly ₹10,000.00, and `ADJ-H` documents for its picking shortages. Banks and ten generic expense heads per company are invented. No credit notes in the history.
+
+**Tally mapping for A5 (not synced now).** Credit Note: Dr `GST SALES` + taxes, Cr the party with `Agst Ref` / `New Ref`, `ROUNDED OFF`; goods to Main Location, Primary Batch (World Market goods to the WM- item). Refund: a Payment against the party. Adjustment and write-off: Stock Journal out (or in). Cash to the MD: Payment, `CASH TAKEN BY MD` Dr, `CASH IN HAND - OFFICE` Cr. Deposit: Contra, bank Dr, cash Cr, `TRANSACTIONTYPE` `Cash`. Petty: Payment, the head's ledger Dr, cash Cr.
+

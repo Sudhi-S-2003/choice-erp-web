@@ -434,3 +434,65 @@ Same conventions as §6 (`403` wrong role, `400` bad body, `409` state conflict;
 ### e-Invoice and e-Way Bill values
 * `GET /api/orders/:id/einvoice.json` — the INV-01 payload: `ItemList[].AssAmt` = the line's taxable value (item `Discount` 0); `ValDtls` = `{ AssVal, CgstVal, SgstVal, IgstVal, CesVal, StCesVal, Discount (the after-tax invoice discount), OthChrg (freight), RndOffAmt, TotInvVal }` with `AssVal + taxes + OthChrg − Discount + RndOffAmt = TotInvVal`.
 * e-Way Bill: `totalValue` = taxable, the taxes as invoiced, `otherValue` = freight − discount + round-off, `totInvValue` = the invoice total.
+
+---
+
+## 8. A4 additions: credit notes, returns, stock documents, office cash, petty cash (5 Nov)
+
+Same conventions as §6 (`403` wrong role, `400` bad body, `409` state conflict; every write audited). Cost is returned only to `ADMIN`, `MANAGEMENT` and `PURCHASE`, by the role the caller acts as; no credit note, return or cash response carries a cost.
+
+### Changed shapes
+* **Counter closing:** `cashHandedToMd` → `cashToOffice`; `POST /api/counter/close` no longer takes `expenses` (free-text lines became petty vouchers). `GET /api/counter/day` adds `officeCash` and `pettyToday`.
+* **Customer ledger:** entries add kinds `CREDIT_NOTE` (credit) and `CASH_REFUND` (debit), with `creditNoteId`; the response adds `credits: [{ id, cnNo, issuedAt, total, onAccount }]` and `creditOnAccount`.
+* **`GET /api/settings`, `PUT /api/settings`:** add `creditNoteLimit`, `pettyCashLimit`, `officeCashLedger`, `mdCashLedger`.
+* **`GET /api/settings/numbering`, `PUT`:** the `CN` series is editable; `readOnly` is gone.
+* **`GET /api/reports/:id`:** new `CREDIT_NOTES`, `OFFICE_CASH`, `PETTY_CASH`, `STOCK_DOCS` (with `actorId`; supervisor, MD and purchase only). `SALES` rows add `docType`, `against`, `creditNoteId` (a credit note is a negative row) and tiles for gross and returns. `HSN` and `MARGIN` are net of credit notes issued in the range. `AGEING` rows add `onAccount`. `DAMAGE` rows add sources `Damaged return`, `Write-off`, `Release` and `writtenOff`.
+* **`GET /api/management/dashboard`:** `kpis` adds `grossMtd`, `returnsMtd`, `returnsToday`; `salesToday`, `salesMtd`, `trend`, `typeSplit` and `marginViews` are net. Adds `returns`, `stockDocs` and `cash`.
+* **Numbering:** an unissued credit note has `cnNo: null`.
+
+### `POST /api/credit-notes` (billing)
+```json
+{ "kind": "GOODS_RETURN", "orderId": "ord-…", "reason": "GOODS_RETURNED", "note": "2 cartons came back", "refundCash": false,
+  "lines": [{ "orderItemId": "line-…", "qty": 2 }] }
+```
+`PRICE_CORRECTION`: `lines: [{ orderItemId, value }]` (taxable). `ON_ACCOUNT`: `customerId`, `lines: [{ itemId, value }]` or `[{ itemId, qty, rate }]`. Returns the note: `status: ISSUED` with `cnNo` and `einvoice` within the limit, else `AWAITING_APPROVAL` with `approvalReasons`. `409`: `NOT_DELIVERED`, `OVER_RETURN`, `OVER_CREDIT`, `NOT_CASH_SALE`, `REFUND_ABOVE_CASH`. `400`: `NOTE_REQUIRED`, `ITEM_REQUIRED`, `CUSTOMER_REQUIRED`.
+
+### `POST /api/credit-notes/preview` (the form's live check; no writes) · `GET /api/credit-notes` · `GET /api/credit-notes/:id` · `GET /api/credit-notes/invoices?search=`
+The last lists invoices that can take a note, with `qtyLeft` and `valueLeft` per line, `refundable`, `openOnBill` and `roomLeft`.
+
+### `POST /api/credit-notes/:id/approve` · `POST /api/credit-notes/:id/reject` (supervisor)
+Approve (optional note) issues it: number, IRN, credit, cash refund, the godown's inspection; `409 OFFICE_CASH_SHORT` leaves it waiting. Reject needs a note: no number, credit or stock.
+
+### `POST /api/credit-notes/:id/set-off` (billing, supervisor)
+`{ "amount": 300, "billIds": ["bill-…"] }`, both optional (default: everything left, oldest bills first). The outstanding does not change a second time.
+
+### `GET /api/returns` · `GET /api/returns/:id` · `POST /api/returns/:id/inspect` (godown)
+```json
+{ "lines": [{ "lineId": "ril-…", "goodQty": 1, "damagedQty": 1, "notReceivedQty": 0, "godownId": "gdn-chk", "batchId": "batch-…", "note": "" }] }
+```
+Or `batchNumber` + `expiryDate` for a new batch. The three quantities must add up to the note's (`400 QTY_MISMATCH`). `400 WM_ONLY_ITEM` for a World Market-only product at Main.
+
+### `POST /api/returns/:id/acknowledge` (billing, supervisor)
+`{ "note": "…" }` for goods flagged as not received.
+
+### `GET /api/stock-docs?actorId=` · `POST /api/stock-docs` (godown)
+```json
+{ "kind": "WRITE_OFF", "reason": "DAMAGED", "note": "", "lines": [{ "batchId": "batch-…", "qty": 1 }] }
+```
+An adjustment's `qty` is signed. `409 HELD_STOCK`, `NOT_QUARANTINED`; `400 REASON`, `NOTE_REQUIRED`, `ONE_GODOWN`. List rows carry `costRate`, `value`, `totalValue` for cost viewers and `null` for everyone else.
+
+### `POST /api/stock-docs/:id/approve` · `POST /api/stock-docs/:id/reject` (supervisor)
+Approve applies it to stock and fixes the value at the last purchase rate. Reject needs a note.
+
+### `GET /api/office-cash`
+`{ balance, inToday, outToday, pettyLimit, ledgers, rows (latest 200, with balance), entries, petty, pettyWaiting, mdVouchers, contras, banks, heads }`.
+
+### `POST /api/office-cash/cash-to-md` (billing, supervisor) · `POST /api/office-cash/contra` (billing, supervisor)
+`{ "amount": 5000, "note": "" }`; `{ "type": "DEPOSIT" | "WITHDRAWAL" | "BANK_TO_BANK", "amount": 3000, "fromBankId": null, "toBankId": "bank-2", "reference": "" }`. `409 OFFICE_CASH_SHORT` if it would take the book below zero.
+
+### `POST /api/office-cash/petty` (billing) · `POST /api/office-cash/petty/:id/approve` · `POST /api/office-cash/petty/:id/reject` (supervisor)
+`{ "headId": "head-05", "paidTo": "Tea stall", "amount": 350, "note": "" }`. Paid at once up to `pettyCashLimit`, else `AWAITING_APPROVAL`.
+
+### `GET /api/office-cash/lists` · `PUT /api/office-cash/banks` · `PUT /api/office-cash/heads` (writes: supervisor)
+`{ "id": "bank-1", "name": "…", "active": true }`; no `id` adds one.
+

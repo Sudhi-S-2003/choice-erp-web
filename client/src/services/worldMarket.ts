@@ -111,6 +111,8 @@ export function itemUsage(db: Readonly<Database>, itemId: string, godownIds?: Se
   if (db.countSchedules.some((s) => s.itemIds.includes(itemId) && inScope(s.godownId))) out.push('a count schedule');
   const batchIds = new Set(db.batches.filter((b) => b.itemId === itemId && inScope(b.godownId)).map((b) => b.id));
   if (db.damageLogs.some((d) => batchIds.has(d.batchId))) out.push('a damage log');
+  if (db.stockDocs.some((d) => d.lines.some((l) => batchIds.has(l.batchId)))) out.push('a stock document');
+  if (db.returnInspections.some((r) => r.lines.some((l) => l.itemId === itemId && (!l.godownId || inScope(l.godownId))))) out.push('a return');
   if (db.batches.some((b) => batchIds.has(b.id) && (b.qtyReservedInProgress > 0 || b.qtyQuarantinedDamaged > 0))) out.push('reserved or quarantined stock');
   return out;
 }

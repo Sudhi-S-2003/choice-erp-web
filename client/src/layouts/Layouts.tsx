@@ -33,6 +33,11 @@ import {
   Wallet,
   Warehouse,
   BadgePercent,
+  Banknote,
+  Eraser,
+  FileMinus2,
+  PackageOpen,
+  Scale,
   Tags,
 } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
@@ -56,6 +61,10 @@ import {
   useGodowns,
   useIncoming,
   useUsers,
+  useCreditNotes,
+  useOfficeCash,
+  useReturns,
+  useStockDocs,
 } from '../hooks/useApi';
 import { NetworkPill } from '../components/Offline';
 import { MyDesk } from '../modules/staff/MyDesk';
@@ -159,6 +168,12 @@ function DesktopShell() {
   // A1: sister-company invoices waiting to be received or billed.
   const { data: incoming = [] } = useIncoming();
   const incomingOpen = incoming.filter((r) => r.stage === 'NEW' || r.stage === 'TO_BILL').length;
+  // A4: credit notes, petty cash and stock documents waiting for the supervisor; goods credited but not received.
+  const { data: creditNotes = [] } = useCreditNotes();
+  const { data: officeCash } = useOfficeCash();
+  const { data: stockDocs = [] } = useStockDocs(user?.id ?? '', role);
+  const cnFlags = creditNotes.filter((n) => n.inspection && n.inspection.notReceivedQty > 0 && !n.inspection.flagAckAt).length;
+  const cashStockWaiting = creditNotes.filter((n) => n.status === 'AWAITING_APPROVAL').length + stockDocs.filter((d) => d.status === 'AWAITING_APPROVAL').length + (officeCash?.pettyWaiting.length ?? 0);
 
   const management: { title: string; items: NavItem[] } = {
     title: 'Management',
@@ -199,6 +214,8 @@ function DesktopShell() {
         { to: '/billing/receipts', label: 'Receipts', icon: <ReceiptText className={icon} /> },
         { to: '/billing/customers', label: 'Customers & dues', icon: <BookUser className={icon} /> },
         { to: '/billing/counter', label: 'Counter closing', icon: <Vault className={icon} /> },
+        { to: '/billing/credit-notes', label: 'Credit notes', icon: <FileMinus2 className={icon} />, count: cnFlags, tone: 'amber' },
+        { to: '/billing/office-cash', label: 'Office cash', icon: <Banknote className={icon} /> },
         { to: '/billing/codes', label: 'Product codes', icon: <Keyboard className={icon} /> },
         { to: '/billing/crew', label: 'Crew board', icon: <UsersRound className={icon} /> },
         { to: '/billing/email', label: 'E-mail outbox', icon: <Mail className={icon} /> },
@@ -210,6 +227,7 @@ function DesktopShell() {
       items: [
         { to: '/admin/overrides', label: 'Credit approvals', icon: <ShieldCheck className={icon} />, count: holds.length },
         { to: '/admin/price-approvals', label: 'Price approvals', icon: <BadgePercent className={icon} />, count: priceHolds.length },
+        { to: '/admin/cash-stock-approvals', label: 'Cash & stock approvals', icon: <Scale className={icon} />, count: cashStockWaiting, tone: 'amber' },
         ...(role === 'ADMIN'
           ? [
               { to: '/admin/purchase-approvals', label: 'Purchase approvals', icon: <ShieldCheck className={icon} />, count: poApprovals.length + billApprovals, tone: 'amber' as const },
@@ -382,6 +400,9 @@ export function InventoryLayout() {
   const { data: counts } = useGodownCounts();
   const myInspections = inspections.filter((g) => g.assignedTo === me).length;
   const myCounts = counts ? [...counts.due, ...counts.open].filter((c) => c.assignedTo === me).length : 0;
+  // A4: returned goods waiting for the godown's sign-off.
+  const { data: returns = [] } = useReturns();
+  const returnsWaiting = returns.filter((r) => r.status === 'AWAITING_INSPECTION').length;
   return (
     <RoleGate role="INVENTORY">
       <div className="pb-24">
@@ -391,10 +412,12 @@ export function InventoryLayout() {
         items={[
           { to: '/inventory/queue', label: 'Pick queue', icon: <ClipboardCheck className={mIcon} />, count: queue.length },
           { to: '/inventory/receiving', label: 'Receive', icon: <PackageSearch className={mIcon} />, count: myInspections },
+          { to: '/inventory/returns', label: 'Returns', icon: <PackageOpen className={mIcon} />, count: returnsWaiting },
           { to: '/inventory/counts', label: 'Counts', icon: <CalendarCheck className={mIcon} />, count: myCounts },
           { to: '/inventory/alerts', label: 'Alerts', icon: <BellRing className={mIcon} />, count: alerts?.count },
           ...(canTransfer ? [{ to: '/inventory/transfers', label: 'Transfers', icon: <ArrowRightLeft className={mIcon} />, count: transfersInTransit }] : []),
           { to: '/inventory/damaged', label: 'Damage', icon: <PackageX className={mIcon} /> },
+          { to: '/inventory/stock-docs', label: 'Write-offs', icon: <Eraser className={mIcon} /> },
           { to: '/inventory/stock', label: 'Stock', icon: <Package className={mIcon} /> },
           { to: '/inventory/crew', label: 'Crew', icon: <UsersRound className={mIcon} /> },
         ]}

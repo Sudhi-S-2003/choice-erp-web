@@ -11,6 +11,7 @@ import type { CashBankOpening, Customer, Database, Godown, ItemBatch, OpeningKin
 import { requireAdmin } from './company';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict } from './errors';
+import { syncOpeningCash } from './officeCash';
 import { addDays, audit, inr, localDate } from './orders';
 import { isWmGodown } from './worldMarket';
 
@@ -296,6 +297,7 @@ export function postOpening(kind: OpeningKind, text: string, input: { replace?: 
       detail = `${parsed.supplierBills.length} bill(s) for ${new Set(parsed.supplierBills.map((r) => r.supplier.id)).size} supplier(s), ${inr(p.total)}`;
     } else {
       db.opening.cashBank = parsed.cashBank;
+      syncOpeningCash(db, actorId); // A4: the CASH rows are the office cash book's opening lines
       detail = parsed.cashBank.map((c) => `${c.account} ${inr(c.amount)}`).join(', ');
     }
     db.opening.imports.unshift({ id: uid('opn'), kind, rows: p.valid, total: p.total, replaced: p.replaces > 0, at, by: actorId });

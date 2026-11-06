@@ -74,6 +74,11 @@ def clean(text):
     return UDF_TAG.sub(r'<\1UDF_', text).replace(' xmlns:UDF="TallyUDF"', '')
 
 
+def clean_name(s):
+    """A ledger name without Tally's stray line breaks (one or two names end in \\r\\n)."""
+    return (s or '').strip()
+
+
 def load(path, tag):
     root = ET.fromstring(clean(open(path, 'rb').read().decode('utf-8', 'replace')))
     return root.findall(f'.//COLLECTION/{tag}')
@@ -225,6 +230,12 @@ def build(company, root, last_numbers):
     address = [a.text.strip() for a in c.iter('ADDRESS') if a.text and a.text.strip()]
     ledgers = load(os.path.join(masters, 'Ledger.xml'), 'LEDGER')
     banks = sorted((l for l in ledgers if 'Bank Accounts' in chain(v(l, 'PARENT'))), key=lambda l: l.get('NAME'))
+    # A4: Contra banks and petty cash heads. Bank ledger names can hold account numbers: this file stays on the PC.
+    contra_banks = sorted((l for l in ledgers if {'Bank Accounts', 'Bank OD A/c', 'Bank OCC A/c'} & set(chain(v(l, 'PARENT')))), key=lambda l: l.get('NAME'))
+    expense_ledgers = [l for l in ledgers if {'Indirect Expenses', 'Direct Expenses'} & set(chain(v(l, 'PARENT')))]
+    expense_names = {clean_name(l.get('NAME')) for l in expense_ledgers}
+    cash_ledgers = {clean_name(l.get('NAME')) for l in ledgers if {'Cash-in-Hand', 'Cash-in-hand'} & set(chain(v(l, 'PARENT')))}
+    cash_paid = collections.Counter()
     bank = next((b for b in banks if v(b, 'BANKDETAILS') and v(b, 'IFSCODE')), None)
     company_master = {
         'code': company, 'tallyName': c.get('NAME'), 'name': c.get('NAME'), 'gstin': gstin, 'pan': v(c, 'INCOMETAXNUMBER'),
@@ -261,6 +272,13 @@ def build(company, root, last_numbers):
                     seen.add(e.text.strip())
             date = v(x, 'DATE')
             party = v(x, 'PARTYLEDGERNAME')
+            if vt == 'Payment':
+                # A4: which expense ledgers cash pays in the samples: the most-used petty cash heads list first.
+                names = [clean_name(v(e, 'LEDGERNAME')) for e in x.findall('ALLLEDGERENTRIES.LIST') + x.findall('LEDGERENTRIES.LIST')]
+                if cash_ledgers & set(names):
+                    for n in names:
+                        if n in expense_names:
+                            cash_paid[n] += 1
             invs = x.findall('ALLINVENTORYENTRIES.LIST') + x.findall('INVENTORYENTRIES.LIST')
             if vt in cfg['sales']:
                 sample_vouchers += 1
@@ -460,9 +478,11 @@ def build(company, root, last_numbers):
         series[key] = {'voucherType': vt, 'last': int(r['Highest number']) if r else 0, 'lastNo': r['Last no.'] if r else None, 'lastDate': r['Last date'] if r else None}
 
     return {
-        'marker': MARKER, 'version': 3, 'builtAt': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+        'marker': MARKER, 'version': 4, 'builtAt': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
         'company': company_master, 'sister': {'code': cfg['sister'], 'ledger': sister_ledger},
         'godowns': cfg['godowns'], 'series': series, 'units': units, 'items': items, 'customers': customers, 'suppliers': suppliers, 'owners': owners,
+        'banks': [{'tallyName': clean_name(b.get('NAME'))} for b in contra_banks],
+        'expenseHeads': sorted(({'tallyName': clean_name(l.get('NAME')), 'group': v(l, 'PARENT'), 'sampledCount': cash_paid[clean_name(l.get('NAME'))]} for l in expense_ledgers), key=lambda h: (-h['sampledCount'], h['tallyName'])),
         'samples': {'days': len(days), 'from': days[0][3:11] if days else None, 'to': days[-1][3:11] if days else None, 'salesVouchers': sample_vouchers, 'estimateDays': ESTIMATE_DAYS},
     }
 
@@ -492,6 +512,7 @@ def main():
               f"WM- links {dict(links) or 'none'} ({sum(1 for i in its if i['wmNote'])} twins not linked), "
               f"{len(cus)} customers (channels {dict(channels)}, from {dict(sources)}; {sum(1 for c in cus if c['ownerGroup'])} with an owner of {len(data['owners'])}), "
               f"{len(data['suppliers'])} suppliers, sister ledger {'found' if data['sister']['ledger'] else 'MISSING'}, "
+              f"{len(data['banks'])} banks, {len(data['expenseHeads'])} expense heads ({sum(1 for h in data['expenseHeads'] if h['sampledCount'])} used in sampled cash payments), "
               f"next {', '.join(k + ' ' + str(s['last'] + 1) for k, s in data['series'].items())} -> {path} ({os.path.getsize(path) // 1024} KB)")
     print('Local only: the output folder is git-ignored and never deployed.')
 

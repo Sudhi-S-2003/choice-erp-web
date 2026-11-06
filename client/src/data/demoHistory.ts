@@ -18,7 +18,7 @@
 // The generator is seeded, so every reset produces the same history relative to the seed date.
 // E: purchase history (POs, receiving notes, supplier bills, payments) is layered on afterwards by
 // addPurchaseHistory() in purchaseHistory.ts, which keeps stock, rates and every figure above unchanged.
-import { lineAmounts, orderTotals, round2 } from '../lib/calc';
+import { lineAmounts, orderTotals, round2, round3 } from '../lib/calc';
 import type {
   AuditEvent,
   CompanyCode,
@@ -31,18 +31,22 @@ import type {
   DamageAuditLog,
   DeliveryTrip,
   DiscrepancyReason,
+  MdCashVoucher,
+  OfficeCashEntry,
   OrderItem,
   PaymentComponent,
+  PettyVoucher,
   PickDiscrepancy,
   Receipt,
   SalesOrder,
+  StockDoc,
   TenderMode,
 } from '../types';
 import { seriesFor } from '../services/channels';
 import { dispatchGodownFor, issueEInvoice, issueEwayBill, needsEInvoice, needsEwayBill, shortIrn } from '../services/compliance';
 import { floatBreakdown } from '../lib/denominations';
 import { addPurchaseHistory } from './purchaseHistory';
-import { buildSeed } from './seed';
+import { DEMO_OFFICE_CASH, buildSeed } from './seed';
 
 const DAYS = 30;
 const MAX_TRIPS = 44;
@@ -53,7 +57,9 @@ const GEO = '8.5241° N, 76.9366° E (simulated · Trivandrum)';
 const CHECKERS = ['usr-manoj', 'usr-manoj', 'usr-biju'];
 const SECURITY = 'usr-security';
 const RECEIVERS = ['Store manager', 'Head chef', 'Kitchen supervisor', 'Purchase in-charge', 'Owner', 'Receiving clerk'];
+// A4: each petty expense of the history is a paid voucher with its generic head (the drawer no longer pays them).
 const EXPENSES = ['Tea & snacks', 'Loading charges', 'Courier', 'Stationery', 'Auto fare to bank'];
+const EXPENSE_HEAD: Record<string, string> = { 'Tea & snacks': 'Tea and snacks', 'Loading charges': 'Loading and unloading', Courier: 'Courier', Stationery: 'Stationery', 'Auto fare to bank': 'Local conveyance' };
 
 /** mulberry32: small deterministic PRNG so the demo history is identical on every reset. */
 function prng(seed: number) {
@@ -487,6 +493,10 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
   //     outside the books (C2); expected and variance cover collected cash only. A few small variances.
   const openings: CounterOpening[] = [];
   const closings: CounterClosing[] = [];
+  const pettyVouchers: PettyVoucher[] = [];
+  const mdCashVouchers: MdCashVoucher[] = [];
+  const officeCash: OfficeCashEntry[] = [];
+  let officeBalance = DEMO_OFFICE_CASH;
   const changeFloat = db.settings.changeFloat;
   const floatCount = floatBreakdown(changeFloat);
   for (const d of operatingDays) {
@@ -496,10 +506,10 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
     const cashSales = cashOn('COUNTER');
     const cashCollections = cashOn('COLLECTION');
     const driverCash = round2(handovers.filter((h) => localDate(new Date(h.at)) === date).reduce((s, h) => s + h.amount, 0));
-    // Petty expenses come out of the day's takings, never out of the float.
+    // A4: petty expenses draw on office cash through vouchers, so they leave the day's takings alone.
     let room = cashSales + cashCollections + driverCash;
-    const expenses = Array.from({ length: int(0, 2) }, () => ({ note: pick(EXPENSES), amount: int(3, 12) * 50 })).filter((e) => (room -= e.amount) >= 0);
-    const expectedCash = round2(cashSales + cashCollections + driverCash - expenses.reduce((s, e) => s + e.amount, 0));
+    const dayExpenses = Array.from({ length: int(0, 2) }, () => ({ note: pick(EXPENSES), amount: int(3, 12) * 50 })).filter((e) => (room -= e.amount) >= 0);
+    const expectedCash = round2(cashSales + cashCollections + driverCash);
     const drawn = chance(0.2) ? pick([-300, -120, -50, 20, 100]) : 0;
     const variance = Math.max(drawn, -Math.floor(expectedCash)); // a shortage can't exceed what was collected
     const countedCash = round2(expectedCash + variance);
@@ -512,8 +522,8 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
       if (n > 0) denominations[String(face)] = n;
       left -= n * face;
     }
-    // All the collected cash goes to the MD; the float stays in the drawer at the same amount every day.
-    const cashHandedToMd = countedCash;
+    // All the collected cash moves to office cash; the float stays in the drawer at the same amount every day.
+    const cashToOffice = countedCash;
     const closedBy = chance(0.6) ? 'usr-divya' : 'usr-anjali';
     const closedAt = dayAt(d, 20, int(0, 30));
     const notes = variance < 0 ? 'Shortage checked against the day book; logged to staff account' : variance > 0 ? 'Excess kept aside pending customer claim' : null;
@@ -522,12 +532,62 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
     log(openedAt, closedBy, null, 'COUNTER_OPENED', `${date}: change float ${inr(changeFloat)} counted; kept out of the books`, { openingId: openings[openings.length - 1].id });
     closings.push({
       id: `cls-h${String(closings.length + 1).padStart(2, '0')}`, date, counterId: 'COUNTER-01', closedBy, closedAt: closedAt.toISOString(), changeFloat, floatDenominations: floatCount,
-      cashSales, cashCollections, driverCash, expenses, expectedCash, denominations, countedCash, variance, cashHandedToMd, notes,
+      cashSales, cashCollections, driverCash, expenses: [], expectedCash, denominations, countedCash, variance, cashToOffice, notes,
     });
     const closingId = closings[closings.length - 1].id;
-    log(closedAt, closedBy, null, 'COUNTER_CLOSED', `${date}: expected ${inr(expectedCash)}, counted ${inr(countedCash)}; ${inr(cashHandedToMd)} handed to MD; change float ${inr(changeFloat)} set aside (not in the books)`, { closingId });
+    log(closedAt, closedBy, null, 'COUNTER_CLOSED', `${date}: expected ${inr(expectedCash)}, counted ${inr(countedCash)}; ${inr(cashToOffice)} moved to office cash; change float ${inr(changeFloat)} set aside (not in the books)`, { closingId });
     if (variance) log(closedAt, closedBy, null, 'CASH_VARIANCE', `${variance < 0 ? 'Shortage' : 'Excess'} of ${inr(Math.abs(variance))} in collected cash at COUNTER-01 on ${date} — ${notes}`, { closingId });
+
+    // --- A4: the office cash book. The day's petty vouchers are paid at midday, the closing comes in at night, and the MD takes
+    //     cash on about 6 days in 10 (Tally: 10 times in 17 days), leaving the DEMO float of the office book.
+    const fy = fiscalYear(closedAt);
+    dayExpenses.forEach((e, i) => {
+      const at = dayAt(d, 13, 10 + i * 7);
+      const voucherNo = `PCV-H${String(pettyVouchers.length + 1).padStart(4, '0')}/${fy}`;
+      const head = db.expenseHeads.find((h) => h.name === EXPENSE_HEAD[e.note])!;
+      const id = `pcv-h${String(pettyVouchers.length + 1).padStart(4, '0')}`;
+      const paidTo = e.note === 'Loading charges' ? 'Loading crew' : e.note === 'Courier' ? 'Courier office' : closedBy === 'usr-divya' ? 'Divya R' : 'Anjali M';
+      pettyVouchers.push({ id, voucherNo, headId: head.id, paidTo, amount: e.amount, note: e.note, status: 'PAID', createdBy: closedBy, createdAt: at.toISOString(), decidedBy: null, decidedAt: null, decisionNote: null, paidAt: at.toISOString() });
+      officeCash.push({ id: `ofc-${id}`, at: at.toISOString(), date, kind: 'PETTY_CASH', ref: voucherNo, cashIn: 0, cashOut: e.amount, narration: `${head.name}: ${paidTo}`, by: closedBy, voucherId: id });
+      officeBalance = round2(officeBalance - e.amount);
+      log(at, closedBy, null, 'PETTY_PAID', `${voucherNo}: ${inr(e.amount)} to ${paidTo} (${head.name}); office cash now ${inr(officeBalance)}`, { voucherId: id });
+    });
+    officeCash.push({ id: `ofc-${closingId}`, at: closedAt.toISOString(), date, kind: 'COUNTER_CLOSING', ref: date, cashIn: countedCash, cashOut: 0, narration: `Counter closing ${date}: counted collected cash`, by: closedBy, closingId });
+    officeBalance = round2(officeBalance + countedCash);
+    const last = d === operatingDays[operatingDays.length - 1];
+    if (last || closings.length % 5 === 1 || closings.length % 5 === 3 || closings.length % 5 === 0) {
+      // Whole hundreds on an ordinary day; the last day leaves exactly the DEMO balance the script starts from.
+      const take = last ? round2(officeBalance - DEMO_OFFICE_CASH) : Math.floor(Math.max(0, officeBalance - DEMO_OFFICE_CASH) / 100) * 100;
+      if (take > 0) {
+        const at = new Date(closedAt.getTime() + 10 * 60_000);
+        const id = `cmd-h${String(mdCashVouchers.length + 1).padStart(4, '0')}`;
+        const voucherNo = `CMD-H${String(mdCashVouchers.length + 1).padStart(4, '0')}/${fy}`;
+        mdCashVouchers.push({ id, voucherNo, amount: take, note: null, debitLedger: db.settings.mdCashLedger, creditLedger: db.settings.officeCashLedger, createdBy: closedBy, createdAt: at.toISOString() });
+        officeCash.push({ id: `ofc-${id}`, at: at.toISOString(), date, kind: 'CASH_TO_MD', ref: voucherNo, cashIn: 0, cashOut: take, narration: 'Cash taken by the MD', by: closedBy, voucherId: id });
+        officeBalance = round2(officeBalance - take);
+        log(at, closedBy, null, 'CASH_TO_MD', `${voucherNo}: ${inr(take)} to the MD (Payment: ${db.settings.mdCashLedger}, from ${db.settings.officeCashLedger}); office cash now ${inr(officeBalance)}`, { voucherId: id });
+      }
+    }
   }
+
+  // --- A4: the stock adjustment documents of the history's picking shortages (the racks were corrected at the time) ---------
+  const shortageDocs: StockDoc[] = discrepancies
+    .filter((x) => x.reason === 'SHORTAGE' && x.batchId && x.requestedQty > x.verifiedQty)
+    .sort((a, b) => a.at.localeCompare(b.at))
+    .map((x, i): StockDoc => {
+      const change = round3(x.verifiedQty - x.requestedQty);
+      const item = db.items.find((it) => it.id === x.itemId)!;
+      const rate = item.lastPurchaseRate;
+      const order = plans.find((p) => p.order.id === x.orderId)?.order;
+      const id = `sd-h${String(i + 1).padStart(3, '0')}`;
+      const docNo = `ADJ-H${String(i + 1).padStart(4, '0')}/${fiscalYear(new Date(x.at))}`;
+      log(new Date(x.at), x.checkerId, x.orderId, 'STOCK_DOC_POSTED', `${docNo}: ${item.name} ${change} on the rack; short at picking on ${order?.orderNo ?? ''}`, { stockDocId: id, ...(x.batchId && { batchId: x.batchId }) });
+      return {
+        id, docNo, kind: 'ADJUSTMENT', source: 'PICK_SHORTAGE', status: 'POSTED', reason: 'PICK_SHORTAGE', note: `Short at picking on ${order?.orderNo ?? ''}`, godownId: x.godownId,
+        lines: [{ id: `${id}-1`, batchId: x.batchId!, itemId: x.itemId, godownId: x.godownId, qty: change, physicalBefore: null, physicalAfter: null, quarantinedBefore: null, quarantinedAfter: null, costRate: rate, value: round2(change * rate), tallyStockItem: null }],
+        orderId: x.orderId, countId: null, createdBy: x.checkerId, createdAt: x.at, decidedBy: null, decidedAt: null, decisionNote: null, postedAt: x.at,
+      };
+    });
 
   // --- e-Invoice and e-Way Bill numbers (DEMO series), minted in invoice order -----------------
   for (const o of plans.map((p) => p.order).sort((a, b) => a.invoicedAt!.localeCompare(b.invoicedAt!))) {
@@ -554,6 +614,10 @@ export function addDemoHistory(db: Database, now: Date = new Date()): Database {
   db.cashHandovers.push(...handovers);
   db.counterOpenings.push(...openings);
   db.counterClosings.push(...closings);
+  db.pettyVouchers.push(...pettyVouchers);
+  db.mdCashVouchers.push(...mdCashVouchers);
+  db.officeCash.push(...officeCash);
+  db.stockDocs.push(...shortageDocs);
   db.discrepancies.push(...discrepancies);
   db.damageLogs.push(...damageLogs);
   db.audit.push(...audit.sort((a, b) => a.at.localeCompare(b.at)));

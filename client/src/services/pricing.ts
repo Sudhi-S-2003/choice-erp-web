@@ -14,7 +14,7 @@
 // or "below minimum margin", never the figure.
 import { grossBeforeDiscount, lineAmounts, orderTotals, round2 } from '../lib/calc';
 import { parseCsv, toCsv } from '../lib/csv';
-import type {
+import type { CreditNote,
   CustomerPrice, Database, DiscountReason, ItemPrice, ListLevel, PriceApproval, PriceChange, PriceLevel, PriceSource, RateReason, SalesOrder, StockItem, UserRole,
 } from '../types';
 import { getDb, nowIso, transact, uid } from './db';
@@ -687,7 +687,11 @@ export interface MarginRow {
  * Gross margin on taxable value (GST, freight and the after-tax discount excluded) against cost, the dashboard's
  * rule, grouped. Rows sorted by margin, lowest first, so thin and negative margins come first.
  */
-export function marginRows(db: Readonly<Database>, orders: readonly SalesOrder[], by: MarginBy): MarginRow[] {
+/**
+ * A4: `credits` are the credit notes dated in the period: goods returned take their value and their cost back out (goods flagged
+ * as not received keep their cost, because nothing came back); a value-only correction takes value out and leaves cost alone.
+ */
+export function marginRows(db: Readonly<Database>, orders: readonly SalesOrder[], by: MarginBy, credits: readonly CreditNote[] = []): MarginRow[] {
   const map = new Map<string, MarginRow>();
   const itemOf = (id: string) => db.items.find((i) => i.id === id);
   for (const o of orders) {
@@ -707,6 +711,24 @@ export function marginRows(db: Readonly<Database>, orders: readonly SalesOrder[]
     if (by === 'CUSTOMER' && (o.discountAmount ?? 0) > 0) {
       const row = map.get(o.customerId);
       if (row) row.discounts += o.discountAmount;
+    }
+  }
+  for (const n of credits) {
+    const customer = db.customers.find((c) => c.id === n.customerId);
+    for (const l of n.lines) {
+      const item = itemOf(l.itemId);
+      const key = by === 'ITEM' ? l.itemId : by === 'BRAND' ? item?.brand ?? '—' : n.customerId;
+      const label = by === 'ITEM' ? item?.name ?? l.itemId : by === 'BRAND' ? item?.brand ?? 'No brand' : customer?.name ?? n.customerId;
+      const row = map.get(key) ?? { key, label, qty: by === 'ITEM' ? 0 : null, revenue: 0, cost: 0, margin: 0, pct: null, discounts: 0, belowCost: 0 };
+      const back = (l.qty ?? 0) - (l.notReceivedQty ?? 0);
+      row.revenue -= l.taxableAmount;
+      row.cost -= back * costOf(db, l.itemId);
+      if (row.qty != null) row.qty -= l.qty ?? 0;
+      map.set(key, row);
+    }
+    if (by === 'CUSTOMER' && n.discountAmount > 0) {
+      const row = map.get(n.customerId);
+      if (row) row.discounts -= n.discountAmount;
     }
   }
   return [...map.values()]

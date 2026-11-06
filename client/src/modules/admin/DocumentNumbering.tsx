@@ -2,8 +2,8 @@
 // go-live invoice, receipt and challan numbers move up with it. A series can only be set above
 // every number it has already used this financial year.
 // A1: per company. The screen shows the open company's series with its own prefixes (CTL CW / CR / CLU,
-// FS FW / FR / FLU); the credit-note series is listed read-only until A4.
-import { Info, Lock, Save } from 'lucide-react';
+// FS FW / FR / FLU). A4: the credit-note series (CTL/CN-n, not zero-filled) issues numbers now and moves like the others.
+import { Info, Save } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
@@ -28,11 +28,10 @@ function NumberingForm() {
   const { data: all = NONE } = useNumbering();
   const { data: companies = NONE } = useCompanies();
   const actor = useActor();
-  const rows = all.filter((r): r is (typeof all)[number] & { key: EditableSeries } => !r.readOnly);
-  const readOnly = all.filter((r) => r.readOnly);
+  const rows = all;
   const [form, setForm] = useState<Partial<Record<EditableSeries, string>>>({});
   useEffect(() => {
-    setForm(Object.fromEntries(all.filter((r) => !r.readOnly).map((r) => [r.key, String(r.next)])));
+    setForm(Object.fromEntries(all.map((r) => [r.key, String(r.next)])));
   }, [all]);
 
   const errorFor = (key: EditableSeries, used: number): string | null => {
@@ -56,7 +55,7 @@ function NumberingForm() {
         <Info className="mt-0.5 h-4 w-4 shrink-0" />
         <span>
           Each company numbers its own documents, and every series restarts at 1 in a new financial year (the year of the document's date in India). A series
-          can only move above the highest number already used this year — invoices, opening bills, receipts and challans all count — so a number can never be
+          can only move above the highest number already used this year — invoices, credit notes, opening bills, receipts and challans all count — so a number can never be
           issued twice. Every change is written to the activity log.
         </span>
       </div>
@@ -92,21 +91,6 @@ function NumberingForm() {
             </label>
           );
         })}
-        {readOnly.map((r) => (
-          <div key={r.key} className="grid gap-3 p-5 sm:grid-cols-[1fr_200px] sm:items-start">
-            <span className="min-w-0">
-              <span className="block text-sm font-semibold text-slate-900">
-                <span className="font-mono">{r.prefix}</span> · {r.label}
-              </span>
-              <span className="mt-0.5 block text-xs text-slate-500">
-                Defined now, not zero-filled; first issued with credit notes in A4. Next: <b className="font-mono text-slate-800">{r.preview}</b>
-              </span>
-            </span>
-            <span className="inline-flex items-center justify-end gap-1.5 text-xs text-slate-500">
-              <Lock className="h-3.5 w-3.5" /> Read-only
-            </span>
-          </div>
-        ))}
         <div className="flex flex-wrap items-center justify-end gap-3 p-5">
           <Button disabled={!changed.length || invalid || save.isPending} onClick={() => save.mutate(undefined, { onSuccess: () => toast.success('Numbering updated.') })}>
             <Save className="h-4 w-4" /> Save numbering

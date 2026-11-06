@@ -1,5 +1,5 @@
 import { mainGodownId } from '../../services/lookups';
-import { AlertTriangle, Ban, Banknote, CalendarClock, FileText, Lock, MapPin, PencilLine, RotateCcw, Truck, Undo2 } from 'lucide-react';
+import { AlertTriangle, Ban, Banknote, CalendarClock, FileMinus2, FileText, Lock, MapPin, PencilLine, RotateCcw, Truck, Undo2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
@@ -161,6 +161,12 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                   }}
                 >
                   <FileText className="h-4 w-4" /> e-Invoice JSON
+                </Button>
+              )}
+              {/* A4: a delivered invoice or a counter sale can take a credit note. */}
+              {order.invoiceNo && (order.status === 'DELIVERED' || order.status === 'COMPLETED_COUNTER') && actor.role === 'BILLING' && (
+                <Button variant="ghost" onClick={() => navigate(`/billing/credit-notes/new?order=${order.id}`)}>
+                  <FileMinus2 className="h-4 w-4" /> Credit note
                 </Button>
               )}
               {order.invoiceNo && (

@@ -4,6 +4,7 @@
 import { round2 } from '../lib/calc';
 import type { BillAllocation, CustomerBill, Database, Receipt } from '../types';
 import { ageBills, type AgedBill } from './credit';
+import { CREDIT_NOTE_KIND_LABEL, creditOnAccount, creditsOnAccount } from './creditNotes';
 import { getDb, nowIso, transact, uid } from './db';
 import { emailReceipt } from './email';
 import { badRequest } from './errors';
@@ -135,7 +136,8 @@ export interface LedgerEntry {
   id: string;
   /** ISO timestamp, or YYYY-MM-DD for opening bills. */
   date: string;
-  kind: 'OPENING_BILL' | 'INVOICE' | 'RECEIPT';
+  /** A4: a credit note (credit) and its cash refund (debit: the credit went back in cash, so the balance is unchanged). */
+  kind: 'OPENING_BILL' | 'INVOICE' | 'RECEIPT' | 'CREDIT_NOTE' | 'CASH_REFUND';
   ref: string;
   detail: string;
   debit: number;
@@ -143,6 +145,7 @@ export interface LedgerEntry {
   balance: number;
   orderId: string | null;
   receiptId: string | null;
+  creditNoteId?: string;
 }
 
 export interface OpenBill extends AgedBill {
@@ -172,6 +175,11 @@ export function buildLedger(db: Database, customerId: string, now = new Date()) 
     const where = r.context === 'COLLECTION' ? 'Collection' : r.context === 'DELIVERY' ? 'Collected on delivery' : 'Paid at counter';
     rows.push({ id: r.id, date: r.createdAt, kind: 'RECEIPT', ref: r.receiptNo, detail: `${where} · against ${against}`, debit: 0, credit: r.total, orderId: r.orderId, receiptId: r.id });
   }
+  for (const n of db.creditNotes.filter((x) => x.customerId === customerId && x.status === 'ISSUED')) {
+    const against = [n.invoiceNo ? `against ${n.invoiceNo}` : 'on account', n.onAccount > 0 && n.invoiceNo ? `${inr(n.onAccount)} on account` : ''].filter(Boolean).join(' · ');
+    rows.push({ id: n.id, date: n.issuedAt!, kind: 'CREDIT_NOTE', ref: n.cnNo!, detail: `Credit note · ${CREDIT_NOTE_KIND_LABEL[n.kind].toLowerCase()} · ${against}`, debit: 0, credit: n.total, orderId: n.orderId, receiptId: null, creditNoteId: n.id });
+    if (n.cashRefunded > 0) rows.push({ id: `${n.id}-refund`, date: n.issuedAt!, kind: 'CASH_REFUND', ref: n.cnNo!, detail: 'Credit paid back in cash', debit: n.cashRefunded, credit: 0, orderId: n.orderId, receiptId: null, creditNoteId: n.id });
+  }
   rows.sort((a, b) => a.date.localeCompare(b.date) || b.debit - a.debit);
   let balance = 0;
   const entries: LedgerEntry[] = rows.map((r) => {
@@ -188,6 +196,9 @@ export function buildLedger(db: Database, customerId: string, now = new Date()) 
     customer: toCustomerView(db, customer),
     entries,
     closingBalance: balance,
+    /** A4: credit notes with credit left on account (New Ref), to be set against bills. */
+    credits: creditsOnAccount(db, customerId).map((n) => ({ id: n.id, cnNo: n.cnNo!, issuedAt: n.issuedAt!, total: n.total, onAccount: n.onAccount })),
+    creditOnAccount: creditOnAccount(db, customerId),
     openBills,
     buckets: ageingBuckets(openBills),
     awaitingCollection,
@@ -204,6 +215,8 @@ export interface ReceivableRow {
   /** Σ(pending × days past due): weights old money more than new. */
   riskScore: number;
   openBills: number;
+  /** A4: credit notes still on account. Outstanding = open bills − this. */
+  onAccount: number;
   lastReceiptAt: string | null;
 }
 
@@ -220,6 +233,7 @@ export function receivables(db: Database, now = new Date()): ReceivableRow[] {
         oldestOverdueDays: view.standing.oldestOverdueDays,
         riskScore: round2(bills.reduce((s, b) => s + b.pending * b.overdueDays, 0)),
         openBills: bills.length,
+        onAccount: creditOnAccount(db, c.id),
         lastReceiptAt: last,
       };
     })

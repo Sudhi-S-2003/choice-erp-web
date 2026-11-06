@@ -1,10 +1,11 @@
 // Counter closing & driver cash handover (blueprint Module H). C2: the change float (₹4,000 by
 // default) is counted at opening and set aside at closing, by denomination, and kept out of the books.
-//   Expected = counter cash sales + old-bill collection cash + driver cash billing received − cash expenses
+//   Expected = counter cash sales + old-bill collection cash + driver cash billing received − cash paid to suppliers from the drawer (E)
+//   A4: the counted cash moves into the office cash book; petty cash vouchers draw on that book, not on the drawer.
 //   E: cash paid to suppliers from the counter is an expense line of its own, labelled with the PAY voucher.
 //   Counted  = Σ(count × denomination) of everything except the float;  Variance = Counted − Expected
 //   Handed to MD = counted cash; the float stays in the drawer at the same amount every day.
-import { Banknote, CheckCircle2, Coins, HandCoins, Lock, Plus, Trash2, Truck, Vault } from 'lucide-react';
+import { Banknote, CheckCircle2, Coins, HandCoins, Lock, Truck, Vault } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { shortName } from '../../components/RoleSwitcherBar';
@@ -136,7 +137,7 @@ function ClosingSummary({ closing, closedBy }: { closing: Closing; closedBy: str
           ['Expected (collected)', closing.expectedCash],
           ['Counted (collected)', closing.countedCash],
           ['Variance', closing.variance],
-          ['Handed to MD', closing.cashHandedToMd],
+          ['Moved to office cash', closing.cashToOffice],
         ].map(([label, v]) => (
           <div key={label as string} className="rounded-xl bg-slate-50 px-3 py-2">
             <div className="text-xs text-slate-500">{label}</div>
@@ -170,7 +171,6 @@ export default function CounterClosing() {
   const [openCounts, setOpenCounts] = useState<Counts>({});
   const [floatCounts, setFloatCounts] = useState<Counts>({});
   const [counts, setCounts] = useState<Counts>({});
-  const [expenses, setExpenses] = useState<{ note: string; amount: string }[]>([]);
   const [notes, setNotes] = useState('');
   const open = useAction(() => api.openCounter({ denominations: toCounts(openCounts) }, actor.id));
   const close = useAction(() =>
@@ -178,7 +178,6 @@ export default function CounterClosing() {
       {
         floatDenominations: toCounts(floatCounts),
         denominations: toCounts(counts),
-        expenses: expenses.filter((e) => e.note.trim() || e.amount).map((e) => ({ note: e.note, amount: Number(e.amount) })),
         notes,
       },
       actor.id,
@@ -187,15 +186,14 @@ export default function CounterClosing() {
   if (!day) return null;
 
   const name = (id: string) => shortName(users.find((u) => u.id === id)?.fullName ?? id);
-  const expenseTotal = round2(expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0) + day.supplierCash);
+  const expenseTotal = day.supplierCash;
   const expected = expectedCash(day, expenseTotal);
   const counted = countCash(toCounts(counts));
   const variance = round2(counted - expected);
   const counting = Object.values(counts).some((v) => v !== '');
   const floatSet = countCash(toCounts(floatCounts));
   const floatOk = floatSet === day.changeFloat;
-  const expensesValid = expenses.every((e) => (!e.note.trim() && !e.amount) || (e.note.trim() && Number(e.amount) > 0));
-  const canClose = !!day.opening && floatOk && counting && expensesValid && (variance === 0 || notes.trim()) && !close.isPending;
+  const canClose = !!day.opening && floatOk && counting && (variance === 0 || notes.trim()) && !close.isPending;
   const noDriverCash = day.pendingHandovers.length + day.fromCollectors.length + day.awaitingCollector.length + day.onRoad.length + day.handovers.length === 0;
 
   const line = (label: string, value: number, sub?: string, sign = '+') => (
@@ -213,7 +211,7 @@ export default function CounterClosing() {
       <PageHeader
         eyebrow={`Collections · ${day.counterId}`}
         title="Counter closing"
-        subtitle={`${formatDate(day.date)} — count the change float at opening; at closing set it aside, count the collected cash by denomination and hand it all to the MD.`}
+        subtitle={`${formatDate(day.date)} — count the change float at opening; at closing set it aside and count the collected cash by denomination. It all moves to office cash.`}
       />
 
       {day.closing && <ClosingSummary closing={day.closing} closedBy={name(day.closing.closedBy)} />}
@@ -303,40 +301,34 @@ export default function CounterClosing() {
               {line('Counter sales — cash', day.cashSales, `${day.receipts.filter((r) => r.context === 'COUNTER').length} receipt(s)`, ' ')}
               {line('Old-bill collections — cash', day.cashCollections, `${day.receipts.filter((r) => r.context === 'COLLECTION').length} receipt(s)`)}
               {line('Driver cash received by billing', day.driverCash, `${day.handovers.length} trip(s)`)}
-              <div className="py-2">
-                <div className="flex items-baseline justify-between">
-                  <span className="text-slate-600">− Cash expenses</span>
-                  <span className="font-semibold tabular-nums">{formatINR(expenseTotal)}</span>
+              {day.supplierPayments.length > 0 && (
+                <div className="py-2">
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-slate-600">− Paid to suppliers from the drawer</span>
+                    <span className="font-semibold tabular-nums">{formatINR(expenseTotal)}</span>
+                  </div>
+                  <div className="mt-2 space-y-1.5">
+                    {day.supplierPayments.map((e) => (
+                      <div key={e.paymentId} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs">
+                        <Link to={`/purchase/payments?pay=${e.paymentId}`} className="text-slate-700 hover:text-brand-700 hover:underline">
+                          {e.note}
+                        </Link>
+                        <span className="font-semibold tabular-nums">{formatINR(e.amount)}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <div className="mt-2 space-y-1.5">
-                  {day.supplierPayments.map((e) => (
-                    <div key={e.paymentId} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs">
-                      <Link to={`/purchase/payments?pay=${e.paymentId}`} className="text-slate-700 hover:text-brand-700 hover:underline">
-                        {e.note}
-                      </Link>
-                      <span className="font-semibold tabular-nums">{formatINR(e.amount)}</span>
-                    </div>
-                  ))}
-                  {expenses.map((e, i) => (
-                    <div key={i} className="flex gap-2">
-                      <input className="input flex-1" placeholder="What for (e.g. loading charges)" value={e.note} onChange={(ev) => setExpenses((xs) => xs.map((x, j) => (j === i ? { ...x, note: ev.target.value } : x)))} />
-                      <input type="number" min={0} className="input w-28 text-right" placeholder="₹" value={e.amount} onChange={(ev) => setExpenses((xs) => xs.map((x, j) => (j === i ? { ...x, amount: ev.target.value } : x)))} />
-                      <button type="button" aria-label="Remove expense" className="rounded p-1 text-slate-400 hover:text-rose-600" onClick={() => setExpenses((xs) => xs.filter((_, j) => j !== i))}>
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  ))}
-                  <button type="button" onClick={() => setExpenses((xs) => [...xs, { note: '', amount: '' }])} className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700">
-                    <Plus className="h-3 w-3" /> Add cash expense
-                  </button>
-                </div>
-              </div>
+              )}
               <div className="flex items-baseline justify-between pt-3">
                 <span className="font-semibold text-slate-900">= Expected collected cash</span>
                 <span className="font-display text-2xl font-semibold tracking-tight tabular-nums">{formatINR(expected)}</span>
               </div>
             </div>
             <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">The {formatINR(day.changeFloat)} change float is not part of this figure: set it aside first, then count the rest.</p>
+            <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+              Expenses are petty cash vouchers paid from <Link to="/billing/office-cash" className="font-semibold text-brand-700 hover:underline">office cash</Link>, not from this drawer, so they are not in this figure
+              {day.pettyToday.length > 0 ? ` (today: ${day.pettyToday.map((p) => `${p.ref} ${formatINR(p.amount)}`).join(', ')})` : ''}. Office cash holds {formatINR(day.officeCash)}.
+            </p>
             {(day.pendingHandovers.length > 0 || day.fromCollectors.length > 0) && (
               <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">Receive the pending driver and collector cash above before counting, or it will not be in today's expected figure.</p>
             )}
@@ -349,7 +341,7 @@ export default function CounterClosing() {
             <DenominationGrid label="2. Collected cash (everything else)" counts={counts} setCounts={setCounts} />
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-xl bg-slate-950 px-4 py-3 text-white">
-                <div className="text-[11px] uppercase tracking-wider text-slate-400">Collected · to MD</div>
+                <div className="text-[11px] uppercase tracking-wider text-slate-400">Collected · to office cash</div>
                 <div className="font-display text-2xl font-semibold tabular-nums">{formatINR(counted)}</div>
               </div>
               <div className={cx('rounded-xl px-4 py-3', !counting ? 'bg-slate-50 text-slate-500' : variance === 0 ? 'bg-emerald-50 text-emerald-800' : variance < 0 ? 'bg-rose-50 text-rose-800' : 'bg-amber-50 text-amber-900')}>
@@ -368,7 +360,7 @@ export default function CounterClosing() {
                 close.mutate(undefined, {
                   onSuccess: (c) =>
                     toast[c.variance === 0 ? 'success' : 'warning'](
-                      `Counter closed; ${formatINR(c.cashHandedToMd)} to the MD. ${c.variance === 0 ? 'Cash balanced.' : `${c.variance < 0 ? 'Shortage' : 'Excess'} of ${formatINR(Math.abs(c.variance))} logged for management.`}`,
+                      `Counter closed; ${formatINR(c.cashToOffice)} moved to office cash. ${c.variance === 0 ? 'Cash balanced.' : `${c.variance < 0 ? 'Shortage' : 'Excess'} of ${formatINR(Math.abs(c.variance))} logged for management.`}`,
                     ),
                 })
               }
@@ -391,7 +383,7 @@ export default function CounterClosing() {
                 <th className="px-3 py-2 text-right">Expected</th>
                 <th className="px-3 py-2 text-right">Counted</th>
                 <th className="px-3 py-2">Variance</th>
-                <th className="px-3 py-2 text-right">Handed to MD</th>
+                <th className="px-3 py-2 text-right">To office cash</th>
                 <th className="px-3 py-2">Closed by</th>
               </tr>
             </thead>
@@ -406,7 +398,7 @@ export default function CounterClosing() {
                     <VarianceBadge variance={c.variance} />
                     {c.notes && c.variance !== 0 && <div className="mt-0.5 max-w-xs truncate text-[11px] text-slate-500">{c.notes}</div>}
                   </td>
-                  <td className="px-3 py-2 text-right">{formatINR(c.cashHandedToMd)}</td>
+                  <td className="px-3 py-2 text-right">{formatINR(c.cashToOffice)}</td>
                   <td className="px-3 py-2 text-xs text-slate-500">{name(c.closedBy)}</td>
                 </tr>
               ))}

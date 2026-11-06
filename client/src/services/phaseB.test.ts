@@ -8,6 +8,7 @@ import { BOM, csvCell, csvFileName, csvNumber, toCsv } from '../lib/csv';
 import { ACTIONS, activityCsv, activityLog, activityRows, filterActivity, orderTransitions } from './activity';
 import { inventoryAlerts } from './alerts';
 import { recordCollection } from './collections';
+import { raisePetty } from './officeCash';
 import { closeCounter, receiveHandover } from './counter';
 import { buildDashboard, periodStart, type DashboardPeriod } from './dashboard';
 import { getDb, resetDb } from './db';
@@ -82,7 +83,7 @@ function runDay() {
   updateSettings({ creditWarnPct: 75, overdueGraceDays: 30, ewayThreshold: 0, nearExpiryDays: 30 }, 'usr-arun');
   openToday();
   // C2: expected = ₹168 + ₹30,000 + ₹1,000 = ₹31,168 collected cash (the float is set aside); 62 × ₹500 is ₹168 short.
-  closeCounter({ floatDenominations: FLOAT, denominations: { 500: 62 }, expenses: [], notes: 'Short — checked against the day book' }, BILLING);
+  closeCounter({ floatDenominations: FLOAT, denominations: { 500: 62 }, notes: 'Short — checked against the day book' }, BILLING);
   return { boxId: box.id, tripId: trip.tripId, tripNumber: trip.tripNumber };
 }
 
@@ -500,8 +501,10 @@ function replayDemoScript() {
   dispatch.completeTrip(t2.tripId, { endOdometer: 62912, parkedAtYardId: 'yard-3' }, 'usr-rajesh');
   receiveHandover({ tripId: t2.tripId, amount: 1000 }, BILLING);
   openToday();
+  // A4: the ₹120 tea is a petty cash voucher from office cash; the drawer keeps it, so ₹31,068 is counted and it is still ₹100 short.
+  raisePetty({ headId: 'head-05', paidTo: 'Tea stall', amount: 120, note: 'Tea & snacks' }, BILLING);
   closeCounter(
-    { floatDenominations: FLOAT, denominations: { 500: 61, 200: 2, 20: 2, 5: 1, 2: 1, 1: 1 }, expenses: [{ note: 'Tea & snacks', amount: 120 }], notes: '₹100 short — checked against the day book' },
+    { floatDenominations: FLOAT, denominations: { 500: 61, 200: 2, 100: 1, 20: 3, 5: 1, 2: 1, 1: 1 }, notes: '₹100 short — checked against the day book' },
     BILLING,
   );
   return { s1: s1.id, t1: t1.tripId, t2: t2.tripId };
@@ -520,10 +523,11 @@ describe('Phase B demo script (testing-and-demo-script.md §11–§13) on the de
     const log = activityLog({ from: today, to: today });
     // C1 adds 10 Security & loading entries: per order assigned + load checked (3 orders), per trip assigned + signed off (2 trips).
     // C2 adds the counter opening (the float count) under Cash & counter.
-    expect(log.rows).toHaveLength(55);
+    // A4 adds the ₹120 tea as a petty cash voucher under Office cash.
+    expect(log.rows).toHaveLength(56);
     // E adds the Purchase and Stock-take areas, F Scanned documents and Customer e-mail (nothing in them today:
     // automatic e-mails are recorded in the outbox, not the activity log).
-    expect(log.byArea).toEqual({ ORDERS: 9, CREDIT: 2, PICKING: 4, DAMAGE: 1, SALES: 1, LOADING: 10, DISPATCH: 11, DELIVERY: 10, COLLECTIONS: 1, CASH: 4, PURCHASE: 0, STOCKTAKE: 0, SCAN: 0, EMAIL: 0, STAFF: 0, SETTINGS: 2, PRICING: 0, OTHER: 0 }); // A3 adds Prices & discounts (nothing today)
+    expect(log.byArea).toEqual({ ORDERS: 9, CREDIT: 2, PICKING: 4, DAMAGE: 1, SALES: 1, LOADING: 10, DISPATCH: 11, DELIVERY: 10, COLLECTIONS: 1, CASH: 4, PURCHASE: 0, STOCKTAKE: 0, SCAN: 0, EMAIL: 0, STAFF: 0, SETTINGS: 2, PRICING: 0, CREDIT_NOTES: 0, STOCK_DOCS: 0, OFFICE_CASH: 1, OTHER: 0 }); // A3 adds Prices & discounts (nothing today)
     const trail = filterActivity(activityRows(db()), { q: 'CW-05696' }).reverse();
     expect(trail.map((r) => [r.action, r.statusFrom, r.statusTo, r.user?.name])).toEqual([
       ['SUBMITTED', null, 'CREDIT_HOLD', 'Anjali M'],

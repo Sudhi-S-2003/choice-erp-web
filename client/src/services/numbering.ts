@@ -3,14 +3,14 @@
 // dated (Indian business date) in a later financial year restarts them at 1, as Tally's automatic series do.
 import type { CompanyCode, Database, InvoiceSeriesKey, NumberSeries } from '../types';
 
-/** Tally's sales series per company (tally-mapping.md §2). CN is defined, unused until A4. */
+/** Tally's sales series per company (tally-mapping.md §2). CN is issued from A4. */
 export const COMPANY_PREFIXES: Record<CompanyCode, NumberSeries['prefix']> = {
   CTL: { INST: 'CW', RET: 'CR', LULU: 'CLU', CN: 'CTL/CN' },
   FS: { INST: 'FW', RET: 'FR', LULU: 'FLU', CN: 'FS/CN' },
 };
 
 /** Counters that restart every financial year (they carry the /yy-yy suffix). */
-export const FY_KEYS = ['INST', 'RET', 'LULU', 'CN', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY', 'SC', 'SCN'] as const;
+export const FY_KEYS = ['INST', 'RET', 'LULU', 'CN', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY', 'SC', 'SCN', 'ADJ', 'WO', 'REL', 'CMD', 'CTR', 'PCV'] as const;
 export type FyKey = (typeof FY_KEYS)[number];
 
 /** The Indian business date (YYYY-MM-DD) of a moment: 00:30 IST belongs to the new day. */

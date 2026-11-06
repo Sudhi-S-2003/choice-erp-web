@@ -37,6 +37,9 @@ export const AREA_TONE: Record<ActivityArea, Tone> = {
   STAFF: 'violet',
   SETTINGS: 'slate',
   PRICING: 'violet',
+  CREDIT_NOTES: 'rose',
+  STOCK_DOCS: 'blue',
+  OFFICE_CASH: 'amber',
   OTHER: 'slate',
 };
 
@@ -53,6 +56,9 @@ const AREA_TINT: Partial<Record<ActivityArea, string>> = {
   COLLECTIONS: 'bg-cash-100',
   CASH: 'bg-cash-100',
   PURCHASE: 'bg-order-50',
+  CREDIT_NOTES: 'bg-alert-50',
+  STOCK_DOCS: 'bg-alert-50',
+  OFFICE_CASH: 'bg-cash-100',
 };
 
 const ROLE_SHORT: Record<UserRole, string> = { BILLING: 'Billing', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'MD', SECURITY: 'Security', PURCHASE: 'Purchase' };
@@ -70,6 +76,10 @@ const DOC_LINK: Record<NonNullable<ActivityRow['doc']>['kind'], (id: string) => 
   SCAN_BILL: (id) => `/purchase/scan/${id}`,
   PRODUCT: () => '/purchase/new-products',
   NOTICE: () => '/admin/email/notices',
+  // A4.
+  CREDIT_NOTE: (id) => `/billing/credit-notes?note=${id}`,
+  STOCK_DOC: () => '/admin/cash-stock-approvals',
+  VOUCHER: () => '/billing/office-cash',
 };
 
 const PAGE = 100;

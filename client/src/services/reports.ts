@@ -1,14 +1,19 @@
 // Targeted reports with CSV export (blueprint Module K): sales register, HSN-wise tax summary,
 // collections register, receivables ageing, stock position and damage / quarantine register. E adds
-// the PO ledger, purchase register, payables ageing, supplier payments register and stock variance.
+// the PO ledger, purchase register, payables ageing, supplier payments register and stock variance. A4 nets credit notes
+// in the sales register, the HSN summary and the margin report, and adds the credit notes register, the office cash book,
+// petty cash by head and stock adjustments and write-offs.
 // Each report is a pure function of the store and a business-day range, so its totals are the same
 // numbers the MD dashboard shows for the same dates. Columns are plain data (key, label, kind),
 // shared by the on-screen table and the CSV, so both always show the same figures.
 import { round2, round3 } from '../lib/calc';
 import { toCsv, type CsvCell } from '../lib/csv';
 import { placeOfSupplyLabel } from '../lib/gstStates';
-import type { CustomerType, Database, DamageCategory, DiscrepancyReason, PaymentMode, Receipt, TenderMode, UserRole } from '../types';
+import type { CreditNote, CustomerType, Database, DamageCategory, DiscrepancyReason, OfficeCashKind, PaymentMode, Receipt, ReturnInspectionLine, TenderMode, UserRole } from '../types';
 import { AGE_BUCKETS, receivables } from './collections';
+import { CREDIT_NOTE_KIND_LABEL, CREDIT_NOTE_REASON_LABEL } from './creditNotes';
+import { OFFICE_CASH_KIND_LABEL, officeCashRows } from './officeCash';
+import { STOCK_DOC_KIND_LABEL, STOCK_DOC_REASON_LABEL, STOCK_DOC_SOURCE_LABEL, STOCK_DOC_STATUS_LABEL } from './stockDocs';
 import { BILL_STATUS_LABEL, PAY_MODE_LABEL, payables } from './payables';
 import { PO_STATUS_LABEL, poProgress } from './purchase';
 import { COUNT_STATUS_LABEL } from './stocktake';
@@ -20,15 +25,15 @@ import { parse, reportQuerySchema, type ReportQuery } from './schemas';
 import { assertCostViewer, marginRows, type MarginBy, type MarginRow } from './pricing';
 import { availableQty } from './stock';
 
-export type ReportId = 'SALES' | 'HSN' | 'COLLECTIONS' | 'AGEING' | 'STOCK' | 'DAMAGE' | 'PO_LEDGER' | 'PURCHASES' | 'PAYABLES' | 'SUPPLIER_PAYMENTS' | 'STOCK_VARIANCE' | 'MARGIN';
+export type ReportId = 'SALES' | 'HSN' | 'COLLECTIONS' | 'AGEING' | 'STOCK' | 'DAMAGE' | 'PO_LEDGER' | 'PURCHASES' | 'PAYABLES' | 'SUPPLIER_PAYMENTS' | 'STOCK_VARIANCE' | 'MARGIN' | 'CREDIT_NOTES' | 'OFFICE_CASH' | 'PETTY_CASH' | 'STOCK_DOCS';
 
 export const REPORTS: { id: ReportId; title: string; description: string; snapshot: boolean; roles: UserRole[] }[] = [
-  { id: 'SALES', title: 'Sales register', description: 'Invoice-wise: taxable value, CGST / SGST / IGST, discount after tax, round-off, total and payment mode.', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
-  { id: 'HSN', title: 'HSN-wise tax summary', description: 'Quantity, taxable value and tax per HSN code and GST rate (GSTR-1 table 12).', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
+  { id: 'SALES', title: 'Sales register', description: 'Invoice-wise, credit notes as negative rows: taxable value, CGST / SGST / IGST, discount after tax, round-off, total and payment mode.', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
+  { id: 'HSN', title: 'HSN-wise tax summary', description: 'Quantity, taxable value and tax per HSN code and GST rate, net of credit notes (GSTR-1 table 12).', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
   { id: 'COLLECTIONS', title: 'Collections register', description: 'Every receipt, split by mode: counter, on delivery and against old bills.', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
-  { id: 'AGEING', title: 'Receivables ageing', description: 'Open bills per customer by days past due: 0–7, 8–15, 16–30, 30+.', snapshot: true, roles: ['ADMIN', 'MANAGEMENT'] },
+  { id: 'AGEING', title: 'Receivables ageing', description: 'Open bills per customer by days past due: 0–7, 8–15, 16–30, 30+, less any credit on account.', snapshot: true, roles: ['ADMIN', 'MANAGEMENT'] },
   { id: 'STOCK', title: 'Stock position', description: 'Godown × batch: physical, reserved, quarantined, available, expiry and value at cost.', snapshot: true, roles: ['ADMIN', 'MANAGEMENT'] },
-  { id: 'DAMAGE', title: 'Damage & quarantine register', description: 'Stock quarantined from the damage logger and from damaged / expired picks, at cost.', snapshot: false, roles: ['ADMIN', 'MANAGEMENT'] },
+  { id: 'DAMAGE', title: 'Damage & quarantine register', description: 'Stock quarantined from the damage logger, damaged / expired picks and damaged returns, and what was written off or released, at cost.', snapshot: false, roles: ['ADMIN', 'MANAGEMENT'] },
   // E: purchase and stock-take.
   { id: 'PO_LEDGER', title: 'PO ledger', description: 'Per PO and line: ordered, received, not accepted, accepted and pending (POs sent in the range).', snapshot: false, roles: ['PURCHASE', 'ADMIN', 'MANAGEMENT'] },
   { id: 'PURCHASES', title: 'Purchase register', description: 'Supplier bills by bill date: taxable value, input CGST / SGST / IGST and total.', snapshot: false, roles: ['PURCHASE', 'ADMIN', 'MANAGEMENT'] },
@@ -36,7 +41,12 @@ export const REPORTS: { id: ReportId; title: string; description: string; snapsh
   { id: 'SUPPLIER_PAYMENTS', title: 'Supplier payments register', description: 'Every payment voucher by mode: cash from the counter, bank and cheque.', snapshot: false, roles: ['PURCHASE', 'ADMIN', 'MANAGEMENT'] },
   { id: 'STOCK_VARIANCE', title: 'Stock variance register', description: 'Blind-count variances against physical stock, at cost, with the supervisor decision.', snapshot: false, roles: ['ADMIN', 'MANAGEMENT'] },
   // A3: cost and margin — the supervisor, the MD and purchase only (never billing).
-  { id: 'MARGIN', title: 'Margin by item, brand or customer', description: 'Taxable value against cost (the last purchase rate) for invoices in the range, lowest margin first.', snapshot: false, roles: ['ADMIN', 'MANAGEMENT', 'PURCHASE'] },
+  { id: 'MARGIN', title: 'Margin by item, brand or customer', description: 'Taxable value against cost (the last purchase rate) for invoices in the range, net of credit notes, lowest margin first.', snapshot: false, roles: ['ADMIN', 'MANAGEMENT', 'PURCHASE'] },
+  // A4: credit notes, the office cash book, petty cash by head; stock documents carry cost, so never billing.
+  { id: 'CREDIT_NOTES', title: 'Credit notes register', description: 'Every issued credit note: kind, invoice, reason, GST, how it was settled and what the godown found.', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
+  { id: 'OFFICE_CASH', title: 'Office cash book', description: 'Dated ledger with a running balance: closings in, cash to the MD, Contra, petty cash and refunds out.', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
+  { id: 'PETTY_CASH', title: 'Petty cash by head', description: 'Petty cash vouchers per expense head: count, paid and waiting for approval.', snapshot: false, roles: ['BILLING', 'ADMIN', 'MANAGEMENT'] },
+  { id: 'STOCK_DOCS', title: 'Stock adjustments & write-offs', description: 'Every stock document by line: adjustments, write-offs and releases, at cost, with the decision.', snapshot: false, roles: ['ADMIN', 'MANAGEMENT'] },
 ];
 
 export const reportsFor = (role: UserRole) => REPORTS.filter((r) => r.roles.includes(role));
@@ -129,7 +139,7 @@ export interface SalesRow {
   gstin: string;
   placeOfSupply: string;
   supply: 'B2B' | 'B2C';
-  channel: 'Counter' | 'Delivery';
+  channel: 'Counter' | 'Delivery' | 'Credit note';
   taxable: number;
   cgst: number;
   sgst: number;
@@ -140,13 +150,19 @@ export interface SalesRow {
   roundOff: number;
   total: number;
   paymentMode: string;
-  orderId: string;
+  orderId: string | null;
   customerId: string;
+  /** A4: the document type; a credit note is a negative row against its invoice. */
+  docType: 'Invoice' | 'Credit note';
+  against: string;
+  creditNoteId: string | null;
 }
 
 export const SALES_COLUMNS: ReportColumn<SalesRow>[] = [
   { key: 'date', label: 'Date', kind: 'date' },
-  { key: 'invoiceNo', label: 'Invoice no' },
+  { key: 'invoiceNo', label: 'Document no' },
+  { key: 'docType', label: 'Document' },
+  { key: 'against', label: 'Against', csvOnly: true },
   { key: 'orderNo', label: 'Order no', csvOnly: true },
   { key: 'customer', label: 'Customer' },
   { key: 'customerType', label: 'Customer type', csvOnly: true },
@@ -161,16 +177,20 @@ export const SALES_COLUMNS: ReportColumn<SalesRow>[] = [
   { key: 'freight', label: 'Freight', kind: 'money', total: true, csvOnly: true },
   { key: 'discount', label: 'Discount (after tax)', kind: 'money', total: true },
   { key: 'roundOff', label: 'Round-off', kind: 'money', total: true },
-  { key: 'total', label: 'Invoice total', kind: 'money', total: true },
+  { key: 'total', label: 'Total', kind: 'money', total: true },
   { key: 'paymentMode', label: 'Payment mode' },
 ];
+
+/** A4: credit notes issued in the range (rejected and waiting notes have no number and credit nothing), oldest first. */
+export const creditNotesIn = (db: Readonly<Database>, from: string, to: string): CreditNote[] =>
+  db.creditNotes.filter((n) => n.status === 'ISSUED' && inRange(n.issuedAt, from, to)).sort((a, b) => a.issuedAt!.localeCompare(b.issuedAt!));
 
 /** Invoices dated in the range (the invoice date, not the order date), oldest first. */
 export const invoicesIn = (db: Database, from: string, to: string) =>
   db.orders.filter((o) => isInvoiced(o) && inRange(o.invoicedAt, from, to)).sort((a, b) => a.invoicedAt!.localeCompare(b.invoicedAt!) || a.invoiceNo!.localeCompare(b.invoiceNo!));
 
 export function salesRegister(db: Database, from: string, to: string): SalesRow[] {
-  return invoicesIn(db, from, to).map((o) => {
+  const invoices: SalesRow[] = invoicesIn(db, from, to).map((o) => {
     const c = db.customers.find((x) => x.id === o.customerId)!;
     return {
       date: dayOf(o.invoicedAt!),
@@ -193,8 +213,42 @@ export function salesRegister(db: Database, from: string, to: string): SalesRow[
       paymentMode: o.paymentMode ? PAYMENT_MODE_LABEL[o.paymentMode] : '',
       orderId: o.id,
       customerId: c.id,
+      docType: 'Invoice',
+      against: '',
+      creditNoteId: null,
     };
   });
+  // A4: a credit note is a negative row, so the register's totals are net sales. Invoices stay as billed.
+  const notes: SalesRow[] = creditNotesIn(db, from, to).map((n) => {
+    const c = db.customers.find((x) => x.id === n.customerId)!;
+    return {
+      date: dayOf(n.issuedAt!),
+      invoiceNo: n.cnNo!,
+      orderNo: '',
+      customer: c.name,
+      customerType: c.customerType,
+      gstin: c.gstin ?? '',
+      placeOfSupply: placeOfSupplyLabel(n.placeOfSupply),
+      supply: c.gstin ? 'B2B' : 'B2C',
+      channel: 'Credit note',
+      taxable: -n.subtotal,
+      cgst: -n.cgstAmount,
+      sgst: -n.sgstAmount,
+      igst: -n.igstAmount,
+      freight: 0,
+      discount: -n.discountAmount,
+      roundOff: -n.roundOff,
+      total: -n.total,
+      paymentMode: n.cashRefunded > 0 ? 'Cash refund' : '',
+      orderId: n.orderId,
+      customerId: c.id,
+      docType: 'Credit note',
+      against: n.invoiceNo ?? 'On account',
+      creditNoteId: n.id,
+    };
+  });
+  const dated = [...invoices, ...notes].map((r, i) => ({ r, i }));
+  return dated.sort((a, b) => a.r.date.localeCompare(b.r.date) || a.i - b.i).map((x) => x.r);
 }
 
 // ---------------------------------------------------------------------------
@@ -243,6 +297,21 @@ export function hsnSummaryReport(db: Database, from: string, to: string): HsnRow
       row.cgst = round2(row.cgst + l.cgstAmount);
       row.sgst = round2(row.sgst + l.sgstAmount);
       row.igst = round2(row.igst + l.igstAmount);
+      map.set(key, row);
+    }
+  }
+  // A4: credit notes come off per HSN × rate × unit. A value-only line takes value and tax off, and no quantity.
+  for (const n of creditNotesIn(db, from, to)) {
+    for (const l of n.lines) {
+      const item = db.items.find((i) => i.id === l.itemId)!;
+      const key = `${l.hsnCode}|${l.gstRate}|${item.primaryUom}`;
+      const row = map.get(key) ?? { hsnCode: l.hsnCode, description: '', uom: item.primaryUom, gstRate: l.gstRate, quantity: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0, value: 0, names: new Set<string>() };
+      row.names.add(item.name);
+      row.quantity = round3(row.quantity - (l.qty ?? 0));
+      row.taxable = round2(row.taxable - l.taxableAmount);
+      row.cgst = round2(row.cgst - l.cgstAmount);
+      row.sgst = round2(row.sgst - l.sgstAmount);
+      row.igst = round2(row.igst - l.igstAmount);
       map.set(key, row);
     }
   }
@@ -361,6 +430,8 @@ export interface AgeingRow {
   overdue: number;
   oldestDays: number;
   openBills: number;
+  /** A4: credit notes still on account; outstanding = the buckets − this. */
+  onAccount: number;
   lastReceipt: string;
   customerId: string;
   ownerId: string | null;
@@ -378,6 +449,7 @@ export const AGEING_COLUMNS: ReportColumn<AgeingRow>[] = [
   { key: 'd8_15', label: '8–15 days', kind: 'money', total: true },
   { key: 'd16_30', label: '16–30 days', kind: 'money', total: true },
   { key: 'd30plus', label: '30+ days', kind: 'money', total: true },
+  { key: 'onAccount', label: 'Credit on account', kind: 'money', total: true },
   { key: 'outstanding', label: 'Outstanding', kind: 'money', total: true },
   { key: 'overdue', label: 'Overdue', kind: 'money', total: true },
   { key: 'oldestDays', label: 'Oldest (days past due)', kind: 'int' },
@@ -405,6 +477,7 @@ export function receivablesAgeing(db: Database, now = new Date()): AgeingRow[] {
         overdue: r.overdueAmount,
         oldestDays: r.oldestOverdueDays,
         openBills: r.openBills,
+        onAccount: r.onAccount,
         lastReceipt: r.lastReceiptAt ? dayOf(r.lastReceiptAt) : '',
         customerId: r.customer.id,
         ownerId: r.customer.ownerId ?? null,
@@ -505,7 +578,7 @@ const PICK_REASON_LABEL: Partial<Record<DiscrepancyReason, string>> = { DAMAGED:
 
 export interface DamageRow {
   date: string;
-  source: 'Damage logger' | 'Pick discrepancy';
+  source: 'Damage logger' | 'Pick discrepancy' | 'Damaged return' | 'Write-off' | 'Release';
   godown: string;
   sku: string;
   item: string;
@@ -515,6 +588,8 @@ export interface DamageRow {
   quantity: number;
   costRate: number;
   value: number;
+  /** A4: written off at cost (a write-off row). `value` is what went into quarantine, negative when it came back out. */
+  writtenOff: number;
   by: string;
   reference: string;
   precision: number;
@@ -533,7 +608,8 @@ export const DAMAGE_COLUMNS: ReportColumn<DamageRow>[] = [
   { key: 'uom', label: 'Unit' },
   { key: 'quantity', label: 'Quantity', kind: 'qty' },
   { key: 'costRate', label: 'Cost rate (est.)', kind: 'money', csvOnly: true },
-  { key: 'value', label: 'Value at cost (est.)', kind: 'money', total: true },
+  { key: 'value', label: 'Quarantined at cost (est.)', kind: 'money', total: true },
+  { key: 'writtenOff', label: 'Written off at cost', kind: 'money', total: true },
   { key: 'by', label: 'Logged by' },
   { key: 'reference', label: 'Order / remarks' },
 ];
@@ -558,6 +634,7 @@ export function damageRegister(db: Database, from: string, to: string): DamageRo
         quantity: l.quantity,
         costRate: it.lastPurchaseRate,
         value: round2(l.quantity * it.lastPurchaseRate),
+        writtenOff: 0,
         by: userName(db, l.loggedBy),
         reference: l.remarks ?? '',
         precision: it.uomPrecision,
@@ -583,6 +660,7 @@ export function damageRegister(db: Database, from: string, to: string): DamageRo
         quantity: qty,
         costRate: it.lastPurchaseRate,
         value: round2(qty * it.lastPurchaseRate),
+        writtenOff: 0,
         by: userName(db, d.checkerId),
         reference: db.orders.find((o) => o.id === d.orderId)?.orderNo ?? '',
         precision: it.uomPrecision,
@@ -590,7 +668,35 @@ export function damageRegister(db: Database, from: string, to: string): DamageRo
         orderId: d.orderId,
       };
     });
-  return [...logs, ...picks].sort((a, b) => a.at.localeCompare(b.at)).map(({ at: _at, ...r }) => r);
+  // A4: damaged goods that came back on a credit note, and quarantine cleared by a write-off or a release.
+  const returns: (DamageRow & { at: string })[] = db.returnInspections
+    .filter((r) => r.status === 'INSPECTED' && inRange(r.inspectedAt, from, to))
+    .flatMap((r) =>
+      r.lines
+        .filter((l) => (l.damagedQty ?? 0) > 0)
+        .map((l) => {
+          const it = item(l.itemId);
+          const batch = db.batches.find((b) => b.id === l.batchId);
+          return {
+            at: r.inspectedAt!, date: dayOf(r.inspectedAt!), source: 'Damaged return' as const, godown: godownName(db, l.godownId ?? ''), sku: it.sku, item: it.name, batchNumber: batch?.batchNumber ?? '', reason: 'Returned damaged',
+            uom: it.primaryUom, quantity: l.damagedQty!, costRate: it.lastPurchaseRate, value: round2(l.damagedQty! * it.lastPurchaseRate), writtenOff: 0, by: userName(db, r.inspectedBy), reference: r.cnNo, precision: it.uomPrecision, batchId: l.batchId, orderId: null,
+          };
+        }),
+    );
+  const cleared: (DamageRow & { at: string })[] = db.stockDocs
+    .filter((d) => d.status === 'POSTED' && d.kind !== 'ADJUSTMENT' && inRange(d.postedAt, from, to))
+    .flatMap((d) =>
+      d.lines.map((l) => {
+        const it = item(l.itemId);
+        const batch = db.batches.find((b) => b.id === l.batchId);
+        const value = l.value ?? 0;
+        return {
+          at: d.postedAt!, date: dayOf(d.postedAt!), source: d.kind === 'WRITE_OFF' ? ('Write-off' as const) : ('Release' as const), godown: godownName(db, d.godownId), sku: it.sku, item: it.name, batchNumber: batch?.batchNumber ?? '', reason: STOCK_DOC_REASON_LABEL[d.reason],
+          uom: it.primaryUom, quantity: -l.qty, costRate: l.costRate ?? 0, value: -value, writtenOff: d.kind === 'WRITE_OFF' ? value : 0, by: userName(db, d.createdBy), reference: d.docNo, precision: it.uomPrecision, batchId: l.batchId, orderId: null,
+        };
+      }),
+    );
+  return [...logs, ...picks, ...returns, ...cleared].sort((a, b) => a.at.localeCompare(b.at)).map(({ at: _at, ...r }) => r);
 }
 
 // ---------------------------------------------------------------------------
@@ -941,6 +1047,262 @@ export function varianceRegister(db: Database, from: string, to: string): Varian
 }
 
 // ---------------------------------------------------------------------------
+// A4: Credit notes register
+// ---------------------------------------------------------------------------
+
+export interface CreditNoteRow {
+  date: string;
+  cnNo: string;
+  kind: string;
+  customer: string;
+  gstin: string;
+  against: string;
+  reason: string;
+  taxable: number;
+  cgst: number;
+  sgst: number;
+  igst: number;
+  discount: number;
+  roundOff: number;
+  total: number;
+  toBills: number;
+  onAccount: number;
+  cashRefunded: number;
+  goods: string;
+  irn: string;
+  by: string;
+  creditNoteId: string;
+  customerId: string;
+  orderId: string | null;
+}
+
+export const CREDIT_NOTE_COLUMNS: ReportColumn<CreditNoteRow>[] = [
+  { key: 'date', label: 'Date', kind: 'date' },
+  { key: 'cnNo', label: 'Credit note' },
+  { key: 'kind', label: 'Kind' },
+  { key: 'customer', label: 'Customer' },
+  { key: 'gstin', label: 'GSTIN', csvOnly: true },
+  { key: 'against', label: 'Against' },
+  { key: 'reason', label: 'Reason' },
+  { key: 'taxable', label: 'Taxable value', kind: 'money', total: true },
+  { key: 'cgst', label: 'CGST', kind: 'money', total: true, csvOnly: true },
+  { key: 'sgst', label: 'SGST', kind: 'money', total: true, csvOnly: true },
+  { key: 'igst', label: 'IGST', kind: 'money', total: true, csvOnly: true },
+  { key: 'discount', label: 'Discount given back', kind: 'money', total: true, csvOnly: true },
+  { key: 'roundOff', label: 'Round-off', kind: 'money', total: true, csvOnly: true },
+  { key: 'total', label: 'Total', kind: 'money', total: true },
+  { key: 'toBills', label: 'Against bills', kind: 'money', total: true },
+  { key: 'onAccount', label: 'On account', kind: 'money', total: true },
+  { key: 'cashRefunded', label: 'Cash refund', kind: 'money', total: true },
+  { key: 'goods', label: 'Goods' },
+  { key: 'irn', label: 'IRN', csvOnly: true },
+  { key: 'by', label: 'Raised by', csvOnly: true },
+];
+
+const GOODS_TEXT = (db: Database, n: CreditNote) => {
+  if (!n.lines.some((l) => l.qty != null)) return 'Value only';
+  const r = db.returnInspections.find((x) => x.id === n.inspectionId);
+  if (!r || r.status === 'AWAITING_INSPECTION') return 'With the godown';
+  const total = (f: (l: ReturnInspectionLine) => number | null) => round3(r.lines.reduce((s, l) => s + (f(l) ?? 0), 0));
+  return [`${total((l) => l.goodQty)} good`, `${total((l) => l.damagedQty)} damaged`, `${total((l) => l.notReceivedQty)} not received`].join(' · ');
+};
+
+export function creditNotesRegister(db: Database, from: string, to: string): CreditNoteRow[] {
+  return creditNotesIn(db, from, to).map((n) => {
+    const c = db.customers.find((x) => x.id === n.customerId)!;
+    return {
+      date: dayOf(n.issuedAt!),
+      cnNo: n.cnNo!,
+      kind: CREDIT_NOTE_KIND_LABEL[n.kind],
+      customer: c.name,
+      gstin: c.gstin ?? '',
+      against: n.invoiceNo ?? 'New Ref',
+      reason: CREDIT_NOTE_REASON_LABEL[n.reason],
+      taxable: n.subtotal,
+      cgst: n.cgstAmount,
+      sgst: n.sgstAmount,
+      igst: n.igstAmount,
+      discount: n.discountAmount,
+      roundOff: n.roundOff,
+      total: n.total,
+      toBills: round2(n.allocations.reduce((s, a) => s + a.amount, 0)),
+      onAccount: n.onAccount,
+      cashRefunded: n.cashRefunded,
+      goods: GOODS_TEXT(db, n),
+      irn: n.einvoice?.irn ?? '',
+      by: userName(db, n.createdBy),
+      creditNoteId: n.id,
+      customerId: c.id,
+      orderId: n.orderId,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// A4: Office cash book
+// ---------------------------------------------------------------------------
+
+export interface OfficeCashReportRow {
+  date: string;
+  ref: string;
+  kind: string;
+  narration: string;
+  cashIn: number;
+  cashOut: number;
+  balance: number;
+  by: string;
+  kindKey: OfficeCashKind | null;
+}
+
+export const OFFICE_CASH_COLUMNS: ReportColumn<OfficeCashReportRow>[] = [
+  { key: 'date', label: 'Date', kind: 'date' },
+  { key: 'ref', label: 'Document' },
+  { key: 'kind', label: 'Entry' },
+  { key: 'narration', label: 'Details' },
+  { key: 'cashIn', label: 'Cash in', kind: 'money', total: true },
+  { key: 'cashOut', label: 'Cash out', kind: 'money', total: true },
+  { key: 'balance', label: 'Balance', kind: 'money' },
+  { key: 'by', label: 'By' },
+];
+
+/** The dated ledger in the range, opening with the balance brought forward. */
+export function officeCashBook(db: Database, from: string, to: string): OfficeCashReportRow[] {
+  const all = officeCashRows(db);
+  const before = all.filter((r) => r.date < from);
+  const open: OfficeCashReportRow = { date: from, ref: '', kind: 'Brought forward', narration: 'Balance brought forward', cashIn: 0, cashOut: 0, balance: before[before.length - 1]?.balance ?? 0, by: '', kindKey: null };
+  return [
+    open,
+    ...all
+      .filter((r) => r.date >= from && r.date <= to)
+      .map((r) => ({ date: r.date, ref: r.ref, kind: OFFICE_CASH_KIND_LABEL[r.kind], narration: r.narration, cashIn: r.cashIn, cashOut: r.cashOut, balance: r.balance, by: r.byName, kindKey: r.kind })),
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// A4: Petty cash by head
+// ---------------------------------------------------------------------------
+
+export interface PettyHeadRow {
+  head: string;
+  tallyName: string;
+  vouchers: number;
+  paid: number;
+  waiting: number;
+  rejected: number;
+  lastPaid: string;
+}
+
+export const PETTY_COLUMNS: ReportColumn<PettyHeadRow>[] = [
+  { key: 'head', label: 'Expense head' },
+  { key: 'tallyName', label: 'Tally ledger', csvOnly: true },
+  { key: 'vouchers', label: 'Vouchers paid', kind: 'int', total: true },
+  { key: 'paid', label: 'Paid', kind: 'money', total: true },
+  { key: 'waiting', label: 'Waiting for approval', kind: 'money', total: true },
+  { key: 'rejected', label: 'Rejected', kind: 'money', total: true, csvOnly: true },
+  { key: 'lastPaid', label: 'Last paid', kind: 'date' },
+];
+
+export function pettyByHead(db: Database, from: string, to: string): PettyHeadRow[] {
+  const inside = db.pettyVouchers.filter((v) => inRange(v.createdAt, from, to));
+  return db.expenseHeads
+    .map((h) => {
+      const mine = inside.filter((v) => v.headId === h.id);
+      const paid = mine.filter((v) => v.status === 'PAID');
+      const at = paid.map((v) => v.paidAt!).sort();
+      return {
+        head: h.name,
+        tallyName: h.tallyName ?? '',
+        vouchers: paid.length,
+        paid: sum(paid, (v) => v.amount),
+        waiting: sum(mine.filter((v) => v.status === 'AWAITING_APPROVAL'), (v) => v.amount),
+        rejected: sum(mine.filter((v) => v.status === 'REJECTED'), (v) => v.amount),
+        lastPaid: at.length ? dayOf(at[at.length - 1]) : '',
+      };
+    })
+    .filter((r) => r.vouchers > 0 || r.waiting > 0 || r.rejected > 0)
+    .sort((a, b) => b.paid - a.paid || a.head.localeCompare(b.head));
+}
+
+// ---------------------------------------------------------------------------
+// A4: Stock adjustments & write-offs
+// ---------------------------------------------------------------------------
+
+export interface StockDocRow {
+  date: string;
+  docNo: string;
+  kind: string;
+  source: string;
+  status: string;
+  reason: string;
+  godown: string;
+  item: string;
+  batchNumber: string;
+  tallyItem: string;
+  uom: string;
+  qty: number;
+  costRate: number;
+  value: number;
+  raisedBy: string;
+  decidedBy: string;
+  note: string;
+  precision: number;
+  kindKey: string;
+}
+
+export const STOCK_DOC_COLUMNS: ReportColumn<StockDocRow>[] = [
+  { key: 'date', label: 'Date', kind: 'date' },
+  { key: 'docNo', label: 'Document' },
+  { key: 'kind', label: 'Kind' },
+  { key: 'source', label: 'From' },
+  { key: 'status', label: 'Status' },
+  { key: 'reason', label: 'Reason' },
+  { key: 'godown', label: 'Godown' },
+  { key: 'item', label: 'Item' },
+  { key: 'batchNumber', label: 'Batch' },
+  { key: 'tallyItem', label: 'Tally stock item', csvOnly: true },
+  { key: 'uom', label: 'Unit' },
+  { key: 'qty', label: 'Quantity', kind: 'qty' },
+  { key: 'costRate', label: 'Cost rate', kind: 'money', csvOnly: true },
+  { key: 'value', label: 'Value at cost', kind: 'money', total: true },
+  { key: 'raisedBy', label: 'Raised by' },
+  { key: 'decidedBy', label: 'Decided by' },
+  { key: 'note', label: 'Note', csvOnly: true },
+];
+
+/** One row per line of every document raised in the range. Rejected and waiting documents show their status and no value. */
+export function stockDocRegister(db: Database, from: string, to: string): StockDocRow[] {
+  return db.stockDocs
+    .filter((d) => inRange(d.createdAt, from, to))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.docNo.localeCompare(b.docNo))
+    .flatMap((d) =>
+      d.lines.map((l) => {
+        const it = db.items.find((i) => i.id === l.itemId)!;
+        return {
+          date: dayOf(d.createdAt),
+          docNo: d.docNo,
+          kind: STOCK_DOC_KIND_LABEL[d.kind],
+          source: STOCK_DOC_SOURCE_LABEL[d.source],
+          status: STOCK_DOC_STATUS_LABEL[d.status],
+          reason: STOCK_DOC_REASON_LABEL[d.reason],
+          godown: godownName(db, d.godownId),
+          item: it.name,
+          batchNumber: db.batches.find((b) => b.id === l.batchId)?.batchNumber ?? '',
+          tallyItem: l.tallyStockItem ?? '',
+          uom: it.primaryUom,
+          qty: l.qty,
+          costRate: d.status === 'POSTED' ? l.costRate ?? 0 : 0,
+          value: d.status === 'POSTED' ? l.value ?? 0 : 0,
+          raisedBy: userName(db, d.createdBy),
+          decidedBy: userName(db, d.decidedBy),
+          note: d.note ?? '',
+          precision: it.uomPrecision,
+          kindKey: d.kind,
+        };
+      }),
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
 
@@ -968,18 +1330,23 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
     case 'SALES': {
       const rows = salesRegister(db, from, to);
       const tax = sum(rows, (r) => r.cgst + r.sgst + r.igst);
+      const invoiced = rows.filter((r) => r.docType === 'Invoice');
+      const credited = rows.filter((r) => r.docType === 'Credit note');
       return make(
         SALES_COLUMNS,
         rows,
         [
-          { label: 'Invoices', value: rows.length, kind: 'int', hint: `${rows.filter((r) => r.supply === 'B2B').length} B2B · ${rows.filter((r) => r.supply === 'B2C').length} B2C` },
+          { label: 'Invoices', value: invoiced.length, kind: 'int', hint: `${invoiced.filter((r) => r.supply === 'B2B').length} B2B · ${invoiced.filter((r) => r.supply === 'B2C').length} B2C` },
           { label: 'Taxable value', value: sum(rows, (r) => r.taxable), kind: 'money' },
           { label: 'GST', value: tax, kind: 'money', hint: `incl. IGST ${inr(sum(rows, (r) => r.igst))}` },
-          { label: 'Sales incl. GST', value: sum(rows, (r) => r.total), kind: 'money', hint: 'Matches the MD dashboard for the same dates' },
+          { label: 'Net sales incl. GST', value: sum(rows, (r) => r.total), kind: 'money', hint: 'Matches the MD dashboard for the same dates' },
+          { label: 'Gross invoiced', value: sum(invoiced, (r) => r.total), kind: 'money' },
+          { label: 'Returns (credit notes)', value: -sum(credited, (r) => r.total), kind: 'money', hint: `${credited.length} credit note(s)` },
         ],
         [
           'Invoices are dated when they are minted: at dispatch for deliveries, at payment for counter sales. Cancelled orders never carry an invoice.',
-          'Each row: taxable value + GST + freight − discount + round-off = invoice total. The discount comes after tax (GST is on the full taxable value), as Tally books it.',
+          'Each row: taxable value + GST + freight − discount + round-off = total. The discount comes after tax (GST is on the full taxable value), as Tally books it.',
+          'A credit note is a negative row on the day it was issued, so the totals are net sales. The invoice itself stays as billed.',
         ],
       );
     }
@@ -1001,6 +1368,7 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
         [
           `HSN value ${inr(sum(rows, (r) => r.value))} + freight ${inr(freight)}${discount ? ` − discount ${inr(discount)}` : ''} + round-off ${inr(roundOff)} = sales register ${inr(sum(sales, (r) => r.total))}.`,
           'The invoice discount is after tax: it never lowers the taxable value or the GST in this summary.',
+          'Net of credit notes issued in the range; a value-only credit note takes value and tax off, and no quantity.',
         ],
       );
     }
@@ -1059,11 +1427,12 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
         DAMAGE_COLUMNS,
         rows,
         [
-          { label: 'Damage logger', value: sum(logged, (r) => r.value), kind: 'money', hint: `${logged.length} entr${logged.length === 1 ? 'y' : 'ies'} · MD dashboard “damage written off”` },
+          { label: 'Damage logger', value: sum(logged, (r) => r.value), kind: 'money', hint: `${logged.length} entr${logged.length === 1 ? 'y' : 'ies'} · MD dashboard “damage logged”` },
           { label: 'Damaged / expired at pick', value: sum(picked, (r) => r.value), kind: 'money', hint: `${picked.length} line(s)` },
           { label: 'Total at cost', value: sum(rows, (r) => r.value), kind: 'money' },
+          { label: 'Written off', value: sum(rows, (r) => r.writtenOff), kind: 'money', hint: `${rows.filter((r) => r.source === 'Write-off').length} line(s) · at the last purchase rate` },
         ],
-        ['Values at estimated cost. Shortages and wrong-brand picks do not go to quarantine, so they are not listed.'],
+        ['Values at estimated cost. Shortages and wrong-brand picks do not go to quarantine, so they are not listed.', 'A write-off or a release takes the value back out of quarantine, so the total is what entered less what left.'],
       );
     }
     case 'PO_LEDGER': {
@@ -1124,7 +1493,7 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
     case 'MARGIN': {
       assertCostViewer(db, query.actorId);
       const by: MarginBy = query.marginBy ?? 'ITEM';
-      const rows = marginRows(db, invoicesIn(db, from, to), by);
+      const rows = marginRows(db, invoicesIn(db, from, to), by, creditNotesIn(db, from, to));
       const revenue = sum(rows, (r) => r.revenue);
       const margin = sum(rows, (r) => r.margin);
       const columns: ReportColumn<MarginRow>[] = [
@@ -1148,8 +1517,69 @@ export function buildReport(db: Database, query: ReportQuery, now = new Date()):
         ],
         [
           'Cost is the last purchase rate in the book (a supplier bill or an accepted receiving note), else the item’s purchase rate. GST, freight and the after-tax discount are left out of the margin, as on the MD dashboard.',
+          'Net of credit notes: goods returned take their value and cost back out (goods not received keep their cost); a value-only correction takes value out only.',
           'For the supervisor, the MD and purchase only: billing never sees cost or margin.',
         ],
+      );
+    }
+    case 'CREDIT_NOTES': {
+      const rows = creditNotesRegister(db, from, to);
+      const waiting = db.creditNotes.filter((n) => n.status === 'AWAITING_APPROVAL');
+      return make(
+        CREDIT_NOTE_COLUMNS,
+        rows,
+        [
+          { label: 'Credit notes', value: rows.length, kind: 'int', hint: `${rows.filter((r) => r.kind === CREDIT_NOTE_KIND_LABEL.GOODS_RETURN).length} goods · ${rows.filter((r) => r.kind === CREDIT_NOTE_KIND_LABEL.PRICE_CORRECTION).length} price · ${rows.filter((r) => r.kind === CREDIT_NOTE_KIND_LABEL.ON_ACCOUNT).length} on account` },
+          { label: 'Credited', value: sum(rows, (r) => r.total), kind: 'money', hint: 'Matches returns on the MD dashboard' },
+          { label: 'Still on account', value: sum(rows, (r) => r.onAccount), kind: 'money', hint: 'New Ref: can be set against bills' },
+          { label: 'Waiting for approval', value: sum(waiting, (n) => n.total), kind: 'money', hint: `${waiting.length} note(s): no number and no credit yet` },
+        ],
+        ['Only issued notes are listed: a note waiting for the supervisor or rejected has no number. No e-Way Bill is generated for returns (vehicle numbers are on only about 11% of Tally’s).'],
+      );
+    }
+    case 'OFFICE_CASH': {
+      const rows = officeCashBook(db, from, to);
+      const moved = rows.slice(1);
+      const out = (k: OfficeCashKind) => sum(moved.filter((r) => r.kindKey === k), (r) => r.cashOut);
+      return make(
+        OFFICE_CASH_COLUMNS,
+        rows,
+        [
+          { label: 'Brought forward', value: rows[0].balance, kind: 'money' },
+          { label: 'Cash in', value: sum(moved, (r) => r.cashIn), kind: 'money', hint: 'Counter closings, withdrawals' },
+          { label: 'Cash out', value: sum(moved, (r) => r.cashOut), kind: 'money', hint: `To the MD ${inr(out('CASH_TO_MD'))} · banked ${inr(out('BANK_DEPOSIT'))} · petty ${inr(out('PETTY_CASH'))} · refunds ${inr(out('CREDIT_NOTE_REFUND'))}` },
+          { label: 'Closing balance', value: rows[rows.length - 1].balance, kind: 'money', hint: 'Matches the Office cash screen when the range ends today' },
+        ],
+        ['The change float stays outside the books. Bank-to-bank Contra moves no office cash, so it is not listed here.'],
+      );
+    }
+    case 'PETTY_CASH': {
+      const rows = pettyByHead(db, from, to);
+      return make(
+        PETTY_COLUMNS,
+        rows,
+        [
+          { label: 'Paid', value: sum(rows, (r) => r.paid), kind: 'money', hint: `${rows.reduce((s, r) => s + r.vouchers, 0)} voucher(s)` },
+          { label: 'Heads used', value: rows.filter((r) => r.vouchers > 0).length, kind: 'int' },
+          { label: 'Waiting for approval', value: sum(rows, (r) => r.waiting), kind: 'money', hint: `Above billing's ${inr(db.settings.pettyCashLimit)} limit` },
+        ],
+        ['By the date each voucher was raised. Cash only: bank-paid expenses are not in this batch.'],
+      );
+    }
+    case 'STOCK_DOCS': {
+      assertCostViewer(db, query.actorId);
+      const rows = stockDocRegister(db, from, to);
+      const of = (kind: string, status = STOCK_DOC_STATUS_LABEL.POSTED) => rows.filter((r) => r.kindKey === kind && r.status === status);
+      return make(
+        STOCK_DOC_COLUMNS,
+        rows,
+        [
+          { label: 'Documents', value: new Set(rows.map((r) => r.docNo)).size, kind: 'int', hint: `${rows.length} line(s)` },
+          { label: 'Adjustments at cost', value: sum(of('ADJUSTMENT'), (r) => r.value), kind: 'money', hint: `${of('ADJUSTMENT').length} line(s) posted` },
+          { label: 'Written off at cost', value: sum(of('WRITE_OFF'), (r) => r.value), kind: 'money', hint: `${of('WRITE_OFF').length} line(s) posted` },
+          { label: 'Waiting for approval', value: new Set(rows.filter((r) => r.status === STOCK_DOC_STATUS_LABEL.AWAITING_APPROVAL).map((r) => r.docNo)).size, kind: 'int' },
+        ],
+        ['Picking shortages and approved stock counts post by themselves. A manual adjustment, write-off or release waits for the supervisor; only a posted document moves stock or carries a value.', 'For the supervisor and the MD: billing never sees cost.'],
       );
     }
     case 'STOCK_VARIANCE': {

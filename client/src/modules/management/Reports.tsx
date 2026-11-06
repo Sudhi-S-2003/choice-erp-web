@@ -4,7 +4,7 @@
 // and supplier payments. URL: /reports?report=SALES&from=YYYY-MM-DD&to=YYYY-MM-DD (/purchase/reports for purchase).
 // A2: the collections register and the receivables ageing take &owner=<id>|UNASSIGNED and show totals by owner.
 // A3: the margin report (&by=ITEM|BRAND|CUSTOMER) is for the supervisor, the MD and purchase; the service refuses anyone else.
-import { AlertTriangle, BadgePercent, Boxes, CalendarRange, ClipboardList, Download, FileCheck2, FileSpreadsheet, Hourglass, Landmark, PackageX, ReceiptIndianRupee, Scale, Truck, Wallet } from 'lucide-react';
+import { AlertTriangle, BadgePercent, Banknote, Boxes, CalendarRange, ClipboardList, Coins, Download, Eraser, FileCheck2, FileMinus2, FileSpreadsheet, Hourglass, Landmark, PackageX, ReceiptIndianRupee, Scale, Truck, Wallet } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Badge, Button, PageHeader, Segmented, cx } from '../../components/ui';
@@ -34,6 +34,10 @@ const ICONS: Record<ReportId, ReactNode> = {
   SUPPLIER_PAYMENTS: <Wallet className="h-4 w-4" />,
   STOCK_VARIANCE: <Scale className="h-4 w-4" />,
   MARGIN: <BadgePercent className="h-4 w-4" />,
+  CREDIT_NOTES: <FileMinus2 className="h-4 w-4" />,
+  OFFICE_CASH: <Banknote className="h-4 w-4" />,
+  PETTY_CASH: <Coins className="h-4 w-4" />,
+  STOCK_DOCS: <Eraser className="h-4 w-4" />,
 };
 
 type Preset = DashboardPeriod | 'CUSTOM';
@@ -65,7 +69,7 @@ const numeric = (k?: ColumnKind) => k === 'money' || k === 'qty' || k === 'int' 
 const EXPIRY_TONE = { Expired: 'rose', 'Near expiry': 'amber', OK: 'emerald' } as const;
 
 /** Free-text columns may wrap; numbers, dates and document numbers stay on one line. */
-const WRAPS = new Set(['customer', 'item', 'description', 'reference', 'against', 'godown', 'supplier']);
+const WRAPS = new Set(['customer', 'item', 'description', 'reference', 'against', 'godown', 'supplier', 'narration', 'head', 'reason', 'goods']);
 
 export default function Reports() {
   const { role, id: actorId } = useActor();
@@ -82,7 +86,7 @@ export default function Reports() {
   const { data: ownerData } = useOwners();
   const owners = ownerData?.owners ?? [];
   const marginBy = (params.get('by') as MarginBy | null) ?? 'ITEM';
-  const { data: report, error, isFetching } = useReport({ report: id, from, to, ...(owner && { owner }), ...(id === 'MARGIN' && { marginBy, actorId }) });
+  const { data: report, error, isFetching } = useReport({ report: id, from, to, ...(owner && { owner }), ...(id === 'MARGIN' && { marginBy, actorId }), ...(id === 'STOCK_DOCS' && { actorId }) });
   const meta = available.find((r) => r.id === id)!;
 
   const set = (next: Record<string, string>) =>
@@ -269,7 +273,10 @@ function ReportTable({ report }: { report: Report }) {
     const customer = r.customerId ? () => navigate(`/billing/customers/${r.customerId}`) : null;
     switch (report.id) {
       case 'SALES':
-        return key === 'invoiceNo' ? () => setOrderId(String(r.orderId)) : key === 'customer' ? customer : null;
+        if (key === 'invoiceNo') return r.creditNoteId ? () => navigate(`/billing/credit-notes?note=${r.creditNoteId}`) : () => setOrderId(String(r.orderId));
+        return key === 'customer' ? customer : null;
+      case 'CREDIT_NOTES':
+        return key === 'cnNo' ? () => navigate(`/billing/credit-notes?note=${r.creditNoteId}`) : key === 'customer' ? customer : key === 'against' && r.orderId ? () => setOrderId(String(r.orderId)) : null;
       case 'COLLECTIONS':
         if (key === 'receiptNo') return r.orderId ? () => setOrderId(String(r.orderId)) : () => setReceiptId(String(r.receiptId));
         if (key === 'customer') return customer;

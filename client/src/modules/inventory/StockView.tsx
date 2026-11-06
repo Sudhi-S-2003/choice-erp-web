@@ -26,7 +26,7 @@ import { ExpiryBadge } from './PickVerify';
 
 type View = 'ALL' | 'LOW' | 'DAMAGE';
 
-/** Damage written off, valued at the estimated purchase cost (supervisor / MD view). */
+/** Damage logged, valued at the estimated purchase cost (supervisor / MD view). Real write-offs are A4's stock documents. */
 function DamageTable({ from }: { from: string | null }) {
   const { data: logs = [] } = useDamageLogs();
   const shown = logs.filter((l) => !from || localDay(l.loggedAt) >= from);
@@ -68,7 +68,7 @@ function DamageTable({ from }: { from: string | null }) {
           ))}
         </tbody>
       </table>
-      {shown.length === 0 && <p className="p-4 text-sm text-slate-400">Nothing written off in this period.</p>}
+      {shown.length === 0 && <p className="p-4 text-sm text-slate-400">Nothing logged in this period.</p>}
     </div>
   );
 }
@@ -219,7 +219,7 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
             options={[
               { value: 'ALL', label: 'All items' },
               { value: 'LOW', label: 'Low stock' },
-              { value: 'DAMAGE', label: 'Damage written off' },
+              { value: 'DAMAGE', label: 'Damage logged' },
             ]}
           />
         }

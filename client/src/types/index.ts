@@ -676,6 +676,7 @@ export interface CashHandover {
   billingAt: string | null;
 }
 
+/** A4: a line the closing takes out of the drawer: only E's cash supplier payments (petty cash now draws on office cash). */
 export interface CashExpense {
   note: string;
   amount: number;
@@ -702,8 +703,9 @@ export interface CounterOpening {
 
 /**
  * Daily counter closing (blueprint counter_closings, Module H). C2: the clerk first sets aside the
- * change float by denomination; everything else is collected cash, counted separately and handed to
- * the MD. Expected and variance cover collected cash only.
+ * change float by denomination; everything else is collected cash, counted separately. A4: it moves
+ * into the office cash book (it no longer goes straight to the MD). Expected and variance cover
+ * collected cash only.
  */
 export interface CounterClosing {
   id: string;
@@ -723,15 +725,15 @@ export interface CounterClosing {
   /** Driver cash billing received that day (from drivers or collectors). */
   driverCash: number;
   expenses: CashExpense[];
-  /** Collected cash the books expect: sales + collections + driver cash − expenses (float excluded). */
+  /** Collected cash the books expect: sales + collections + driver cash − supplier cash (float excluded). */
   expectedCash: number;
   /** Collected-cash count per denomination, keyed by face value (the float is counted separately). */
   denominations: Record<string, number>;
   countedCash: number;
   /** countedCash − expectedCash: positive = excess, negative = shortage. */
   variance: number;
-  /** Always the counted collected cash: the float stays in the drawer. */
-  cashHandedToMd: number;
+  /** A4: always the counted collected cash, moved into the office cash book; the float stays in the drawer. */
+  cashToOffice: number;
   notes: string | null;
 }
 
@@ -777,6 +779,11 @@ export interface AuditRefs {
   yardId?: string;
   /** A3: a price list or customer price change. */
   itemId?: string;
+  /** A4: a credit note, a return inspection, a stock document, a cash voucher. */
+  creditNoteId?: string;
+  inspectionId?: string;
+  stockDocId?: string;
+  voucherId?: string;
   /** F: a scanned document, a new-product request, a customer notice, an outbox e-mail. */
   scanId?: string;
   productRequestId?: string;
@@ -812,11 +819,18 @@ export interface Settings {
   /** A3: the Tally ledgers the discount and freight lines post to (CTL Trade Discount / CARRIAGE OUTWARDS). */
   discountLedger: string;
   freightLedger: string;
+  /** A4: billing issues a credit note alone up to this total; above it the supervisor approves (₹5,000). */
+  creditNoteLimit: number;
+  /** A4: billing pays a petty cash voucher alone up to this amount; above it the supervisor approves (₹2,000). */
+  pettyCashLimit: number;
+  /** A4: the Tally ledgers cash vouchers post to (CASH IN HAND - OFFICE; Payment to CASH TAKEN BY MD). */
+  officeCashLedger: string;
+  mdCashLedger: string;
 }
 
 /**
  * A1: the invoice series of a company's Tally voucher types. INST = Sales (I) Institutions, RET = Sales (R),
- * LULU = Sales - Lulu. CN (Credit Note) is defined but unused until A4.
+ * LULU = Sales - Lulu. CN (Credit Note) is issued from A4.
  */
 export type InvoiceSeriesKey = 'INST' | 'RET' | 'LULU';
 
@@ -845,6 +859,13 @@ export interface NumberSeries {
   PB: number;
   PAY: number;
   SC: number;
+  /** A4: stock adjustments, write-offs, quarantine releases, cash to the MD, contra and petty cash vouchers (not editable). */
+  ADJ: number;
+  WO: number;
+  REL: number;
+  CMD: number;
+  CTR: number;
+  PCV: number;
   /** F: scanned documents, new-product requests and customer notices (not editable). */
   SCN: number;
   NPR: number;
@@ -1199,6 +1220,16 @@ export interface Database {
   emailTemplates: EmailTemplate[];
   notices: CustomerNotice[];
   emailOutbox: EmailMessage[];
+  /** A4: credit notes and their godown inspections, stock documents, the office cash book and its vouchers. */
+  creditNotes: CreditNote[];
+  returnInspections: ReturnInspection[];
+  stockDocs: StockDoc[];
+  officeCash: OfficeCashEntry[];
+  mdCashVouchers: MdCashVoucher[];
+  contraVouchers: ContraVoucher[];
+  pettyVouchers: PettyVoucher[];
+  bankAccounts: BankAccount[];
+  expenseHeads: ExpenseHead[];
   audit: AuditEvent[];
   settings: Settings;
   series: NumberSeries;
@@ -1249,6 +1280,267 @@ export interface OpeningState {
   stockEstimated: boolean;
   imports: OpeningImport[];
   cashBank: CashBankOpening[];
+}
+
+// ---------------------------------------------------------------------------
+// A4: credit notes, returns, stock documents, office cash, petty cash
+// ---------------------------------------------------------------------------
+
+/** Goods returned against an invoice; a price correction against an invoice (value only); an on-account credit (no invoice, goods optional). */
+export type CreditNoteKind = 'GOODS_RETURN' | 'PRICE_CORRECTION' | 'ON_ACCOUNT';
+
+/** Numbered only when issued, so a rejected note never leaves a gap in the series (Tally's has none). */
+export type CreditNoteStatus = 'AWAITING_APPROVAL' | 'ISSUED' | 'REJECTED';
+
+/** Preset reasons; OTHER needs a note. */
+export type CreditNoteReason = 'GOODS_RETURNED' | 'DAMAGED_IN_TRANSIT' | 'NEAR_EXPIRY' | 'WRONG_ITEM' | 'RATE_CORRECTION' | 'SCHEME' | 'SHORT_SUPPLY' | 'OTHER';
+
+export interface CreditNoteLine {
+  id: string;
+  itemId: string;
+  /** The invoice line it credits (null on an on-account note). */
+  orderItemId: string | null;
+  /** Null = value only (a price correction, about 11% of Tally's lines): no quantity, no stock. */
+  qty: number | null;
+  /** Rate on the invoice, or typed on an on-account note (null when value only). */
+  rate: number | null;
+  gstRate: number;
+  hsnCode: string;
+  taxableAmount: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  lineTotal: number;
+  /** The godown and batch the goods left from (null on an on-account note: the godown chooses). */
+  godownId: string | null;
+  batchId: string | null;
+  /** What the godown recorded at the return inspection (null until then). */
+  goodQty: number | null;
+  damagedQty: number | null;
+  notReceivedQty: number | null;
+}
+
+export interface CreditNote {
+  id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
+  /** CTL/CN-281/26-27. Null until it is issued. */
+  cnNo: string | null;
+  kind: CreditNoteKind;
+  status: CreditNoteStatus;
+  customerId: string;
+  orderId: string | null;
+  invoiceNo: string | null;
+  reason: CreditNoteReason;
+  note: string | null;
+  isInterState: boolean;
+  placeOfSupply: string;
+  lines: CreditNoteLine[];
+  subtotal: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  /** The invoice's after-tax discount, pro rata on the goods credited (never more was collected). */
+  discountAmount: number;
+  roundOff: number;
+  total: number;
+  /** Agst Ref: what reduced open bills, at issue and by later set-offs. */
+  allocations: BillAllocation[];
+  /** New Ref: credit still sitting on the customer's account. */
+  onAccount: number;
+  /** Billing asked to pay the credit back in cash (cash sales only; the supervisor always approves). */
+  refundCash: boolean;
+  /** Cash actually paid back from office cash. */
+  cashRefunded: number;
+  /** Why it waits for the supervisor (the limit, a cash refund). Empty = billing issued it alone. */
+  approvalReasons: string[];
+  inspectionId: string | null;
+  /** Simulated IRN for a GST customer (document type CRN). Returns normally have no e-Way Bill: none is generated. */
+  einvoice: EInvoiceInfo | null;
+  createdBy: string;
+  createdAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+  issuedAt: string | null;
+}
+
+export interface ReturnInspectionLine {
+  id: string;
+  creditNoteLineId: string;
+  itemId: string;
+  returnedQty: number;
+  /** Suggested from the invoice line; the godown confirms where the goods actually went. */
+  godownId: string | null;
+  batchId: string | null;
+  goodQty: number | null;
+  damagedQty: number | null;
+  notReceivedQty: number | null;
+  note: string | null;
+  /** The stock item it posts to in Tally: the WM- name at World Market. */
+  tallyStockItem: string | null;
+}
+
+/** A credit note with goods: the godown records what actually came back. Stock moves only at this sign-off. */
+export interface ReturnInspection {
+  id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
+  creditNoteId: string;
+  cnNo: string;
+  customerId: string;
+  status: 'AWAITING_INSPECTION' | 'INSPECTED';
+  lines: ReturnInspectionLine[];
+  notReceivedQty: number;
+  createdAt: string;
+  inspectedBy: string | null;
+  inspectedAt: string | null;
+  /** Billing or the supervisor acknowledged the goods flagged as not received. */
+  flagAckBy: string | null;
+  flagAckAt: string | null;
+  flagAckNote: string | null;
+}
+
+/** ADJUSTMENT moves physical stock; WRITE_OFF clears quarantined stock (physical and quarantined fall); RELEASE returns it to sale. */
+export type StockDocKind = 'ADJUSTMENT' | 'WRITE_OFF' | 'RELEASE';
+/** PICK_SHORTAGE and STOCK_COUNT are automatic and already checked; MANUAL waits for the supervisor. */
+export type StockDocSource = 'PICK_SHORTAGE' | 'STOCK_COUNT' | 'MANUAL';
+export type StockDocStatus = 'AWAITING_APPROVAL' | 'POSTED' | 'REJECTED';
+export type StockDocReason = 'PICK_SHORTAGE' | 'COUNT_VARIANCE' | 'SHORT_FOUND' | 'EXCESS_FOUND' | 'BATCH_CORRECTION' | 'DAMAGED' | 'EXPIRED' | 'PEST' | 'WRONGLY_QUARANTINED' | 'REPACKED' | 'OTHER';
+
+export interface StockDocLine {
+  id: string;
+  batchId: string;
+  itemId: string;
+  godownId: string;
+  /** ADJUSTMENT: signed change to physical stock. WRITE_OFF / RELEASE: the quantity leaving quarantine (always positive). */
+  qty: number;
+  /** Physical and quarantined quantity either side of the posting (null until posted). */
+  physicalBefore: number | null;
+  physicalAfter: number | null;
+  quarantinedBefore: number | null;
+  quarantinedAfter: number | null;
+  /** Fixed at posting: the last purchase rate and qty × rate. Only the supervisor, the MD and purchase read these. */
+  costRate: number | null;
+  value: number | null;
+  /** The stock item it posts to in Tally's Stock Journal: the WM- name at World Market. */
+  tallyStockItem: string | null;
+}
+
+export interface StockDoc {
+  id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
+  /** ADJ-00001/26-27, WO-00001/26-27, REL-00001/26-27. */
+  docNo: string;
+  kind: StockDocKind;
+  source: StockDocSource;
+  status: StockDocStatus;
+  reason: StockDocReason;
+  note: string | null;
+  godownId: string;
+  lines: StockDocLine[];
+  /** The order (a picking shortage) or the stock count that produced it. */
+  orderId: string | null;
+  countId: string | null;
+  createdBy: string;
+  createdAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+  postedAt: string | null;
+}
+
+export type OfficeCashKind = 'OPENING' | 'COUNTER_CLOSING' | 'CASH_TO_MD' | 'BANK_DEPOSIT' | 'BANK_WITHDRAWAL' | 'PETTY_CASH' | 'CREDIT_NOTE_REFUND';
+
+/** One line of a company's office cash book. The running balance is worked out on read and can never go below zero. */
+export interface OfficeCashEntry {
+  id: string;
+  /** A1: the company (book) the document belongs to, stamped when it is saved. */
+  companyCode?: CompanyCode;
+  at: string;
+  /** Business day (YYYY-MM-DD). */
+  date: string;
+  kind: OfficeCashKind;
+  /** The document: the closing's date, a voucher number, a credit note number. */
+  ref: string;
+  cashIn: number;
+  cashOut: number;
+  narration: string;
+  by: string;
+  closingId?: string;
+  voucherId?: string;
+  creditNoteId?: string;
+}
+
+/** Payment: Dr CASH TAKEN BY MD, Cr CASH IN HAND - OFFICE. Any time, any amount (not every day: about 10 times in 17 days in Tally). */
+export interface MdCashVoucher {
+  id: string;
+  companyCode?: CompanyCode;
+  voucherNo: string;
+  amount: number;
+  note: string | null;
+  debitLedger: string;
+  creditLedger: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export type ContraType = 'DEPOSIT' | 'WITHDRAWAL' | 'BANK_TO_BANK';
+
+/** Contra: cash to bank (TRANSACTIONTYPE Cash), bank to cash, or bank to bank (no office cash moves). */
+export interface ContraVoucher {
+  id: string;
+  companyCode?: CompanyCode;
+  voucherNo: string;
+  type: ContraType;
+  fromBankId: string | null;
+  toBankId: string | null;
+  amount: number;
+  reference: string | null;
+  note: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export type PettyVoucherStatus = 'AWAITING_APPROVAL' | 'PAID' | 'REJECTED';
+
+/** A cash expense from office cash, with an expense head. Bank-paid expenses are out of scope. */
+export interface PettyVoucher {
+  id: string;
+  companyCode?: CompanyCode;
+  voucherNo: string;
+  headId: string;
+  paidTo: string;
+  amount: number;
+  note: string | null;
+  status: PettyVoucherStatus;
+  createdBy: string;
+  createdAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+  paidAt: string | null;
+}
+
+/** A per-company bank for Contra vouchers. Demo names are invented; real names come from the local dataset only. */
+export interface BankAccount {
+  id: string;
+  name: string;
+  /** The ledger exactly as in Tally (real data only). */
+  tallyName: string | null;
+  active: boolean;
+}
+
+/** A per-company expense head: real data from the Tally ledgers under expense groups, the demo has generic ones. */
+export interface ExpenseHead {
+  id: string;
+  name: string;
+  tallyName: string | null;
+  group: string | null;
+  /** Real data: how many sampled cash payments used it (most-used heads list first). */
+  sampledCount: number;
+  active: boolean;
 }
 
 // ---------------------------------------------------------------------------

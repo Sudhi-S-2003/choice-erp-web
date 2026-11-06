@@ -21,6 +21,8 @@ export const OUTBOX_OPS = {
   verifyOrder: api.verifyOrder,
   requestRecheck: api.requestRecheck,
   inspectGrn: api.inspectGrn,
+  inspectReturn: api.inspectReturn,
+  raiseStockDoc: api.raiseStockDoc,
   submitCount: api.submitCount,
   logDamage: api.logDamage,
   createTransfer: api.createTransfer,

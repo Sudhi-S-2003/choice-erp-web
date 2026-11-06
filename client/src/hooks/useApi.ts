@@ -61,6 +61,17 @@ export const useCustomerPrices = (customerId: string | null | undefined) =>
 export const usePricePreview = (input: PriceCheckInput | null, actorId: string, role?: string) =>
   useQuery({ queryKey: ['price-preview', input, actorId, role], queryFn: () => api.pricePreview(input!, actorId), enabled: !!input, placeholderData: (prev) => prev, retry: false });
 export const usePriceReview = (orderId: string, actorId: string, role?: string) => useQuery({ queryKey: ['price-review', orderId, actorId, role], queryFn: () => api.priceReview(orderId, actorId), retry: false });
+// A4: credit notes, returned goods, stock documents (cost only comes back for those who may see it), office cash.
+export const useCreditNotes = () => useQuery({ queryKey: ['credit-notes'], queryFn: api.creditNotes });
+export const useCreditNote = (id: string | undefined) => useQuery({ queryKey: ['credit-note', id], queryFn: () => api.creditNote(id!), enabled: !!id });
+export const useCreditableInvoices = (search: string) => useQuery({ queryKey: ['creditable-invoices', search], queryFn: () => api.creditableInvoices(search), placeholderData: (prev) => prev });
+export const useInvoiceForCredit = (orderId: string | null) => useQuery({ queryKey: ['invoice-for-credit', orderId], queryFn: () => api.invoiceForCredit(orderId!), enabled: !!orderId });
+export const useCreditNotePreview = (input: unknown | null) => useQuery({ queryKey: ['credit-note-preview', input], queryFn: () => api.previewCreditNote(input), enabled: !!input, placeholderData: (prev) => prev, retry: false });
+export const useReturns = () => useQuery({ queryKey: ['returns'], queryFn: api.returns });
+export const useReturnInspection = (id: string | undefined) => useQuery({ queryKey: ['return', id], queryFn: () => api.returnInspection(id!), enabled: !!id });
+export const useStockDocs = (actorId: string, role?: string) => useQuery({ queryKey: ['stock-docs', actorId, role], queryFn: () => api.stockDocs(actorId) });
+export const useOfficeCash = () => useQuery({ queryKey: ['office-cash'], queryFn: api.officeCash });
+export const useCashLists = () => useQuery({ queryKey: ['cash-lists'], queryFn: api.cashLists });
 export const useDriverTrips = (driverId: string) =>
   useQuery({ queryKey: ['driver-trips', driverId], queryFn: () => api.driverTrips(driverId) });
 export const useReceivables = () => useQuery({ queryKey: ['receivables'], queryFn: api.receivables });

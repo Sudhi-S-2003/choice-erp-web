@@ -9,6 +9,9 @@ import * as company from './company';
 import * as compliance from './compliance';
 import { getDb } from './db';
 import * as counter from './counter';
+import * as creditNotes from './creditNotes';
+import * as officeCash from './officeCash';
+import * as stockDocs from './stockDocs';
 import * as crew from './crew';
 import * as dashboard from './dashboard';
 import * as dispatch from './dispatch';
@@ -252,5 +255,37 @@ export const api = {
   priceReview: (orderId: string, actorId: string) => call(() => pricing.priceReview(orderId, actorId)),
   approvePrice: (id: string, note: string, actorId: string) => call(() => orders.approvePriceHold(id, { note }, actorId)),
   rejectPrice: (id: string, note: string, actorId: string) => call(() => orders.rejectPriceHold(id, { note }, actorId)),
+  // A4: credit notes and returned goods.
+  creditNotes: () => call(creditNotes.creditNotes),
+  creditNote: (id: string) => call(() => creditNotes.getCreditNote(id)),
+  creditableInvoices: (search: string) => call(() => creditNotes.creditableInvoices(search)),
+  invoiceForCredit: (orderId: string) => call(() => creditNotes.invoiceFor(orderId)),
+  previewCreditNote: (body: unknown) => call(() => creditNotes.previewCreditNote(body)),
+  raiseCreditNote: (body: unknown, actorId: string) => call(() => creditNotes.raiseCreditNote(body, actorId)),
+  approveCreditNote: (id: string, note: string, actorId: string) => call(() => creditNotes.approveCreditNote(id, { note }, actorId)),
+  rejectCreditNote: (id: string, note: string, actorId: string) => call(() => creditNotes.rejectCreditNote(id, { note }, actorId)),
+  setOffCredit: (id: string, body: unknown, actorId: string) => call(() => creditNotes.setOffCredit(id, body, actorId)),
+  returns: () => call(creditNotes.listReturns),
+  returnInspection: (id: string) => call(() => creditNotes.getReturn(id)),
+  inspectReturn: (id: string, body: unknown, actorId: string) => call(() => creditNotes.inspectReturn(id, body, actorId)),
+  acknowledgeReturnFlag: (id: string, note: string, actorId: string) => call(() => creditNotes.acknowledgeReturnFlag(id, { note }, actorId)),
+
+  // A4: stock adjustments, write-offs and releases.
+  stockDocs: (actorId: string) => call(() => stockDocs.listStockDocs(actorId)),
+  raiseStockDoc: (body: unknown, actorId: string) => call(() => stockDocs.raiseStockDoc(body, actorId)),
+  approveStockDoc: (id: string, note: string, actorId: string) => call(() => stockDocs.approveStockDoc(id, { note }, actorId)),
+  rejectStockDoc: (id: string, note: string, actorId: string) => call(() => stockDocs.rejectStockDoc(id, { note }, actorId)),
+
+  // A4: the office cash book, cash to the MD, Contra, petty cash, banks and expense heads.
+  officeCash: () => call(officeCash.listOfficeCash),
+  cashLists: () => call(officeCash.listCashLists),
+  cashToMd: (body: unknown, actorId: string) => call(() => officeCash.cashToMd(body, actorId)),
+  recordContra: (body: unknown, actorId: string) => call(() => officeCash.recordContra(body, actorId)),
+  raisePetty: (body: unknown, actorId: string) => call(() => officeCash.raisePetty(body, actorId)),
+  approvePetty: (id: string, note: string, actorId: string) => call(() => officeCash.approvePetty(id, { note }, actorId)),
+  rejectPetty: (id: string, note: string, actorId: string) => call(() => officeCash.rejectPetty(id, { note }, actorId)),
+  saveBank: (body: unknown, actorId: string) => call(() => officeCash.saveBank(body, actorId)),
+  saveExpenseHead: (body: unknown, actorId: string) => call(() => officeCash.saveExpenseHead(body, actorId)),
+
   einvoiceJson: (orderId: string) => call(() => compliance.einvoiceJson(getDb() as Database, getDb().orders.find((o) => o.id === orderId)! as SalesOrder)),
 };

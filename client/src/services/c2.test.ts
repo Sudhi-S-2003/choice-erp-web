@@ -227,20 +227,20 @@ describe('change float kept out of the books (C2 C, point 14)', () => {
     expect(activityRows(db())[0]).toMatchObject({ area: 'CASH', closing: { date: localDate(), opening: true } });
   });
 
-  it('expects collected cash only, sets the float aside by denomination and hands every counted rupee to the MD', () => {
+  it('expects collected cash only, sets the float aside by denomination and moves every counted rupee to office cash', () => {
     orders.createCounterSale(
       { customerId: 'cust-006', priceLevel: 'Cash & Carry', deliveryRequired: false, paymentMode: 'CASH', submitToInventory: false, items: [{ itemId: 'item-fort-sun', godownId: 'gdn-chk', quantity: 2, unitPrice: 180 }] },
       { components: [{ mode: 'CASH', amount: 378 }] },
       BILLING,
     );
-    const close = (extra: object) => closeCounter({ floatDenominations: FLOAT, denominations: { 200: 1, 100: 1, 50: 1, 20: 1, 5: 1, 2: 1, 1: 1 }, expenses: [], ...extra }, BILLING);
+    const close = (extra: object) => closeCounter({ floatDenominations: FLOAT, denominations: { 200: 1, 100: 1, 50: 1, 20: 1, 5: 1, 2: 1, 1: 1 }, ...extra }, BILLING);
     expect(() => close({})).toThrow(/Count the ₹4,000.00 change float to open the counter/);
     openToday();
     expect(() => close({ floatDenominations: { ...FLOAT, 10: 49 } })).toThrow(/Set aside exactly the ₹4,000.00 change float; ₹3,990.00/);
     // Expected = ₹378 counter cash; no ₹4,000 in it.
     const c = close({});
-    expect(c).toMatchObject({ changeFloat: 4000, floatDenominations: FLOAT, expectedCash: 378, countedCash: 378, variance: 0, cashHandedToMd: 378 });
-    expect(lastEvent('COUNTER_CLOSED').detail).toBe(`${localDate()}: expected ₹378.00, counted ₹378.00; ₹378.00 handed to MD; change float ₹4,000.00 set aside (not in the books)`);
+    expect(c).toMatchObject({ changeFloat: 4000, floatDenominations: FLOAT, expectedCash: 378, countedCash: 378, variance: 0, cashToOffice: 378 });
+    expect(lastEvent('COUNTER_CLOSED').detail).toBe(`${localDate()}: expected ₹378.00, counted ₹378.00; ₹378.00 moved to office cash (now ₹10,378.00); change float ₹4,000.00 set aside (not in the books)`);
     // The float never reaches the reports or the dashboard's cash.
     const today = localDate();
     expect(buildReport(db(), { report: 'COLLECTIONS', from: today, to: today }).totals).toMatchObject({ cash: 378 });
@@ -257,7 +257,7 @@ describe('change float kept out of the books (C2 C, point 14)', () => {
     // A ₹100 note is missing from the drawer: the float is still set aside whole, so collected cash is ₹100 short.
     expect(() => closeCounter({ floatDenominations: FLOAT, denominations: { 200: 1, 50: 1, 20: 1, 5: 1, 2: 1, 1: 1 } }, BILLING)).toThrow(/Collected cash is short by ₹100.00/);
     const c = closeCounter({ floatDenominations: FLOAT, denominations: { 200: 1, 50: 1, 20: 1, 5: 1, 2: 1, 1: 1 }, notes: 'One ₹100 note missing' }, BILLING);
-    expect(c).toMatchObject({ expectedCash: 378, countedCash: 278, variance: -100, cashHandedToMd: 278 });
+    expect(c).toMatchObject({ expectedCash: 378, countedCash: 278, variance: -100, cashToOffice: 278 });
     expect(lastEvent('CASH_VARIANCE').detail).toMatch(/Shortage of ₹100.00 in collected cash/);
     expect(buildDashboard(db(), 'TODAY').exceptions.cashVariance).toMatchObject({ withVariance: 1, shortage: -100 });
   });
@@ -275,7 +275,7 @@ describe('change float kept out of the books (C2 C, point 14)', () => {
     expect(demo.counterClosings.length).toBeGreaterThan(20);
     for (const c of demo.counterClosings) {
       expect(countCash(c.floatDenominations), c.date).toBe(4000);
-      expect(c.cashHandedToMd).toBe(c.countedCash);
+      expect(c.cashToOffice).toBe(c.countedCash);
       expect(c.expectedCash).toBe(Math.round((c.cashSales + c.cashCollections + c.driverCash - c.expenses.reduce((s, e) => s + e.amount, 0)) * 100) / 100);
       expect(c.expectedCash).toBeGreaterThanOrEqual(0);
       expect(c.countedCash).toBeGreaterThanOrEqual(0);
@@ -532,7 +532,7 @@ describe('Scenario 15 (testing-and-demo-script.md): C2 on a fresh seed', () => {
     receiveFromCollector({ tripId: t.tripId, amount: 1000 }, BILLING);
     expect(counterDay()).toMatchObject({ changeFloat: 4000, cashSales: 0, cashCollections: 0, driverCash: 1000 });
     const c = closeCounter({ floatDenominations: FLOAT, denominations: { 500: 2 } }, BILLING);
-    expect(c).toMatchObject({ expectedCash: 1000, countedCash: 1000, variance: 0, cashHandedToMd: 1000 });
+    expect(c).toMatchObject({ expectedCash: 1000, countedCash: 1000, variance: 0, cashToOffice: 1000 });
     // Crew board and the activity log.
     const delivered = crewBoard().stages.find((s) => s.key === 'DELIVERED')!;
     expect(delivered.orders[0]).toMatchObject({ invoiceNo: 'CR-03009/26-27', customer: 'THE JADE WOK', phone: '9744556677' });

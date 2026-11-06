@@ -1,5 +1,5 @@
 // Blueprint Module M: configurable credit / compliance rules, editable by the supervisor.
-import { Building2, Hash, Save, Settings2, SlidersHorizontal, Store, Tags, Upload, UsersRound, Warehouse } from 'lucide-react';
+import { Building2, Hash, Landmark, Save, Settings2, SlidersHorizontal, Store, Tags, Upload, UsersRound, Warehouse } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Navigate, NavLink } from 'react-router-dom';
 import { Button, cx, PageHeader } from '../../components/ui';
@@ -23,6 +23,11 @@ const FIELDS = [
   { key: 'discountLimitPct', label: 'Billing’s discount limit', unit: '% of the invoice', hint: 'Also capped at this % of the invoice value (taxable + GST + freight). 0 = no % limit. With both set, the lower one applies.' },
   { key: 'discountLedger', label: 'Discount ledger (Tally)', unit: 'ledger name', hint: 'The after-tax discount line posts to this ledger (CTL: Trade Discount; FS: DISCOUNT ALLOWED).', text: true },
   { key: 'freightLedger', label: 'Freight ledger (Tally)', unit: 'ledger name', hint: 'The freight line posts to this ledger, untaxed (CTL: CARRIAGE OUTWARDS; FS has none, so PACKING AND FORWARDING).', text: true },
+  // A4: billing's limits on credit notes and petty cash, and the ledgers cash vouchers post to.
+  { key: 'creditNoteLimit', label: 'Billing’s credit note limit', unit: '₹ per note', hint: 'Billing issues a credit note alone up to this total. Above it, and for every cash refund, the note waits for you.' },
+  { key: 'pettyCashLimit', label: 'Billing’s petty cash limit', unit: '₹ per voucher', hint: 'Billing pays a petty cash voucher alone up to this amount. Above it, the voucher waits for you.' },
+  { key: 'officeCashLedger', label: 'Office cash ledger (Tally)', unit: 'ledger name', hint: 'Cash vouchers post against this ledger.', text: true },
+  { key: 'mdCashLedger', label: 'Cash to MD ledger (Tally)', unit: 'ledger name', hint: 'Cash to the MD posts as a Payment to this ledger.', text: true },
 ] as const;
 
 type Key = (typeof FIELDS)[number]['key'];
@@ -38,6 +43,8 @@ const TABS = [
   { to: '/admin/settings/owners', label: 'Collection owners', icon: UsersRound, roles: ['ADMIN', 'MANAGEMENT'] },
   // A3: price lists per level and customer prices (purchase edits them from its own desk).
   { to: '/admin/settings/prices', label: 'Price lists', icon: Tags, roles: ['ADMIN', 'MANAGEMENT'] },
+  // A4: per-company banks (Contra) and expense heads (petty cash).
+  { to: '/admin/settings/cash', label: 'Banks & expense heads', icon: Landmark, roles: ['ADMIN', 'MANAGEMENT'] },
 ] as const;
 
 /** Page frame shared by the Rules & settings screens; the MD only sees the company master. */

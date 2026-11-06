@@ -1,6 +1,6 @@
 # Choice ERP MVP: Combined Test Run
 
-One pass through every feature, from MVP through Phase A, Phase B, the compliance add-on, C1 (security load check, recheck, edits until release, revoke, driver cheques), C2 (several roles per person, trip collectors, the change float, handovers, the crew board, product codes), E (purchase: suppliers, POs with approval, two-step receiving, supplier bills, payments; stock-take blind counts) D (supervisor overrides on trips on the road, yards and vehicle location, offline mode), F (scan & identify, customer e-mail) A1 (two companies, a sister-company sale, opening balances, real data locally), A2 (World Market items, collection owners, channels, the item master) and A3 (price lists, customer prices, rate reasons, the price hold, margin, the discount after tax, freight). It takes about two and a half hours.
+One pass through every feature, from MVP through Phase A, Phase B, the compliance add-on, C1 (security load check, recheck, edits until release, revoke, driver cheques), C2 (several roles per person, trip collectors, the change float, handovers, the crew board, product codes), E (purchase: suppliers, POs with approval, two-step receiving, supplier bills, payments; stock-take blind counts) D (supervisor overrides on trips on the road, yards and vehicle location, offline mode), F (scan & identify, customer e-mail) A1 (two companies, a sister-company sale, opening balances, real data locally), A2 (World Market items, collection owners, channels, the item master), A3 (price lists, customer prices, rate reasons, the price hold, margin, the discount after tax, freight) and A4 (credit notes, returned goods, stock adjustments and write-offs, office cash, petty cash). It takes about two and three-quarter hours.
 
 The full narrative, with every expected value spelled out, is in `testing-and-demo-script.md` (§ numbers are given in brackets). This checklist runs the same steps once, in one order, and checks each figure in one place.
 
@@ -135,14 +135,14 @@ The full narrative, with every expected value spelled out, is in `testing-and-de
    * **Change float:** type ₹500 × 7 → ✅ the total shows ₹3,500 of ₹4,000 and **Open counter** stays disabled. Click **Fill the usual make-up** (₹100 × 20, ₹50 × 20, ₹20 × 25, ₹10 × 50) → **Open counter**. ✅ *Counted at opening by Anjali M*.
    * TRIP-2026-0046 shows ₹1,000. Type `900`: ✅ a note becomes required. Put it back to `1000`.
    * Click **Receive cash**. ✅ Cash with drivers is ₹0.
-3. Add expense *Tea & snacks* `120`. ✅ Expected collected cash **₹31,048** (168 + 30,000 + 1,000 − 120; the float is not in it).
+3. **Office cash → Petty cash voucher:** *Tea and snacks*, `Tea stall`, `120`. ✅ **PCV-00001**, office cash ₹10,000 → ₹9,880. **Counter closing:** ✅ Expected collected cash **₹31,168** (168 + 30,000 + 1,000; the float and petty cash are not in it).
 4. Count:
    * **Float set aside:** the usual make-up. ✅ ₹4,000 in green. (Change ₹10 × 50 to 49: ✅ *Set aside exactly ₹4,000.00 as the float*, Close disabled. Put it back.)
-   * **Collected cash:** ₹500 × 61, ₹200 × 2, ₹20 × 2, ₹5 × 1, ₹2 × 1, ₹1 × 1. ✅ ₹30,948, **short ₹100**.
+   * **Collected cash:** ₹500 × 61, ₹200 × 2, ₹100 × 1, ₹20 × 3, ₹5 × 1, ₹2 × 1, ₹1 × 1. ✅ ₹31,068, **short ₹100**.
    * ✅ **Close counter** stays disabled until you add a note.
 5. Close. Check:
-   * ✅ A warning toast: *₹30,948.00 to the MD … Shortage of ₹100.00*.
-   * ✅ The card shows Expected ₹31,048, Counted ₹30,948, Variance −₹100, Handed to MD ₹30,948, and the float set aside.
+   * ✅ A warning toast: *₹31,068.00 moved to office cash … Shortage of ₹100.00*.
+   * ✅ The card shows Expected ₹31,168, Counted ₹31,068, Variance −₹100, Moved to office cash ₹31,068, and the float set aside. Office cash **₹40,948**.
    * ✅ Today is top of *Recent closings*.
    * ✅ A second closing for today is refused.
 
@@ -170,10 +170,10 @@ Then:
 
 **Activity log** (Arun → Management → Activity log, **Today**):
 
-* ✅ **55 entries**:
+* ✅ **56 entries**:
   * Orders 9 · Credit 2 · Picking 4 · Damage 1 · Counter sales 1
   * **Security & loading 10** (3 *Assigned for loading*, 3 *Load checked*, 2 *Trip assigned for loading*, 2 *Load check signed off*)
-  * **Dispatch 11** (3 *Invoiced & released*, 3 *e-Invoice IRN generated*, 3 *e-Way Bill generated*, 2 *Trip released*) · Delivery 10 · Collections 1 · **Cash 4** · Staff & handovers 0 · Settings 2
+  * **Dispatch 11** (3 *Invoiced & released*, 3 *e-Invoice IRN generated*, 3 *e-Way Bill generated*, 2 *Trip released*) · Delivery 10 · Collections 1 · **Cash 4** · Office cash 1 · Staff & handovers 0 · Settings 2
 * ✅ Search `CW-05696`. The trail runs:
   1. Submitted (→ Credit Hold)
   2. Override approved
@@ -363,7 +363,7 @@ Run this after **Reset demo** (a separate run: SCN-00001…00004, NPR-0001 → C
 A separate run: **Reset demo** in CTL and in FS first (header → company → reset each).
 
 1. **Sign out** → ✅ two tiles: CTL *Main · World Market*, `CW · CR · CLU`; FS *Main*, `FW · FR · FLU` (and **Real data (local)** only on a PC with the dataset). **CTL → Demo data.**
-2. **Arun → Document numbering (CTL):** ✅ CW-05696, CR-03009, CLU-00001, **CTL/CN** read-only (*issued from A4*). **Godowns:** ✅ Main (Chackai) + World Market, *Company: CTL*, Deactivate / Move disabled while stocked.
+2. **Arun → Document numbering (CTL):** ✅ CW-05696, CR-03009, CLU-00001, **CTL/CN** next 1 (*not zero-filled*). **Godowns:** ✅ Main (Chackai) + World Market, *Company: CTL*, Deactivate / Move disabled while stocked.
 3. Header → **FS**: ✅ order entry's source godown is only **Pettah**; numbering **FW-01201, FR-00801, FLU-00001, FS/CN**; one godown, *no transfers*; Manoj's phone has **no Transfers tab**.
 4. **FS sale + release:** counter sale to CASH SALES (1 sauce, ₹32) → ✅ **FR-00801**, **RCT-00001**; delivery to Pettah Bake House (6 cream, credit) → load check → release → ✅ **FW-01201** with IRN and e-Way Bill, **TRIP-2026-0001**.
 5. **CTL sale to the sister:** CTL → New order → **FOOD SOLUTIONS (sister company)**, counter pickup, cash, 10 sauces → **Instant counter sale**, ₹323 → ✅ **CW-05696** with IRN.
@@ -409,6 +409,23 @@ A separate run: **Reset demo** in CTL first (it mints ORD-2026-0001…0004, CR-0
 11. **Divya → Purchase → Price lists:** ✅ Edit and Import CSV; customer prices read-only. **Arun → Customer prices → Hotel Sea Pearl**, FORTUNE `175` with a reason → ✅ saved, editable, removable, audited.
 12. **375 px:** ✅ Price lists, Price approvals and New order (reason row, discount box) fit without sideways scrolling.
 13. *(Local PC with the dataset only; rebuild it first — a pre-A3 dataset is refused)* **CTL real → Price lists:** ✅ **590 priced · 2,477 blank** per list; a sampled customer's prices ✅ *Most frequent sampled rate: n×, last …*; New order ✅ *Customer ₹… · n× to …*; a never-sampled item ✅ *No list price* + reason. **FS real:** ✅ **376 priced · 2,999 blank**.
+
+## Part 12h: A4 — credit notes, returned goods, stock documents, office cash, petty cash (§15h)
+
+A separate run: **Reset demo** in CTL first (it mints CW-05696, CR-03009, RCT-00001, CTL/CN-1…4, PCV-00001/2, CMD-00001, CTR-00001…3, WO-00001, REL-00001, ADJ-00001). Manoj at 375 px.
+
+1. **Anjali → Office cash:** ✅ **₹10,000.00**. Petty *Tea and snacks* `350` → ✅ PCV-00001 paid, ₹9,650. *Loading and unloading* `2500` → ✅ PCV-00002 waiting, ₹9,650. **Arun → Cash & stock approvals** approves → ✅ ₹7,150.
+2. **Cash to the MD** `5000` → ✅ CMD-00001, ₹2,150; `3000` → ✅ disabled, *holds ₹2,150.00*. Contra: withdrawn Anantha `8000` ✅ ₹10,150; deposited Malabar `3000` ✅ ₹7,150; bank to bank `1000` ✅ ₹7,150.
+3. **Hotel Sea Pearl**, Counter pickup, `mmc` × 10 at ₹259.20 → **Instant counter sale**: **+ On account**, type `2722`, remove the Cash row → ✅ **CW-05696**, ₹2,722; MM-551 80 → 70. **Credit note** on it, `2`, *Goods returned* → ✅ ₹518.40 + ₹25.92, **₹544**, **CTL/CN-1**, IRN, *Goods: with the godown*; outstanding down ₹544; stock still 70. **Download PDF** ✅ CREDIT NOTE.
+4. **Manoj → Returns** (badge) → `1` good, `1` damaged → ✅ MM-551 **72**, quarantined **1**; no sideways scroll, 48 px targets.
+5. **On account** ₹6,000 → ✅ ₹6,300, waits, no number. **Arun rejects** ✅ no number. **On account** ₹1,000 → ✅ **CTL/CN-2**, ₹1,050 on account; ledger *Credit on account*; **Set against bills** ✅ ₹0 left, outstanding unchanged. **Price correction** ₹100 on CW-05696 → ✅ **CTL/CN-3**, ₹105, no godown step.
+6. **Counter sale** CASH SALES, cream × 2, cash ₹544 → ✅ CR-03009. Credit note `1`, tick cash refund → ✅ waits. **Arun approves** → ✅ **CTL/CN-4**, office cash **₹6,878**. **Manoj** signs it off `1` good ✅ 71.
+7. **Manoj → Write-offs:** write off `1` → ✅ WO-00001, no value. **Arun:** ✅ ₹214.00 at cost → approve → ✅ 70 / 0. Damage `3`, release `2` → ✅ REL-00001 → approve → ✅ 70 / 1. Adjust take off `2` → ✅ ADJ-00001 → approve → ✅ 68.
+8. **Anjali → Counter closing:** ✅ expected **₹544**. Open, close with ₹544 → ✅ *moved to office cash*, **₹7,422**.
+9. **Mohan → MD dashboard, Today:** ✅ net **₹1,295**, gross ₹3,266, returns ₹1,971; cash position; the three stock documents, no buttons.
+10. **Reports, Today:** ✅ sales total ₹1,295 with negative rows; credit notes ₹1,971; office cash in ₹8,544, out ₹11,122; petty by head; stock documents 3 lines; each with CSV. **Anjali:** ✅ no stock documents or damage register.
+11. **Activity log, Today:** ✅ *Credit notes & returns* 11, *Stock adjustments & write-offs* 6, *Office cash* 7. **Document numbering:** ✅ CTL/CN next 5.
+12. **FS demo:** ✅ ₹10,000; its own banks; FS/CN-1. *(Local PC, dataset rebuilt)* **CTL real:** ✅ next CTL/CN-281, office cash ₹0, 13 banks, 112 heads.
 
 ## Part 13: Access control and optional checks
 
@@ -468,7 +485,7 @@ A separate run: **Reset demo** in CTL first (it mints ORD-2026-0001…0004, CR-0
 | F: e-mail events and scheduled reminders / statements in the outbox, rendered from templates, "Not sent: delivery not configured", skips with reasons, no duplicates | [ ] |
 | F: supervisor e-mail settings, templates (merge fields refused when unknown, live preview, reset), notices; customer e-mail addresses; MD read-only | [ ] |
 | A1: sign-in company tiles and the header switcher; each company's data separate; people shared; Reset demo per company | [ ] |
-| A1: numbering per company and financial year (CW / CR / CLU, FW / FR / FLU; credit-note series defined, read-only); the go-live numbering screen per company | [ ] |
+| A1: numbering per company and financial year (CW / CR / CLU, FW / FR / FLU; credit-note series not zero-filled); the go-live numbering screen per company | [ ] |
 | A1: godowns per company (CTL Main + World Market, FS Main); Company master → Godowns; World Market transfer in CTL; no transfers in FS | [ ] |
 | A1: sister-company sale → "Incoming from" on the buyer's Purchase desk → GRN with inspection → supplier bill via the 3-way check; no automatic link between the books | [ ] |
 | A1: opening balances import (stock, customer and supplier bills, cash/bank): a sample CSV per kind, every row validated, preview with totals, OPENING entries audited, re-import with confirmation, go-live lock | [ ] |
@@ -484,5 +501,10 @@ A separate run: **Reset demo** in CTL first (it mints ORD-2026-0001…0004, CR-0
 | A3: cost and margin only for the supervisor, the MD and purchase (not Divya acting as Billing); below minimum margin warns; margin by item / brand / customer on the MD dashboard and in Reports | [ ] |
 | A3: one discount after tax (GST on the full value, Trade Discount line before the round-off), reason required, above ₹500 / 2% held; on the invoice PDF, sales register, e-Invoice (`Discount`) and e-Way Bill (other value) | [ ] |
 | A3: freight on CARRIAGE OUTWARDS (FS: PACKING AND FORWARDING), untaxed; Tally rounding (175.80 @ 5% → CGST 4.40); real data rebuilt as dataset v3, still local only | [ ] |
+| A4: credit notes (goods, price correction, on account) with a reason; ₹5,000 limit and supervisor approve / reject; number only when issued, IRN, PDF, no e-Way Bill; bill reduced or credit on account, set-off; cash refund only on a cash sale | [ ] |
+| A4: returned goods on the godown phone: good, damaged, not received; stock moves only at the sign-off; WM- name at World Market; not received flagged | [ ] |
+| A4: automatic adjustments for a picking shortage and an approved count; manual adjustments, write-offs at cost and releases approved by the supervisor; no cost for billing or the godown; all on the MD dashboard | [ ] |
+| A4: counter closing into office cash; cash to the MD, Contra, petty cash limit and approval; never below zero; banks and expense heads per company; expected cash right, with supplier cash | [ ] |
+| A4: credit notes register, office cash book, petty cash by head, stock adjustments & write-offs with CSV; sales, HSN, margin and the dashboard net of credit notes; go-live CN series editable; real data rebuilt as dataset v4, still local only | [ ] |
 
-Automated: `cd client && npm test`, 307 tests (§16 of the demo script).
+Automated: `cd client && npm test`, 354 tests (§16 of the demo script).

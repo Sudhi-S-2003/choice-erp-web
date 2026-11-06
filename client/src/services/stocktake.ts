@@ -12,6 +12,7 @@ import { mintNo } from './numbering';
 import { addDays, audit, inr, localDate } from './orders';
 import { holds, requireRole } from './roles';
 import { countScheduleSchema, countSubmitSchema, noteSchema, optionalNoteSchema, parse } from './schemas';
+import { postCountDoc } from './stockDocs';
 
 export const FREQUENCY_DAYS: Record<CountFrequency, number> = { WEEKLY: 7, BIWEEKLY: 14, FOURWEEKLY: 28 };
 export const FREQUENCY_LABEL: Record<CountFrequency, string> = { WEEKLY: 'Every week', BIWEEKLY: 'Every 2 weeks', FOURWEEKLY: 'Every 4 weeks' };
@@ -191,6 +192,7 @@ export function approveCount(countId: string, input: unknown, actorId: string) {
     const c = findCount(db, countId);
     if (c.status !== 'AWAITING_APPROVAL') throw conflict('INVALID_STATE', `${c.countNo} has no adjustment waiting for approval.`);
     const changes: string[] = [];
+    const moved: { batch: ItemBatch; before: number; after: number }[] = [];
     for (const l of c.lines.filter((x) => x.variance)) {
       const b = db.batches.find((x) => x.id === l.batchId)!;
       const item = db.items.find((i) => i.id === l.itemId)!;
@@ -203,10 +205,13 @@ export function approveCount(countId: string, input: unknown, actorId: string) {
         );
       const before = b.qtyPhysical;
       b.qtyPhysical = next;
+      moved.push({ batch: b, before, after: next });
       changes.push(`${item.name} ${b.batchNumber} ${before} → ${next}`);
       audit(db, actorId, null, 'STOCK_ADJUSTED', `${c.countNo}: ${item.name} batch ${b.batchNumber} physical ${before} → ${next} (${l.variance! > 0 ? '+' : ''}${l.variance} counted)`, { countId: c.id, batchId: b.id });
     }
     Object.assign(c, { status: 'APPROVED', decidedBy: actorId, decidedAt: nowIso(), decisionNote: body.note?.trim() || null });
+    // A4: the approved variances are a numbered stock adjustment; this approval is its check.
+    postCountDoc(db, actorId, c.id, c.countNo, c.godownId, moved, c.decisionNote);
     audit(db, actorId, null, 'STOCK_ADJUSTMENT_APPROVED', `${c.countNo} approved (${signedInr(varianceValue(db, c))} at cost): ${changes.join('; ')}${c.decisionNote ? ` — ${c.decisionNote}` : ''}`, {
       countId: c.id,
       scheduleId: c.scheduleId,

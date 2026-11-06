@@ -9,6 +9,8 @@
 >
 > **C2 (22 Oct):** the counter keeps a **₹4,000 change float outside the books**: it is counted at opening, set aside at closing, and never part of expected cash, so Scenario 9's figures changed (expected **₹31,048**, not ₹33,048). Scenario 15 covers the rest of C2: a person with two roles, a trip collector holding cash for billing, responsibility handovers, the crew board and 3-letter product codes.
 >
+> **A4 (5 Nov):** the counter closes into an **office cash book**, and expenses are petty cash vouchers from it: Scenario 9's figures changed (expected ₹31,168, counted ₹31,068, still ₹100 short). Credit notes, returned goods, stock documents and Contra are Scenario 22 (§15h).
+>
 > **A1 (3 Nov): two companies.** Sign-in now offers **CHOICE TRADE LINKS (CTL)** and **FOOD SOLUTIONS (FS)**, each its own book with its own customers, items, suppliers, godowns, numbering and documents; people and roles are shared. **Scenarios 1–18 run in the CTL demo book**, which keeps every figure they quote with two changes: CTL's invoice series are **CW / CR** (so `FW-05696` is now `CW-05696`, `FR-03009` is `CR-03009`), and the second godown is **World Market** (it holds the stock that sat at Pettah; Chackai is CTL **Main**). FS is a smaller demo book on **Main (Pettah)**. Two demo customers were renamed because their old names are real Tally ledgers: CUST-001 is now **SEABREEZE CAFE - UD** and CUST-003 **THE JADE WOK** (same codes, figures and phones). Scenario 19 covers A1: both companies, a sister-company sale, the World Market transfer, opening balances, outbox tagging, Reset per company and (locally) real data.
 >
 > **A3 (3 Nov): price lists, rate reasons, the price hold, margin, discount, freight, Tally's rounding.** Every rate is checked against the price that applies (a customer price, else the order's level): another rate needs a reason, and a cut beyond 5%, a line below cost or a discount above billing's limit waits in **Price approval**. The scripted rates are list prices, so **Scenarios 1–20 keep every figure** (the new rounding moves none of them). The demo adds a near-cost item, **Chicken Sausages 500g** (30 packs at Chackai), so the stock position is **₹2,05,799.20** (Chackai ₹1,32,229.20, World Market ₹73,570.00). Scenario 21 (§15g) shows A3.
@@ -282,7 +284,7 @@ Run it after Scenarios 1–6, while Rajesh is still on the road (before he close
 10. **Exceptions:**
     * Credit overrides granted `1`, worth **`₹11,067.00`**; `1` waiting on hold now.
     * Pick discrepancies: Physical Damage / Packaging Leak `1` · `₹1.0k` at cost (2 packs × ₹512).
-    * Damage written off: Carton Crushed `1` (`₹168`). **List** opens the write-off log.
+    * Damage logged: Carton Crushed `1` (`₹168`). **List** opens the damage log.
     * Counter cash variance: none yet today.
 11. Switch the period to **Month to date** or **Last 30 days**: staff, stage times, on-time and exceptions now include the demo history.
 
@@ -328,16 +330,16 @@ Run it after Scenarios 1–6, while Rajesh is still on the road (before he close
    * Counter sales — cash **`₹168.00`** (Scenario 2)
    * \+ Old-bill collections — cash **`₹30,000.00`** (Scenario 8)
    * \+ Driver cash received by billing **`₹1,000.00`**
-   * − Cash expenses: **Add cash expense** → *"Tea & snacks"* `120`
-   * = Expected collected cash **`₹31,048.00`**
+   * = Expected collected cash **`₹31,168.00`**
+   * A4: expenses are not on this figure. Open **Office cash → Petty cash voucher**: *Tea and snacks*, paid to `Tea stall`, `120` → **PCV-00001/26-27**, paid from office cash (`₹10,000.00` → `₹9,880.00`). The closing still reads `₹31,168.00` and names the voucher under it.
 5. **Closing count:**
    * **1. Change float set aside:** ₹100 × `20`, ₹50 × `20`, ₹20 × `25`, ₹10 × `50` = **`₹4,000.00`** (green). Any other total keeps **Close** disabled (*"Set aside exactly ₹4,000.00 as the float."*).
-   * **2. Collected cash (everything else):** ₹500 × `61`, ₹200 × `2`, ₹20 × `2`, ₹5 × `1`, ₹2 × `1`, ₹1 × `1` → **`₹30,948.00`**, **Shortage `₹100.00`**. A missing note always shows here, as a collected-cash shortage, because the float is set aside whole first.
-6. **`[ Close counter for today ]`** stays disabled until a closing note is entered: *"₹100 short — checked against the day book"*. All the collected cash, **`₹30,948.00`**, goes to the MD; the ₹4,000 float stays in the drawer for tomorrow.
+   * **2. Collected cash (everything else):** ₹500 × `61`, ₹200 × `2`, ₹100 × `1`, ₹20 × `3`, ₹5 × `1`, ₹2 × `1`, ₹1 × `1` → **`₹31,068.00`**, **Shortage `₹100.00`**. A missing note always shows here, as a collected-cash shortage, because the float is set aside whole first.
+6. **`[ Close counter for today ]`** stays disabled until a closing note is entered: *"₹100 short — checked against the day book"*. All the collected cash, **`₹31,068.00`**, moves to office cash; the ₹4,000 float stays in the drawer for tomorrow.
 7. Click **`[ Close counter for today ]`**.
 8. **Verify:**
-   * The toast reads *"Counter closed; ₹30,948.00 to the MD. Shortage of ₹100.00 logged for management."*
-   * The closing card shows Expected (collected) `₹31,048.00`, Counted (collected) `₹30,948.00`, Variance `-₹100.00`, Handed to MD `₹30,948.00`, the notes counted, the float set aside, and the note.
+   * The toast reads *"Counter closed; ₹31,068.00 moved to office cash. Shortage of ₹100.00 logged for management."*
+   * The closing card shows Expected (collected) `₹31,168.00`, Counted (collected) `₹31,068.00`, Variance `-₹100.00`, Moved to office cash `₹31,068.00`, the notes counted, the float set aside, and the note.
    * **Recent closings** has today on top with **Short ₹100.00**; earlier days come from the demo history.
    * A second closing for today is refused, and further driver cash goes into tomorrow's drawer.
    * **MD dashboard → Exceptions → Counter cash variance:** `1` of `1` closings, short `₹100.00`; the activity log has a `CASH_VARIANCE` entry.
@@ -352,9 +354,9 @@ Run it right after Scenario 9.
 
 1. Click **`[ 🛡️ Arun Varma ]`** → **Management → Activity log** (`/admin/activity`). The MD sees it too: use **Activity log** in the dashboard header, or the **Activity log** link on the *Exceptions* card.
 2. Read the grey banner: *Read-only … cannot be edited or deleted by anyone.* No row has an edit or delete control.
-3. Click **Today**. You should see **55 entries**. The area chips read:
+3. Click **Today**. You should see **56 entries**. The area chips read:
    * Orders `9` · Credit control `2` · Godown picking `4` · Damage & quarantine `1` · Counter sales `1`
-   * Security & loading `10` · Dispatch `11` · Driver & delivery `10` · Collections `1` · Cash & counter `4` · Staff & handovers `0` · Rules & settings `2`
+   * Security & loading `10` · Dispatch `11` · Driver & delivery `10` · Collections `1` · Cash & counter `4` · Office cash `1` · Staff & handovers `0` · Rules & settings `2`
 
    Security & loading holds, for Scenarios 1 and 5, the three **Assigned for loading** and three **Load checked** order entries plus each trip's **Trip assigned for loading** and **Load check signed off**. Dispatch holds the three **Invoiced & released**, three **e-Invoice IRN generated** and three **e-Way Bill generated** entries and the two **Trip released** entries (Scenario 13).
 4. Type **`CW-05696`** in the search box. ABC Food Services' order trail reads, oldest at the bottom:
@@ -592,7 +594,7 @@ Run it right after Scenario 9.
 11. **Manoj → Counts** (badge **1**) → **Start blind count**. ✅ **SC-00001/26-27**: FORTUNE FRYOLA SUN 1 LTR, batch FT-901, Exp 07/2027 — **no system quantity anywhere**. Enter **`117`** → **Submit count**. ✅ The badge clears; the schedule's next due date moves a week on. Nothing in stock has changed yet.
 12. **Arun → Stock-take:** ✅ *Variances to approve · 1*: SC-00001, FT-901 system **120**, counted **117**, variance **−3 Nos**, **−₹453.00** at cost. **Approve adjustment** (note *Leaking bottles thrown out*). ✅ FT-901 physical **117**; reserved and quarantined unchanged. (Reject leaves stock as it was.)
 13. **Arun → Activity log:** ✅ **Purchase** area: *Purchase order saved*, *PO sent for approval*, *PO approved*, *PO sent to supplier*, *Goods arrived (receiving note)*, *Stock received* (×4, each linking its batch), *Goods inspected*, *Supplier bill entered*, *Bill difference accepted*, *Supplier paid* — Divya *as Purchase*, Manoj *as Godown*, Arun *as Supervisor*, each with supplier and document chips. **Stock-take** area: *Stock count scheduled / started / submitted*, *Stock adjusted (count)*, *Stock adjustment approved*.
-14. *(Optional)* **Cash to a supplier from the counter:** Anjali opens the counter; Divya pays Southern Edible Oils **`₹300` Cash from counter**. ✅ Counter closing lists *Supplier payment PAY-00002/26-27 · Southern Edible Oils Agency (DEMO)* under cash expenses and expected collected cash drops by ₹300. After the counter closes, cash payments are refused.
+14. *(Optional)* **Cash to a supplier from the counter:** Anjali opens the counter; Divya pays Southern Edible Oils **`₹300` Cash from counter**. ✅ Counter closing lists *Supplier payment PAY-00002/26-27 · Southern Edible Oils Agency (DEMO)* under *Paid to suppliers from the drawer* and expected collected cash drops by ₹300. After the counter closes, cash payments are refused.
 
 **Also in E (round 2): reorder, expected deliveries and stock history**
 
@@ -729,7 +731,7 @@ Start with **Reset demo** in both companies (switch to each in the header and re
 
 ### Step 1: Two books, two numberings
 1. **Sign out** (header → company → *Sign out (company tiles)…*). ✅ Two tiles: CTL *Main · World Market*, series `CW · CR · CLU`; FS *Main*, series `FW · FR · FLU`. Open **CTL → Demo data**.
-2. **Arun → Rules & settings → Document numbering.** ✅ CTL's series: `CW` next **CW-05696/26-27**, `CR` **CR-03009**, `CLU` **CLU-00001** (*the Lulu channel*, since A2), and **`CTL/CN` · Credit notes (issued from A4)**, read-only, next `CTL/CN-1/26-27` (not zero-filled).
+2. **Arun → Rules & settings → Document numbering.** ✅ CTL's series: `CW` next **CW-05696/26-27**, `CR` **CR-03009**, `CLU` **CLU-00001** (*the Lulu channel*, since A2), and **`CTL/CN` · Credit notes**, next `CTL/CN-1/26-27` (not zero-filled; A4 issues them, and the series can be raised like the others).
 3. **Rules & settings → Godowns.** ✅ **Main (Chackai)** (Tally: Main Location) and **World Market** (Tally: WM- stock items), both *Active*, *Company: CTL*; *Deactivate* and *Move to FS* are disabled while they hold stock.
 4. Switch the header to **FS · Food Solutions · demo**. ✅ A toast *Now working in Food Solutions*. New order's **Source godown** is only **Pettah**. Numbering: **FW-01201**, **FR-00801**, **FLU-00001**, **FS/CN**. Godowns: one, **Main (Pettah)**, with *with one godown, this company has no transfers*. Manoj's phone has **no Transfers tab**.
 
@@ -904,6 +906,66 @@ Rebuild the dataset for A3 first (`npm run build:real-data`; a dataset built bef
 
 ---
 
+## 15h. Scenario 22: Credit Notes, Returned Goods, Stock Documents, Office Cash and Petty Cash (A4)
+
+**Goal:** Show batch A4. Billing raises credit notes (the supervisor above ₹5,000 and for any cash refund); the customer's credit is immediate but returned stock moves only when the godown signs off; adjustments, write-offs and releases are numbered documents the supervisor approves and the MD sees; the counter closes into an office cash book that pays the MD, the bank and petty cash and never goes below zero.
+
+> Run it on its own: **Reset demo** in CTL first. It mints CW-05696, CR-03009, RCT-00001, CTL/CN-1…4, PCV-00001/2, CMD-00001, CTR-00001…3, WO-00001, REL-00001 and ADJ-00001. Billing, Arun and Mohan at desktop width; Manoj at 375 px. `26-27` is the financial year of today's date.
+
+### Step 1: Petty cash and the limit (Anjali → Arun)
+1. **Anjali → Office cash.** ✅ *Office cash now* **₹10,000.00**; the book lists the history (`PCV-H`, `CMD-H`, closings).
+2. **Petty cash voucher:** *Tea and snacks*, paid to `Tea stall`, `350` → **Pay voucher**. ✅ **PCV-00001/26-27**, paid; ₹9,650.00.
+3. *Loading and unloading*, `Loading crew`, `2500`. ✅ *Above ₹2,000.00: the supervisor approves it*; the button reads **Send to the supervisor** → **PCV-00002/26-27**, waiting; still ₹9,650.00.
+4. **Arun → Cash & stock approvals** (badge 1) → approve with note `Festival load`. ✅ Paid; ₹7,150.00.
+
+### Step 2: Cash to the MD and Contra (Anjali)
+1. **Cash to the MD** `5000` → ✅ **CMD-00001/26-27**, a Payment to CASH TAKEN BY MD; ₹2,150.00. Try `3000`: ✅ the button stays disabled, *Office cash holds ₹2,150.00*.
+2. **Contra → Cash withdrawn from bank:** Anantha Demo Bank, `8000` → ✅ **CTR-00001/26-27**; ₹10,150.00.
+3. **Cash deposited to bank:** Malabar Demo Bank, `3000`, slip `44` → ✅ CTR-00002; ₹7,150.00.
+4. **Bank to bank:** Anantha → Malabar, `1000` → ✅ CTR-00003; still ₹7,150.00.
+
+### Step 3: Goods returned; the godown decides what came back (Anjali → Manoj)
+1. **Anjali → New order → Hotel Sea Pearl**, **Counter pickup**, `mmc` × 10 at ₹259.20 → **Instant counter sale**. The payment window opens with the whole amount in a **Cash** row, so click **+ On account**, type `2722` in that row and remove the Cash row (✅ *Balanced*, *On account ₹2,722.00*) → **Finalize & print invoice**. ✅ **CW-05696/26-27**, ₹2,722.00; the batch MM-551 falls 80 → 70.
+2. **Orders → that invoice → Credit note.** ✅ Goods returned, the invoice chosen, *Left to return* 10. Type `11`: ✅ the box turns red and the total explains it. Type `2`, reason *Goods returned by the customer*. ✅ Taxable ₹518.40, CGST + SGST ₹25.92, rounded off −₹0.32, **₹544.00**, *Within your ₹5,000.00 limit*.
+3. **Issue credit note.** ✅ **CTL/CN-1/26-27**, an IRN (DEMO), *Goods: with the godown*, settled *Against bills (CW-05696/26-27)*, with no *Set against bills* button; the bill's pending and Hotel Sea Pearl's outstanding fall ₹544 at once. **Download PDF** ✅ *CREDIT NOTE* with the IRN, the invoice and how it was settled.
+4. **Manoj (375 px) → Returns** (badge 1). ✅ Stock has not moved. Open it: `1` good, `1` damaged, `0` not received, batch MM-551 → **Sign off the return**. ✅ MM-551 physical **72**, quarantined **1**. *(Try 1 + 0 + 0 first: ✅ must add up to 2.)*
+
+### Step 4: Above the limit; on account; a price correction (Anjali → Arun)
+1. **Credit notes → New → On account:** Hotel Sea Pearl, MILKY MIST cream, value `6000`, reason *Scheme or promotion*. ✅ **₹6,300.00**, *Waits for the supervisor* → send. ✅ No number, no credit yet.
+2. **Arun → Cash & stock approvals → Reject**, `Scheme not agreed`. ✅ *Rejected*, still no number.
+3. **Anjali:** the same with value `1000`. ✅ **CTL/CN-2/26-27**, ₹1,050.00, on account (New Ref); the customer ledger shows *Credit on account* and the outstanding already net of it.
+4. **Set against bills** (on the note or on the ledger's card). ✅ ₹0.00 left on account; the oldest open bill falls; the outstanding does not change again.
+5. **New → Price correction:** CW-05696, value `100`, reason *Rate billed too high*. ✅ **CTL/CN-3/26-27**, ₹105.00, value only, no godown step.
+
+### Step 5: Cash goes back only on a cash sale (Anjali → Arun → Manoj)
+1. **Anjali → Counter sale:** CASH SALES (Counter), MILKY MIST × 2, Cash ₹544. ✅ **CR-03009/26-27**, **RCT-00001/26-27**.
+2. Credit note on it, `1` returned, tick **Pay the credit back in cash**. ✅ ₹272.00, *Waits for the supervisor: Cash goes back to the customer*. (On CW-05696 the box is not offered: billed on account.)
+3. **Arun** approves. ✅ **CTL/CN-4/26-27**; office cash **₹6,878.00**; the book shows *Credit note refund*.
+4. **Manoj → Returns:** `1` good, MM-551. ✅ Physical 71.
+
+### Step 6: Write-off, release, adjustment (Manoj → Arun)
+1. **Manoj → Write-offs → Write off:** MM-551, ✅ *1 Nos quarantined*, quantity `1`, *Damaged beyond sale* → **Send to the supervisor**. ✅ **WO-00001/26-27** waiting, no value shown; stock unchanged.
+2. **Arun** sees ₹214.00 *at cost* and approves. ✅ Physical **70**, quarantined **0**.
+3. **Manoj → Damage:** MM-551, `3`, *Carton Crushed*. **Write-offs → Release:** `2`, *Quarantined by mistake* → ✅ **REL-00001/26-27**. **Arun** approves. ✅ Physical 70, quarantined 1.
+4. **Manoj → Adjust:** MILKY MIST, batch MM-551, *Take off*, `2`, *Less on the rack than the books* → ✅ **ADJ-00001/26-27**. **Arun** approves, `Recounted`. ✅ Physical **68**. *(Picking shortages and approved counts make `ADJ-` documents by themselves.)*
+
+### Step 7: The closing moves cash to the office (Anjali)
+**Counter closing:** ✅ Counter sales cash ₹544.00, expected **₹544.00**; petty cash is named under it, not in it. Open the counter, set the float aside, count ₹500 × 1, ₹20 × 2, ₹2 × 2 → **Close**. ✅ *₹544.00 moved to office cash*; office cash **₹7,422.00**.
+
+### Step 8: The MD's view and the reports (Mohan, Anjali)
+1. **Mohan → MD dashboard → Today.** ✅ *Net sales today* **₹1,295.00**, returns ₹1,971.00. **Sales, returns & net:** gross **₹3,266.00**, returns **₹1,971.00**, net **₹1,295.00**; Goods returned 2 · ₹816.00, Price correction 1 · ₹105.00, On account 1 · ₹1,050.00.
+2. **Cash position:** office **₹7,422.00**, drawer ₹0.00; closings ₹544.00, MD ₹5,000.00 (1 voucher), deposited ₹3,000.00, withdrawn ₹8,000.00, petty ₹2,850.00, refunds ₹272.00.
+3. **Stock adjustments & write-offs:** written off ₹214.00, adjustments −₹428.00, released ₹428.00, and all three documents listed with their status. No button anywhere: the MD views.
+4. **Reports (Today):** *Sales register* total **₹1,295.00**, with CTL/CN rows negative; *Credit notes register* ₹1,971.00 (against bills ₹1,699.00, cash refund ₹272.00); *Office cash book* in ₹8,544.00, out ₹11,122.00, closing ₹7,422.00; *Petty cash by head* Loading and unloading ₹2,500.00, Tea and snacks ₹350.00; *Stock adjustments & write-offs* 3 lines; *Damage register* shows the damaged return, the write-off and the release. Each downloads as CSV.
+5. **Anjali → Reports:** ✅ no *Stock adjustments & write-offs* and no *Damage register*: billing never sees cost.
+6. **Activity log, Today:** ✅ *Credit notes & returns* **11**, *Stock adjustments & write-offs* **6**, *Office cash* **7**. **Arun → Document numbering:** ✅ `CTL/CN` next **5**, last used CTL/CN-4/26-27, and it can be raised (not below 5).
+
+### Step 9: Food Solutions and real data
+1. **FS demo:** ✅ office cash ₹10,000.00; banks Pettah Demo Bank, Kovalam Demo Co-op Bank; a note numbers **FS/CN-1/26-27**.
+2. *(Local PC with the dataset only; rebuild it first — a pre-A4 dataset is refused)* **CTL real:** ✅ *Document numbering* next **CTL/CN-281/26-27**; office cash ₹0.00 until the opening import's CASH rows; **Banks & expense heads** ✅ 13 banks, 112 heads (FS 7 and 69), most used in the sampled cash payments first. An on-account note ✅ **CTL/CN-281/26-27**.
+
+---
+
 ## 16. Automated Verification
 
 ```bash
@@ -911,7 +973,7 @@ cd client
 npm test
 ```
 
-| Area | What the 307 tests assert |
+| Area | What the 354 tests assert |
 | :--- | :--- |
 | Calculation engine | The API spec's `17 × ₹580 @ 5%` = `₹10,353.00`; counter sale `₹368.00`; IGST `10 × ₹135 @ 5%` = `₹67.50`; amount in Indian words |
 | Seed integrity | For every customer, the bill-wise balances add up to `currentOutstanding` |
@@ -972,7 +1034,7 @@ npm test
 | F e-mail | Invoice copies at release / counter with the PDF name, receipts, delivery with the POD photo, credit hold, the credit warning once between payments; skipped with a reason for no address or a switched-off event; dedupe; scheduled overdue stages and statements, once each, nothing written when nothing is due; the sender: Not sent (delivery not configured), retries with backoff then Failed, Sent with the provider id, claimed so two runs send once; re-queue by the supervisor (a skipped one once there is an address); merge fields checked per event, save / reset audited, the preview uses real data; settings validated and audited; customer addresses validated; notices to a group with skips; outbox filters |
 | Scenario 18 | Replays §15d on the demo seed with the numbers it quotes |
 | A1 two companies | CTL book (Main + World Market) and FS book (Main) with their own masters, the same users, and each other as customer + supplier ledgers; the 30-day history is CTL's; switching books; every document and audit row carries its company |
-| A1 numbering | CW / CR and FW / FR with separate counters; CLU / FLU and the not-zero-filled credit-note series (read-only until A4); the financial year from the Indian business date (00:30 IST on 1 April is the new year), counters restart in a new year, running counters do not |
+| A1 numbering | CW / CR and FW / FR with separate counters; CLU / FLU and the not-zero-filled credit-note series; the financial year from the Indian business date (00:30 IST on 1 April is the new year), counters restart in a new year, running counters do not |
 | A1 godowns | Supervisor only; duplicate code / name refused; a godown with stock or open work cannot be deactivated or moved; an empty godown moves to the sister's book, which adds it when it opens; transfers only between active godowns of one company |
 | A1 sister goods | A CTL sale to FS arrives as Incoming (invoice no., lines, rates, GST, IRN, total); FS receives it (PO + GRN, purchase or supervisor only), inspects it (stock rises only then) and bills it through the 3-way check (MATCHED); an unmatched line needs a product; resetting the seller withdraws its invoices |
 | A1 opening balances | Unknown parties / items, future dates and bad godowns refused and the file not posted; re-import needs a confirmation; customer outstandings, stock (replacing estimates), supplier payables and cash/bank posted as OPENING entries and audited; go-live locks them |
@@ -987,6 +1049,11 @@ npm test
 | A3 rate reasons and the hold | Another rate needs a reason (Other needs a note), audited once per line; above the price: a reason only; more than 5% below, or below cost: Price approval with stock reserved; approve → credit check → godown (or back to staging after picking), reject → Draft and stock released; an approval covers the same or higher rates only; an instant counter sale needing approval is refused |
 | A3 margin guard | Cost = the latest supplier bill or accepted receiving-note rate, else the item's purchase rate; below the minimum margin warns only; billing (and Divya acting as Billing) never gets cost: not in the preview, the order view's items, the hold reasons or the audit text; the supervisor, the MD and purchase see cost and margin; the margin report by item / brand / customer is refused to billing and agrees with the MD dashboard |
 | A3 discount, freight and rounding | The discount is after tax (GST on the full value, its own line before the round-off) and needs a reason; above ₹500 / 2% of the invoice it is held; e-Invoice `AssVal + taxes + OthChrg − Discount + RndOffAmt = TotInvVal`; the e-Way Bill's other value makes its parts add up; the sales register carries freight and discount; 175.80 @ 5% gives CGST 4.40 (Tally), not 4.39 |
+| A4 credit notes | Three kinds; returned quantity capped at invoiced less earlier returns, a rejected note frees it; rate and GST from the invoice; pro rata discount; reason required; above the limit no number or credit until approved; no gap after a rejection; the bill reduces, the rest stays on account; set-off leaves the outstanding alone; ledger, ageing and the credit check use it; cash refund only on a cash sale, from office cash; the series can be raised |
+| A4 return inspection | Good + damaged + not received must add up; stock moves only at the sign-off; damaged to quarantine; new batches; the WM- name at World Market, a World Market-only product refused at Main; not received flagged and acknowledged |
+| A4 stock documents | Picking shortage and approved count post a numbered adjustment at once; manual ones wait; held stock guarded; write-off (physical and quarantined fall, at cost) and release (quarantined falls); no double asking; the godown, billing and audit lines never carry a cost; every manual document on the MD dashboard |
+| A4 office cash | Closing moves the counted cash in, float outside, E's supplier cash still off expected, petty cash not on it; cash to the MD, three Contra types, petty limit with approve and reject, never below zero; opening import; demo balance ₹10,000 after the history; reports and dashboard reconcile |
+| A4 netting | Sales register negative rows add up; HSN and margin net (not received keeps its cost); dashboard gross, returns and net equal the register; Scenario 22 replayed with the numbers it quotes |
 | A3 real data | The v3 synthetic dataset: each list from the latest sampled rate for its label (else any level), never-sampled items blank, customer prices with count, last date and label, the Lulu level from S; a dataset built before A3 is refused |
 
 > The REST endpoints in `API_SPECIFICATION.md` arrive with the Phase 2 backend. The mock API in `client/src/services/` uses the same request and response shapes.
@@ -1032,4 +1099,8 @@ npm test
 | **Trip Overrides (D)** | On a trip that has started, only the supervisor can add a stop (loaded outside the gate check, released with invoice, IRN and e-Way Bill on that vehicle), take an undelivered stop back to the depot (it keeps its invoice and e-Way Bill) or move it to another open trip; each needs a reason and is logged. A returned order goes out again with only its e-Way Bill Part B updated. | [ ] |
 | **Yards & Fleet Board (D)** | Every trip and transfer records taken-from and parked-at yards chosen by the person doing it; a different yard from the record is flagged; the fleet board shows each yard's vehicles and state and each vehicle's location history; only the supervisor manages yards. | [ ] |
 | **Offline Mode (D)** | The app installs and opens with no connection; phone apps queue writes as "Will sync" and replay them in order, showing "Couldn't sync" with Retry / Discard when the data changed; desktop screens pause saving; a new build offers a reload. | [ ] |
+| **Credit Notes (A4)** | Billing raises goods, price-correction and on-account notes with a reason; up to ₹5,000 issued at once, above it (and any cash refund) the supervisor approves or rejects; numbered `CTL/CN-n`, `FS/CN-n` only when issued, with a simulated IRN for GST customers and a PDF; the credit reduces the bill or sits on account and shows in the ledger, ageing, credit checks, sales, HSN, margin and the MD dashboard. | [ ] |
+| **Returned Goods (A4)** | The godown phone records good, damaged and not received per line; stock moves only at that sign-off; World Market stock posts to the WM- name; goods not received are flagged to billing and the supervisor. | [ ] |
+| **Stock Documents (A4)** | Picking shortages and approved counts make numbered adjustments; manual adjustments, write-offs (at cost) and releases wait for the supervisor and all show on the MD dashboard; billing and the godown never see cost. | [ ] |
+| **Office Cash & Petty Cash (A4)** | Closing moves counted cash into a per-company book with a running balance; cash to the MD, Contra, petty vouchers and refunds draw on it and can never take it below zero; petty cash above ₹2,000 waits for the supervisor; the expected-cash formula stays right, with E's supplier cash. | [ ] |
 | **Godown Alerts** | The godown's Alerts tab badges and lists items at or below reorder level (by godown and in total, with the shortfall) and batches within the near-expiry window or expired. Tapping a batch opens the damage logger pre-filled as Expired. Quarantining it clears the alert. | [ ] |

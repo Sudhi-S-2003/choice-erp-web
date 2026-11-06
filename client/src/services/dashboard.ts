@@ -2,10 +2,13 @@
 // flow, godown health, fleet, staff and exceptions — computed live from the same store as every desk.
 // Margin uses each item's lastPurchaseRate, a DEMO cost estimate until Tally purchase rates sync.
 import { round2, round3 } from '../lib/calc';
-import type { AuditEvent, CustomerType, Database, DamageCategory, DiscrepancyReason, SalesOrder } from '../types';
+import type { AuditEvent, CreditNote, CreditNoteKind, CustomerType, Database, DamageCategory, DiscrepancyReason, SalesOrder } from '../types';
 import { ageingBuckets, receivables } from './collections';
 import { totalsByOwner } from './owners';
-import { cashCustody } from './counter';
+import { cashCustody, drawerExpected } from './counter';
+import { CREDIT_NOTE_KIND_LABEL } from './creditNotes';
+import { STOCK_DOC_KIND_LABEL, STOCK_DOC_REASON_LABEL, STOCK_DOC_SOURCE_LABEL, STOCK_DOC_STATUS_LABEL } from './stockDocs';
+import { officeCashBalance } from './officeCash';
 import { ageBills } from './credit';
 import { getDb } from './db';
 import { localDate } from './orders';
@@ -37,13 +40,20 @@ export const isInvoiced = (o: SalesOrder) => !!o.invoiceNo && !!o.invoicedAt && 
  * Gross margin on taxable value (GST, freight and the A3 after-tax discount excluded) against cost. A3: cost is the
  * last purchase rate in the book (supplier bills, accepted receiving notes), else the item's purchase rate.
  */
-export function marginOf(db: Readonly<Database>, orders: SalesOrder[]) {
+export function marginOf(db: Readonly<Database>, orders: SalesOrder[], credits: readonly CreditNote[] = []) {
   let revenue = 0;
   let cost = 0;
   for (const o of orders) {
     for (const l of o.items) {
       revenue += l.taxableAmount;
       cost += l.requestedQty * costOf(db, l.itemId);
+    }
+  }
+  // A4: net of credit notes: returned goods take their value and cost back out, a value-only note value only.
+  for (const n of credits) {
+    for (const l of n.lines) {
+      revenue -= l.taxableAmount;
+      cost -= ((l.qty ?? 0) - (l.notReceivedQty ?? 0)) * costOf(db, l.itemId);
     }
   }
   revenue = round2(revenue);
@@ -143,14 +153,22 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
   const rcptMtd = db.receipts.filter((r) => since(r.createdAt, monthStart));
   const aged = ageBills(db.bills, now);
   const overdue = aged.filter((b) => b.overdueDays > 0);
+  // A4: credit notes net the sales, the trend, the type split and the margin views (gross and returns are shown beside them).
+  const issued = db.creditNotes.filter((n) => n.status === 'ISSUED');
+  const cnToday = issued.filter((n) => since(n.issuedAt, today));
+  const cnMtd = issued.filter((n) => since(n.issuedAt, monthStart));
+  const cnPeriod = issued.filter((n) => since(n.issuedAt, from));
 
   const kpis = {
-    salesToday: sumBy(invToday, (o) => o.grandTotal),
+    salesToday: round2(sumBy(invToday, (o) => o.grandTotal) - sumBy(cnToday, (n) => n.total)),
     invoicesToday: invToday.length,
-    salesMtd: sumBy(invMtd, (o) => o.grandTotal),
+    salesMtd: round2(sumBy(invMtd, (o) => o.grandTotal) - sumBy(cnMtd, (n) => n.total)),
     invoicesMtd: invMtd.length,
-    marginToday: marginOf(db, invToday),
-    marginMtd: marginOf(db, invMtd),
+    grossMtd: sumBy(invMtd, (o) => o.grandTotal),
+    returnsMtd: sumBy(cnMtd, (n) => n.total),
+    returnsToday: sumBy(cnToday, (n) => n.total),
+    marginToday: marginOf(db, invToday, cnToday),
+    marginMtd: marginOf(db, invMtd, cnMtd),
     collectionsToday: sumBy(rcptToday, (r) => r.total),
     receiptsToday: rcptToday.length,
     collectionsMtd: sumBy(rcptMtd, (r) => r.total),
@@ -163,16 +181,20 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
   const trend = Array.from({ length: 14 }, (_, i) => {
     const date = localDate(new Date(now.getTime() - (13 - i) * DAY_MS));
     const day = invoices.filter((o) => dayOf(o.invoicedAt!) === date);
-    const byType = Object.fromEntries(CUSTOMER_TYPES.map((t) => [t, sumBy(day.filter((o) => typeOf.get(o.customerId) === t), (o) => o.grandTotal)])) as Record<CustomerType, number>;
-    return { date, total: sumBy(day, (o) => o.grandTotal), invoices: day.length, byType };
+    const dayCn = issued.filter((n) => dayOf(n.issuedAt!) === date);
+    const byType = Object.fromEntries(
+      CUSTOMER_TYPES.map((t) => [t, round2(sumBy(day.filter((o) => typeOf.get(o.customerId) === t), (o) => o.grandTotal) - sumBy(dayCn.filter((n) => typeOf.get(n.customerId) === t), (n) => n.total))]),
+    ) as Record<CustomerType, number>;
+    return { date, total: round2(sumBy(day, (o) => o.grandTotal) - sumBy(dayCn, (n) => n.total)), invoices: day.length, byType };
   });
   const periodInvoices = invoices.filter((o) => since(o.invoicedAt, from));
   const typeSplit = CUSTOMER_TYPES.map((t) => {
     const os = periodInvoices.filter((o) => typeOf.get(o.customerId) === t);
-    return { type: t, total: sumBy(os, (o) => o.grandTotal), invoices: os.length, margin: marginOf(db, os) };
+    const ns = cnPeriod.filter((n) => typeOf.get(n.customerId) === t);
+    return { type: t, total: round2(sumBy(os, (o) => o.grandTotal) - sumBy(ns, (n) => n.total)), invoices: os.length, margin: marginOf(db, os, ns) };
   });
   // A3: margin by item, brand and customer for the period (the MD and the supervisor; lowest margin first).
-  const marginViews = { ITEM: marginRows(db, periodInvoices, 'ITEM'), BRAND: marginRows(db, periodInvoices, 'BRAND'), CUSTOMER: marginRows(db, periodInvoices, 'CUSTOMER') };
+  const marginViews = { ITEM: marginRows(db, periodInvoices, 'ITEM', cnPeriod), BRAND: marginRows(db, periodInvoices, 'BRAND', cnPeriod), CUSTOMER: marginRows(db, periodInvoices, 'CUSTOMER', cnPeriod) };
   const discountsGiven = { total: sumBy(periodInvoices, (o) => o.discountAmount ?? 0), invoices: periodInvoices.filter((o) => (o.discountAmount ?? 0) > 0).length };
 
   // --- Receivables ------------------------------------------------------------------------
@@ -304,7 +326,66 @@ export function buildDashboard(db: Database, period: DashboardPeriod = 'MTD', no
     countsAwaitingApproval: db.stockCounts.filter((c) => c.status === 'AWAITING_APPROVAL').length,
   };
 
-  return { today, from, period, kpis, trend, typeSplit, marginViews, discountsGiven, ageing, topRisk, byOwner, flow, godowns, lowStock, fleet, staff, exceptions, purchase };
+  // --- A4: returns, stock documents and the cash position -------------------------------------
+  const gross = sumBy(periodInvoices, (o) => o.grandTotal);
+  const returnsValue = sumBy(cnPeriod, (n) => n.total);
+  const openReturns = db.returnInspections.filter((r) => r.status === 'AWAITING_INSPECTION');
+  const notReceived = db.returnInspections.filter((r) => r.notReceivedQty > 0);
+  const returns = {
+    gross,
+    returns: returnsValue,
+    net: round2(gross - returnsValue),
+    pct: gross > 0 ? round2((returnsValue / gross) * 100) : null,
+    notes: cnPeriod.length,
+    byKind: (['GOODS_RETURN', 'PRICE_CORRECTION', 'ON_ACCOUNT'] as CreditNoteKind[]).map((kind) => {
+      const ns = cnPeriod.filter((n) => n.kind === kind);
+      return { kind, label: CREDIT_NOTE_KIND_LABEL[kind], count: ns.length, value: sumBy(ns, (n) => n.total) };
+    }),
+    awaitingApproval: db.creditNotes.filter((n) => n.status === 'AWAITING_APPROVAL').length,
+    awaitingApprovalValue: sumBy(db.creditNotes.filter((n) => n.status === 'AWAITING_APPROVAL'), (n) => n.total),
+    withGodown: openReturns.length,
+    notReceived: notReceived.length,
+    notReceivedOpen: notReceived.filter((r) => !r.flagAckAt).length,
+    onAccount: sumBy(issued, (n) => n.onAccount),
+  };
+  const periodDocs = db.stockDocs.filter((d) => since(d.createdAt, from));
+  const posted = periodDocs.filter((d) => d.status === 'POSTED');
+  const docValue = (ds: typeof posted) => sumBy(ds.flatMap((d) => d.lines), (l) => l.value ?? 0);
+  const stockDocs = {
+    adjustments: { count: posted.filter((d) => d.kind === 'ADJUSTMENT').length, auto: posted.filter((d) => d.kind === 'ADJUSTMENT' && d.source !== 'MANUAL').length, value: docValue(posted.filter((d) => d.kind === 'ADJUSTMENT')) },
+    writeOffs: { count: posted.filter((d) => d.kind === 'WRITE_OFF').length, value: docValue(posted.filter((d) => d.kind === 'WRITE_OFF')) },
+    releases: { count: posted.filter((d) => d.kind === 'RELEASE').length, value: docValue(posted.filter((d) => d.kind === 'RELEASE')) },
+    waiting: db.stockDocs.filter((d) => d.status === 'AWAITING_APPROVAL').length,
+    /** Every manual document in the period, whatever became of it (the MD sees each one). */
+    manual: periodDocs
+      .filter((d) => d.source === 'MANUAL')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((d) => ({
+        id: d.id, docNo: d.docNo, kind: STOCK_DOC_KIND_LABEL[d.kind], source: STOCK_DOC_SOURCE_LABEL[d.source], status: d.status, statusLabel: STOCK_DOC_STATUS_LABEL[d.status], reason: STOCK_DOC_REASON_LABEL[d.reason], createdAt: d.createdAt,
+        godown: db.godowns.find((g) => g.id === d.godownId)?.name ?? '',
+        lines: d.lines.map((l) => `${db.items.find((i) => i.id === l.itemId)?.name ?? ''} ${d.kind === 'ADJUSTMENT' && l.qty > 0 ? '+' : ''}${l.qty}`).join(', '),
+        value: d.status === 'POSTED' ? sumBy(d.lines, (l) => l.value ?? 0) : null,
+      })),
+  };
+  const movesIn = db.officeCash.filter((e) => e.date >= from);
+  const outOf = (kind: (typeof db.officeCash)[number]['kind']) => sumBy(movesIn.filter((e) => e.kind === kind), (e) => e.cashOut);
+  const cash = {
+    officeBalance: officeCashBalance(db),
+    /** Collected and not yet counted into office cash (the open drawer; the float stays outside). */
+    inDrawer: drawerExpected(db, today),
+    withDrivers: fleet.cashWithDrivers,
+    withCollectors: fleet.cashWithCollectors,
+    fromClosings: sumBy(movesIn.filter((e) => e.kind === 'COUNTER_CLOSING'), (e) => e.cashIn),
+    toMd: outOf('CASH_TO_MD'),
+    toMdVouchers: movesIn.filter((e) => e.kind === 'CASH_TO_MD').length,
+    deposited: outOf('BANK_DEPOSIT'),
+    withdrawn: sumBy(movesIn.filter((e) => e.kind === 'BANK_WITHDRAWAL'), (e) => e.cashIn),
+    petty: outOf('PETTY_CASH'),
+    pettyWaiting: db.pettyVouchers.filter((v) => v.status === 'AWAITING_APPROVAL').length,
+    refunds: outOf('CREDIT_NOTE_REFUND'),
+  };
+
+  return { today, from, period, kpis, trend, typeSplit, marginViews, discountsGiven, ageing, topRisk, byOwner, flow, godowns, lowStock, fleet, staff, exceptions, purchase, returns, stockDocs, cash };
 }
 
 export type Dashboard = ReturnType<typeof buildDashboard>;

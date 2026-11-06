@@ -7,6 +7,8 @@ import { OfflineBanner, UpdatePrompt } from './components/Offline';
 import { Toaster } from './components/ui';
 import { useLiveData } from './hooks/useApi';
 import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout, PurchaseLayout, SecurityLayout } from './layouts/Layouts';
+import CashLists from './modules/admin/CashLists';
+import CashStockApprovals from './modules/admin/CashStockApprovals';
 import CreditOverrides from './modules/admin/CreditOverrides';
 import CompanyMaster from './modules/admin/CompanyMaster';
 import Godowns from './modules/admin/Godowns';
@@ -22,6 +24,8 @@ import SettingsPage from './modules/admin/SettingsPage';
 import PriceLists from './modules/admin/PriceLists';
 import PriceApprovals from './modules/admin/PriceApprovals';
 import CounterClosing from './modules/billing/CounterClosing';
+import CreditNotes, { NewCreditNote } from './modules/billing/CreditNotes';
+import OfficeCash from './modules/billing/OfficeCash';
 import CustomerLedger from './modules/billing/CustomerLedger';
 import Customers from './modules/billing/Customers';
 import Overview from './modules/billing/Overview';
@@ -61,6 +65,8 @@ import PickingQueue from './modules/inventory/PickingQueue';
 import PickVerify from './modules/inventory/PickVerify';
 import LoadCheck from './modules/security/LoadCheck';
 import LoadingTrips from './modules/security/LoadingTrips';
+import Returns, { InspectReturn } from './modules/inventory/Returns';
+import StockDocs from './modules/inventory/StockDocs';
 import StockView from './modules/inventory/StockView';
 import { useBook } from './store/book';
 import { ROLE_HOME, useSession } from './store/session';
@@ -108,6 +114,10 @@ export default function App() {
           <Route path="/billing/customers" element={<Customers />} />
           <Route path="/billing/customers/:id" element={<CustomerLedger />} />
           <Route path="/billing/counter" element={<CounterClosing />} />
+          {/* A4: credit notes and the office cash book. */}
+          <Route path="/billing/credit-notes" element={<CreditNotes />} />
+          <Route path="/billing/credit-notes/new" element={<NewCreditNote />} />
+          <Route path="/billing/office-cash" element={<OfficeCash />} />
           <Route path="/billing/codes" element={<ProductCodes />} />
           <Route path="/billing/crew" element={<CrewBoard desktop />} />
           {/* F: scan customer orders; the customer e-mail outbox (billing, the supervisor, the MD read-only). */}
@@ -151,6 +161,10 @@ export default function App() {
           <Route path="/inventory/counts/:id" element={<CountSheetPage />} />
           <Route path="/inventory/alerts" element={<Alerts />} />
           <Route path="/inventory/damaged" element={<DamageLogger />} />
+          {/* A4: returned goods to inspect; adjustments, write-offs and releases. */}
+          <Route path="/inventory/returns" element={<Returns />} />
+          <Route path="/inventory/returns/:id" element={<InspectReturn />} />
+          <Route path="/inventory/stock-docs" element={<StockDocs />} />
           <Route path="/inventory/transfers" element={<Transfers />} />
           <Route path="/inventory/stock" element={<StockView />} />
           <Route path="/inventory/crew" element={<CrewBoard />} />
@@ -174,6 +188,8 @@ export default function App() {
           <Route path="/admin/staff" element={<StaffRoles />} />
           <Route path="/admin/purchase-approvals" element={<PurchaseApprovals />} />
           <Route path="/admin/stocktake" element={<StockTake />} />
+          <Route path="/admin/cash-stock-approvals" element={<CashStockApprovals />} />
+          <Route path="/admin/settings/cash" element={<CashLists />} />
           <Route path="/admin/stock" element={<StockView desktop />} />
           <Route path="/admin/settings" element={<SettingsPage />} />
           <Route path="/admin/settings/company" element={<CompanyMaster />} />

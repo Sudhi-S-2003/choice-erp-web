@@ -126,8 +126,8 @@ export default function Dashboard() {
 
       {/* KPI row: today and month to date regardless of the period switch */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiTile icon={<IndianRupee className="h-5 w-5" />} label="Sales today" value={formatINR(k.salesToday)} sub={`${k.invoicesToday} invoice(s) · incl. GST`} onClick={() => orders({ from: d.today })} />
-        <KpiTile icon={<BarChart3 className="h-5 w-5" />} label="Sales month to date" value={formatINR(k.salesMtd)} sub={`${k.invoicesMtd} invoices since ${formatDate(monthStart)}`} onClick={() => orders({ from: monthStart })} />
+        <KpiTile icon={<IndianRupee className="h-5 w-5" />} label="Net sales today" value={formatINR(k.salesToday)} sub={`${k.invoicesToday} invoice(s) · incl. GST${k.returnsToday > 0 ? ` · returns ${formatINR(k.returnsToday)}` : ''}`} onClick={() => orders({ from: d.today })} />
+        <KpiTile icon={<BarChart3 className="h-5 w-5" />} label="Net sales month to date" value={formatINR(k.salesMtd)} sub={`${k.invoicesMtd} invoices since ${formatDate(monthStart)}${k.returnsMtd > 0 ? ` · gross ${formatINR(k.grossMtd)} − returns ${formatINR(k.returnsMtd)}` : ''}`} onClick={() => orders({ from: monthStart })} />
         <KpiTile
           icon={<Percent className="h-5 w-5" />}
           accent="emerald"
@@ -397,6 +397,118 @@ export default function Dashboard() {
         </Card>
       </div>
 
+      {/* A4: returns, write-offs and adjustments, and where the cash is. The MD views; every manual stock document is listed. */}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+        <Card title={`Sales, returns & net · ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={() => navigate(`/reports?report=CREDIT_NOTES&from=${d.from}&to=${d.today}`)}>Credit notes</DrillLink>}>
+          <div className="grid grid-cols-3 gap-2 text-center">
+            {[
+              ['Gross', d.returns.gross],
+              ['Returns', d.returns.returns],
+              ['Net', d.returns.net],
+            ].map(([label, v]) => (
+              <div key={label as string} className="rounded-xl bg-slate-50 px-2 py-3">
+                <div className="text-xs text-slate-500">{label}</div>
+                <div className="font-display text-base font-semibold tabular-nums">{formatINR(v as number)}</div>
+              </div>
+            ))}
+          </div>
+          <ul className="mt-3 divide-y divide-slate-100 text-sm">
+            {d.returns.byKind.map((x) => (
+              <li key={x.kind} className={cx('flex justify-between gap-2 py-1.5', !x.count && 'text-slate-400')}>
+                <span>{x.label}</span>
+                <span className="tabular-nums">
+                  <b>{x.count}</b> · {formatINR(x.value)}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {d.returns.pct != null && <Badge>{d.returns.pct}% of gross</Badge>}
+            {d.returns.awaitingApproval > 0 && <Badge tone="amber">{d.returns.awaitingApproval} waiting for approval · {formatINR(d.returns.awaitingApprovalValue)}</Badge>}
+            {d.returns.withGodown > 0 && <Badge tone="blue">{d.returns.withGodown} return(s) with the godown</Badge>}
+            {d.returns.notReceivedOpen > 0 && <Badge tone="rose">{d.returns.notReceivedOpen} with goods not received</Badge>}
+            {d.returns.onAccount > 0 && <Badge tone="violet">{formatINR(d.returns.onAccount)} credit on account</Badge>}
+          </div>
+        </Card>
+        <Card title="Cash position" action={<DrillLink onClick={() => navigate(`/reports?report=OFFICE_CASH&from=${d.from}&to=${d.today}`)}>Office cash book</DrillLink>}>
+          <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
+            {[
+              ['Office cash', d.cash.officeBalance],
+              ['In the drawer', d.cash.inDrawer],
+              ['With drivers', d.cash.withDrivers],
+              ['With collectors', d.cash.withCollectors],
+            ].map(([label, v]) => (
+              <div key={label as string} className="rounded-xl bg-slate-50 px-2 py-3">
+                <div className="text-xs text-slate-500">{label}</div>
+                <div className="font-display text-base font-semibold tabular-nums">{formatINR(v as number)}</div>
+              </div>
+            ))}
+          </div>
+          <ul className="mt-3 divide-y divide-slate-100 text-sm tabular-nums">
+            {[
+              ['Counter closings in', d.cash.fromClosings],
+              [`Cash to the MD (${d.cash.toMdVouchers} voucher${d.cash.toMdVouchers === 1 ? '' : 's'})`, d.cash.toMd],
+              ['Deposited to bank', d.cash.deposited],
+              ['Withdrawn from bank', d.cash.withdrawn],
+              ['Petty cash paid', d.cash.petty],
+              ['Credit note refunds', d.cash.refunds],
+            ].map(([label, v]) => (
+              <li key={label as string} className={cx('flex justify-between gap-2 py-1.5', !v && 'text-slate-400')}>
+                <span>{label}</span>
+                <span>{formatINR(v as number)}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-slate-500">{PERIOD_LABEL[period].charAt(0).toUpperCase() + PERIOD_LABEL[period].slice(1)}, except the four balances above, which are as of now. The change float stays outside the books.</p>
+        </Card>
+      </div>
+      <Card title={`Stock adjustments & write-offs · ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={() => navigate(`/reports?report=STOCK_DOCS&from=${d.from}&to=${d.today}`)}>Report</DrillLink>}>
+        <div className="grid gap-2 text-center sm:grid-cols-4">
+          {[
+            ['Written off', d.stockDocs.writeOffs.value, `${d.stockDocs.writeOffs.count} document(s)`],
+            ['Adjustments', d.stockDocs.adjustments.value, `${d.stockDocs.adjustments.count} (${d.stockDocs.adjustments.auto} automatic)`],
+            ['Released', d.stockDocs.releases.value, `${d.stockDocs.releases.count} document(s)`],
+            ['Waiting for the supervisor', null, `${d.stockDocs.waiting} document(s)`],
+          ].map(([label, v, sub]) => (
+            <div key={label as string} className="rounded-xl bg-slate-50 px-2 py-3">
+              <div className="text-xs text-slate-500">{label}</div>
+              {v != null && <div className="font-display text-lg font-semibold tabular-nums">{formatINR(v as number)}</div>}
+              <div className="text-xs text-slate-500">{sub}</div>
+            </div>
+          ))}
+        </div>
+        {d.stockDocs.manual.length > 0 && (
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full min-w-[620px] text-sm tabular-nums">
+              <thead className="text-left text-[11px] uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="py-1">Document</th>
+                  <th>Kind</th>
+                  <th>Lines</th>
+                  <th>Reason</th>
+                  <th>Status</th>
+                  <th className="text-right">At cost</th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.stockDocs.manual.map((x) => (
+                  <tr key={x.id} className="border-t border-slate-100 align-top">
+                    <td className="whitespace-nowrap py-1.5 pr-2 font-mono text-xs font-semibold">{x.docNo}</td>
+                    <td className="pr-2 text-xs">{x.kind}</td>
+                    <td className="pr-2 text-xs text-slate-600">{x.lines}</td>
+                    <td className="pr-2 text-xs text-slate-600">{x.reason}</td>
+                    <td className="pr-2">
+                      <Badge tone={x.status === 'POSTED' ? 'emerald' : x.status === 'REJECTED' ? 'rose' : 'amber'}>{x.statusLabel}</Badge>
+                    </td>
+                    <td className="text-right">{x.value != null ? formatINR(x.value) : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
       {/* E: purchase & payables (live). The tiles above are unchanged. */}
       <Card title="Purchase & payables" action={<DrillLink onClick={() => navigate('/purchase/suppliers')}>Suppliers</DrillLink>}>
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -526,7 +638,7 @@ export default function Dashboard() {
               ))}
             </ul>
           </ExceptionBlock>
-          <ExceptionBlock title="Damage written off" icon={<PackageX className="h-4 w-4" />} onClick={() => navigate(`/admin/stock?view=damage&from=${d.from}`)}>
+          <ExceptionBlock title="Damage logged" icon={<PackageX className="h-4 w-4" />} onClick={() => navigate(`/admin/stock?view=damage&from=${d.from}`)}>
             <ul className="space-y-1 text-xs">
               {d.exceptions.damage.map((x) => (
                 <li key={x.category} className={cx('flex justify-between gap-2', !x.count && 'text-slate-400')}>

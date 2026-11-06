@@ -34,6 +34,8 @@ if (existsSync(realDir)) {
     const ds = JSON.parse(readFileSync(join(realDir, f), 'utf8'));
     const c = ds.company ?? {};
     for (const [k, label] of [['gstin', 'company GSTIN'], ['pan', 'company PAN'], ['bankAccount', 'company bank account']]) if (c[k] && String(c[k]).length >= 8) needles.set(String(c[k]), `${f}: ${label}`);
+    // A4: bank ledger names can hold account numbers.
+    for (const b of ds.banks ?? []) if (b.tallyName && b.tallyName.length >= 6) needles.set(b.tallyName, `${f}: a bank ledger`);
     for (const p of [...(ds.customers ?? []), ...(ds.suppliers ?? [])]) {
       if (p.gstin) needles.set(p.gstin, `${f}: a party GSTIN`);
       if (!p.tallyName || p.tallyName.length < 12 || /^cash sales/i.test(p.tallyName)) continue;
