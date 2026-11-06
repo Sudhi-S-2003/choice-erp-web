@@ -14,7 +14,7 @@
 // - opening balances, opening bills, a bill waiting for acceptance.
 // Must stay free of the app's stateful services: db.ts reaches this through outbox.ts.
 import { stateName } from '../../lib/gstStates';
-import { lineAmounts, orderTotals, round2 } from '../../lib/calc';
+import { lineAmounts, orderTotals, round2, round3 } from '../../lib/calc';
 import type {
   ContraVoucher, CreditNote, Customer, Database, MdCashVoucher, PaymentComponent, PettyVoucher, PurchaseBill, Receipt, SalesOrder, StockDoc, StockItem, StockTransfer, Supplier, SupplierPayment, TallyAction, TallyErrorCode, TallyMapping, TallyProblemSubject, TenderMode,
 } from '../../types';
@@ -258,6 +258,30 @@ export function billGodownId(db: Db, b: PurchaseBill) {
   return db.goodsReceipts.find((g) => b.grnIds.includes(g.id))?.godownId ?? db.godowns.find((g) => g.tallyPosting !== 'WM_ITEMS')?.id ?? db.godowns[0]?.id ?? null;
 }
 
+/**
+ * Where a bill line's goods went, from its receiving notes. A bill can cover notes at both godowns, and the client's real bills
+ * do mix main and WM- items. Billed less than accepted fills the earlier notes first; billed more puts the extra on the last.
+ */
+function billLineSplit(db: Db, b: PurchaseBill, l: PurchaseBill['lines'][number]) {
+  const accepted = new Map<string, number>();
+  for (const g of db.goodsReceipts) {
+    if (!b.grnIds.includes(g.id)) continue;
+    for (const r of g.lines) {
+      if (r.poLineId === l.poLineId && (r.acceptedQty ?? 0) > 0) accepted.set(g.godownId, round3((accepted.get(g.godownId) ?? 0) + (r.acceptedQty ?? 0)));
+    }
+  }
+  if (!accepted.size || l.qty <= 0) return [{ godownId: billGodownId(db, b), qty: l.qty }];
+  const rows = [...accepted.entries()];
+  let left = l.qty;
+  return rows
+    .map(([godownId, qty], i) => {
+      const take = i === rows.length - 1 ? left : Math.min(left, qty);
+      left = round3(left - take);
+      return { godownId: godownId as string | null, qty: take };
+    })
+    .filter((r) => r.qty > 0);
+}
+
 export function purchaseVoucher(db: Db, b: PurchaseBill, action: TallyAction = 'CREATE'): BuiltVoucher {
   const s = supplierOf(db, b.supplierId);
   const m = db.tally.mapping;
@@ -270,7 +294,6 @@ export function purchaseVoucher(db: Db, b: PurchaseBill, action: TallyAction = '
   // The supplier's total wins (payables.ts): round-off = total − (taxable + tax), whatever its size.
   const roundOff = round2(b.total - (t.subtotal + t.cgstAmount + t.sgstAmount + t.igstAmount));
   if (!near(roundOff, b.roundOff)) throw new TallyProblem('AMOUNT_MISMATCH', `${b.billRef}: round-off ${b.roundOff} differs from ${roundOff}.`);
-  const godownId = billGodownId(db, b);
   const state = stateName(s.stateCode) ?? 'Kerala';
   const header =
     tag('REFERENCE', b.supplierBillNo) + tag('REFERENCEDATE', tallyDate(b.billDate)) + tag('PARTYLEDGERNAME', party) + tag('PARTYNAME', party) + tag('PARTYGSTIN', s.gstin) +
@@ -279,11 +302,19 @@ export function purchaseVoucher(db: Db, b: PurchaseBill, action: TallyAction = '
   const masters = [`LEDGER_SUPPLIER:${s.id}`];
   const ledger = b.isInterState ? m.ledgers.purchaseInterstate : m.ledgers.purchaseLocal;
   const items = b.lines
-    .map((l, k) => {
+    .flatMap((l, k) => {
       const it = itemOf(db, l.itemId);
-      masters.push(...stockMasters(db, it, godownId));
-      const q = qtyText(db, l.qty, it.primaryUom);
-      return inventoryLine('ALLINVENTORYENTRIES.LIST', { stockItem: need(stockItemAt(db, it, godownOf(db, godownId)), `Item ${it.name}`, { kind: 'ITEM', id: it.id, name: it.name }), godown: m.godown, batch: m.batch, actual: q, billed: q, rate: rateText(l.rate, it.primaryUom), amount: -lines[k].taxableAmount, deemedPositive: true, ledger });
+      const parts = billLineSplit(db, b, l);
+      const taxable = lines[k].taxableAmount;
+      let used = 0;
+      return parts.map((part, i) => {
+        // The last part takes what is left, so the rows always add up to the line to the paisa.
+        const amount = i === parts.length - 1 ? round2(taxable - used) : round2((taxable * part.qty) / l.qty);
+        used = round2(used + amount);
+        masters.push(...stockMasters(db, it, part.godownId));
+        const q = qtyText(db, part.qty, it.primaryUom);
+        return inventoryLine('ALLINVENTORYENTRIES.LIST', { stockItem: need(stockItemAt(db, it, godownOf(db, part.godownId)), `Item ${it.name}`, { kind: 'ITEM', id: it.id, name: it.name }), godown: m.godown, batch: m.batch, actual: q, billed: q, rate: rateText(l.rate, it.primaryUom), amount: -amount, deemedPositive: true, ledger });
+      });
     })
     .join('');
   const partyLine = ledgerLine('LEDGERENTRIES.LIST', { ledger: party, deemedPositive: false, party: true, amount: b.total, inner: bill(b.supplierBillNo, 'New Ref', b.total, s.paymentTermsDays || undefined) });

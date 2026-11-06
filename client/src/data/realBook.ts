@@ -76,17 +76,27 @@ export interface RealDataset {
   banks: { tallyName: string }[];
   expenseHeads: { tallyName: string; group: string; sampledCount: number }[];
   /** A5: voucher-type and system-ledger names for the Tally sync, checked against the master export. */
-  tallyMap?: { voucherTypes: Partial<TallyMapping['voucherTypes']>; ledgers: Partial<TallyMapping['ledgers']> };
+  /** `tenderBanks` (version 6): the one bank ledger the sampled receipts show for a way of being paid, where there is exactly one. */
+  tallyMap?: { voucherTypes: Partial<TallyMapping['voucherTypes']>; ledgers: Partial<TallyMapping['ledgers']>; tenderBanks?: Partial<Record<keyof TallyMapping['tenderBanks'], string>> };
   samples: { days: number; from: string | null; to: string | null; salesVouchers: number; estimateDays: number };
 }
 
-/** The dataset format this app reads (2 = A2: WM- twins merged, brands, categories, channels, owners; 3 = A3: sampled rates per level and per customer; 4 = A4: banks and expense heads). */
-export const DATASET_VERSION = 5;
+/** The dataset format this app reads (2 = A2: WM- twins merged, brands, categories, channels, owners; 3 = A3: sampled rates per level and per customer; 4 = A4: banks and expense heads; 5 = A5: Tally names; 6: the bank per way of being paid). */
+export const DATASET_VERSION = 6;
 
 /** A5: the dataset's names over the company's defaults (a name the export lacks keeps the default). */
 const tallyMappingFrom = (ds: RealDataset, code: CompanyCode): Partial<TallyMapping> => {
   const base = defaultMapping(code);
-  return { company: ds.company.tallyName || base.company, voucherTypes: { ...base.voucherTypes, ...ds.tallyMap?.voucherTypes }, ledgers: { ...base.ledgers, ...ds.tallyMap?.ledgers } };
+  const bankId = (mode: keyof TallyMapping['tenderBanks']) => {
+    const i = (ds.banks ?? []).findIndex((b) => b.tallyName === ds.tallyMap?.tenderBanks?.[mode]);
+    return i < 0 ? null : `bank-r${pad(i + 1, 2)}`;
+  };
+  return {
+    company: ds.company.tallyName || base.company,
+    voucherTypes: { ...base.voucherTypes, ...ds.tallyMap?.voucherTypes },
+    ledgers: { ...base.ledgers, ...ds.tallyMap?.ledgers },
+    tenderBanks: { UPI: bankId('UPI'), BANK: bankId('BANK'), CARD: bankId('CARD'), CHEQUE: bankId('CHEQUE') },
+  };
 };
 
 /** A3: the Tally price-level label each list starts from (Retail has none: it takes the latest at any level). */
@@ -105,10 +115,10 @@ export async function loadRealDataset(company: CompanyCode): Promise<RealDataset
   return checkDataset((await load()) as RealDataset, company);
 }
 
-/** Refuses a file that is not this company's dataset, or one built before the current format (A5: version 5). */
+/** Refuses a file that is not this company's dataset, or one built before the current format (see DATASET_VERSION). */
 export function checkDataset(ds: RealDataset, company: CompanyCode): RealDataset {
   if (ds?.marker !== REAL_MARKER || ds.company?.code !== company) throw new Error(`src/data/real/${company.toLowerCase()}.json is not a real dataset for ${company}: rebuild it.`);
-  if ((ds.version ?? 1) < DATASET_VERSION) throw new Error(`src/data/real/${company.toLowerCase()}.json was built before A5: rebuild it (npm run build:real-data).`);
+  if ((ds.version ?? 1) < DATASET_VERSION) throw new Error(`src/data/real/${company.toLowerCase()}.json was built for an older version of the app: rebuild it (npm run build:real-data).`);
   return ds;
 }
 

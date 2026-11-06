@@ -1037,7 +1037,7 @@ Rebuild the dataset for A3 first (`npm run build:real-data`; a dataset built bef
 1. **Mohan → Dashboard.** ✅ *n not yet in Tally*. **Tally sync** opens read-only: no Send next, no problem buttons, no Bring into the app.
 2. **Anjali** or **Manoj:** ✅ no Tally sync in their menu; the address gives *This screen belongs to the supervisor*. Chips show, with no value.
 3. **Switch to FS** (Main only). ✅ Its own queue, empty until FS bills. Names read `Sales ( I ) Instituitions` and `FOOD SOLUTIONS`.
-4. **Real data, locally:** ✅ the same screens with real names; UPI, bank, card and cheque receipts wait under *Needs a person* until a bank is chosen in *Names in Tally*.
+4. **Real data, locally:** ✅ the same screens with real names; **Rebuild** first, then UPI, bank, card and cheque receipts go straight to the bank already chosen under *Names in Tally* (the one the sampled receipts show). A way of being paid set back to *Not set* waits under *Needs a person*.
 
 **Pass criteria:** Every chip and count above matches; two reads of one lost reply leave one voucher; no difference is settled without a person; the activity log shows every person's step.
 
@@ -1048,7 +1048,7 @@ cd client
 npm test
 ```
 
-| Area | What the 427 tests assert |
+| Area | What the 432 tests assert |
 | :--- | :--- |
 | Calculation engine | The API spec's `17 × ₹580 @ 5%` = `₹10,353.00`; counter sale `₹368.00`; IGST `10 × ₹135 @ 5%` = `₹67.50`; amount in Indian words |
 | Seed integrity | For every customer, the bill-wise balances add up to `currentOutstanding` |

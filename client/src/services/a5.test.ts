@@ -13,6 +13,7 @@ import * as inventory from './inventory';
 import * as officeCash from './officeCash';
 import * as orders from './orders';
 import * as owners from './owners';
+import * as payables from './payables';
 import * as purchase from './purchase';
 import * as stockDocs from './stockDocs';
 import * as transfers from './transfers';
@@ -1244,5 +1245,86 @@ describe('A5 findings from the browser test', () => {
       tally.resolveDifference(getDb().tally.differences.find((x) => x.state === 'OPEN')!.id, { note: 'Bank charges' }, adminId());
     }
     expect(tally.nightlyCheck(adminId()).vouchers[0].cause).toBe('2 Tally entries left out with a note');
+  });
+});
+
+describe('A5 supplier bills across godowns', () => {
+  const DIVYA = 'usr-divya';
+  const MANOJ = 'usr-manoj';
+  const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const itemCode = (code: string) => getDb().items.find((i) => i.shortCode === code)!;
+
+  const receive = (poId: string, itemId: string, qty: number, doc: string) => {
+    const po = purchase.getPo(poId);
+    const grn = purchase.recordArrival({ poId, supplierDocNo: doc, supplierDocDate: today(), assignedTo: MANOJ, lines: [{ poLineId: po.lines.find((l) => l.itemId === itemId)!.id, qty }] }, DIVYA);
+    purchase.inspectGrn(grn.id, { lines: purchase.getGrn(grn.id).lines.map((l) => ({ grnLineId: l.id, receivedQty: qty, acceptedQty: qty, batchNumber: `LOT-${doc}`, expiryDate: '2027-10-31', condition: 'GOOD' as const })) }, MANOJ);
+    return grn.id;
+  };
+  const sendPo = (godownId: string, itemId: string, qty: number, rate: number) =>
+    purchase.sendPo(purchase.savePo({ supplierId: 'sup-001', godownId, expectedDate: '2027-12-31', lines: [{ itemId, qty, rate }] }, DIVYA).id, DIVYA);
+  const enter = (grnIds: string[], lines: { itemId: string; qty: number; rate: number; gstRate: number }[]) => {
+    const exp = payables.expectedLines('sup-001', grnIds);
+    return payables.enterBill({ supplierId: 'sup-001', supplierBillNo: `BILL-${grnIds.length}-${lines[0].qty}`, billDate: today(), grnIds, lines: lines.map((l) => ({ poLineId: exp.find((e) => e.itemId === l.itemId)!.poLineId, qty: l.qty, rate: l.rate, gstRate: l.gstRate })) }, DIVYA);
+  };
+  const rows = (billId: string) => {
+    const db = getDb();
+    const bill = db.purchaseBills.find((b) => b.id === billId)!;
+    return parseVoucher(purchaseVoucher(db, bill).xml);
+  };
+
+  it('a bill covering both godowns posts each line to its own stock item', () => {
+    const main = itemCode('CBB');
+    const wm = itemCode('MMC');
+    const g1 = receive(sendPo('gdn-chk', main.id, 4, 512).id, main.id, 4, 'DN-1');
+    const g2 = receive(sendPo('gdn-wm', wm.id, 6, 200).id, wm.id, 6, 'DN-2');
+    const bill = enter([g1, g2], [{ itemId: main.id, qty: 4, rate: 512, gstRate: main.gstRate }, { itemId: wm.id, qty: 6, rate: 200, gstRate: wm.gstRate }]);
+    const p = rows(bill.id);
+    const nameOf = (id: typeof main) => p.stock.find((r) => r.item.includes(id.tallyName ?? id.name))!;
+    expect(nameOf(main).item.startsWith('WM-')).toBe(false);
+    expect(nameOf(wm).item.startsWith('WM-')).toBe(true);
+    expect(nameOf(main).qty).toBe(4);
+    expect(nameOf(wm).qty).toBe(6);
+    const job = jobOf('PURCHASE', bill.id);
+    expect(voucherBalance(parseXml(job.payload.xml))).toBe(0);
+    expect(job.payload.xml).toContain('<STOCKITEMNAME>WM-');
+    // The nightly check agrees with where the goods really are.
+    drain();
+    expect(tally.nightlyCheck(adminId()).items).toHaveLength(0);
+  });
+
+  it('one line received at both godowns splits, and its rows add up to the paisa', () => {
+    const item = itemCode('MMC');
+    const po = sendPo('gdn-chk', item.id, 10, 33.33);
+    const g1 = receive(po.id, item.id, 4, 'DN-3');
+    const g2 = receive(po.id, item.id, 6, 'DN-4');
+    transact((db) => {
+      db.goodsReceipts.find((g) => g.id === g2)!.godownId = 'gdn-wm';
+    });
+    const bill = enter([g1, g2], [{ itemId: item.id, qty: 10, rate: 33.33, gstRate: item.gstRate }]);
+    const p = rows(bill.id);
+    expect(p.stock.map((r) => r.qty)).toEqual([4, 6]);
+    expect(p.stock[0].item.startsWith('WM-')).toBe(false);
+    expect(p.stock[1].item.startsWith('WM-')).toBe(true);
+    expect(Math.round(p.stock.reduce((sum, r) => sum + Math.abs(r.amount), 0) * 100) / 100).toBe(333.3);
+    const db = getDb();
+    expect(voucherBalance(parseXml(purchaseVoucher(db, db.purchaseBills.find((b) => b.id === bill.id)!).xml))).toBe(0);
+  });
+
+  it('billed less than received fills the earlier note first', () => {
+    const item = itemCode('MMC');
+    const po = sendPo('gdn-chk', item.id, 10, 50);
+    const g1 = receive(po.id, item.id, 4, 'DN-5');
+    const g2 = receive(po.id, item.id, 6, 'DN-6');
+    transact((db) => {
+      db.goodsReceipts.find((g) => g.id === g2)!.godownId = 'gdn-wm';
+    });
+    const bill = enter([g1, g2], [{ itemId: item.id, qty: 5, rate: 50, gstRate: item.gstRate }]);
+    expect(rows(bill.id).stock.map((r) => r.qty)).toEqual([4, 1]);
+  });
+
+  it('a bill with no receiving note still goes to the main item', () => {
+    const db = getDb();
+    const opening = db.purchaseBills.find((b) => b.grnIds.length === 0 && b.lines.length > 0);
+    if (opening) expect(parseVoucher(purchaseVoucher(db, opening).xml).stock.every((r) => !r.item.startsWith('WM-'))).toBe(true);
   });
 });

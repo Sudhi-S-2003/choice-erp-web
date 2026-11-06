@@ -52,8 +52,9 @@ export const emptySim = (): SimTally => ({
 
 /**
  * A book's sync state when it is first built. The sync starts now, so demo history and imported opening balances are never
- * queued. In the demo every way of being paid goes to the first (invented) bank; real mode waits for the supervisor to choose,
- * and a job that needs a choice goes to the needs-a-person list.
+ * queued. In the demo every way of being paid goes to the first (invented) bank; real mode starts from the bank the sampled
+ * receipts show (dataset `tallyMap.tenderBanks`). Where the samples show no single bank, a job that needs one goes to the
+ * needs-a-person list until the supervisor chooses.
  */
 export function initialTally(company: CompanyCode, now: Date, opts: { mapping?: Partial<TallyMapping>; firstBankId?: string | null } = {}): TallyState {
   const base = defaultMapping(company);
@@ -62,7 +63,7 @@ export function initialTally(company: CompanyCode, now: Date, opts: { mapping?: 
     syncStart: now.toISOString(),
     baselineAt: now.toISOString(),
     paused: false,
-    mapping: { ...base, ...opts.mapping, tenderBanks: { UPI: bank, BANK: bank, CARD: bank, CHEQUE: bank } },
+    mapping: { ...base, ...opts.mapping, tenderBanks: opts.mapping?.tenderBanks ?? { UPI: bank, BANK: bank, CARD: bank, CHEQUE: bank } },
     jobs: [],
     nextSeq: 1,
     sim: emptySim(),

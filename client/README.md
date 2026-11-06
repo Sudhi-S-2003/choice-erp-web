@@ -561,7 +561,9 @@ Batch A5, the last of *Option A: make the ERP match the real business*, with the
 
 **Masters** go first: a new supplier (`createdAt` after the sync start) or an edited one; a new product from an approved request; an owner change (`tallyGroupPending`, cleared once it reaches Tally); a missing `WM-<name>` item, created when a voucher first needs it (same unit, HSN and GST rate as the main item, in stock group `WOLRD MARKET`). The app has no new-customer screen yet; a customer with `createdAt` after the sync start would queue the same way.
 
-**Names** are per company (`tally.mapping`): real mode takes them from the dataset, whose builder checks them against the master export. Real bank ledger names stay only in the git-ignored dataset. **Pre-flight:** the app's arithmetic is recomputed to the paisa, and a job goes to a person if a ledger, item or unit has no Tally name. In real mode no bank is chosen for UPI, bank, card or cheque until the supervisor sets it (Tally sync → Names in Tally); a job that needs one waits for that.
+**Names** are per company (`tally.mapping`): real mode takes them from the dataset, whose builder checks them against the master export. Real bank ledger names stay only in the git-ignored dataset. **Pre-flight:** the app's arithmetic is recomputed to the paisa, and a job goes to a person if a ledger, item or unit has no Tally name. In real mode each of UPI, bank, card and cheque starts on the one bank ledger the sampled receipts show for it (dataset version 6); the supervisor can change it under Tally sync → Names in Tally. Where the samples show no single bank, a job that needs one waits for that choice. **Supplier bills post line by line:** each line goes to the stock item of the godown its receiving note went to, so a bill covering both godowns uses the main item and the `WM-` item as the client's own bills do. A line received at both splits by the accepted quantities, with the rows adding up to the paisa.
+
+**Proving it:** see [tally-write-test.md](../tally-write-test.md): the steps for importing the downloaded XML into a test copy of Tally by hand.
 
 **3. Simulated Tally.** Runs through the queue by itself, one step every 2.5 seconds in the visible tab, with **Pause** and **Send next**. Buttons create each problem: Tally closed, company not open, backup window, lock the date, unknown ledger, duplicate number, a lost reply, and a voucher entered, edited or deleted directly in Tally. **Never posting twice:** when a reply is lost the job remembers the outcome is unknown, and before any re-send it looks the voucher up by the ERP reference.
 
@@ -586,7 +588,7 @@ Batch A5, the last of *Option A: make the ERP match the real business*, with the
 
 **Storage and the dataset.** Books are schema **16**: a book saved under A4 (15) is rebuilt on first open. The real dataset format is **version 5** (checked voucher-type and system-ledger names); a version-4 dataset is refused with *built before A5: rebuild it*: run `npm run build:real-data` once after pulling A5. Real data stays local exactly as before.
 
-**Tests:** `a5.test.ts` (73, including the Scenario 23 replay and the golden checks, which skip when `essential docs` is absent); 427 in all. Adjusted where A5 really changes them: the schema number (15 → 16) in a1 / a2, the dataset version (4 → 5) in a1 / a3, phaseB's activity areas add *Tally sync*.
+**Tests:** `a5.test.ts` (77, including the Scenario 23 replay and the golden checks, which skip when `essential docs` is absent); 432 in all. Adjusted where A5 really changes them: the schema number (15 → 16) in a1 / a2, the dataset version (4 → 5) in a1 / a3, phaseB's activity areas add *Tally sync*.
 
 ## Where the specs disagreed, and what the MVP does
 

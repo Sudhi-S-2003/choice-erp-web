@@ -533,4 +533,4 @@ A separate run: **Reset demo** in CTL first (it mints CW-05696, CR-03009, RCT-00
 | A5: edited in Tally shown side by side, re-send or accept with a note; the issued invoice unchanged; entered only in Tally brought in (nine voucher types) or resolved; unknown party, item or no stock refused with the reason, nothing created | [ ] |
 | A5: nightly check: counts and totals per type and date, balances, quantities (WM- items), likely cause, saved runs; chips on documents; not-yet-in-Tally count; Download XML with the honest label; console fits 375 px | [ ] |
 
-Automated: `cd client && npm test`, 427 tests (§16 of the demo script).
+Automated: `cd client && npm test`, 432 tests (§16 of the demo script).

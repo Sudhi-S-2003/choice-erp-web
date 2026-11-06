@@ -2180,7 +2180,9 @@ Storage schema **16**, real dataset **version 5**. Nothing here reaches a real T
 
 **Seed.** No new demo records: every demo book starts with an empty queue and a sync start of the moment it is built. In the demo every way of being paid goes to the first invented bank (`bank-1`), and banks and expense heads go by their invented names. Masters that came with the book are taken to be in Tally already.
 
-**Real dataset version 5:** adds `tallyMap { voucherTypes, ledgers }`: each expected name kept only if the master export holds it (a missing one is reported by the builder and keeps the default). Real bank ledger names stay in `banks`, in the git-ignored dataset only. Real mode sets no `tenderBanks`: a job needing a bank waits for the supervisor.
+**Real dataset version 5:** adds `tallyMap { voucherTypes, ledgers }`: each expected name kept only if the master export holds it (a missing one is reported by the builder and keeps the default). Real bank ledger names stay in `banks`, in the git-ignored dataset only. 
+
+**Real dataset version 6:** `tallyMap.tenderBanks` holds the one bank ledger the sampled receipts show for each way of being paid, where exactly one exists and it is a bank in `banks`. The book starts `tenderBanks` from it; a mode with none stays null, and a job needing that bank waits for the supervisor.
 
 **Names per company** (exact spelling and spacing).
 

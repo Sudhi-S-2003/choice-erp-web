@@ -262,7 +262,7 @@ function syntheticDataset(): RealDataset {
   const party = (name: string, gstin = '') => ({ tallyName: name, name, group: 'Sundry Debtors', gstin, stateCode: '32', address: 'Test Road', area: 'Test', pincode: '695001', phone: '', email: '', creditDays: 15, creditLimit: 0 });
   return {
     marker: ['CHOICE-REAL-DATA', 'LOCAL-ONLY'].join('/'),
-    version: 5, // A3: the dataset format moved to 3 (sampled rates per level and per customer); the extra fields are optional
+    version: 6, // A3: the dataset format moved to 3 (sampled rates per level and per customer); the extra fields are optional
     builtAt: '2026-11-03T10:00:00+00:00',
     company: { code: 'CTL', tallyName: 'TEST CO', name: 'TEST CO', gstin: '32AACCC9988L1Z1', pan: 'AACCC9988L', stateCode: '32', address: '', city: '', pincode: '695001', phone: '1', email: 'a@b.test', bankName: 'Bank', bankBranch: 'Br', bankAccount: '1234567890', bankIfsc: 'TEST0000001' },
     sister: { code: 'FS', ledger: { ...party('SISTER LEDGER'), group: 'Sundry Creditors for Purchases' } },
@@ -290,6 +290,17 @@ function syntheticDataset(): RealDataset {
 }
 
 describe('real-data book builder (synthetic dataset)', () => {
+  it('starts each way of being paid on the bank the samples show, and leaves the rest for the supervisor', () => {
+    const ds = syntheticDataset();
+    ds.banks = [{ tallyName: 'FIRST DEMO BANK' }, { tallyName: 'SECOND DEMO BANK' }];
+    ds.tallyMap = { voucherTypes: {}, ledgers: {}, tenderBanks: { UPI: 'SECOND DEMO BANK', CHEQUE: 'SECOND DEMO BANK', CARD: 'NOT A BANK IN THE BOOK' } };
+    const db = buildRealBook(ds, new Date('2026-11-03T06:00:00Z'));
+    expect(db.tally.mapping.tenderBanks).toEqual({ UPI: 'bank-r02', BANK: null, CARD: null, CHEQUE: 'bank-r02' });
+    expect(db.bankAccounts.find((b) => b.id === 'bank-r02')?.name).toBe('SECOND DEMO BANK');
+    delete ds.tallyMap.tenderBanks;
+    expect(buildRealBook(ds, new Date('2026-11-03T06:00:00Z')).tally.mapping.tenderBanks).toEqual({ UPI: null, BANK: null, CARD: null, CHEQUE: null });
+  });
+
   it('continues numbering from Tally, applies the interim rules and labels the stock as estimated', () => {
     const db = buildRealBook(syntheticDataset(), new Date('2026-11-03T06:00:00Z'));
     expect(db.meta).toMatchObject({ company: 'CTL', mode: 'real', source: 'REAL_DATASET' });

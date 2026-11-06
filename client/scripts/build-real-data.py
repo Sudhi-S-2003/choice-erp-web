@@ -264,6 +264,7 @@ def build(company, root, last_numbers):
     party_rates = collections.defaultdict(lambda: collections.defaultdict(dict))  # party -> item -> rate -> [count, last date, Counter(label)]
     seen = set()  # A2: items on any sampled voucher (sales, purchase, journals, notes): not dormant
     sample_vouchers = 0
+    tender_ledgers = collections.defaultdict(collections.Counter)
     for f in days:
         for x in stream(os.path.join(vdir, f), 'VOUCHER'):
             vt = v(x, 'VOUCHERTYPENAME')
@@ -274,6 +275,13 @@ def build(company, root, last_numbers):
                     seen.add(e.text.strip())
             date = v(x, 'DATE')
             party = v(x, 'PARTYLEDGERNAME')
+            if vt.lower().startswith('receipt'):
+                # Which bank ledger each way of being paid goes to, for the Tally sync's starting choice.
+                for e in x.findall('ALLLEDGERENTRIES.LIST') + x.findall('LEDGERENTRIES.LIST'):
+                    for ba in e.findall('BANKALLOCATIONS.LIST'):
+                        mode = TENDER_TYPES.get(v(ba, 'TRANSACTIONTYPE'))
+                        if mode:
+                            tender_ledgers[mode][clean_name(v(e, 'LEDGERNAME'))] += 1
             if vt == 'Payment':
                 # A4: which expense ledgers cash pays in the samples: the most-used petty cash heads list first.
                 names = [clean_name(v(e, 'LEDGERNAME')) for e in x.findall('ALLLEDGERENTRIES.LIST') + x.findall('LEDGERENTRIES.LIST')]
@@ -489,9 +497,12 @@ def build(company, root, last_numbers):
     if missing:
         print(f"  {company}: names not in the master export, left at the default: {sorted(set(missing))}")
     tally_map = {'voucherTypes': {k: n for k, n in wanted_types.items() if not vt_names or n in vt_names}, 'ledgers': {k: n for k, n in wanted_ledgers.items() if n in ledger_names}}
+    # A bank is preset only where the samples show exactly one for that way of being paid; otherwise the supervisor chooses.
+    bank_names = {clean_name(b.get('NAME')) for b in contra_banks}
+    tally_map['tenderBanks'] = {mode: next(iter(c)) for mode, c in tender_ledgers.items() if len(c) == 1 and next(iter(c)) in bank_names}
 
     return {
-        'marker': MARKER, 'version': 5, 'builtAt': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+        'marker': MARKER, 'version': 6, 'builtAt': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
         'company': company_master, 'sister': {'code': cfg['sister'], 'ledger': sister_ledger},
         'godowns': cfg['godowns'], 'series': series, 'units': units, 'items': items, 'customers': customers, 'suppliers': suppliers, 'owners': owners,
         'banks': [{'tallyName': clean_name(b.get('NAME'))} for b in contra_banks],
@@ -499,6 +510,9 @@ def build(company, root, last_numbers):
         'tallyMap': tally_map,
         'samples': {'days': len(days), 'from': days[0][3:11] if days else None, 'to': days[-1][3:11] if days else None, 'salesVouchers': sample_vouchers, 'estimateDays': ESTIMATE_DAYS},
     }
+
+
+TENDER_TYPES = {'UPI': 'UPI', 'Inter Bank Transfer': 'BANK', 'Card': 'CARD', 'Cheque/DD': 'CHEQUE'}
 
 
 def main():
