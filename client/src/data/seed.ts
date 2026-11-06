@@ -9,6 +9,7 @@
 // own customers, suppliers, stock and FW / FR numbering. Users are the same in both; each has the other as a ledger.
 import { newSeries } from '../services/numbering';
 import type { BankAccount, CollectionOwner, CompanyCode, Customer, CustomerBill, CustomerPrice, Database, DbMeta, EmailSettings, ExpenseHead, ItemBatch, ItemPrice, OfficeCashEntry, OpeningState, PurchaseBill, Settings, StockItem, Supplier, User } from '../types';
+import { initialTally } from '../services/tally/mapping';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -18,7 +19,7 @@ interface SeedItem extends Omit<StockItem, 'id'> {
 }
 
 /** A1: storage schema of the per-company books (12 = A1, 13 = A2, 14 = A3, 15 = A4). A book saved under an older schema is rebuilt. */
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 
 /**
  * A3: the price guards and Tally ledgers per company. Billing may cut a rate up to 5% below the price that applies and
@@ -411,6 +412,7 @@ function baseSeed(now: Date): Database {
     series: newSeries('CTL', { INST: 5696, RET: 3009, tripNo: 45 }, now),
     meta: demoMeta('CTL'),
     opening: emptyOpening(),
+    tally: initialTally('CTL', now, { firstBankId: 'bank-1' }),
   };
 }
 
@@ -566,6 +568,7 @@ function fsBook(base: Database, now: Date): Database {
     // DEMO starts for FS (the real book continues from Tally's last numbers).
     series: newSeries('FS', { INST: 1201, RET: 801 }, now),
     meta: demoMeta('FS'),
+    tally: initialTally('FS', now, { firstBankId: 'bank-1' }),
   };
 }
 

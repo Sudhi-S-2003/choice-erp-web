@@ -13,7 +13,7 @@
 //   vehicle numbers appear on only about 11% of sampled notes, so returns normally have no real one.
 // A sale to the sister company: an ordinary credit note in the seller's book, with no automatic link to the buyer's book.
 import { lineAmounts, orderTotals, round2, round3 } from '../lib/calc';
-import type { CreditNote, CreditNoteKind, CreditNoteLine, CreditNoteReason, Customer, Database, ItemBatch, ReturnInspection, SalesOrder } from '../types';
+import type { CreditNote, CreditNoteKind, CreditNoteLine, CreditNoteReason, Customer, Database, ItemBatch, ReturnInspection, SalesOrder, TallyOriginRef } from '../types';
 import { irnFor, shortIrn } from './compliance';
 import { getDb, nowIso, transact, uid } from './db';
 import { badRequest, conflict, notFound } from './errors';
@@ -219,13 +219,14 @@ function reduceBills(db: Database, billIds: string[], amount: number) {
   return out;
 }
 
-function issue(db: Database, n: CreditNote, actorId: string) {
+function issue(db: Database, n: CreditNote, actorId: string, fromTally?: string) {
   const customer = findCustomer(db, n.customerId);
   const at = new Date();
   n.status = 'ISSUED';
   n.issuedAt = at.toISOString();
-  n.cnNo = mintNo(db, 'CN', at);
-  if (customer.gstin) n.einvoice = issueIrn(db, n, customer, at);
+  // A5: a note entered directly in Tally keeps Tally's number, and any IRN is Tally's own business.
+  n.cnNo = fromTally ?? mintNo(db, 'CN', at);
+  if (customer.gstin && !fromTally) n.einvoice = issueIrn(db, n, customer, at);
 
   const before = customer.currentOutstanding;
   customer.currentOutstanding = round2(customer.currentOutstanding - n.total);
@@ -294,46 +295,66 @@ export function previewCreditNote(input: unknown) {
   return { ...b.totals, lines: b.lines, approvalReasons: b.approvalReasons, isInterState: b.isInterState, customerName: b.customer.name, invoiceNo: b.order?.invoiceNo ?? null };
 }
 
+function newNote(b: BuiltNote, body: CreditNoteInput, actorId: string): CreditNote {
+  return {
+    id: uid('cn'),
+    cnNo: null,
+    kind: b.kind,
+    status: 'AWAITING_APPROVAL',
+    customerId: b.customer.id,
+    orderId: b.order?.id ?? null,
+    invoiceNo: b.order?.invoiceNo ?? null,
+    reason: body.reason,
+    note: body.note?.trim() || null,
+    isInterState: b.isInterState,
+    placeOfSupply: b.placeOfSupply,
+    lines: b.lines,
+    subtotal: b.totals.subtotal,
+    cgstAmount: b.totals.cgstAmount,
+    sgstAmount: b.totals.sgstAmount,
+    igstAmount: b.totals.igstAmount,
+    discountAmount: b.totals.discountAmount,
+    roundOff: b.totals.roundOff,
+    total: b.totals.grandTotal,
+    allocations: [],
+    onAccount: 0,
+    refundCash: b.refundCash,
+    cashRefunded: 0,
+    approvalReasons: b.approvalReasons,
+    inspectionId: null,
+    einvoice: null,
+    createdBy: actorId,
+    createdAt: nowIso(),
+    decidedBy: null,
+    decidedAt: null,
+    decisionNote: null,
+    issuedAt: null,
+  };
+}
+
+/**
+ * A5: a credit note entered directly in Tally, brought into the app. It passes the same checks as any note (what is left on the
+ * invoice, over-returns), keeps Tally's number, and its goods wait for the godown's inspection as usual. No approval: it exists already.
+ */
+export function issueCreditNoteFromTally(db: Database, input: unknown, number: string, tallyTotal: number, origin: TallyOriginRef, actorId: string) {
+  const body = parse(creditNoteSchema, input);
+  const b = buildNote(db, body);
+  if (Math.abs(b.totals.grandTotal - tallyTotal) > EPS) throw conflict('TALLY_TOTAL_DIFFERS', `The app's arithmetic gives ${inr(b.totals.grandTotal)} for this note, Tally says ${inr(tallyTotal)}. Correct it in Tally first.`);
+  const note = newNote(b, body, actorId);
+  note.approvalReasons = [];
+  note.tallyOrigin = origin;
+  db.creditNotes.push(note);
+  issue(db, note, actorId, number);
+  return note;
+}
+
 /** POST /api/credit-notes — billing raises it: issued at once up to the limit, otherwise waiting for the supervisor. */
 export function raiseCreditNote(input: unknown, actorId: string) {
   const body = parse(creditNoteSchema, input);
   return transact((db) => {
     requireRole(db, actorId, ['BILLING'], 'Only billing raises credit notes.');
     const b = buildNote(db, body);
-    const note: CreditNote = {
-      id: uid('cn'),
-      cnNo: null,
-      kind: b.kind,
-      status: 'AWAITING_APPROVAL',
-      customerId: b.customer.id,
-      orderId: b.order?.id ?? null,
-      invoiceNo: b.order?.invoiceNo ?? null,
-      reason: body.reason,
-      note: body.note?.trim() || null,
-      isInterState: b.isInterState,
-      placeOfSupply: b.placeOfSupply,
-      lines: b.lines,
-      subtotal: b.totals.subtotal,
-      cgstAmount: b.totals.cgstAmount,
-      sgstAmount: b.totals.sgstAmount,
-      igstAmount: b.totals.igstAmount,
-      discountAmount: b.totals.discountAmount,
-      roundOff: b.totals.roundOff,
-      total: b.totals.grandTotal,
-      allocations: [],
-      onAccount: 0,
-      refundCash: b.refundCash,
-      cashRefunded: 0,
-      approvalReasons: b.approvalReasons,
-      inspectionId: null,
-      einvoice: null,
-      createdBy: actorId,
-      createdAt: nowIso(),
-      decidedBy: null,
-      decidedAt: null,
-      decisionNote: null,
-      issuedAt: null,
-    };
+    const note = newNote(b, body, actorId);
     db.creditNotes.push(note);
     if (note.approvalReasons.length) {
       audit(db, actorId, note.orderId, 'CREDIT_NOTE_RAISED', `${inr(note.total)} credit note for ${b.customer.name}${note.invoiceNo ? ` against ${note.invoiceNo}` : ''} waits for the supervisor: ${note.approvalReasons.join('; ')}`, { customerId: note.customerId, creditNoteId: note.id });

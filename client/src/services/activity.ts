@@ -31,6 +31,7 @@ export type ActivityArea =
   | 'CREDIT_NOTES'
   | 'STOCK_DOCS'
   | 'OFFICE_CASH'
+  | 'TALLY'
   | 'OTHER';
 
 export const AREAS: { key: ActivityArea; label: string }[] = [
@@ -54,6 +55,7 @@ export const AREAS: { key: ActivityArea; label: string }[] = [
   { key: 'CREDIT_NOTES', label: 'Credit notes & returns' },
   { key: 'STOCK_DOCS', label: 'Stock adjustments & write-offs' },
   { key: 'OFFICE_CASH', label: 'Office cash' },
+  { key: 'TALLY', label: 'Tally sync' },
   { key: 'OTHER', label: 'Other' },
 ];
 
@@ -61,6 +63,18 @@ export const areaLabel = (a: ActivityArea) => AREAS.find((x) => x.key === a)!.la
 
 /** Every action the services write, with its area and a readable name. */
 export const ACTIONS: Record<string, { label: string; area: ActivityArea }> = {
+  TALLY_PAUSED: { label: 'Tally sync paused or resumed', area: 'TALLY' },
+  TALLY_SIM_FAULT: { label: 'Simulated Tally problem', area: 'TALLY' },
+  TALLY_RETRY: { label: 'Tally job retried', area: 'TALLY' },
+  TALLY_MAPPING_FIXED: { label: 'Tally mapping fixed', area: 'TALLY' },
+  TALLY_JOB_RESOLVED: { label: 'Tally job resolved with a note', area: 'TALLY' },
+  TALLY_RESEND: { label: 'App version re-sent to Tally', area: 'TALLY' },
+  TALLY_DIFFERENCE_ACCEPTED: { label: 'Tally version accepted', area: 'TALLY' },
+  TALLY_BROUGHT_IN: { label: 'Brought in from Tally', area: 'TALLY' },
+  TALLY_BRING_IN_REFUSED: { label: 'Bring-in refused', area: 'TALLY' },
+  TALLY_DIFFERENCE_RESOLVED: { label: 'Tally difference resolved', area: 'TALLY' },
+  TALLY_NIGHTLY: { label: 'Nightly check run', area: 'TALLY' },
+  TALLY_SYNC_START: { label: 'Tally sync start set', area: 'TALLY' },
   DRAFT_SAVED: { label: 'Draft saved', area: 'ORDERS' },
   SUBMITTED: { label: 'Submitted to godown', area: 'ORDERS' },
   ADJUSTED: { label: 'Lines adjusted', area: 'ORDERS' },

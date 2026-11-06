@@ -46,11 +46,13 @@ COMPANIES = {
     'CTL': {'dir': 'CHOICE_TRADE_LINKS', 'sister': 'FS', 'sister_name': 'FOOD SOLUTIONS',
             'sales': {'Sales (I) Institutions': 'INST', 'Sales (R) Retail': 'RET', 'Sales - Lulu': 'LULU'},
             'series': {'INST': 'Sales (I) Institutions', 'RET': 'Sales (R) Retail', 'LULU': 'Sales - Lulu', 'CN': 'Credit Note'},
+            'tally_ledgers': {'purchaseLocal': 'LOCAL PURCHASE', 'purchaseInterstate': 'INTERSTATE PURCHASE'},
             'godowns': [{'code': 'MAIN', 'name': 'Main', 'tallyName': 'Main Location', 'tallyPosting': 'MAIN_LOCATION'},
                         {'code': 'WM', 'name': 'World Market', 'tallyName': 'Main Location (WM- items)', 'tallyPosting': 'WM_ITEMS'}]},
     'FS': {'dir': 'FOOD_SOLUTIONS', 'sister': 'CTL', 'sister_name': 'CHOICE TRADE LINKS',
            'sales': {'Sales ( I ) Instituitions': 'INST', 'Sales (R) Retailers': 'RET', 'Sales - Lulu': 'LULU'},
            'series': {'INST': 'Sales ( I ) Instituitions', 'RET': 'Sales (R) Retailers', 'LULU': 'Sales - Lulu', 'CN': 'Credit Note'},
+           'tally_ledgers': {'purchaseLocal': 'Purchase', 'purchaseInterstate': 'Purchase'},
            'godowns': [{'code': 'MAIN', 'name': 'Main', 'tallyName': 'Main Location', 'tallyPosting': 'MAIN_LOCATION'}]},
 }
 ESTIMATE_DAYS = 10
@@ -477,12 +479,24 @@ def build(company, root, last_numbers):
         r = by_type.get(vt)
         series[key] = {'voucherType': vt, 'last': int(r['Highest number']) if r else 0, 'lastNo': r['Last no.'] if r else None, 'lastDate': r['Last date'] if r else None}
 
+    # A5: voucher types and system ledgers for the Tally sync: the expected names, kept only if the master export has them.
+    # (Bank ledgers are in 'banks': their names can hold account numbers, so they never leave this git-ignored dataset.)
+    vt_names = {clean_name(x.get('NAME')) for x in load(os.path.join(masters, 'VoucherType.xml'), 'VOUCHERTYPE')} if os.path.exists(os.path.join(masters, 'VoucherType.xml')) else set()
+    ledger_names = {clean_name(l.get('NAME')) for l in ledgers}
+    wanted_types = {'salesInstitutional': cfg['series']['INST'], 'salesRetail': cfg['series']['RET'], 'salesLulu': cfg['series']['LULU'], 'creditNote': cfg['series']['CN'], 'purchase': 'Purchase', 'receipt': 'Receipt', 'payment': 'Payment', 'contra': 'Contra', 'stockJournal': 'Stock Journal'}
+    wanted_ledgers = {'sales': 'GST SALES', 'cgst': 'CGST', 'sgst': 'SGST', 'igst': 'IGST', 'roundOff': 'ROUNDED OFF', **cfg['tally_ledgers']}
+    missing = [n for n in wanted_ledgers.values() if n not in ledger_names] + ([n for n in wanted_types.values() if n not in vt_names] if vt_names else [])
+    if missing:
+        print(f"  {company}: names not in the master export, left at the default: {sorted(set(missing))}")
+    tally_map = {'voucherTypes': {k: n for k, n in wanted_types.items() if not vt_names or n in vt_names}, 'ledgers': {k: n for k, n in wanted_ledgers.items() if n in ledger_names}}
+
     return {
-        'marker': MARKER, 'version': 4, 'builtAt': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+        'marker': MARKER, 'version': 5, 'builtAt': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
         'company': company_master, 'sister': {'code': cfg['sister'], 'ledger': sister_ledger},
         'godowns': cfg['godowns'], 'series': series, 'units': units, 'items': items, 'customers': customers, 'suppliers': suppliers, 'owners': owners,
         'banks': [{'tallyName': clean_name(b.get('NAME'))} for b in contra_banks],
         'expenseHeads': sorted(({'tallyName': clean_name(l.get('NAME')), 'group': v(l, 'PARENT'), 'sampledCount': cash_paid[clean_name(l.get('NAME'))]} for l in expense_ledgers), key=lambda h: (-h['sampledCount'], h['tallyName'])),
+        'tallyMap': tally_map,
         'samples': {'days': len(days), 'from': days[0][3:11] if days else None, 'to': days[-1][3:11] if days else None, 'salesVouchers': sample_vouchers, 'estimateDays': ESTIMATE_DAYS},
     }
 

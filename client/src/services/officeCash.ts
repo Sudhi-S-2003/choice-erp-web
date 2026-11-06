@@ -21,6 +21,7 @@ export const OFFICE_CASH_KIND_LABEL: Record<OfficeCashKind, string> = {
   BANK_WITHDRAWAL: 'Withdrawn from bank',
   PETTY_CASH: 'Petty cash',
   CREDIT_NOTE_REFUND: 'Credit note refund',
+  FROM_TALLY: 'Entered in Tally',
 };
 
 export const CONTRA_TYPE_LABEL: Record<ContraType, string> = { DEPOSIT: 'Cash deposited to bank', WITHDRAWAL: 'Cash withdrawn from bank', BANK_TO_BANK: 'Bank to bank' };

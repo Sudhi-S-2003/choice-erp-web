@@ -10,7 +10,7 @@ for real `fetch` calls without touching screens or hooks.
 ```bash
 npm install
 npm run dev      # http://localhost:3000
-npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, C2 roles / collectors / float / handovers / crew board / codes, E purchase / receiving / supplier bills / payments / stock-take, D trip overrides / yards / outbox, F scan matching / scanned orders and bills / new products / customer e-mail, A1 two companies / numbering / godowns / sister goods / opening balances / real-data guards, A2 World Market links / collection owners / channels and series / brands, categories and dormant items, A3 price lists / customer prices / rate reasons / price hold / margin guard / discount / freight / rounding, A4 credit notes / return inspection / stock documents / office cash / petty cash, demo scenarios)
+npm test         # business-rule tests (credit, IGST, split payments, collections, counter closing, dashboard, reports, CSV, alerts, audit trail, C1 load check / recheck / edits / cheques, C2 roles / collectors / float / handovers / crew board / codes, E purchase / receiving / supplier bills / payments / stock-take, D trip overrides / yards / outbox, F scan matching / scanned orders and bills / new products / customer e-mail, A1 two companies / numbering / godowns / sister goods / opening balances / real-data guards, A2 World Market links / collection owners / channels and series / brands, categories and dormant items, A3 price lists / customer prices / rate reasons / price hold / margin guard / discount / freight / rounding, A4 credit notes / return inspection / stock documents / office cash / petty cash, A5 Tally queue / ordering / retries / never posting twice / every voucher balanced / differences / bring-in / nightly check / no-network guard, demo scenarios)
 npm run build    # also writes dist/sw.js (D) and checks dist holds no real data (A1)
 npm run preview  # the production build, where the service worker and "Install" work
 ```
@@ -526,6 +526,67 @@ Batch A4 of *Option A*, with the user's four decisions: credit notes above a lim
 **Storage and the dataset.** Books are schema **15**: a book saved under A3 (14) is rebuilt on first open. The real dataset format is **version 4** (banks and expense heads); a version-3 dataset is refused with *built before A4: rebuild it* — run `npm run build:real-data` once after pulling A4. Real data stays local exactly as before (git-ignored, stubbed out of production builds, `check-dist` at the end of `npm run build`).
 
 **Tests:** `a4.test.ts` (47, including the Scenario 22 replay); 354 in all. Adjusted where A4 really changes them: the schema number (14 → 15) and dataset version (3 → 4) in a1 / a2 / a3, the synthetic datasets add banks and heads; the numbering order and CN no longer read-only (a1); `cashHandedToMd` → `cashToOffice` and the closing's audit line (c1, c2, phaseA); the tea and the expected figures (phaseA, phaseB); phaseB's activity count and areas.
+
+## A5: the Tally sync, simulated (6 Nov). Option A is complete.
+
+Batch A5, the last of *Option A: make the ERP match the real business*, with the user's decisions: the supervisor runs the console and the MD views it; an entry or edit made directly in Tally is shown, and settled either way; the console is on the public demo with demo data. Out of scope: the real connector, real Tally writes or reads, a real backend, debit notes and journals, alerts by WhatsApp or e-mail.
+
+**Simulation only.** The console says *Simulated: nothing is sent to Tally*. `src/services/tally/` makes no network call and touches no port; a test fails if it ever does. Its stand-in for Tally (`simulator.ts`) reads the same XML a real Tally would be sent and keeps its own copy. The XML follows the client's real vouchers (golden checks compare them when `essential docs` is on the PC), but whether Tally accepts it stays unproven until the write test on a test copy.
+
+**1. Queue per company.**
+- Each book holds its own queue (`db.tally.jobs`). Saving a document adds its job **in the same `transact()`** (`syncOutbox`): no save can forget one, and it never throws, so a Tally problem never stops the business.
+- A job: kind, action (CREATE, ALTER, CANCEL), document link, `dependsOn`, lane (masters first), the XML frozen at save time, state, attempts, error, the simulated Tally ids written back, timings, and the document's history of attempts.
+- States: *Queued, Held, Sending, In Tally (SYNCED), Verified, Failed, Needs a person (DLQ), Differs (DRIFT), Replaced (SUPERSEDED)*, and *Resolved with a note* (added: a job a person closed).
+- Rules: one job in flight per company; masters first; a job waits for its dependencies (a receipt for its invoice); each sales and credit-note series posts in number order, because Tally's automatic numbering could renumber an import; an older queued alteration is replaced by a newer one, but a CREATE never is; "Tally down" faults retry with backoff (2, 4, 8, 16 seconds) up to 5, then Failed, while the rest of the queue simply waits, so a long outage uses no retries; a rejected job goes straight to a person.
+- **Sync start date** per book (Tally sync → Names in Tally). A new book starts it when it is built, so demo history and imported opening balances are never queued and show no chip. Moving it earlier queues the documents since then.
+
+**2. Every document type** (`vouchers.ts`).
+
+| Document | Tally | Notes |
+| :--- | :--- | :--- |
+| Sales invoice | `Sales (I) Institutions` / `Sales (R) Retail` / `Sales - Lulu`; FS `Sales ( I ) Instituitions` / `Sales (R) Retailers` / `Sales - Lulu` | The series follows the invoice number (A2 channels). A3's discount (after tax, a negative line before the round-off) and freight lines. Stock at World Market posts to the `WM-` item |
+| Receipt | `Receipt` | Agst Ref per bill; Tally numbers it, and the app's number goes in the narration |
+| Supplier bill | `Purchase` | Only once accepted; New Ref = the supplier's bill number; cancelling queues a CANCEL. Opening bills never go |
+| Supplier payment | `Payment` | Agst Ref by the supplier's bill number |
+| Credit note | `Credit Note` | Agst Ref to the invoice, New Ref (named after the note) for what sits on account. Setting credit against bills later queues an alteration |
+| Returned goods | the note's alteration | The credit does not wait for the godown, but stock moves only at sign-off: the note goes when issued with its billed quantity and an actual quantity of zero, and the sign-off alters it with what came back (good + damaged), to the WM- item if it went back to World Market. Tally has no quarantine, so the split stays in the app; goods not received never enter stock |
+| Cash refund on a note | `Payment` | Dr the customer Agst Ref the note, Cr office cash; waits for the note |
+| Transfer | `Stock Journal` | Dated when received; plain item out, `WM-` item in (or the reverse), the challan in the narration |
+| Stock adjustment, write-off | `Stock Journal` | Picking shortages and approved counts are stock documents since A4, so they go this way too. Valued at cost |
+| Petty cash | `Payment` | Dr the expense head, Cr office cash |
+| Cash to MD | `Payment` | Dr `CASH TAKEN BY MD`, Cr `CASH IN HAND - OFFICE`: A4's voucher, no longer tied to a closing |
+| Contra | `Contra` | All three: Cash both ways (`TRANSACTIONTYPE` Cash), bank to bank (Inter Bank Transfer) |
+
+**No voucher, because stock did not leave the books or Tally cannot see it:** damage logged and a release from quarantine (quarantined stock is still physical stock in both); a transfer between godowns that post to the same Tally item (FS has one godown); goods received (Tally sees the supplier bill); a counter closing (the receipts already reached the cash ledger); opening balances; a bill waiting for acceptance.
+
+**Masters** go first: a new supplier (`createdAt` after the sync start) or an edited one; a new product from an approved request; an owner change (`tallyGroupPending`, cleared once it reaches Tally); a missing `WM-<name>` item, created when a voucher first needs it (same unit, HSN and GST rate as the main item, in stock group `WOLRD MARKET`). The app has no new-customer screen yet; a customer with `createdAt` after the sync start would queue the same way.
+
+**Names** are per company (`tally.mapping`): real mode takes them from the dataset, whose builder checks them against the master export. Real bank ledger names stay only in the git-ignored dataset. **Pre-flight:** the app's arithmetic is recomputed to the paisa, and a job goes to a person if a ledger, item or unit has no Tally name. In real mode no bank is chosen for UPI, bank, card or cheque until the supervisor sets it (Tally sync → Names in Tally); a job that needs one waits for that.
+
+**3. Simulated Tally.** Runs through the queue by itself, one step every 2.5 seconds in the visible tab, with **Pause** and **Send next**. Buttons create each problem: Tally closed, company not open, backup window, lock the date, unknown ledger, duplicate number, a lost reply, and a voucher entered, edited or deleted directly in Tally. **Never posting twice:** when a reply is lost the job remembers the outcome is unknown, and before any re-send it looks the voucher up by the ERP reference.
+
+**4. Console** (Rules & settings → **Tally sync**, also in the supervisor's and MD's menu with a count). The supervisor runs it, the MD views it read-only, and the service refuses anyone else; everyone else sees only the chip.
+- **Health:** connector, Tally reachable, company open, paused or backup, last send, last read, and a line for the other company from its stored book (it moves only while that book is open).
+- **Queue:** counts by state and lane, oldest job's age, average delay.
+- **Needs a person:** the reason in plain words, **Retry**, **Fix mapping and retry** (for a rename it refuses a name Tally does not hold; the fix frees the other jobs with the same problem) and **Resolve with a note**. All audited.
+- **Search** by document number, party or ERP reference. **Job view:** the voucher as plain debit and credit lines, the exact XML, **Download XML** (one job, or a date range), and the document's whole history.
+- **Cost:** Stock Journal values are at cost, so job views and XML are for the supervisor and the MD only; chips carry a word, never a value; no audit entry names a cost.
+
+**5. Entries and edits made directly in Tally.** Every difference is shown and nothing overwrites either side by itself.
+- **Edited voucher:** side by side. **Re-send the app's version** (an alteration: no second voucher), or **Accept Tally's, with a note**: recorded against the document, and the issued document does not change. It says what would still be needed: *raise a credit note for ₹10.00 against CW-05696/26-27*.
+- **Entered only in Tally:** **Bring into the app** creates the normal document, linked to that voucher and marked as already there (`tallyOrigin`), so its job is born SYNCED and it is never queued back. **Resolve with a note** leaves it out. **It was removed in Tally** is for a duplicate number. All nine voucher types with an app document come in: sale, receipt, supplier payment, supplier bill, credit note, petty cash, cash to the MD, Contra, Stock Journal. Validation stands: an unknown party or item, stock that is not available, a bill not open, office cash that cannot cover it, or a number already used is refused with the reason on the card. It never creates masters or negative stock. A Payment that is none of those (salary, say) has no app document, so that one stays with **Resolve with a note**.
+- A brought-in sale keeps Tally's number and the next app invoice follows it. A brought-in supplier bill has no receiving note, so its goods go into the item's latest batch (or a `TALLY-<id>` batch, expiry assumed a year out) and the bill is *Noted*. Money Tally put in the cash ledger is an office cash line (*Entered in Tally*).
+- A voucher **deleted** in Tally is found at night: re-send it (the look-up keeps it to one) or accept that with a note.
+
+**6. Nightly check.** **Run nightly check** compares voucher count and total per type and date, each customer and supplier balance, and each item's quantity (World Market as `WM-` items). Each difference gets its likely cause; each run is saved; matching jobs become Verified. Balances and quantities are compared as *what the app's documents moved since the sync start* against *what Tally accepted*, so stock taken off at assignment before the invoice, or goods on the road, is never reported as a difference. A job closed with **Resolve with a note** still counts as what the app holds, so the gap shows, and the run names it under *In the app, never sent to Tally*. A run is *Clean* when every difference left has a person's note.
+
+**7. Status chip.** *Queued*, *In Tally*, *Failed: see supervisor* (and *Differs from Tally: see supervisor*, *Settled by supervisor*), on orders, receipts, credit notes, supplier bills and payments, petty cash, cash to the MD, Contra, stock documents and transfers. The MD dashboard shows *n not yet in Tally*; the supervisor also has the count on the menu. The queue itself adds no audit lines, so activity counts are as before; a person's steps are audited (new area *Tally sync*).
+
+**Numbers that moved.** None in the demo script: invoices, receipts, stock and cash are as before. Labels: the activity log has a new *Tally sync* area (0 entries in the Phase B run).
+
+**Storage and the dataset.** Books are schema **16**: a book saved under A4 (15) is rebuilt on first open. The real dataset format is **version 5** (checked voucher-type and system-ledger names); a version-4 dataset is refused with *built before A5: rebuild it*: run `npm run build:real-data` once after pulling A5. Real data stays local exactly as before.
+
+**Tests:** `a5.test.ts` (73, including the Scenario 23 replay and the golden checks, which skip when `essential docs` is absent); 427 in all. Adjusted where A5 really changes them: the schema number (15 → 16) in a1 / a2, the dataset version (4 → 5) in a1 / a3, phaseB's activity areas add *Tally sync*.
 
 ## Where the specs disagreed, and what the MVP does
 

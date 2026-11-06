@@ -427,6 +427,27 @@ A separate run: **Reset demo** in CTL first (it mints CW-05696, CR-03009, RCT-00
 11. **Activity log, Today:** ✅ *Credit notes & returns* 11, *Stock adjustments & write-offs* 6, *Office cash* 7. **Document numbering:** ✅ CTL/CN next 5.
 12. **FS demo:** ✅ ₹10,000; its own banks; FS/CN-1. *(Local PC, dataset rebuilt)* **CTL real:** ✅ next CTL/CN-281, office cash ₹0, 13 banks, 112 heads.
 
+## Part 12i: A5 — the Tally sync, simulated (§15i)
+
+**Reset demo** in CTL. Anjali and Arun at desktop width.
+
+1. **Arun → Rules & settings → Tally sync.** ✅ *Simulated: nothing is sent to Tally*. ✅ *Not yet in Tally* 0. **Pause.**
+2. **Anjali:** instant counter sale, Hotel Sea Pearl, `mmc` × 10 at ₹259.20, on account. ✅ **CW-05696/26-27**. ✅ Orders shows the chip **Queued**.
+3. **Arun:** ✅ *Not yet in Tally* 1. **Send next.** ✅ 0, and the chip reads **In Tally**.
+4. Search `CW-05696`, open it. ✅ Debit ₹2,722.00; GST SALES ₹2,592.00; CGST ₹64.80; SGST ₹64.80; ROUNDED OFF ₹0.40. **Download XML** ✅ a `.xml`.
+5. **Anjali:** petty voucher `350`. ✅ PCV-00001. **Arun: Tally closed**, **Send next** × 5. ✅ Needs a person, *Failed*. ✅ Chip **Failed: see supervisor**.
+6. **Anjali:** Cash to the MD `500`. ✅ CMD-00001, **Queued**. **Arun: Open Tally again**, **Send next** × 2. ✅ Both **In Tally**, in order.
+7. **Anjali:** sale `mmc` × 1, on account. ✅ CW-05697. **Arun: Unknown ledger**, **Send next.** ✅ Needs a person. **Fix mapping and retry**: `Hotel Sea Pearl (RENAMED)`; **Send next.** ✅ **In Tally**.
+8. **Anjali:** petty voucher `100`. ✅ PCV-00002. **Arun: Lose the next reply**, **Send next** × 2. ✅ **In Tally**; *Held by Tally* went up by 1 only; history says *not posted again*.
+9. **Edit it directly in Tally** (latest). ✅ Differences: App ₹100.00, Tally ₹50.00. **Re-send the app's version**, **Send next.** ✅ **In Tally**.
+10. Choose CW-05696 → **Edit it directly in Tally.** ✅ App ₹2,722.00, Tally ₹2,712.00. **Accept Tally's**, `Rate agreed by phone`. ✅ It says to raise a credit note for ₹10.00; the invoice stays ₹2,722.
+11. **A sale → Enter it directly in Tally.** ✅ CW-05698 under Differences. **Bring into the app.** ✅ In Orders, chip **In Tally**; never queued back. The next invoice is CW-05699.
+12. **A sale for more stock than is available → enter**, **Bring into the app.** ✅ Refused with the reason; no order. **Resolve with a note.**
+13. **Send next** until empty; **Run nightly check.** ✅ *Clean*, naming the accepted and left-out items; Hotel Sea Pearl ₹10.00 lower in Tally. A job closed with **Resolve with a note** is named under *In the app, never sent to Tally*.
+14. **Mohan:** ✅ the dashboard's count; Tally sync read-only. **Anjali / Manoj:** ✅ no Tally sync; chips only, no value.
+15. **Arun at 375 px:** ✅ the console fits with no sideways scroll.
+16. **FS:** ✅ its own queue; `Sales ( I ) Instituitions`.
+
 ## Part 13: Access control and optional checks
 
 * **Anjali:**
@@ -506,5 +527,10 @@ A separate run: **Reset demo** in CTL first (it mints CW-05696, CR-03009, RCT-00
 | A4: automatic adjustments for a picking shortage and an approved count; manual adjustments, write-offs at cost and releases approved by the supervisor; no cost for billing or the godown; all on the MD dashboard | [ ] |
 | A4: counter closing into office cash; cash to the MD, Contra, petty cash limit and approval; never below zero; banks and expense heads per company; expected cash right, with supplier cash | [ ] |
 | A4: credit notes register, office cash book, petty cash by head, stock adjustments & write-offs with CSV; sales, HSN, margin and the dashboard net of credit notes; go-live CN series editable; real data rebuilt as dataset v4, still local only | [ ] |
+| A5: the console says Simulated: nothing is sent to Tally; supervisor runs it, MD read-only, others chip only with no value; a job in the same save; masters first, number order, Pause and Send next | [ ] |
+| A5: Tally closed, company not open, backup window, lock the date, unknown ledger, duplicate number: each recovers in order; Retry, Fix mapping and retry, Resolve with a note, all audited | [ ] |
+| A5: never posting twice: a lost reply is found by ERP reference; a brought-in entry never queues back; re-send of an edit leaves one voucher | [ ] |
+| A5: edited in Tally shown side by side, re-send or accept with a note; the issued invoice unchanged; entered only in Tally brought in (nine voucher types) or resolved; unknown party, item or no stock refused with the reason, nothing created | [ ] |
+| A5: nightly check: counts and totals per type and date, balances, quantities (WM- items), likely cause, saved runs; chips on documents; not-yet-in-Tally count; Download XML with the honest label; console fits 375 px | [ ] |
 
-Automated: `cd client && npm test`, 354 tests (§16 of the demo script).
+Automated: `cd client && npm test`, 427 tests (§16 of the demo script).

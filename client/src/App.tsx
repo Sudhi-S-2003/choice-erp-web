@@ -70,6 +70,8 @@ import StockDocs from './modules/inventory/StockDocs';
 import StockView from './modules/inventory/StockView';
 import { useBook } from './store/book';
 import { ROLE_HOME, useSession } from './store/session';
+import { useTallyWorker } from './hooks/useTallyWorker';
+import TallySync from './modules/admin/TallySync';
 
 /** Drill-downs jump between long pages: start each new screen at the top (or at its #anchor). */
 function useScrollReset() {
@@ -90,6 +92,7 @@ export default function App() {
   const role = useSession((s) => s.role);
   // A1: signed out → the company tiles. Each book remounts the screens, so nothing of one company lingers in another.
   const { company, mode } = useBook();
+  useTallyWorker(!!company);
   if (!company)
     return (
       <>
@@ -190,6 +193,7 @@ export default function App() {
           <Route path="/admin/stocktake" element={<StockTake />} />
           <Route path="/admin/cash-stock-approvals" element={<CashStockApprovals />} />
           <Route path="/admin/settings/cash" element={<CashLists />} />
+          <Route path="/admin/settings/tally" element={<TallySync />} />
           <Route path="/admin/stock" element={<StockView desktop />} />
           <Route path="/admin/settings" element={<SettingsPage />} />
           <Route path="/admin/settings/company" element={<CompanyMaster />} />

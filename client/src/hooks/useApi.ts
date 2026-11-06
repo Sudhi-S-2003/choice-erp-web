@@ -133,6 +133,14 @@ export const useCustomersWithoutEmail = () => useQuery({ queryKey: ['customers-w
 export const useNotices = () => useQuery({ queryKey: ['notices'], queryFn: api.notices });
 
 /** Mutation with error toasts; success handling stays with the caller. */
+// A5: the Tally sync. Chips for everyone; the console for the supervisor and the MD (the service refuses anyone else).
+export const useTallyChips = () => useQuery({ queryKey: ['tally-chips'], queryFn: api.tallyChips });
+export const useNotYetInTally = (actorId: string, enabled: boolean) => useQuery({ queryKey: ['tally-count', actorId], queryFn: () => api.notYetInTally(actorId), enabled: enabled && !!actorId });
+export const useTallyConsole = (actorId: string) => useQuery({ queryKey: ['tally-console', actorId], queryFn: () => api.tallyConsole(actorId), enabled: !!actorId, retry: false });
+export const useTallySister = (actorId: string) => useQuery({ queryKey: ['tally-sister', actorId], queryFn: () => api.tallySister(actorId), enabled: !!actorId, retry: false });
+export const useTallyJob = (id: string | null, actorId: string) => useQuery({ queryKey: ['tally-job', id, actorId], queryFn: () => api.tallyJob(id!, actorId), enabled: !!id && !!actorId });
+export const useTallySearch = (q: string, actorId: string) => useQuery({ queryKey: ['tally-search', q, actorId], queryFn: () => api.tallySearch(q, actorId), enabled: !!q.trim() && !!actorId });
+
 export function useAction<TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>) {
   return useMutation({
     mutationFn: fn,

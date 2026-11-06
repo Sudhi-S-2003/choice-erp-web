@@ -20,6 +20,7 @@ import { InvoiceModal, PaymentModal, TotalsBlock, tenderLabel, tenderRef, type C
 import { CHANNEL_LABEL, channelOf } from '../../services/channels';
 import { DISCOUNT_REASON_LABEL, RATE_REASON_LABEL } from '../../services/pricing';
 import { askNote } from '../../store/noteDialog';
+import { TallyChip } from '../../components/TallyChip';
 
 const CANCELLABLE: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'PRICE_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED'];
 /** C1: a recheck can be asked for from the godown's verification until release. */
@@ -107,6 +108,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
               <PriorityBadge priority={order.priority} />
               <CreditStatusBadge status={order.creditStatus} />
               {order.invoiceNo && <Badge tone="emerald">{order.invoiceNo}</Badge>}
+              <TallyChip kind="SALES" docId={order.id} />
             </span>
           ) : (
             'Order'

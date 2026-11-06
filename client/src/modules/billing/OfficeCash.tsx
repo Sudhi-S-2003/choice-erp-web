@@ -11,6 +11,7 @@ import { api } from '../../services/api';
 import { CONTRA_TYPE_LABEL } from '../../services/officeCash';
 import { toast } from '../../store/toast';
 import type { ContraType, PettyVoucherStatus } from '../../types';
+import { TallyChip } from '../../components/TallyChip';
 
 type Tab = 'BOOK' | 'PETTY' | 'MD' | 'CONTRA';
 
@@ -283,7 +284,10 @@ export default function OfficeCash() {
             <tbody>
               {data.petty.map((v) => (
                 <tr key={v.id} className="border-t border-slate-100">
-                  <td className="whitespace-nowrap px-3 py-2 font-mono text-xs font-semibold">{v.voucherNo}</td>
+                  <td className="whitespace-nowrap px-3 py-2 font-mono text-xs font-semibold">
+                    {v.voucherNo}
+                    <div><TallyChip kind="PETTY_CASH" docId={v.id} /></div>
+                  </td>
                   <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{formatDateTime(v.createdAt)}</td>
                   <td className="px-3 py-2">{v.head.name}</td>
                   <td className="px-3 py-2">
@@ -318,7 +322,10 @@ export default function OfficeCash() {
             <tbody>
               {data.mdVouchers.map((v) => (
                 <tr key={v.id} className="border-t border-slate-100">
-                  <td className="whitespace-nowrap px-3 py-2 font-mono text-xs font-semibold">{v.voucherNo}</td>
+                  <td className="whitespace-nowrap px-3 py-2 font-mono text-xs font-semibold">
+                    {v.voucherNo}
+                    <div><TallyChip kind="CASH_TO_MD" docId={v.id} /></div>
+                  </td>
                   <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{formatDateTime(v.createdAt)}</td>
                   <td className="px-3 py-2 text-xs text-slate-600">
                     Payment: {v.debitLedger}, from {v.creditLedger}
@@ -354,7 +361,10 @@ export default function OfficeCash() {
               <tbody>
                 {data.contras.map((v) => (
                   <tr key={v.id} className="border-t border-slate-100">
-                    <td className="whitespace-nowrap px-3 py-2 font-mono text-xs font-semibold">{v.voucherNo}</td>
+                    <td className="whitespace-nowrap px-3 py-2 font-mono text-xs font-semibold">
+                    {v.voucherNo}
+                    <div><TallyChip kind="CONTRA" docId={v.id} /></div>
+                  </td>
                     <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{formatDateTime(v.createdAt)}</td>
                     <td className="px-3 py-2 text-xs">{v.typeLabel}</td>
                     <td className="px-3 py-2 text-xs text-slate-600">

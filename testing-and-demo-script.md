@@ -9,6 +9,8 @@
 >
 > **C2 (22 Oct):** the counter keeps a **₹4,000 change float outside the books**: it is counted at opening, set aside at closing, and never part of expected cash, so Scenario 9's figures changed (expected **₹31,048**, not ₹33,048). Scenario 15 covers the rest of C2: a person with two roles, a trip collector holding cash for billing, responsibility handovers, the crew board and 3-letter product codes.
 >
+> **A5 (6 Nov):** the Tally sync, simulated: nothing is sent to Tally. Every document now shows a status chip, and no figure in any earlier scenario changed. Scenario 23 (§15i) covers it.
+>
 > **A4 (5 Nov):** the counter closes into an **office cash book**, and expenses are petty cash vouchers from it: Scenario 9's figures changed (expected ₹31,168, counted ₹31,068, still ₹100 short). Credit notes, returned goods, stock documents and Contra are Scenario 22 (§15h).
 >
 > **A1 (3 Nov): two companies.** Sign-in now offers **CHOICE TRADE LINKS (CTL)** and **FOOD SOLUTIONS (FS)**, each its own book with its own customers, items, suppliers, godowns, numbering and documents; people and roles are shared. **Scenarios 1–18 run in the CTL demo book**, which keeps every figure they quote with two changes: CTL's invoice series are **CW / CR** (so `FW-05696` is now `CW-05696`, `FR-03009` is `CR-03009`), and the second godown is **World Market** (it holds the stock that sat at Pettah; Chackai is CTL **Main**). FS is a smaller demo book on **Main (Pettah)**. Two demo customers were renamed because their old names are real Tally ledgers: CUST-001 is now **SEABREEZE CAFE - UD** and CUST-003 **THE JADE WOK** (same codes, figures and phones). Scenario 19 covers A1: both companies, a sister-company sale, the World Market transfer, opening balances, outbox tagging, Reset per company and (locally) real data.
@@ -966,6 +968,79 @@ Rebuild the dataset for A3 first (`npm run build:real-data`; a dataset built bef
 
 ---
 
+## 15i. Scenario 23: The Tally Sync, Simulated (A5)
+
+**Goal:** Show batch A5. Every document gets its Tally job in the same save; the queue goes in order, masters first; each problem can be made to happen and recovered from; nothing is ever posted twice; a difference with Tally goes to a person, who settles it either way. **Simulated: nothing is sent to Tally.**
+
+> Run it on its own: **Reset demo** in CTL first. Anjali and Arun at desktop width (try Arun's console at 375 px too). It mints CW-05696, CW-05697, CW-05698 (from Tally), CW-05699, CW-05700 (in Tally only, left out), PCV-00001, PCV-00002, PCV-00003, CMD-00001. Keep two tabs open if you like, one as Anjali and one as Arun. Each step below stands alone; do them in order.
+
+### Part 1: One document, one step at a time
+1. **Arun → Rules & settings → Tally sync.** ✅ The banner *Simulated: nothing is sent to Tally*. ✅ Health all green. ✅ *Not yet in Tally* **0**.
+2. Press **Pause**. ✅ The health strip says *Paused*.
+3. **Anjali → New order → Hotel Sea Pearl**, Counter pickup, `mmc` × 10 at ₹259.20, a reason for the rate → **Instant counter sale**, all **On account** (₹2,722). ✅ **CW-05696/26-27**.
+4. **Anjali → Orders.** ✅ That order shows the chip **Queued**. History orders show none.
+5. **Arun → Tally sync.** ✅ *Not yet in Tally* **1**.
+6. Press **Send next**. ✅ *Not yet in Tally* **0**. ✅ Anjali's chip reads **In Tally**.
+7. Search `CW-05696`; open it. ✅ Lines: Hotel Sea Pearl debit **₹2,722.00**; GST SALES credit **₹2,592.00**; CGST **₹64.80**; SGST **₹64.80**; ROUNDED OFF **₹0.40**. They balance.
+8. **Show the exact XML.** ✅ `REMOTEID` and the voucher type `Sales (I) Institutions`, and the sentence saying Tally's acceptance is unproven. **Download XML** ✅ saves a `.xml`.
+
+### Part 2: Tally closed, then recovery in order
+1. **Anjali → Office cash:** petty voucher *Tea and snacks*, `Tea stall`, `350`. ✅ **PCV-00001/26-27**.
+2. **Arun:** press **Tally closed**. ✅ *Tally reachable* turns red.
+3. Press **Send next** five times. ✅ Under *Needs a person*: PCV-00001, **Failed**, and its history shows attempts 1 to 5.
+4. **Anjali:** ✅ PCV-00001's chip reads **Failed: see supervisor**. Billing carries on: **Cash to the MD** `500`. ✅ **CMD-00001/26-27**, chip **Queued**.
+5. **Arun:** press **Send next** once more. ✅ CMD-00001 has no attempts: the queue just waits.
+6. Press **Open Tally again**, then **Send next** twice. ✅ Both **In Tally**, PCV-00001 first.
+
+*Also try:* **Company not open** (the same, with its own reason) and **Backup window** (✅ jobs show *Held*, no attempts used).
+
+### Part 3: A name Tally does not know
+1. **Anjali:** the same sale, `mmc` × **1**, on account (₹272). ✅ **CW-05697/26-27**.
+2. **Arun:** press **Unknown ledger**, then **Send next**. ✅ Under *Needs a person*: *Tally has no ledger named "Hotel Sea Pearl"*.
+3. Press **Fix mapping and retry**. Type `Some name`: ✅ refused, *It holds "Hotel Sea Pearl (RENAMED)"*. Accept the suggested `Hotel Sea Pearl (RENAMED)`.
+4. Press **Send next**. ✅ **In Tally**.
+5. **Activity log → Tally sync.** ✅ The fix is there, with who did it.
+
+*Also try:* **Lock the date**, a new voucher, **Send next**: ✅ *books are locked*. **Open the period**, then **Retry** and **Send next**: ✅ **In Tally**.
+
+### Part 4: Never posting twice
+1. **Anjali:** petty voucher, `100`. ✅ **PCV-00002/26-27**.
+2. **Arun:** note *Held by Tally* (say **4 sent**). Press **Lose the next reply**, then **Send next**. ✅ The job stays **Queued**: Tally saved it but the reply was lost.
+3. Press **Send next** again. ✅ **In Tally**, and *Held by Tally* is still **5 sent**, not 6.
+4. Open the job. ✅ History: *Already in Tally (found by ERP reference): not posted again*.
+
+### Part 5: A voucher edited directly in Tally
+1. **Arun → Make a problem happen:** *The latest voucher sent* → **Edit it directly in Tally**. ✅ Toast: PCV-00002, ₹50.00 less.
+2. Wait a moment (or **Send next**). ✅ *Differences with Tally*: PCV-00002, **App ₹100.00**, **Tally ₹50.00**, side by side. ✅ Its chip reads **Differs from Tally: see supervisor**.
+3. **Re-send the app's version**, then **Send next**. ✅ **In Tally**, no second voucher.
+4. Choose **CW-05696** in the list → **Edit it directly in Tally**. ✅ *Differences*: **App ₹2,722.00**, **Tally ₹2,712.00**.
+5. **Accept Tally's, with a note:** `Rate agreed by phone`. ✅ It says to raise a credit note for **₹10.00** against CW-05696. ✅ The invoice in **Orders** still says **₹2,722**.
+
+### Part 6: An entry made only in Tally
+1. Choose **A sale** → **Enter it directly in Tally**. ✅ *Differences*: *Entered only in Tally*, **CW-05698/26-27**, shown with Tally's lines.
+2. **Bring into the app.** ✅ *CW-05698/26-27 is in the app, marked as already in Tally*. ✅ In **Orders**, chip **In Tally**, and stock is down by 1.
+3. *Not yet in Tally* stays **0**: it never queues back. Bill one more sale: ✅ it is **CW-05699/26-27**, following Tally's number.
+4. Choose **A sale for more stock than is available** → enter, then **Bring into the app**. ✅ Refused, in red on the card: *only … is available*. ✅ No order made.
+5. **Resolve with a note:** `Typing mistake in Tally`. ✅ It moves to *Settled*. The entry stays in Tally and still holds **CW-05700/26-27**.
+6. *Try it:* bill one more sale. ✅ It is CW-05700 too, so it stops under *Needs a person*: *left out of the app with a note*, and it says accounts renumbers or deletes that entry. **Delete it in Tally** (choose CW-05700 in the list), then **Retry** and **Send next**. ✅ **In Tally**, one voucher. Later figures in this scenario assume you skipped this try.
+
+*Also try each kind:* a receipt, a supplier payment, a supplier bill, a credit note, petty cash, cash to the MD, a Contra, a Stock Journal: ✅ each comes in as its normal document, chip **In Tally**. A sale to an unknown party or item: ✅ refused, nothing created.
+
+### Part 7: The nightly check
+1. Press **Send next** until the queue is empty, then **Run nightly check**. ✅ *Clean* (the accepted and left-out items are named with their notes).
+2. ✅ The rows say why: *1 difference accepted with a note*, *1 Tally entry left out with a note*. ✅ Hotel Sea Pearl: Tally is **₹10.00** lower than the app.
+3. Queue something (a petty voucher, Pause on), run it again. ✅ *Differences found*, cause *still on the way to Tally*. ✅ Both runs are saved.
+
+*Also try:* **Lock the date**, a new sale, **Send next**, **Resolve with a note**: `Accounts entered it by hand`, **Open the period**, **Run nightly check**. ✅ The sale is named under *In the app, never sent to Tally*, and its row says *1 not sent, closed with a note*. The party's Tally balance is lower than the app's by that sale.
+
+### Part 8: Who sees what
+1. **Mohan → Dashboard.** ✅ *n not yet in Tally*. **Tally sync** opens read-only: no Send next, no problem buttons, no Bring into the app.
+2. **Anjali** or **Manoj:** ✅ no Tally sync in their menu; the address gives *This screen belongs to the supervisor*. Chips show, with no value.
+3. **Switch to FS** (Main only). ✅ Its own queue, empty until FS bills. Names read `Sales ( I ) Instituitions` and `FOOD SOLUTIONS`.
+4. **Real data, locally:** ✅ the same screens with real names; UPI, bank, card and cheque receipts wait under *Needs a person* until a bank is chosen in *Names in Tally*.
+
+**Pass criteria:** Every chip and count above matches; two reads of one lost reply leave one voucher; no difference is settled without a person; the activity log shows every person's step.
+
 ## 16. Automated Verification
 
 ```bash
@@ -973,7 +1048,7 @@ cd client
 npm test
 ```
 
-| Area | What the 354 tests assert |
+| Area | What the 427 tests assert |
 | :--- | :--- |
 | Calculation engine | The API spec's `17 × ₹580 @ 5%` = `₹10,353.00`; counter sale `₹368.00`; IGST `10 × ₹135 @ 5%` = `₹67.50`; amount in Indian words |
 | Seed integrity | For every customer, the bill-wise balances add up to `currentOutstanding` |

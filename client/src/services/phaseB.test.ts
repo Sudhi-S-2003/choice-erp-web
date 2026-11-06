@@ -527,7 +527,7 @@ describe('Phase B demo script (testing-and-demo-script.md §11–§13) on the de
     expect(log.rows).toHaveLength(56);
     // E adds the Purchase and Stock-take areas, F Scanned documents and Customer e-mail (nothing in them today:
     // automatic e-mails are recorded in the outbox, not the activity log).
-    expect(log.byArea).toEqual({ ORDERS: 9, CREDIT: 2, PICKING: 4, DAMAGE: 1, SALES: 1, LOADING: 10, DISPATCH: 11, DELIVERY: 10, COLLECTIONS: 1, CASH: 4, PURCHASE: 0, STOCKTAKE: 0, SCAN: 0, EMAIL: 0, STAFF: 0, SETTINGS: 2, PRICING: 0, CREDIT_NOTES: 0, STOCK_DOCS: 0, OFFICE_CASH: 1, OTHER: 0 }); // A3 adds Prices & discounts (nothing today)
+    expect(log.byArea).toEqual({ ORDERS: 9, CREDIT: 2, PICKING: 4, DAMAGE: 1, SALES: 1, LOADING: 10, DISPATCH: 11, DELIVERY: 10, COLLECTIONS: 1, CASH: 4, PURCHASE: 0, STOCKTAKE: 0, SCAN: 0, EMAIL: 0, STAFF: 0, SETTINGS: 2, PRICING: 0, CREDIT_NOTES: 0, STOCK_DOCS: 0, OFFICE_CASH: 1, TALLY: 0, OTHER: 0 }); // A3 adds Prices & discounts (nothing today)
     const trail = filterActivity(activityRows(db()), { q: 'CW-05696' }).reverse();
     expect(trail.map((r) => [r.action, r.statusFrom, r.statusTo, r.user?.name])).toEqual([
       ['SUBMITTED', null, 'CREDIT_HOLD', 'Anjali M'],

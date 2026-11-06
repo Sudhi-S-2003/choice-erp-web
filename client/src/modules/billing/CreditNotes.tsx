@@ -19,6 +19,7 @@ import { toast } from '../../store/toast';
 import type { CreditNoteKind, CreditNoteReason, CreditNoteStatus } from '../../types';
 import { CreditNoteSheet } from '../documents/CreditNoteSheet';
 import { DownloadButton } from '../documents/Downloads';
+import { TallyChip } from '../../components/TallyChip';
 
 const STATUS: Record<CreditNoteStatus, { label: string; tone: Tone }> = {
   AWAITING_APPROVAL: { label: 'Awaiting approval', tone: 'amber' },
@@ -66,7 +67,7 @@ function CreditNoteModal({ note: n, onClose }: { note: CreditNoteView | null; on
       open
       onClose={onClose}
       size="lg"
-      title={n.cnNo ?? `${n.kindLabel}, not issued`}
+      title={<span className="flex flex-wrap items-center gap-2">{n.cnNo ?? `${n.kindLabel}, not issued`}<TallyChip kind="CREDIT_NOTE" docId={n.id} /></span>}
       footer={
         <>
           {n.onAccount > 0 && canAct && (
@@ -210,7 +211,10 @@ export default function CreditNotes() {
             <tbody>
               {shown.map((n) => (
                 <tr key={n.id} onClick={() => setParams({ note: n.id })} className="cursor-pointer border-t border-slate-100 hover:bg-brand-50/40">
-                  <td className="whitespace-nowrap px-3 py-2 font-mono text-xs font-semibold">{n.cnNo ?? 'Not issued'}</td>
+                  <td className="whitespace-nowrap px-3 py-2 font-mono text-xs font-semibold">
+                    {n.cnNo ?? 'Not issued'}
+                    <div><TallyChip kind="CREDIT_NOTE" docId={n.id} /></div>
+                  </td>
                   <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{formatDateTime(n.issuedAt ?? n.createdAt)}</td>
                   <td className="min-w-[11rem] px-3 py-2">{n.customer.name}</td>
                   <td className="px-3 py-2 text-xs">

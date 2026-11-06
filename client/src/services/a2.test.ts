@@ -57,7 +57,7 @@ describe('demo seed (A2)', () => {
   it('gives demo items brands and categories, WM- links (2 exact, 1 flagged, 1 WM-only) in CTL only', () => {
     const ctl = buildSeed(undefined, 'CTL');
     const fs = buildSeed(undefined, 'FS');
-    expect(ctl.meta.schema).toBe(15); // A4
+    expect(ctl.meta.schema).toBe(16); // A5
     expect(itemFacets(ctl.items)).toMatchObject({ dormant: 0 });
     expect(itemFacets(ctl.items).brands.map((b) => b.value)).toEqual(['2 M', 'CHOICE FARMS', 'CUISINARY', 'FORTUNE', 'FRUITOMAN', 'MCCAIN', 'MILKY MIST', 'PAGRO']);
     expect(itemFacets(ctl.items).brands.find((b) => b.value === 'PAGRO')).toEqual({ value: 'PAGRO', n: 2 });

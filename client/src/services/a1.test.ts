@@ -47,8 +47,8 @@ describe('two companies, two books', () => {
   it('cuts a CTL book (Main + World Market) and an FS book (Main) with their own masters and the same users', () => {
     const ctl = buildSeed(undefined, 'CTL');
     const fs = buildSeed(undefined, 'FS');
-    expect(ctl.meta).toMatchObject({ company: 'CTL', mode: 'demo', schema: 15 });
-    expect(fs.meta).toMatchObject({ company: 'FS', mode: 'demo', schema: 15 });
+    expect(ctl.meta).toMatchObject({ company: 'CTL', mode: 'demo', schema: 16 });
+    expect(fs.meta).toMatchObject({ company: 'FS', mode: 'demo', schema: 16 });
     expect(ctl.companies.map((c) => c.code)).toEqual(['CTL']);
     expect(fs.companies.map((c) => [c.code, c.tallyName])).toEqual([['FS', 'FOOD SOLUTIONS']]);
     expect(ctl.godowns.map((g) => [g.id, g.name, g.tallyPosting])).toEqual([['gdn-chk', 'Main (Chackai)', 'MAIN_LOCATION'], ['gdn-wm', 'World Market', 'WM_ITEMS']]);
@@ -262,7 +262,7 @@ function syntheticDataset(): RealDataset {
   const party = (name: string, gstin = '') => ({ tallyName: name, name, group: 'Sundry Debtors', gstin, stateCode: '32', address: 'Test Road', area: 'Test', pincode: '695001', phone: '', email: '', creditDays: 15, creditLimit: 0 });
   return {
     marker: ['CHOICE-REAL-DATA', 'LOCAL-ONLY'].join('/'),
-    version: 4, // A3: the dataset format moved to 3 (sampled rates per level and per customer); the extra fields are optional
+    version: 5, // A3: the dataset format moved to 3 (sampled rates per level and per customer); the extra fields are optional
     builtAt: '2026-11-03T10:00:00+00:00',
     company: { code: 'CTL', tallyName: 'TEST CO', name: 'TEST CO', gstin: '32AACCC9988L1Z1', pan: 'AACCC9988L', stateCode: '32', address: '', city: '', pincode: '695001', phone: '1', email: 'a@b.test', bankName: 'Bank', bankBranch: 'Br', bankAccount: '1234567890', bankIfsc: 'TEST0000001' },
     sister: { code: 'FS', ledger: { ...party('SISTER LEDGER'), group: 'Sundry Creditors for Purchases' } },
@@ -332,7 +332,7 @@ describe('v11 migration', () => {
       series: { orderNo: 3, tripNo: 46, FW: 5698, FR: 3011, RCT: 4, ACK: 2, EWB: 2, DC: 1, PO: 1, GRN: 1, PB: 1, PAY: 1, SC: 1, SCN: 1, NPR: 1, NTC: 1 },
     };
     const db = migrateV11(legacy);
-    expect(db.meta).toMatchObject({ company: 'CTL', mode: 'demo', schema: 15, source: 'MIGRATED_V11' });
+    expect(db.meta).toMatchObject({ company: 'CTL', mode: 'demo', schema: 16, source: 'MIGRATED_V11' });
     expect(db.companies.map((c) => c.code)).toEqual(['CTL']);
     expect(db.godowns.map((g) => [g.id, g.name, g.companyId, g.tallyPosting])).toEqual([['gdn-chk', 'Main (Chackai)', 'co-ctl', 'MAIN_LOCATION'], ['gdn-ptt', 'World Market', 'co-ctl', 'WM_ITEMS']]);
     expect(db.series).toMatchObject({ INST: 5698, RET: 3011, RCT: 4, tripNo: 46, prefix: { INST: 'CW', RET: 'CR' } });

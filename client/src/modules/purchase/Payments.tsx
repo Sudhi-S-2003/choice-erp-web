@@ -17,6 +17,7 @@ import { toast } from '../../store/toast';
 import type { SupplierPayMode } from '../../types';
 import { DownloadButton } from '../documents/Downloads';
 import { BillStatusBadge, PaymentVoucherSheet } from './shared';
+import { TallyChip } from '../../components/TallyChip';
 
 export const VoucherButton = ({ payment, size = 'sm' }: { payment: PaymentView; size?: 'sm' | 'md' }) => (
   <DownloadButton size={size} label="Voucher PDF" icon={<FileText className="h-3.5 w-3.5" />} fileName={pdfFileName(payment.voucherNo, 'payment-voucher')} build={() => [<PaymentVoucherSheet key="v" payment={payment} />]} />
@@ -62,6 +63,7 @@ export default function Payments() {
                 <tr key={p.id} className={cx('border-t border-slate-100', focus === p.id && 'bg-brand-50/60')}>
                   <td className="px-4 py-3">
                     <div className="font-mono text-[13px] font-semibold">{p.voucherNo}</div>
+                    <TallyChip kind="SUPPLIER_PAYMENT" docId={p.id} />
                     <div className="text-xs text-slate-500">
                       {formatDateTime(p.createdAt)} · {p.paidBy}
                     </div>

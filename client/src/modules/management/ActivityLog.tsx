@@ -40,6 +40,7 @@ export const AREA_TONE: Record<ActivityArea, Tone> = {
   CREDIT_NOTES: 'rose',
   STOCK_DOCS: 'blue',
   OFFICE_CASH: 'amber',
+  TALLY: 'teal',
   OTHER: 'slate',
 };
 

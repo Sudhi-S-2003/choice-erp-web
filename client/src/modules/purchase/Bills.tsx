@@ -17,6 +17,7 @@ import { GST_RATES } from '../../services/schemas';
 import { toast } from '../../store/toast';
 import { BillStatusBadge } from './shared';
 import { askNote } from '../../store/noteDialog';
+import { TallyChip } from '../../components/TallyChip';
 
 type Filter = 'UNPAID' | 'SUPERVISOR' | 'ALL';
 
@@ -74,7 +75,10 @@ export default function Bills() {
             <tbody>
               {shown.map((b) => (
                 <tr key={b.id} onClick={() => setParams({ bill: b.id })} className="cursor-pointer border-t border-slate-100 hover:bg-brand-50/40">
-                  <td className="px-4 py-3 font-mono text-[13px] font-semibold">{b.billRef}</td>
+                  <td className="px-4 py-3 font-mono text-[13px] font-semibold">
+                    {b.billRef}
+                    <div><TallyChip kind="PURCHASE" docId={b.id} /></div>
+                  </td>
                   <td className="px-3 py-3">
                     <div className="font-medium text-slate-900">{b.supplier.name}</div>
                     <div className="text-xs text-slate-500">{b.supplierBillNo}</div>
@@ -112,7 +116,7 @@ export function BillModal({ bill, onClose }: { bill: BillView | null; onClose: (
       open
       onClose={onClose}
       size="xl"
-      title={`${bill.billRef} · ${bill.supplier.name}`}
+      title={<span className="flex flex-wrap items-center gap-2">{`${bill.billRef} · ${bill.supplier.name}`}<TallyChip kind="PURCHASE" docId={bill.id} /></span>}
       subtitle={`Supplier bill ${bill.supplierBillNo} of ${formatDate(bill.billDate)} · due ${formatDate(bill.dueDate)} · ${bill.grns.map((g) => `${g.grnNo} (${g.poNo})`).join(', ')}`}
       footer={
         <>

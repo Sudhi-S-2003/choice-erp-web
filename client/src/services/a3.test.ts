@@ -380,9 +380,9 @@ describe('real data (synthetic v3 dataset)', () => {
   });
 
   it('refuses a dataset built before the current format', () => {
-    expect(DATASET_VERSION).toBe(4); // A4
-    expect(() => checkDataset({ ...dataset(), version: 3 }, 'CTL')).toThrow(/built before A4: rebuild it/);
+    expect(DATASET_VERSION).toBe(5); // A5
+    expect(() => checkDataset({ ...dataset(), version: 4 }, 'CTL')).toThrow(/built before A5: rebuild it/);
     expect(() => checkDataset(dataset(), 'FS')).toThrow(/not a real dataset for FS/);
-    expect(checkDataset(dataset(), 'CTL').version).toBe(4);
+    expect(checkDataset(dataset(), 'CTL').version).toBe(5);
   });
 });

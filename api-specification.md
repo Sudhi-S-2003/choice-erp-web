@@ -496,3 +496,57 @@ Approve applies it to stock and fixes the value at the last purchase rate. Rejec
 ### `GET /api/office-cash/lists` · `PUT /api/office-cash/banks` · `PUT /api/office-cash/heads` (writes: supervisor)
 `{ "id": "bank-1", "name": "…", "active": true }`; no `id` adds one.
 
+## A5: the Tally sync (simulated)
+
+Nothing here reaches a real Tally: every "send" is a call to the stand-in in the browser. Reads: the supervisor and the MD (`403` for anyone else). Writes: the supervisor only. Chips are for everyone and carry no values. Every person's step is audited (`TALLY_*`, activity area *Tally sync*); the queue itself adds no audit lines.
+
+### `GET /api/tally/chips` (everyone)
+`{ "SALES:ord-…": { "label": "In Tally", "tone": "emerald" } }`. Labels: *Queued*, *In Tally*, *Failed: see supervisor*, *Differs from Tally: see supervisor*, *Settled by supervisor*. A document from before the sync start has none.
+
+### `GET /api/tally/not-yet`
+`{ count, masters, needsPerson, differences }`.
+
+### `GET /api/tally/console`
+`{ banner, xmlHonesty, company, tallyCompany, mode, health { connector, reachable, companyOpen, backup, paused, locked, lastSendAt, lastReadAt, text }, armed, syncStart, counts (per state), lanes, oldestAgeMs, averageDelayMs, needsPerson, queue, recent, differences, nightly, tallyVouchers, tallyDirect, editable, mapping, systemLedgers, banks, units }`.
+
+### `GET /api/tally/sister`
+The other company's queue from its stored book, or `null`. It moves only while that book is open.
+
+### `GET /api/tally/search?q=`
+By document number, party or ERP reference; latest 50.
+
+### `GET /api/tally/jobs/:id`
+The job, `plain` (debit and credit lines), `xml` (the exact request), `total`, `tallyIds`, `dependsOn`, `history` (every job of the document), `honesty`.
+
+### `GET /api/tally/xml?jobId=` · `GET /api/tally/xml?from=&to=`
+`{ filename, xml, count }`: one job, or every voucher in a date range, in one import envelope naming the company. `409 NO_XML`, `NOTHING`; `400 DATE_RANGE`.
+
+### `POST /api/tally/pause` · `POST /api/tally/send-next`
+`{ "paused": true }`. Send next takes one job all the way and reads what changed: `{ did, text, jobId }`.
+
+### `POST /api/tally/sim/fault`
+`{ "fault": "CLOSED" | "COMPANY_CLOSED" | "BACKUP" | "LOCKED" | "RENAME_LEDGER" | "DUPLICATE" | "LOSE_REPLY", "on": true }`.
+
+### `POST /api/tally/sim/enter` · `POST /api/tally/sim/edit` · `POST /api/tally/sim/delete`
+`{ "kind": "SALE" | "RECEIPT" | "SUPPLIER_PAYMENT" | "SUPPLIER_BILL" | "CREDIT_NOTE" | "PETTY_CASH" | "CASH_TO_MD" | "CONTRA" | "STOCK_JOURNAL" | "SALE_UNKNOWN_PARTY" | "SALE_UNKNOWN_ITEM" | "SALE_NO_STOCK" }`; `{ "voucherId": null }` (the latest voucher sent). `409 NO_DATA`, `NO_VOUCHER`.
+
+### `POST /api/tally/jobs/:id/retry` · `/fix` · `/resolve`
+Needs-a-person jobs only (`409 INVALID_STATE`). `/fix`: `{ "name": "Hotel Sea Pearl (RENAMED)" }`: gives what the job needed its Tally name (a bank, for a tender), rebuilds every waiting job with the same problem and requeues it; `409 NOT_IN_TALLY` when Tally holds another name, `NOTHING_TO_MAP`. `/resolve`: `{ "note": "…" }`: the job goes no further, and its series can go on.
+
+### `POST /api/tally/differences/:id/resend`
+An edited voucher: an alteration of it. A deleted one: a fresh post, looked up first. `409 ALREADY_SETTLED`, `INVALID_STATE`, `NO_DOCUMENT`.
+
+### `POST /api/tally/differences/:id/accept`
+`{ "note": "…" }`. Records it against the document, which does not change; `appEffect` says what would still be needed.
+
+### `POST /api/tally/differences/:id/bring-in`
+An entry made only in Tally. `{ "brought": true, "docNo": "CW-05698/26-27" }`, or `{ "brought": false, "reason": "…" }`: the reason is kept on the difference and audited, and nothing is created.
+
+### `POST /api/tally/differences/:id/resolve` · `/removed`
+`{ "note": "…" }`. Resolve leaves the entry out. Removed: it was deleted in Tally (settling a duplicate number).
+
+### `POST /api/tally/nightly`
+A `NightlyRun` (saved): `compared`, `vouchers`, `parties`, `items` (each with its `cause`), `verified`, `newDifferences`, `unsent` (documents never sent because a person closed the job with a note), `clean`.
+
+### `PUT /api/tally/sync-start` · `PUT /api/tally/tender-banks/:mode`
+`{ "date": "2026-11-06" }`; `{ "bankId": "bank-1" | null }`.

@@ -18,7 +18,8 @@
 //  - Balances are zero: Opening balances (Rules & settings) imports the real ones and replaces the estimates.
 // Users, vehicles and yards are the demo ones (shared users; the fleet is not in Tally).
 import { newSeries } from '../services/numbering';
-import type { Channel, ChannelSource, CollectionOwner, CompanyCode, Customer, CustomerPrice, Database, Godown, ItemBatch, ItemPrice, ListLevel, PriceLevel, StockItem, Supplier } from '../types';
+import { defaultMapping, initialTally } from '../services/tally/mapping';
+import type { Channel, ChannelSource, CollectionOwner, CompanyCode, Customer, CustomerPrice, Database, Godown, ItemBatch, ItemPrice, ListLevel, PriceLevel, StockItem, Supplier, TallyMapping } from '../types';
 import { realDataFiles } from './realDataFiles';
 import { SCHEMA_VERSION, buildSeed, cashGuards, emptyOpening, priceGuards } from './seed';
 
@@ -74,11 +75,19 @@ export interface RealDataset {
   /** A4: Tally's bank ledgers, and the ledgers under its expense groups with how often sampled cash payments used them. */
   banks: { tallyName: string }[];
   expenseHeads: { tallyName: string; group: string; sampledCount: number }[];
+  /** A5: voucher-type and system-ledger names for the Tally sync, checked against the master export. */
+  tallyMap?: { voucherTypes: Partial<TallyMapping['voucherTypes']>; ledgers: Partial<TallyMapping['ledgers']> };
   samples: { days: number; from: string | null; to: string | null; salesVouchers: number; estimateDays: number };
 }
 
 /** The dataset format this app reads (2 = A2: WM- twins merged, brands, categories, channels, owners; 3 = A3: sampled rates per level and per customer; 4 = A4: banks and expense heads). */
-export const DATASET_VERSION = 4;
+export const DATASET_VERSION = 5;
+
+/** A5: the dataset's names over the company's defaults (a name the export lacks keeps the default). */
+const tallyMappingFrom = (ds: RealDataset, code: CompanyCode): Partial<TallyMapping> => {
+  const base = defaultMapping(code);
+  return { company: ds.company.tallyName || base.company, voucherTypes: { ...base.voucherTypes, ...ds.tallyMap?.voucherTypes }, ledgers: { ...base.ledgers, ...ds.tallyMap?.ledgers } };
+};
 
 /** A3: the Tally price-level label each list starts from (Retail has none: it takes the latest at any level). */
 const LIST_SOURCE: Record<ListLevel, 'INSTITUTIONAL' | 'Cash & Carry' | 'S' | null> = { INSTITUTIONAL: 'INSTITUTIONAL', 'Cash & Carry': 'Cash & Carry', Retail: null, Lulu: 'S' };
@@ -96,10 +105,10 @@ export async function loadRealDataset(company: CompanyCode): Promise<RealDataset
   return checkDataset((await load()) as RealDataset, company);
 }
 
-/** Refuses a file that is not this company's dataset, or one built before the current format (A4: version 4). */
+/** Refuses a file that is not this company's dataset, or one built before the current format (A5: version 5). */
 export function checkDataset(ds: RealDataset, company: CompanyCode): RealDataset {
   if (ds?.marker !== REAL_MARKER || ds.company?.code !== company) throw new Error(`src/data/real/${company.toLowerCase()}.json is not a real dataset for ${company}: rebuild it.`);
-  if ((ds.version ?? 1) < DATASET_VERSION) throw new Error(`src/data/real/${company.toLowerCase()}.json was built before A4: rebuild it (npm run build:real-data).`);
+  if ((ds.version ?? 1) < DATASET_VERSION) throw new Error(`src/data/real/${company.toLowerCase()}.json was built before A5: rebuild it (npm run build:real-data).`);
   return ds;
 }
 
@@ -215,5 +224,7 @@ export function buildRealBook(ds: RealDataset, now: Date = new Date()): Database
     series: newSeries(code, { INST: ds.series.INST.last + 1, RET: ds.series.RET.last + 1, LULU: ds.series.LULU.last + 1, CN: ds.series.CN.last + 1 }, now),
     meta: { company: code, mode: 'real', schema: SCHEMA_VERSION, source: 'REAL_DATASET', builtAt: ds.builtAt, units: ds.units },
     opening: { ...emptyOpening(), stockEstimated: true },
+    // A5: names from the dataset. Bank ledgers are not chosen for the supervisor: a job needing one waits on the needs-a-person list.
+    tally: initialTally(code, now, { mapping: tallyMappingFrom(ds, code) }),
   };
 }

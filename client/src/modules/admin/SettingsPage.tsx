@@ -1,5 +1,5 @@
 // Blueprint Module M: configurable credit / compliance rules, editable by the supervisor.
-import { Building2, Hash, Landmark, Save, Settings2, SlidersHorizontal, Store, Tags, Upload, UsersRound, Warehouse } from 'lucide-react';
+import { Building2, Hash, Landmark, Save, Settings2, SlidersHorizontal, Store, Tags, Upload, UsersRound, Warehouse, RefreshCw } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Navigate, NavLink } from 'react-router-dom';
 import { Button, cx, PageHeader } from '../../components/ui';
@@ -45,6 +45,8 @@ const TABS = [
   { to: '/admin/settings/prices', label: 'Price lists', icon: Tags, roles: ['ADMIN', 'MANAGEMENT'] },
   // A4: per-company banks (Contra) and expense heads (petty cash).
   { to: '/admin/settings/cash', label: 'Banks & expense heads', icon: Landmark, roles: ['ADMIN', 'MANAGEMENT'] },
+  // A5: the simulated Tally sync (the supervisor runs it, the MD views it).
+  { to: '/admin/settings/tally', label: 'Tally sync', icon: RefreshCw, roles: ['ADMIN', 'MANAGEMENT'] },
 ] as const;
 
 /** Page frame shared by the Rules & settings screens; the MD only sees the company master. */

@@ -22,6 +22,7 @@ import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import { TransferDocuments } from '../documents/Downloads';
 import { groupEwb } from '../documents/Sheets';
+import { TallyChip } from '../../components/TallyChip';
 
 interface Line {
   batchId: string;
@@ -349,6 +350,7 @@ function TransferCard({ t, actorId }: { t: TransferView; actorId: string }) {
         <div>
           <div className="flex items-center gap-2">
             <span className="font-mono text-sm font-semibold">{t.challanNo}</span>
+            <TallyChip kind="STOCK_TRANSFER" docId={t.id} />
             <Badge tone={t.status === 'IN_TRANSIT' ? 'amber' : 'emerald'}>{t.status === 'IN_TRANSIT' ? 'In transit' : 'Received'}</Badge>
             <SyncChip refKey={`transfer:${t.id}`} />
           </div>

@@ -2147,3 +2147,50 @@ model ExpenseHead   { id String @id; name String; tallyName String?; group Strin
 
 **Tally mapping for A5 (not synced now).** Credit Note: Dr `GST SALES` + taxes, Cr the party with `Agst Ref` / `New Ref`, `ROUNDED OFF`; goods to Main Location, Primary Batch (World Market goods to the WM- item). Refund: a Payment against the party. Adjustment and write-off: Stock Journal out (or in). Cash to the MD: Payment, `CASH TAKEN BY MD` Dr, `CASH IN HAND - OFFICE` Cr. Deposit: Contra, bank Dr, cash Cr, `TRANSACTIONTYPE` `Cash`. Petty: Payment, the head's ledger Dr, cash Cr.
 
+### 3.17 A5: the Tally queue and the simulated Tally (6 Nov)
+
+Storage schema **16**, real dataset **version 5**. Nothing here reaches a real Tally: `db.tally.sim` is a stand-in in the browser.
+
+**`Database.tally`: `TallyState`** (one per book, so each company has its own queue).
+
+| Field | Meaning |
+| :--- | :--- |
+| `syncStart` | ISO moment. Only documents created on or after it are queued. A new book sets it when built |
+| `baselineAt` | When the book was built: masters from before it are in Tally already, wherever the sync start is moved |
+| `paused` | The connector stops sending (Send next still works; reading goes on) |
+| `mapping` | `TallyMapping`: company name, voucher types, system ledgers, `tenderBanks`, batch, godown, WM prefix and stock group, price-level UDF, party groups |
+| `jobs` | `TallyJob[]` |
+| `nextSeq` | Job order |
+| `sim` | `SimTally` |
+| `differences` | `TallyDifference[]` |
+| `nightly` | `NightlyRun[]`, latest 30 |
+| `readWatermark`, `lastSendAt`, `lastReadAt` | The regular read, and the health strip |
+
+**`TallyJob`:** `id, seq, ref` (`<kind>:<document id>`), `kind` (`LEDGER_CUSTOMER, LEDGER_SUPPLIER, STOCK_ITEM, WM_ITEM, SALES, RECEIPT, PURCHASE, SUPPLIER_PAYMENT, CREDIT_NOTE, CN_REFUND, STOCK_TRANSFER, STOCK_DOC, PETTY_CASH, CASH_TO_MD, CONTRA`), `action` (`CREATE, ALTER, CANCEL`), `lane` (`MASTER, VOUCHER`), `docId, docNo, docDate, party, seriesKey, seriesNo, dependsOn`, `payload { voucherType, xml }` (frozen), `key` (what can still change on the document: a new value queues an alteration), `state` (`QUEUED, HELD, SENDING, SYNCED, VERIFIED, FAILED, DLQ, DRIFT, SUPERSEDED, RESOLVED`), `heldReason, attempts, nextAttemptAt, outcomeUnknown, errorCode, errorText, problem, tallyIds { masterId, alterId, guid }, compareTo` (Tally's version, when it was brought in or accepted), `origin` (`APP, BROUGHT_IN`), `createdAt, leasedAt, syncedAt, verifiedAt, history`.
+
+**`SimTally`:** the faults (`closed, companyClosed, backup, lockedUpTo`, one-shot `renameNextLedger, duplicateNext, loseNextReply`), `renamed`, `renameHistory`, `vouchers: SimVoucher[]` (its copy: `masterId, alterId, guid, remoteId` (null when entered directly), `origin` (`IMPORT, DIRECT`), `parsed, xml, cancelled, deleted, editNote`), `masters`, `openingDelta`, id counters.
+
+**`TallyDifference`:** `kind` (`EDITED, DIRECT, DELETED`), `state` (`OPEN, RESENT, ACCEPTED, BROUGHT_IN, RESOLVED`), the voucher, Tally's version when found, `refusedReason, note, appEffect, settledBy, settledAt`.
+
+**`NightlyRun`:** `at, by, compared`, rows for vouchers (type, date, counts, totals), parties (app, Tally) and items (app, Tally, unit), each with its `cause`; `verified, newDifferences, clean`; `unsent` lists each document whose job a person closed with a note (`docNo, note`), which is still counted on the app's side.
+
+**New on documents:** `tallyOrigin { voucherId, masterId, number, at, by }` on `SalesOrder, Receipt, PurchaseBill, SupplierPayment, CreditNote, StockDoc, MdCashVoucher, ContraVoucher, PettyVoucher`: brought in from an entry made directly in Tally, never queued back. `Supplier.masterEditedAt` (queues an alteration of the ledger); `Customer.createdAt` (a customer added after the sync start; the app has no such screen yet).
+
+**New office cash kind:** `FROM_TALLY` (*Entered in Tally*): money a brought-in receipt or supplier payment moved through the cash ledger.
+
+**Seed.** No new demo records: every demo book starts with an empty queue and a sync start of the moment it is built. In the demo every way of being paid goes to the first invented bank (`bank-1`), and banks and expense heads go by their invented names. Masters that came with the book are taken to be in Tally already.
+
+**Real dataset version 5:** adds `tallyMap { voucherTypes, ledgers }`: each expected name kept only if the master export holds it (a missing one is reported by the builder and keeps the default). Real bank ledger names stay in `banks`, in the git-ignored dataset only. Real mode sets no `tenderBanks`: a job needing a bank waits for the supervisor.
+
+**Names per company** (exact spelling and spacing).
+
+| | CTL | FS |
+| :--- | :--- | :--- |
+| Company | `CHOICE TRADE LINKS` | `FOOD SOLUTIONS` |
+| Institutional | `Sales (I) Institutions` | `Sales ( I ) Instituitions` |
+| Retail | `Sales (R) Retail` | `Sales (R) Retailers` |
+| Lulu | `Sales - Lulu` | `Sales - Lulu` |
+| Purchases | `LOCAL PURCHASE`, `INTERSTATE PURCHASE` | `Purchase` |
+| Both | `Credit Note`, `Purchase`, `Receipt`, `Payment`, `Contra`, `Stock Journal`; `GST SALES`, `CGST`, `SGST`, `IGST`, `ROUNDED OFF`; `Main Location`, `Primary Batch` | |
+| Settings (A3, A4) | `Trade Discount`, `CARRIAGE OUTWARDS` | `DISCOUNT ALLOWED`, `PACKING AND FORWARDING` |
+| Settings (A4) | `CASH IN HAND - OFFICE`, `CASH TAKEN BY MD` | same |

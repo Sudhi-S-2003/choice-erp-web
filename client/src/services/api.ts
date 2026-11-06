@@ -43,6 +43,8 @@ import * as stocktake from './stocktake';
 import * as transfers from './transfers';
 import * as worldMarket from './worldMarket';
 import * as yards from './yards';
+import * as tally from './tally/console';
+import type { TallyDirectKind } from '../types';
 
 const call = <T>(fn: () => T): Promise<T> => Promise.resolve().then(fn);
 
@@ -286,6 +288,32 @@ export const api = {
   rejectPetty: (id: string, note: string, actorId: string) => call(() => officeCash.rejectPetty(id, { note }, actorId)),
   saveBank: (body: unknown, actorId: string) => call(() => officeCash.saveBank(body, actorId)),
   saveExpenseHead: (body: unknown, actorId: string) => call(() => officeCash.saveExpenseHead(body, actorId)),
+
+  // A5: the Tally sync, simulated: nothing is sent to Tally. Chips for everyone; the console for the supervisor and the MD.
+  tallyChips: () => call(tally.tallyChips),
+  notYetInTally: (actorId: string) => call(() => tally.notYetInTally(actorId)),
+  tallyConsole: (actorId: string) => call(() => tally.tallyConsole(actorId)),
+  tallySister: (actorId: string) => tally.tallySister(actorId),
+  tallySearch: (q: string, actorId: string) => call(() => tally.tallySearch(q, actorId)),
+  tallyJob: (id: string, actorId: string) => call(() => tally.tallyJob(id, actorId)),
+  tallyXml: (input: { jobId?: string; from?: string; to?: string }, actorId: string) => call(() => tally.tallyXml(input, actorId)),
+  tallyPause: (paused: boolean, actorId: string) => call(() => tally.setPaused(paused, actorId)),
+  tallySendNext: (actorId: string) => call(() => tally.sendNext(actorId)),
+  tallyFault: (fault: tally.TallyFault, on: boolean, actorId: string) => call(() => tally.setFault(fault, on, actorId)),
+  tallyEnterDirect: (kind: TallyDirectKind, actorId: string) => call(() => tally.enterDirect(kind, actorId)),
+  tallyEditVoucher: (voucherId: string | null, actorId: string) => call(() => tally.editInTally(voucherId, actorId)),
+  tallyDeleteVoucher: (voucherId: string | null, actorId: string) => call(() => tally.deleteInTally(voucherId, actorId)),
+  tallyRetry: (id: string, actorId: string) => call(() => tally.retryJob(id, actorId)),
+  tallyFix: (id: string, name: string, actorId: string) => call(() => tally.fixMappingAndRetry(id, { name }, actorId)),
+  tallyResolveJob: (id: string, note: string, actorId: string) => call(() => tally.resolveJob(id, { note }, actorId)),
+  tallyResend: (id: string, actorId: string) => call(() => tally.resendAppVersion(id, actorId)),
+  tallyAccept: (id: string, note: string, actorId: string) => call(() => tally.acceptTally(id, { note }, actorId)),
+  tallyBringIn: (id: string, actorId: string) => call(() => tally.bringIntoApp(id, actorId)),
+  tallyResolveDifference: (id: string, note: string, actorId: string) => call(() => tally.resolveDifference(id, { note }, actorId)),
+  tallyRemoveDirect: (id: string, note: string, actorId: string) => call(() => tally.removeFromTally(id, { note }, actorId)),
+  tallyNightly: (actorId: string) => call(() => tally.nightlyCheck(actorId)),
+  tallySetSyncStart: (date: string, actorId: string) => call(() => tally.setSyncStart(date, actorId)),
+  tallySetTenderBank: (mode: 'UPI' | 'BANK' | 'CARD' | 'CHEQUE', bankId: string | null, actorId: string) => call(() => tally.setTenderBank(mode, bankId, actorId)),
 
   einvoiceJson: (orderId: string) => call(() => compliance.einvoiceJson(getDb() as Database, getDb().orders.find((o) => o.id === orderId)! as SalesOrder)),
 };

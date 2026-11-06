@@ -17,6 +17,7 @@ import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import type { StockDocKind, StockDocReason, StockDocStatus } from '../../types';
 import { SyncChip } from '../../components/Offline';
+import { TallyChip } from '../../components/TallyChip';
 
 const STATUS_TONE: Record<StockDocStatus, Tone> = { AWAITING_APPROVAL: 'amber', POSTED: 'emerald', REJECTED: 'rose' };
 const HELP: Record<StockDocKind, string> = {
@@ -234,6 +235,7 @@ export default function StockDocs() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold">
                         {d.kind === 'WRITE_OFF' ? <Eraser className="h-3.5 w-3.5" /> : d.kind === 'RELEASE' ? <PackageCheck className="h-3.5 w-3.5" /> : <Scale className="h-3.5 w-3.5" />} {d.docNo}
+                        <TallyChip kind="STOCK_DOC" docId={d.id} />
                       </span>
                       <Badge tone={STATUS_TONE[d.status]}>{d.statusLabel}</Badge>
                     </div>

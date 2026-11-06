@@ -213,6 +213,8 @@ export interface Customer {
    * keeps what Tally has until then; nothing is synced now.
    */
   tallyGroupPending?: string | null;
+  /** A5: set when the customer was added in the app after the Tally sync started (absent = came with the book). */
+  createdAt?: string;
 }
 
 /** Bill-wise outstanding, as Tally's "Bill-wise Details" (New Ref + credit days). */
@@ -371,6 +373,8 @@ export interface PriceApproval {
 }
 
 export interface SalesOrder {
+  /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
+  tallyOrigin?: TallyOriginRef | null;
   id: string;
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
@@ -477,6 +481,8 @@ export interface BillAllocation {
 }
 
 export interface Receipt {
+  /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
+  tallyOrigin?: TallyOriginRef | null;
   id: string;
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
@@ -901,6 +907,8 @@ export interface HandoverRequest {
 // ---------------------------------------------------------------------------
 
 export interface Supplier {
+  /** A5: when a detail Tally holds was last edited here: queues an alteration of the ledger. */
+  masterEditedAt?: string;
   id: string;
   code: string;
   name: string;
@@ -1069,6 +1077,8 @@ export interface PurchaseBillLine {
 export type PurchaseBillStatus = 'OPENING' | 'MATCHED' | 'NOTED' | 'AWAITING_ACCEPTANCE' | 'ACCEPTED' | 'CANCELLED';
 
 export interface PurchaseBill {
+  /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
+  tallyOrigin?: TallyOriginRef | null;
   id: string;
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
@@ -1104,6 +1114,8 @@ export interface PurchaseBill {
 export type SupplierPayMode = 'CASH' | 'BANK' | 'CHEQUE';
 
 export interface SupplierPayment {
+  /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
+  tallyOrigin?: TallyOriginRef | null;
   id: string;
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
@@ -1237,6 +1249,8 @@ export interface Database {
   meta: DbMeta;
   /** A1: opening balances (imports, cash and bank, the go-live lock). */
   opening: OpeningState;
+  /** A5: this company's Tally queue and the simulated Tally. */
+  tally: TallyState;
 }
 
 /** A1: what a stored book is. One database per company and mode. */
@@ -1321,6 +1335,8 @@ export interface CreditNoteLine {
 }
 
 export interface CreditNote {
+  /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
+  tallyOrigin?: TallyOriginRef | null;
   id: string;
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
@@ -1428,6 +1444,8 @@ export interface StockDocLine {
 }
 
 export interface StockDoc {
+  /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
+  tallyOrigin?: TallyOriginRef | null;
   id: string;
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
@@ -1451,7 +1469,7 @@ export interface StockDoc {
   postedAt: string | null;
 }
 
-export type OfficeCashKind = 'OPENING' | 'COUNTER_CLOSING' | 'CASH_TO_MD' | 'BANK_DEPOSIT' | 'BANK_WITHDRAWAL' | 'PETTY_CASH' | 'CREDIT_NOTE_REFUND';
+export type OfficeCashKind = 'OPENING' | 'COUNTER_CLOSING' | 'CASH_TO_MD' | 'BANK_DEPOSIT' | 'BANK_WITHDRAWAL' | 'PETTY_CASH' | 'CREDIT_NOTE_REFUND' | 'FROM_TALLY';
 
 /** One line of a company's office cash book. The running balance is worked out on read and can never go below zero. */
 export interface OfficeCashEntry {
@@ -1475,6 +1493,8 @@ export interface OfficeCashEntry {
 
 /** Payment: Dr CASH TAKEN BY MD, Cr CASH IN HAND - OFFICE. Any time, any amount (not every day: about 10 times in 17 days in Tally). */
 export interface MdCashVoucher {
+  /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
+  tallyOrigin?: TallyOriginRef | null;
   id: string;
   companyCode?: CompanyCode;
   voucherNo: string;
@@ -1490,6 +1510,8 @@ export type ContraType = 'DEPOSIT' | 'WITHDRAWAL' | 'BANK_TO_BANK';
 
 /** Contra: cash to bank (TRANSACTIONTYPE Cash), bank to cash, or bank to bank (no office cash moves). */
 export interface ContraVoucher {
+  /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
+  tallyOrigin?: TallyOriginRef | null;
   id: string;
   companyCode?: CompanyCode;
   voucherNo: string;
@@ -1507,6 +1529,8 @@ export type PettyVoucherStatus = 'AWAITING_APPROVAL' | 'PAID' | 'REJECTED';
 
 /** A cash expense from office cash, with an expense head. Bank-paid expenses are out of scope. */
 export interface PettyVoucher {
+  /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
+  tallyOrigin?: TallyOriginRef | null;
   id: string;
   companyCode?: CompanyCode;
   voucherNo: string;
@@ -1801,4 +1825,274 @@ export interface IncomingInvoice {
   ewbNo: string | null;
   vehicleNo: string | null;
   createdAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// A5: the Tally sync, simulated. One queue per company (each company's book holds its own). Nothing here touches a
+// real Tally: the "Tally" below is a small stand-in that keeps its own copy of what it accepted.
+// ---------------------------------------------------------------------------
+
+export type TallyJobKind =
+  | 'LEDGER_CUSTOMER' | 'LEDGER_SUPPLIER' | 'STOCK_ITEM' | 'WM_ITEM'
+  | 'SALES' | 'RECEIPT' | 'PURCHASE' | 'SUPPLIER_PAYMENT' | 'CREDIT_NOTE' | 'CN_REFUND'
+  | 'STOCK_TRANSFER' | 'STOCK_DOC' | 'PETTY_CASH' | 'CASH_TO_MD' | 'CONTRA';
+export type TallyAction = 'CREATE' | 'ALTER' | 'CANCEL';
+/** Masters are served first. */
+export type TallyLane = 'MASTER' | 'VOUCHER';
+/** `DLQ` is the needs-a-person list. `RESOLVED`: a person closed a job with a note (it never went to Tally). */
+export type TallyJobState = 'QUEUED' | 'HELD' | 'SENDING' | 'SYNCED' | 'VERIFIED' | 'FAILED' | 'DLQ' | 'DRIFT' | 'SUPERSEDED' | 'RESOLVED';
+export type TallyErrorCode =
+  | 'TALLY_DOWN' | 'COMPANY_NOT_OPEN' | 'NO_REPLY' | 'UNKNOWN_LEDGER' | 'UNKNOWN_ITEM' | 'DATE_LOCKED' | 'DUPLICATE_NUMBER' | 'DUPLICATE_LEFT_OUT'
+  | 'NO_TALLY_NAME' | 'UNKNOWN_UNIT' | 'AMOUNT_MISMATCH' | 'BUILD_FAILED' | 'VOUCHER_MISSING';
+
+/** What needs a Tally name, for Fix mapping and retry. RENAMED: Tally refused this name; `id` holds the name. */
+export interface TallyProblemSubject {
+  kind: 'CUSTOMER' | 'SUPPLIER' | 'ITEM' | 'BANK' | 'HEAD' | 'TENDER' | 'LEDGER_SETTING' | 'RENAMED';
+  id: string;
+  name: string;
+}
+
+/** One try at sending a job: the document's whole history on the console. */
+export interface TallyAttempt {
+  at: string;
+  outcome: 'CREATED' | 'ALTERED' | 'CANCELLED' | 'FOUND_ALREADY' | 'RETRY' | 'REJECTED' | 'NOT_SENT' | 'PERSON' | 'BROUGHT_IN';
+  code: TallyErrorCode | null;
+  text: string;
+  by: string | null;
+}
+
+export interface TallyIds {
+  masterId: number;
+  alterId: number;
+  guid: string;
+}
+
+/** A voucher reduced to what can be compared: ledger lines (debit negative), stock lines, bills. */
+export interface ParsedLedgerLine {
+  ledger: string;
+  amount: number;
+  party: boolean;
+  bills: { name: string; type: string; amount: number }[];
+}
+export interface ParsedStockLine {
+  item: string;
+  /** Stock coming in is positive, stock leaving is negative. */
+  qty: number;
+  unit: string;
+  /** The line's AMOUNT in Tally's sign. */
+  amount: number;
+  /** The ledger of its accounting allocation (sales and purchases), which carries the same amount. */
+  ledger: string | null;
+}
+export interface ParsedVoucher {
+  voucherType: string;
+  number: string | null;
+  date: string;
+  party: string | null;
+  narration: string | null;
+  ledgers: ParsedLedgerLine[];
+  stock: ParsedStockLine[];
+}
+
+export interface TallyJob {
+  id: string;
+  /** Order in which the job was created. */
+  seq: number;
+  /** kind:documentId. Every job of one document shares it. */
+  ref: string;
+  kind: TallyJobKind;
+  action: TallyAction;
+  lane: TallyLane;
+  docId: string;
+  docNo: string;
+  /** The voucher date (Indian business date, YYYY-MM-DD). */
+  docDate: string;
+  party: string | null;
+  /** Each sales or credit-note series posts in number order. */
+  seriesKey: string | null;
+  seriesNo: number | null;
+  dependsOn: string[];
+  /** Frozen when the job was made: what will be sent, exactly. */
+  payload: { voucherType: string | null; xml: string };
+  /** What can change on the document after the job was made (a difference queues an alteration). */
+  key: string;
+  state: TallyJobState;
+  /** Why the job is held, in plain words. */
+  heldReason: string | null;
+  attempts: number;
+  nextAttemptAt: string | null;
+  /** The last send's reply was lost: before a re-send, the ERP reference is looked up first. */
+  outcomeUnknown: boolean;
+  errorCode: TallyErrorCode | null;
+  errorText: string | null;
+  problem: TallyProblemSubject | null;
+  tallyIds: TallyIds | null;
+  /** Tally's version this job is judged against, when it is not what the job sent (brought in or accepted). */
+  compareTo: ParsedVoucher | null;
+  origin: 'APP' | 'BROUGHT_IN';
+  createdAt: string;
+  leasedAt: string | null;
+  syncedAt: string | null;
+  verifiedAt: string | null;
+  history: TallyAttempt[];
+}
+
+export interface TallyOriginRef {
+  /** The simulated Tally voucher this document was brought in from. */
+  voucherId: string;
+  masterId: number;
+  number: string | null;
+  at: string;
+  by: string;
+}
+
+/** A voucher the simulated Tally holds. */
+export interface SimVoucher {
+  id: string;
+  masterId: number;
+  alterId: number;
+  guid: string;
+  /** The ERP reference; null for an entry made directly in Tally. */
+  remoteId: string | null;
+  origin: 'IMPORT' | 'DIRECT';
+  parsed: ParsedVoucher;
+  /** Exactly as received (imports only). */
+  xml: string | null;
+  cancelled: boolean;
+  deleted: boolean;
+  /** How it was changed by hand in Tally, for the console. */
+  editNote: string | null;
+  enteredAt: string;
+}
+
+export type TallyDirectKind =
+  | 'SALE' | 'RECEIPT' | 'SUPPLIER_PAYMENT' | 'SUPPLIER_BILL' | 'CREDIT_NOTE' | 'PETTY_CASH' | 'CASH_TO_MD' | 'CONTRA' | 'STOCK_JOURNAL'
+  | 'SALE_UNKNOWN_PARTY' | 'SALE_UNKNOWN_ITEM' | 'SALE_NO_STOCK';
+
+export interface SimTally {
+  /** Faults the console's buttons switch on. */
+  closed: boolean;
+  companyClosed: boolean;
+  backup: boolean;
+  /** Vouchers dated on or before this are refused. */
+  lockedUpTo: string | null;
+  /** One-shot faults: they hit the next voucher sent. */
+  renameNextLedger: boolean;
+  duplicateNext: boolean;
+  loseNextReply: boolean;
+  /** A ledger or item renamed in Tally: old name to the name Tally now holds. */
+  renamed: Record<string, string>;
+  /** Renames a person has confirmed (old to new): older vouchers still carry the old name in their frozen XML. */
+  renameHistory: Record<string, string>;
+  vouchers: SimVoucher[];
+  /** Masters it received from the app. */
+  masters: { name: string; type: 'LEDGER' | 'STOCKITEM'; parent: string | null; altered: number }[];
+  /** Balance or stock changed in Tally without a voucher (opening balance, master-level change). */
+  openingDelta: { name: string; type: 'LEDGER' | 'STOCKITEM'; delta: number; note: string }[];
+  nextMasterId: number;
+  nextAlterId: number;
+}
+
+export type TallyDifferenceKind = 'EDITED' | 'DIRECT' | 'DELETED';
+export type TallyDifferenceState = 'OPEN' | 'RESENT' | 'ACCEPTED' | 'BROUGHT_IN' | 'RESOLVED';
+
+/** A difference between the app and Tally. Nothing overwrites either side until a person settles it. */
+export interface TallyDifference {
+  id: string;
+  kind: TallyDifferenceKind;
+  state: TallyDifferenceState;
+  voucherId: string;
+  jobRef: string | null;
+  docNo: string | null;
+  voucherType: string;
+  number: string | null;
+  date: string;
+  party: string | null;
+  foundAt: string;
+  foundBy: 'READ' | 'NIGHTLY';
+  /** Tally's version when it was found. */
+  tally: ParsedVoucher;
+  /** Why bringing it in was refused last time, in plain words. */
+  refusedReason: string | null;
+  note: string | null;
+  /** What accepting Tally's version would still need in the app. */
+  appEffect: string | null;
+  settledBy: string | null;
+  settledAt: string | null;
+}
+
+export interface NightlyVoucherRow {
+  voucherType: string;
+  date: string;
+  appCount: number;
+  appTotal: number;
+  tallyCount: number;
+  tallyTotal: number;
+  cause: string;
+}
+export interface NightlyPartyRow {
+  kind: 'CUSTOMER' | 'SUPPLIER';
+  name: string;
+  ledger: string;
+  app: number;
+  tally: number;
+  cause: string;
+}
+export interface NightlyItemRow {
+  name: string;
+  stockItem: string;
+  app: number;
+  tally: number;
+  unit: string;
+  cause: string;
+}
+
+export interface NightlyRun {
+  id: string;
+  at: string;
+  by: string;
+  compared: { voucherBuckets: number; customers: number; suppliers: number; items: number };
+  vouchers: NightlyVoucherRow[];
+  parties: NightlyPartyRow[];
+  items: NightlyItemRow[];
+  verified: number;
+  newDifferences: number;
+  /** Documents the app holds that never went to Tally, because a person closed the job with a note. */
+  unsent?: { docNo: string; note: string }[];
+  clean: boolean;
+}
+
+/** Per-company names in Tally: exact spelling and spacing matter. */
+export interface TallyMapping {
+  company: string;
+  voucherTypes: { salesInstitutional: string; salesRetail: string; salesLulu: string; creditNote: string; purchase: string; receipt: string; payment: string; contra: string; stockJournal: string };
+  ledgers: { sales: string; purchaseLocal: string; purchaseInterstate: string; cgst: string; sgst: string; igst: string; roundOff: string };
+  /** Which bank ledger each way of being paid goes to (bank ids; null = not set, so the job waits for a person). */
+  tenderBanks: { UPI: string | null; BANK: string | null; CARD: string | null; CHEQUE: string | null };
+  batch: string;
+  godown: string;
+  wmPrefix: string;
+  wmStockGroup: string;
+  priceUdf: { tag: string; index: number; lulu: string };
+  debtorsGroup: string;
+  creditorsGroup: string;
+}
+
+export interface TallyState {
+  /** Only documents created on or after this moment are queued. */
+  syncStart: string;
+  /** When the book was built: masters from before this are in Tally already, whatever the sync start is moved to. */
+  baselineAt: string;
+  /** The simulated connector works through the queue by itself unless paused. */
+  paused: boolean;
+  mapping: TallyMapping;
+  jobs: TallyJob[];
+  nextSeq: number;
+  sim: SimTally;
+  differences: TallyDifference[];
+  nightly: NightlyRun[];
+  /** The highest Tally alteration id read so far. */
+  readWatermark: number;
+  lastSendAt: string | null;
+  lastReadAt: string | null;
 }

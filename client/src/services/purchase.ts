@@ -143,6 +143,8 @@ export function updateSupplier(id: string, input: unknown, actorId: string) {
     if ((changed.includes('openingBalance') || changed.includes('openingAsOf')) && opening && opening.pending !== opening.total)
       throw conflict('OPENING_PAID', `${s.name}'s opening balance already has payments against it; it can no longer be changed.`);
     Object.assign(s, next, { stateCode: next.gstin.slice(0, 2) });
+    // A5: a detail Tally holds changed, so its ledger needs an alteration (opening balances and terms in the app do not count).
+    if (changed.some((k) => k !== 'openingBalance' && k !== 'openingAsOf')) s.masterEditedAt = nowIso();
     if (changed.includes('openingBalance') || changed.includes('openingAsOf') || changed.includes('paymentTermsDays')) {
       const fresh = openingBill(s);
       if (opening && opening.pending === opening.total) {

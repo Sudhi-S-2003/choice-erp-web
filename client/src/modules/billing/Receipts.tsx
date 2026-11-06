@@ -12,6 +12,7 @@ import { api } from '../../services/api';
 import type { OrderView, ReceiptView } from '../../services/views';
 import type { Receipt, TenderMode } from '../../types';
 import { CollectionReceiptModal, InvoiceModal, tenderLabel } from './shared';
+import { TallyChip } from '../../components/TallyChip';
 
 const CONTEXT_LABEL: Record<Receipt['context'], string> = { COUNTER: 'at counter', DELIVERY: 'on delivery', COLLECTION: 'old-bill collection' };
 
@@ -75,6 +76,7 @@ export default function Receipts() {
                 >
                   <td className="px-4 py-3">
                     <div className="font-mono font-semibold">{r.receiptNo}</div>
+                    <TallyChip kind="RECEIPT" docId={r.id} />
                     <div className="text-xs text-slate-400">{formatDateTime(r.createdAt)}</div>
                   </td>
                   <td className="px-3 py-3 font-mono text-xs">

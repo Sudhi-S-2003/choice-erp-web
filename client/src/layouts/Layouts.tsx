@@ -38,8 +38,7 @@ import {
   FileMinus2,
   PackageOpen,
   Scale,
-  Tags,
-} from 'lucide-react';
+  Tags, RefreshCw } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { shortName } from '../components/RoleSwitcherBar';
@@ -65,6 +64,7 @@ import {
   useOfficeCash,
   useReturns,
   useStockDocs,
+  useNotYetInTally,
 } from '../hooks/useApi';
 import { NetworkPill } from '../components/Offline';
 import { MyDesk } from '../modules/staff/MyDesk';
@@ -148,7 +148,8 @@ function SideNavLink({ item }: { item: NavItem }) {
 
 /** Billing desk + supervisor shell: sidebar on desktop, scrollable tab strip on narrow screens. */
 function DesktopShell() {
-  const { role, user } = useActor();
+  const { role, user, id: actorId } = useActor();
+  const { data: tallyCount } = useNotYetInTally(actorId, role === 'ADMIN' || role === 'MANAGEMENT');
   const { data: flagged = [] } = useOrders(['DISCREPANCY_FLAGGED']);
   const { data: holds = [] } = useOrders(['CREDIT_HOLD']);
   // A3: orders waiting for the supervisor's price approval.
@@ -235,6 +236,7 @@ function DesktopShell() {
               { to: '/admin/staff', label: 'Staff & roles', icon: <Users className={icon} /> },
               { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} /> },
               { to: '/admin/settings', label: 'Rules & settings', icon: <Settings2 className={icon} /> },
+              { to: '/admin/settings/tally', label: 'Tally sync', icon: <RefreshCw className={icon} />, count: tallyCount?.needsPerson || tallyCount?.count || 0, tone: tallyCount?.needsPerson ? ('rose' as const) : ('amber' as const) },
               { to: '/admin/email', label: 'Customer e-mail', icon: <MailPlus className={icon} /> },
             ]
           : []),
@@ -242,6 +244,7 @@ function DesktopShell() {
           ? [
               { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} /> },
               { to: '/admin/settings/company', label: 'Company master', icon: <Building2 className={icon} /> },
+              { to: '/admin/settings/tally', label: 'Tally sync', icon: <RefreshCw className={icon} />, count: tallyCount?.needsPerson || tallyCount?.count || 0, tone: tallyCount?.needsPerson ? ('rose' as const) : ('amber' as const) },
             ]
           : []),
       ],

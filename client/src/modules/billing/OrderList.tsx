@@ -12,6 +12,7 @@ import type { OrderView } from '../../services/views';
 import type { CreditStatus, CustomerType, DiscrepancyReason, OrderStatus } from '../../types';
 import { CUSTOMER_TYPE_LABEL } from './Customers';
 import { OrderDetailModal } from './OrderDetail';
+import { TallyChip } from '../../components/TallyChip';
 
 const DRILL_KEYS = ['from', 'to', 'type', 'by', 'credit', 'late', 'issue'] as const;
 
@@ -178,6 +179,7 @@ export default function OrderList() {
                       <PriorityBadge priority={o.priority} />
                     </div>
                     <div className="font-mono text-xs text-slate-400">{o.invoiceNo ?? '—'}</div>
+                    <TallyChip kind="SALES" docId={o.id} className="mt-0.5" />
                   </td>
                   <td className="px-3 py-3">
                     <div className="font-medium text-slate-900">{o.customer.name}</div>

@@ -15,6 +15,8 @@ import { ApiError } from './errors';
 import { idbGet, idbPut } from './idb';
 import { newSeries } from './numbering';
 import { resetGateRole } from './roles';
+import { initialTally } from './tally/mapping';
+import { syncOutbox } from './tally/outbox';
 
 // v3: Phase A tables (collections, handovers, closings, discrepancies) + 30-day demo history.
 // v4: Phase B audit refs (customer / trip / receipt / batch / closing) and trip-level audit events.
@@ -49,6 +51,9 @@ import { resetGateRole } from './roles';
 //      cash book with cash-to-MD, Contra and petty vouchers, banks and expense heads; a closing's `cashHandedToMd` became
 //      `cashToOffice` and its free-text expenses became petty vouchers. A book saved under schema 14 is rebuilt (real: the
 //      dataset must be rebuilt as version 4, which adds the banks and expense heads).
+// v16 (schema 16): A5 — the Tally queue and the simulated Tally per book (`tally`), documents brought in from Tally
+//      (`tallyOrigin`), the FROM_TALLY office cash line. A book saved under schema 15 is rebuilt (real: the dataset must be
+//      rebuilt as version 5, which adds the checked voucher-type and system-ledger names).
 const LEGACY_V11_KEY = 'choice-erp-mvp-db-v11';
 
 export interface BookKey {
@@ -142,6 +147,13 @@ async function flush() {
 }
 
 /** Resolves once every save so far is stored (tests of the storage layer, switching books). */
+/** A5: a read-only look at another company's stored book, for the console's health strip. Null when it was never opened. */
+export const peekBook = async (k: BookKey): Promise<Database | null> => {
+  const name = bookName(k);
+  const b = cache.get(name) ?? (await idbGet<Database>(name, 'book'));
+  return b && b.meta?.schema === SCHEMA_VERSION ? b : null;
+};
+
 export const flushed = async () => {
   while (writing) await writing;
 };
@@ -237,6 +249,8 @@ export function transact<T>(fn: (draft: Database) => T): T {
   } finally {
     inTx = false;
   }
+  // A5: every document that should reach Tally gets its job here, in this same save. This never throws.
+  syncOutbox(draft);
   stampCompany(draft);
   const usersChanged = JSON.stringify(draft.users) !== JSON.stringify(db!.users);
   db = draft;
@@ -346,7 +360,7 @@ const legacyStorage = (): Storage | null => {
 };
 
 type A4Tables = 'creditNotes' | 'returnInspections' | 'stockDocs' | 'officeCash' | 'mdCashVouchers' | 'contraVouchers' | 'pettyVouchers' | 'bankAccounts' | 'expenseHeads';
-type LegacyV11 = Omit<Database, 'meta' | 'opening' | 'series' | A4Tables> & { series: Record<string, number> };
+type LegacyV11 = Omit<Database, 'meta' | 'opening' | 'series' | 'tally' | A4Tables> & { series: Record<string, number> };
 
 /**
  * Keeps everything in the v11 demo. Its second godown (Pettah) becomes World Market, so every stock,
@@ -385,6 +399,7 @@ export function migrateV11(old: LegacyV11, now: Date = new Date()): Database {
     pettyVouchers: [],
     bankAccounts: defaultBanks('CTL'),
     expenseHeads: defaultExpenseHeads(),
+    tally: initialTally('CTL', now, { firstBankId: defaultBanks('CTL')[0]?.id }),
     settings: { ...priceGuards('CTL'), ...cashGuards(), ...old.settings, invoicingCompanyCode: 'CTL' },
     series: newSeries('CTL', { ...rest, INST: FW ?? 1, RET: FR ?? 1 }, now),
     meta: { company: 'CTL', mode: 'demo', schema: SCHEMA_VERSION, source: 'MIGRATED_V11', builtAt: null, units: [{ name: 'Kg', decimals: 3 }, { name: 'Nos', decimals: 0 }, { name: 'Pack', decimals: 0 }] },

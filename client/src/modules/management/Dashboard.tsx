@@ -40,6 +40,8 @@ import type { CustomerType, OrderStatus } from '../../types';
 import { BUCKET_STYLE, CUSTOMER_TYPE_LABEL } from '../billing/Customers';
 import { DAMAGE_CATEGORIES } from '../inventory/DamageLogger';
 import { HBar, Legend, StackedColumns, type Series } from './charts';
+import { useNotYetInTally } from '../../hooks/useApi';
+import { Link } from 'react-router-dom';
 
 // Reference categorical palette, slots 1–4 in their validated order (adjacent CVD ΔE ≥ 9).
 const TYPE_SERIES: Series[] = [
@@ -77,6 +79,21 @@ function Estimate() {
     <span className="ml-1 rounded bg-amber-50 px-1 py-px align-middle text-[11px] font-semibold uppercase tracking-wide text-amber-700 ring-1 ring-inset ring-amber-600/20" title="Cost uses each item's demo last-purchase rate until Tally purchase rates sync">
       estimate
     </span>
+  );
+}
+
+/** A5: the small "not yet in Tally" count. Simulated: nothing is sent to Tally. */
+function TallyCount() {
+  const { id, role } = useActor();
+  const { data } = useNotYetInTally(id, role === 'ADMIN' || role === 'MANAGEMENT');
+  if (!data) return null;
+  return (
+    <Link to="/admin/settings/tally" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-white px-4 py-2 text-sm ring-1 ring-inset ring-slate-200 hover:bg-slate-50">
+      <span className="font-semibold text-slate-800">{data.count} not yet in Tally</span>
+      {data.needsPerson > 0 && <span className="font-semibold text-rose-700">{data.needsPerson} need a person</span>}
+      {data.differences > 0 && <span className="font-semibold text-amber-700">{data.differences} differ from Tally</span>}
+      <span className="text-xs text-slate-500">Simulated: nothing is sent to Tally</span>
+    </Link>
   );
 }
 
@@ -123,6 +140,7 @@ export default function Dashboard() {
           </>
         }
       />
+      <TallyCount />
 
       {/* KPI row: today and month to date regardless of the period switch */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
