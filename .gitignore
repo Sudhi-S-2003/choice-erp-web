@@ -1,0 +1,32 @@
+# Dependencies & builds
+node_modules/
+dist/
+dist-real/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+# The real-API mode switch: no secret in it (every VITE_ value is built into the page)
+!.env.real
+
+# Logs & OS / editor noise
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Claude Code local settings (launch.json is shared and stays tracked)
+.claude/settings.local.json
+
+# Client reference documents (contain real business data) — kept local only
+*.pdf
+
+# Tally data copies (unmasked client data) — local only, never commit
+/essential docs/
+
+# A1: the real dataset built from the Tally exports (client/scripts/build-real-data.py) — local only, never commit or deploy
+client/src/data/real/

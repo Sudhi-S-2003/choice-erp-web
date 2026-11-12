@@ -1,0 +1,80 @@
+// One error type for every refusal the API (or the network) gives. Screens read `code` and show `message`.
+
+export interface ApiErrorInit {
+  status: number;
+  code: string;
+  message: string;
+  details?: unknown;
+  requestId?: string | null;
+  retryAfterSeconds?: number | null;
+}
+
+export class ApiError extends Error {
+  /** HTTP status; 0 when no answer came back (no connection, a timeout, the request was cancelled). */
+  readonly status: number;
+  /**
+   * The service's own code (`AUTH_INVALID_CREDENTIALS`, `OFFICE_CASH_SHORT`), or an HTTP phrase for the guards' and
+   * validation's refusals (`Unauthorized`, `Forbidden`, `Bad Request`), or `NETWORK` / `ABORTED` from this client.
+   */
+  readonly code: string;
+  readonly details: unknown;
+  /** The trace id in the services' logs: shown small in error messages, for support. */
+  readonly requestId: string | null;
+  readonly retryAfterSeconds: number | null;
+
+  constructor(init: ApiErrorInit) {
+    super(init.message);
+    this.name = 'ApiError';
+    this.status = init.status;
+    this.code = init.code;
+    this.details = init.details ?? null;
+    this.requestId = init.requestId ?? null;
+    this.retryAfterSeconds = init.retryAfterSeconds ?? null;
+  }
+
+  /** No answer at all, or the server or its session store is down: the session is kept and the call may be retried. */
+  get isUnreachable() {
+    return (this.status === 0 && this.code !== 'ABORTED') || this.status >= 500;
+  }
+}
+
+export const isApiError = (e: unknown): e is ApiError => e instanceof ApiError;
+
+/** The words a person sees when no answer came back. */
+export const UNREACHABLE_MESSAGE = "Can't reach the server. Check the connection; your work here is kept.";
+
+/**
+ * Builds an ApiError from a failed answer. The envelope is `{ success: false, error: { code, message, details }, requestId }`;
+ * anything else (a proxy's HTML page, an empty body) still gives a usable error.
+ */
+export function errorFromResponse(status: number, body: unknown, headers: Headers): ApiError {
+  const env = (typeof body === 'object' && body !== null ? body : {}) as {
+    error?: { code?: unknown; message?: unknown; details?: unknown } | string;
+    message?: unknown;
+    requestId?: unknown;
+  };
+  const err = typeof env.error === 'object' && env.error !== null ? env.error : null;
+  const code = typeof err?.code === 'string' ? err.code : typeof env.error === 'string' ? env.error : `HTTP_${status}`;
+  const message =
+    typeof err?.message === 'string' && err.message
+      ? err.message
+      : typeof env.message === 'string' && env.message
+        ? env.message
+        : status >= 500
+          ? UNREACHABLE_MESSAGE
+          : `The server refused this (${status}).`;
+  const details = err?.details ?? null;
+  const fromDetails =
+    typeof details === 'object' && details !== null && typeof (details as { retryAfterSeconds?: unknown }).retryAfterSeconds === 'number'
+      ? (details as { retryAfterSeconds: number }).retryAfterSeconds
+      : null;
+  const header = Number(headers.get('Retry-After'));
+  return new ApiError({
+    status,
+    code,
+    message,
+    details,
+    requestId: typeof env.requestId === 'string' ? env.requestId : headers.get('X-Request-Id'),
+    retryAfterSeconds: fromDetails ?? (Number.isFinite(header) && header > 0 ? header : null),
+  });
+}

@@ -1,0 +1,101 @@
+// Active order being keyed at the billing desk (claude.md §2: Zustand for draft orders).
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { mainGodownId } from '../services/lookups';
+import type { Channel, DiscountReason, OrderPriority, OrderStatus, PaymentMode, PriceLevel, RateReason } from '../types';
+
+export interface DraftLine {
+  key: string;
+  itemId: string | null;
+  godownId: string;
+  quantity: string;
+  unitPrice: string;
+  /** A3: billing's reason when the rate differs from the price that applies. */
+  rateReason?: RateReason | null;
+  rateNote?: string;
+}
+
+interface DraftFields {
+  orderId: string | null;
+  /** C1: status of the submitted order being edited (null for a new order; 'DRAFT' for a saved draft). */
+  editStatus: OrderStatus | null;
+  editOrderNo: string | null;
+  customerId: string | null;
+  /** A2: the order's channel (null = the customer's) and billing's reason when it differs. */
+  channel: Channel | null;
+  channelReason: string;
+  priceLevel: PriceLevel;
+  godownId: string;
+  deliveryRequired: boolean;
+  paymentMode: PaymentMode;
+  priority: OrderPriority;
+  /** YYYY-MM-DD; empty means "default for the fulfilment type". */
+  wantedBy: string;
+  /** A3: the invoice discount after tax (rupees, as typed) and its reason. */
+  discountAmount: string;
+  discountReason: DiscountReason | null;
+  discountNote: string;
+  lines: DraftLine[];
+}
+
+interface DraftState extends DraftFields {
+  set: (patch: Partial<DraftFields>) => void;
+  updateLine: (key: string, patch: Partial<DraftLine>) => void;
+  addLine: (after?: string, init?: Partial<DraftLine>) => string;
+  removeLine: (key: string) => void;
+  reset: () => void;
+  /** A1: another company's book was opened — start a fresh order from its main godown. */
+  clearForBook: () => void;
+}
+
+let seq = 0;
+const lineKey = () => `ln-${Date.now().toString(36)}-${seq++}`;
+export const blankLine = (godownId: string): DraftLine => ({ key: lineKey(), itemId: null, godownId, quantity: '', unitPrice: '' });
+
+// C1: Cash & Carry is every customer's default level; selecting a customer applies theirs.
+const initial = {
+  orderId: null,
+  editStatus: null,
+  editOrderNo: null,
+  customerId: null,
+  channel: null as Channel | null,
+  channelReason: '',
+  priceLevel: 'Cash & Carry' as PriceLevel,
+  godownId: 'gdn-chk',
+  deliveryRequired: true,
+  paymentMode: 'CREDIT' as PaymentMode,
+  priority: 'STANDARD' as OrderPriority,
+  wantedBy: '',
+  discountAmount: '',
+  discountReason: null as DiscountReason | null,
+  discountNote: '',
+};
+
+export const useDraftOrder = create<DraftState>()(
+  persist(
+    (set, get) => ({
+      ...initial,
+      lines: [blankLine(initial.godownId)],
+      set: (patch) => set(patch),
+      updateLine: (key, patch) => set({ lines: get().lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) }),
+      addLine: (after, init) => {
+        const line = { ...blankLine(get().godownId), ...init };
+        const lines = [...get().lines];
+        const idx = after ? lines.findIndex((l) => l.key === after) : lines.length - 1;
+        lines.splice(idx + 1, 0, line);
+        set({ lines });
+        return line.key;
+      },
+      removeLine: (key) => {
+        const lines = get().lines.filter((l) => l.key !== key);
+        set({ lines: lines.length ? lines : [blankLine(get().godownId)] });
+      },
+      reset: () => set({ ...initial, godownId: get().godownId, lines: [blankLine(get().godownId)] }),
+      clearForBook: () => {
+        const godownId = mainGodownId();
+        set({ ...initial, godownId, lines: [blankLine(godownId)] });
+      },
+    }),
+    { name: 'choice-erp-draft-order-v5' },
+  ),
+);

@@ -1,0 +1,305 @@
+// A4: returned goods on the godown phone. A credit note with goods opens an inspection here: the godown records what actually came back
+// per line. Good goes back to stock in the chosen batch, damaged to quarantine, not received is flagged to billing and the supervisor.
+// Stock moves only at this sign-off (the customer's credit does not wait for it). It can wait offline like any godown work.
+import { CheckCircle2, ChevronRight, PackageOpen, Undo2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { SyncChip } from '../../components/Offline';
+import { Badge, Button, EmptyState, cx } from '../../components/ui';
+import { useActor } from '../../hooks/useActor';
+import { useGodowns, useReturnInspection, useReturns } from '../../hooks/useApi';
+import { round3 } from '../../lib/calc';
+import { formatDateTime, formatExpiry, formatQty } from '../../lib/format';
+import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
+import type { ReturnView } from '../../services/creditNotes';
+import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
+import { toast } from '../../store/toast';
+
+export default function Returns() {
+  const { data: returns = [] } = useReturns();
+  const navigate = useNavigate();
+  const waiting = returns.filter((r) => r.status === 'AWAITING_INSPECTION');
+  const done = returns.filter((r) => r.status === 'INSPECTED').slice(0, 15);
+  return (
+    <>
+      <MobileHeader
+        subtitle="Godown · returns"
+        title="Returned goods"
+        right={
+          <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
+            <div className="font-display text-2xl font-semibold leading-none">{waiting.length}</div>
+            <div className="text-[11px] uppercase tracking-wider text-white/70">to check</div>
+          </div>
+        }
+      />
+      <MobileSheet wide>
+        {waiting.length === 0 ? (
+          <EmptyState icon={<PackageOpen className="h-7 w-7" />} title="Nothing to check" hint="A credit note with goods appears here once billing issues it." />
+        ) : (
+          <ul className="space-y-3">
+            {waiting.map((r) => (
+              <li key={r.id}>
+                <button type="button" onClick={() => navigate(`/inventory/returns/${r.id}`)} className="card tint-trip flex min-h-[96px] w-full items-center gap-3 p-4 text-left transition active:scale-[0.99]">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-mono text-sm font-bold">{r.cnNo}</div>
+                    <div className="mt-0.5 truncate font-semibold text-slate-900">{r.customer.name}</div>
+                    <div className="text-xs text-slate-500">
+                      {r.invoiceNo ? `Invoice ${r.invoiceNo} · ` : ''}
+                      {r.reasonLabel} · {formatDateTime(r.createdAt)}
+                    </div>
+                    <div className="mt-1 text-xs text-slate-600">{r.lines.map((l) => `${formatQty(l.returnedQty, l.item.uomPrecision)} ${l.item.primaryUom} ${l.item.name}`).join(' · ')}</div>
+                  </div>
+                  <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {done.length > 0 && (
+          <section className="mt-5">
+            <h2 className="mb-2 px-1 text-sm font-semibold text-slate-700">Signed off recently</h2>
+            <ul className="space-y-2">
+              {done.map((r) => (
+                <li key={r.id} className="card px-4 py-3 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-bold">{r.cnNo}</span>
+                    {r.notReceivedQty > 0 ? <Badge tone="rose">{r.notReceivedQty} not received</Badge> : <Badge tone="emerald">All back</Badge>}
+                  </div>
+                  <div className="truncate text-slate-700">{r.customer.name}</div>
+                  <div className="text-xs text-slate-500">
+                    {r.inspectedByName} · {formatDateTime(r.inspectedAt!)}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </MobileSheet>
+    </>
+  );
+}
+
+interface LineCheck {
+  good: string;
+  damaged: string;
+  missing: string;
+  godownId: string;
+  batchId: string;
+  newBatch: string;
+  expiry: string;
+  note: string;
+}
+
+const NEW_BATCH = 'NEW';
+
+export function InspectReturn() {
+  const { id } = useParams();
+  const { data: r, isLoading } = useReturnInspection(id);
+  const { data: godowns = [] } = useGodowns();
+  const actor = useActor();
+  const navigate = useNavigate();
+  const [checks, setChecks] = useState<Record<string, LineCheck>>({});
+  useEffect(() => {
+    if (r && r.status === 'AWAITING_INSPECTION')
+      setChecks((cs) =>
+        Object.keys(cs).length
+          ? cs
+          : Object.fromEntries(
+              r.lines.map((l) => {
+                const godownId = l.godownId ?? godowns[0]?.id ?? '';
+                const batch = l.batchId ?? l.batches.find((b) => b.godownId === godownId)?.id ?? NEW_BATCH;
+                return [l.id, { good: String(l.returnedQty), damaged: '0', missing: '0', godownId, batchId: batch, newBatch: '', expiry: '', note: '' }];
+              }),
+            ),
+      );
+  }, [r, godowns]);
+
+  const waiting = useOutboxFor(id ? `return:${id}` : null, 'inspectReturn');
+  const inspect = useQueuedAction(() =>
+    queued(
+      'inspectReturn',
+      [
+        id!,
+        {
+          lines: r!.lines.map((l) => {
+            const c = checks[l.id];
+            const isNew = c.batchId === NEW_BATCH;
+            return { lineId: l.id, goodQty: Number(c.good) || 0, damagedQty: Number(c.damaged) || 0, notReceivedQty: Number(c.missing) || 0, godownId: c.godownId, batchId: isNew ? undefined : c.batchId, batchNumber: isNew ? c.newBatch : undefined, expiryDate: isNew && c.expiry ? c.expiry : undefined, note: c.note };
+          }),
+        },
+        actor.id,
+      ],
+      `Sign off return ${r?.cnNo ?? ''}`,
+      [`return:${id}`],
+    ),
+  );
+
+  if (isLoading) return null;
+  if (!r) return <p className="p-4 text-slate-500">Return not found.</p>;
+  if (waiting) {
+    return (
+      <div className="mx-auto mt-10 max-w-md px-3">
+        <div className="card space-y-2 p-6 text-center">
+          <p className="font-semibold">{r.cnNo}</p>
+          <SyncChip refKey={`return:${r.id}`} op="inspectReturn" />
+          <p className="text-sm text-slate-500">Sign-off saved on this phone. Stock moves when it syncs.</p>
+          <Link to="/inventory/returns" className="inline-block font-semibold text-brand-700">
+            Back to returns
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const done = r.status === 'INSPECTED';
+  const patch = (lineId: string, p: Partial<LineCheck>) => setChecks((cs) => ({ ...cs, [lineId]: { ...cs[lineId], ...p } }));
+  const lineError = (l: ReturnView['lines'][number]) => {
+    const c = checks[l.id];
+    if (!c) return 'Loading';
+    const [g, d, m] = [Number(c.good) || 0, Number(c.damaged) || 0, Number(c.missing) || 0];
+    if (g < 0 || d < 0 || m < 0) return 'Quantities cannot be negative.';
+    if (round3(g + d + m) !== l.returnedQty) return `Good + damaged + not received must add up to ${l.returnedQty}.`;
+    if (g + d > 0 && !c.godownId) return 'Choose the godown.';
+    if (g + d > 0 && c.batchId === NEW_BATCH && (!c.newBatch.trim() || !c.expiry)) return 'Enter the new batch number and expiry.';
+    return null;
+  };
+  const ready = !done && r.lines.every((l) => !lineError(l));
+  const total = (key: 'good' | 'damaged' | 'missing') => round3(r.lines.reduce((s, l) => s + (Number(checks[l.id]?.[key]) || 0), 0));
+
+  return (
+    <>
+      <MobileHeader subtitle={`Godown · returned goods`} title={r.cnNo} />
+      <MobileSheet wide>
+        <div className="space-y-4">
+          <section className="card p-4 text-sm">
+            <div className="font-semibold text-slate-900">{r.customer.name}</div>
+            <div className="text-xs text-slate-500">
+              {r.invoiceNo ? `Invoice ${r.invoiceNo} · ` : 'On account · '}
+              {r.reasonLabel}
+            </div>
+            {r.noteText && <div className="mt-1 text-xs italic text-slate-600">“{r.noteText}”</div>}
+          </section>
+
+          {done ? (
+            <section className="card p-4">
+              <p className="flex items-center gap-2 font-semibold text-emerald-700">
+                <CheckCircle2 className="h-5 w-5" /> Signed off by {r.inspectedByName}
+              </p>
+              <ul className="mt-2 space-y-1 text-sm text-slate-700">
+                {r.lines.map((l) => (
+                  <li key={l.id}>
+                    {l.item.name}: {l.goodQty} good, {l.damagedQty} damaged, {l.notReceivedQty} not received{l.batchNumber ? ` · ${l.batchNumber}` : ''}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : (
+            r.lines.map((l) => {
+              const c = checks[l.id];
+              if (!c) return null;
+              const err = lineError(l);
+              const wmOnly = l.item.wmLink === 'WM_ONLY';
+              const usable = godowns.filter((g) => g.active !== false && (!wmOnly || g.tallyPosting === 'WM_ITEMS'));
+              const batches = l.batches.filter((b) => b.godownId === c.godownId);
+              const needsPlace = (Number(c.good) || 0) + (Number(c.damaged) || 0) > 0;
+              return (
+                <section key={l.id} className={cx('card space-y-3 p-4', err ? 'ring-1 ring-amber-300' : 'ring-1 ring-emerald-300')}>
+                  <div>
+                    <div className="font-semibold text-slate-900">{l.item.name}</div>
+                    <div className="text-xs text-slate-500">
+                      On the credit note: <b>{formatQty(l.returnedQty, l.item.uomPrecision)} {l.item.primaryUom}</b>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        ['good', 'Good', 'border-emerald-300'],
+                        ['damaged', 'Damaged', 'border-rose-300'],
+                        ['missing', 'Not received', 'border-amber-300'],
+                      ] as const
+                    ).map(([key, label, tone]) => (
+                      <label key={key} className="block min-w-0">
+                        <span className="label truncate">{label}</span>
+                        <input type="number" inputMode="decimal" min={0} step={10 ** -l.item.uomPrecision} className={cx('input-lg text-right font-bold', tone)} value={c[key]} onChange={(e) => patch(l.id, { [key]: e.target.value })} />
+                      </label>
+                    ))}
+                  </div>
+                  {needsPlace && (
+                    <>
+                      {usable.length > 1 && (
+                        <div>
+                          <span className="label">Godown</span>
+                          <div className="grid grid-cols-2 gap-2">
+                            {usable.map((g) => (
+                              <button
+                                key={g.id}
+                                type="button"
+                                onClick={() => patch(l.id, { godownId: g.id, batchId: l.batches.find((b) => b.godownId === g.id)?.id ?? NEW_BATCH })}
+                                className={cx('min-h-[48px] rounded-lg border text-sm font-semibold', c.godownId === g.id ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600')}
+                              >
+                                {g.name}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      <div>
+                        <span className="label">Batch it goes back to</span>
+                        <div className="space-y-2">
+                          {batches.map((b) => (
+                            <label key={b.id} className={cx('flex min-h-[48px] cursor-pointer items-center gap-3 rounded-lg border px-3 py-2', c.batchId === b.id ? 'border-blue-500 bg-blue-50' : 'border-slate-200')}>
+                              <input type="radio" className="h-4 w-4" name={`batch-${l.id}`} checked={c.batchId === b.id} onChange={() => patch(l.id, { batchId: b.id })} />
+                              <span className="font-mono text-sm font-semibold">{b.batchNumber}</span>
+                              <span className="text-xs text-slate-500">Exp {formatExpiry(b.expiryDate)}</span>
+                            </label>
+                          ))}
+                          <label className={cx('flex min-h-[48px] cursor-pointer items-center gap-3 rounded-lg border px-3 py-2', c.batchId === NEW_BATCH ? 'border-blue-500 bg-blue-50' : 'border-slate-200')}>
+                            <input type="radio" className="h-4 w-4" name={`batch-${l.id}`} checked={c.batchId === NEW_BATCH} onChange={() => patch(l.id, { batchId: NEW_BATCH })} />
+                            <span className="text-sm font-semibold">New batch</span>
+                          </label>
+                          {c.batchId === NEW_BATCH && (
+                            <div className="grid grid-cols-2 gap-2">
+                              <input className="input-lg" placeholder="Batch number" aria-label="New batch number" value={c.newBatch} onChange={(e) => patch(l.id, { newBatch: e.target.value })} />
+                              <input type="date" className="input-lg" aria-label="New batch expiry" value={c.expiry} onChange={(e) => patch(l.id, { expiry: e.target.value })} />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                  <input className="input-lg" placeholder="Note (optional)" aria-label="Note" value={c.note} onChange={(e) => patch(l.id, { note: e.target.value })} />
+                  {err && <p className="text-xs text-amber-700">{err}</p>}
+                </section>
+              );
+            })
+          )}
+
+          {!done && (
+            <div className="sticky bottom-[72px] space-y-2 rounded-2xl bg-white p-3 shadow-lift ring-1 ring-slate-200">
+              <p className="text-center text-xs text-slate-600">
+                Good {total('good')} to stock · Damaged {total('damaged')} to quarantine · Not received {total('missing')}
+              </p>
+              <Button
+                size="xl"
+                className="w-full"
+                disabled={!ready || inspect.isPending}
+                onClick={() =>
+                  inspect.mutate(undefined, {
+                    onQueued: () => navigate('/inventory/returns'),
+                    onSuccess: (done_) => {
+                      if (done_.notReceivedQty > 0) toast.warning(`${done_.cnNo} signed off. ${done_.notReceivedQty} not received: flagged to billing and the supervisor.`);
+                      else toast.success(`${done_.cnNo} signed off; stock updated.`);
+                      navigate('/inventory/returns');
+                    },
+                  })
+                }
+              >
+                <Undo2 className="h-5 w-5" /> Sign off the return
+              </Button>
+            </div>
+          )}
+        </div>
+      </MobileSheet>
+    </>
+  );
+}

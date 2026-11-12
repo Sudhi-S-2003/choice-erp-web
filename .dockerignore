@@ -1,0 +1,19 @@
+# Only client/ (source and lock file) and nginx/ are needed to build the image.
+**/node_modules
+**/dist
+**/dist-real
+**/coverage
+.git
+.github
+.claude
+**/*.log
+
+# Never in an image: secrets, and the real client data (local only)
+**/.env
+**/.env.*
+!client/.env.real
+**/*.pem
+**/*.key
+client/src/data/real/
+essential docs/
+**/*.pdf

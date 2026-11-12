@@ -1,0 +1,50 @@
+# static-web-server 2.x settings for the Choice ERP web app (https://static-web-server.net/v2/configuration/config-file/).
+# The Dockerfile repeats the essentials as SERVER_* variables, so the server still starts right if this file cannot be read.
+# TLS ends before this server (Caddy on the staging server), so HSTS is set there, not here.
+
+[general]
+host = "0.0.0.0"
+port = 8080
+root = "/srv/web"
+log-level = "warn"
+
+# Our own Cache-Control below, not the built-in one by file type
+cache-control-headers = false
+compression = true
+compression-static = false
+
+# Every path the app routes itself (/billing, /admin/staff) gets index.html, with status 200
+page-fallback = "/srv/web/index.html"
+
+# GET /health, for the Kubernetes probes: no shell or curl is needed in the image
+health = true
+
+directory-listing = false
+ignore-hidden-files = true
+disable-symlinks = true
+redirect-trailing-slash = true
+# The built-in set applies only with HTTP/2; the headers below are set for every answer instead
+security-headers = false
+
+[advanced]
+
+# Every answer. Later entries take precedence, so the specific ones come after this.
+[[advanced.headers]]
+source = "**"
+[advanced.headers.headers]
+# Scripts, styles and fonts only from this site; calls only to this site and the API hosts; never framed.
+Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://api.choice.sudhi.online https://stg.api.choice.sudhi.online https://api-stg.choice.sudhi.online; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+X-Content-Type-Options = "nosniff"
+X-Frame-Options = "DENY"
+Referrer-Policy = "strict-origin-when-cross-origin"
+Permissions-Policy = "camera=(self), geolocation=(self), microphone=(), payment=(), usb=()"
+Cross-Origin-Opener-Policy = "same-origin"
+Cross-Origin-Resource-Policy = "same-origin"
+# index.html, config.json and the rest: always checked, so a release or a settings change shows on the next load
+Cache-Control = "no-cache"
+
+# Built files carry a hash in their name: kept for a year
+[[advanced.headers]]
+source = "/assets/**"
+[advanced.headers.headers]
+Cache-Control = "public, max-age=31536000, immutable"
