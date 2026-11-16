@@ -1,7 +1,11 @@
 import { useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { LiveBar } from './components/LiveBar';
+import { LiveSignIn } from './components/LiveSignIn';
 import { RoleSwitcherBar } from './components/RoleSwitcherBar';
 import { SignIn } from './components/SignIn';
+import { LIVE } from './services/live/config';
+import { useAuth } from './store/auth';
 import { NoteDialog } from './components/NoteDialog';
 import { OfflineBanner, UpdatePrompt } from './components/Offline';
 import { Toaster } from './components/ui';
@@ -92,20 +96,22 @@ export default function App() {
   const role = useSession((s) => s.role);
   // A1: signed out → the company tiles. Each book remounts the screens, so nothing of one company lingers in another.
   const { company, mode } = useBook();
+  // Live mode: no screen opens without a session on the server (an expired one lands back here).
+  const signedIn = useAuth((s) => !!s.token);
   useTallyWorker(!!company);
-  if (!company)
+  if (!company || (LIVE && !signedIn))
     return (
       <>
-        <SignIn />
+        {LIVE ? <LiveSignIn /> : <SignIn />}
         <Toaster />
       </>
     );
   return (
     <div className="min-h-screen">
-      <RoleSwitcherBar />
+      {LIVE ? <LiveBar /> : <RoleSwitcherBar />}
       <OfflineBanner />
       <Routes key={`${company}-${mode}`}>
-        <Route path="/" element={<Navigate to={ROLE_HOME[role]} replace />} />
+        <Route path="/" element={<Navigate to={ROLE_HOME[role] ?? '/billing/new'} replace />} />
         <Route element={<BillingLayout />}>
           <Route path="/billing" element={<Navigate to="/billing/new" replace />} />
           <Route path="/billing/overview" element={<Overview />} />

@@ -1,4 +1,6 @@
+import { LIVE } from '../services/live/config';
 import { holds } from '../services/roles';
+import { authUserAsUser, useAuth } from '../store/auth';
 import { useSession } from '../store/session';
 import { useUsers } from './useApi';
 
@@ -6,6 +8,9 @@ import { useUsers } from './useApi';
 export function useActor() {
   const { role, userId } = useSession();
   const { data: users = [] } = useUsers();
-  const user = users.find((u) => u.id === userId);
+  const authUser = useAuth((s) => s.user);
+  // Live mode: the signed-in account is the person, with the roles the server gives it (it may be missing from
+  // the demo staff list, or hold other roles there).
+  const user = LIVE && authUser ? authUserAsUser(authUser) : users.find((u) => u.id === userId);
   return { role, user, id: user?.id ?? '', holds: (r: Parameters<typeof holds>[1]) => holds(user, r) };
 }

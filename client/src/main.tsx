@@ -4,6 +4,8 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App';
 import { startEmailDispatcher } from './services/email';
+import { LIVE } from './services/live/config';
+import { onLiveWrite } from './services/live/http';
 import { registerServiceWorker } from './store/appUpdate';
 import { useBook } from './store/book';
 // D (offline mode): connection state and the phone apps' outbox start with the app.
@@ -16,8 +18,15 @@ import './index.css';
 
 const queryClient = new QueryClient({
   // networkMode 'always': the API is in this browser, so queries run with or without a connection.
-  defaultOptions: { queries: { staleTime: Infinity, retry: false, refetchOnWindowFocus: false, networkMode: 'always' }, mutations: { networkMode: 'always' } },
+  // Live mode: other people change the server's data too, so a screen refetches when the tab comes back into focus.
+  defaultOptions: {
+    queries: { staleTime: LIVE ? 30_000 : Infinity, retry: false, refetchOnWindowFocus: LIVE, networkMode: 'always' },
+    mutations: { networkMode: 'always' },
+  },
 });
+
+// Live mode: a write to the server refreshes what is on screen (the in-browser book does this on each commit).
+onLiveWrite(() => void queryClient.invalidateQueries());
 
 registerServiceWorker();
 

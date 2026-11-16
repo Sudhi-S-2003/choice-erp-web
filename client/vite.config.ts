@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { serviceWorker } from './pwa/plugin';
 
@@ -22,9 +22,28 @@ function realDataLocalOnly(): Plugin {
   };
 }
 
-export default defineConfig({
-  // D: serviceWorker() emits sw.js (app-shell precache) on `vite build` only.
-  plugins: [realDataLocalOnly(), react(), serviceWorker()],
-  server: { port: 3000 },
-  test: { environment: 'node' },
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), 'VITE_');
+  const target = env.VITE_API_TARGET || 'https://stg.api.choice.sudhi.online';
+  return {
+    // D: serviceWorker() emits sw.js (app-shell precache) on `vite build` only.
+    plugins: [realDataLocalOnly(), react(), serviceWorker()],
+    server: {
+      port: 3000,
+      // Live mode: /api/* goes to the backend from the dev server, so the browser makes same-origin calls and
+      // the API's CORS list (which leaves out localhost) never applies. The browser's Origin is dropped too.
+      proxy: {
+        '/api': {
+          target,
+          changeOrigin: true,
+          secure: true,
+          rewrite: (path) => path.replace(/^\/api/, ''),
+          configure: (proxy) => {
+            proxy.on('proxyReq', (req) => req.removeHeader('origin'));
+          },
+        },
+      },
+    },
+    test: { environment: 'node' },
+  };
 });

@@ -23,6 +23,34 @@ Each company's data persists in its own IndexedDB database (`choice-erp-book-<CT
 tabs, so you can keep billing on a desktop tab and the godown/security/driver views on a phone-sized tab.
 **Reset demo** restores the open company's seed (CTL also rebuilds the demo history).
 
+### Live mode: the real API (Billing first)
+
+By default the whole app runs in the browser. To work against the backend instead:
+
+```bash
+cp .env.example .env.local   # VITE_API_MODE=live, VITE_API_BASE=/api, VITE_API_TARGET=<the API>
+npm run dev                  # restart after changing .env.local
+```
+
+- **Sign-in is real.** The sign-in screen calls `POST /auth/login` (temporary passwords are changed in place). The
+  header shows the signed-in person and the roles they hold, and a role switch calls `POST /auth/acting-role`.
+  Tokens renew on their own through `POST /auth/refresh`, and a dead session lands back on sign-in.
+- **What is on the server:** customers, items, godowns, orders (list, detail, audit, create, counter sale, counter
+  complete, adjust, recheck, revoke, cancel, credit and price approvals), the price check and price review,
+  receipts, the order overview, customer prices and the ledger. These are the methods in
+  `src/services/live/liveApi.ts`. **Everything else still runs on the browser's demo book** until it is moved
+  the same way.
+- **How it works:** `src/services/api.ts` swaps the live methods in. `src/services/live/http.ts` adds the token and
+  `X-Company-Id`, unwraps `{ success, data }`, follows list pages, and turns error answers into `ApiError`.
+  `src/services/live/adapters.ts` rebuilds the nested views the screens read from the API's flat records, and
+  translates price levels (`CASH_AND_CARRY` ↔ `Cash & Carry`).
+- **CORS:** the API does not accept browser calls from `localhost`, so in development the browser calls `/api` and
+  the Vite dev server forwards it (`vite.config.ts`). A deployed build needs the same: either the API allows the
+  site's origin (then set `VITE_API_BASE` to the API's URL), or the host rewrites `/api/*` to the API.
+- **Moving another desk:** add its methods to `liveApi.ts`, with the same signature as in `api.ts`, and an adapter
+  where the API's answer differs from the in-browser view. Check the request body against the API docs: the API
+  refuses fields it does not know (`property x should not exist`).
+
 ### Demo history (not real data)
 
 The app runs on `buildDemoSeed()` (`src/data/demoHistory.ts`): the seed below plus **30 days of

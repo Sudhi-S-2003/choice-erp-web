@@ -1,5 +1,5 @@
-// Async facade over the in-memory services, shaped like the REST client the app will use
-// once the Express backend lands. Swap these bodies for fetch() calls; hooks stay unchanged.
+// Async facade over the in-memory services, shaped like the REST client. In live mode (VITE_API_MODE=live) the
+// methods in live/liveApi.ts call the real backend instead; the rest keep running here. Hooks stay unchanged.
 import type { CompanyCode, Database, EmailEvent, OpeningKind, OrderStatus, PoStatus, SalesOrder, ScanKind } from '../types';
 import * as activity from './activity';
 import * as alerts from './alerts';
@@ -44,11 +44,13 @@ import * as transfers from './transfers';
 import * as worldMarket from './worldMarket';
 import * as yards from './yards';
 import * as tally from './tally/console';
+import { LIVE } from './live/config';
+import { liveApi } from './live/liveApi';
 import type { TallyDirectKind } from '../types';
 
 const call = <T>(fn: () => T): Promise<T> => Promise.resolve().then(fn);
 
-export const api = {
+const mockApi = {
   customers: (search: string) => call(() => lookups.searchCustomers(search)),
   items: (search: string) => call(() => lookups.searchItems(search)),
   godowns: () => call(lookups.listGodowns),
@@ -317,3 +319,8 @@ export const api = {
 
   einvoiceJson: (orderId: string) => call(() => compliance.einvoiceJson(getDb() as Database, getDb().orders.find((o) => o.id === orderId)! as SalesOrder)),
 };
+
+export type MockApi = typeof mockApi;
+
+/** The app's API: the in-browser services, with the live methods swapped in when live mode is on. */
+export const api: MockApi = LIVE ? { ...mockApi, ...liveApi } : mockApi;
