@@ -1,14 +1,14 @@
-// Lint for the code that talks to the real API (Stage 1 onwards). The demo's own modules are not linted yet: they predate
-// this config, and are linted as each moves onto the real API in Phase 2.
+// Lint for the whole web client (src/) and the permission scripts. Every file talks to the real API.
 import js from '@eslint/js';
 import reactHooks from 'eslint-plugin-react-hooks';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'dist-real/**', 'node_modules/**', 'pwa/**'] },
+  { ignores: ['dist/**', 'dist-real/**', 'node_modules/**'] },
   {
-    files: ['src/api/**/*.{ts,tsx}', 'src/auth/**/*.{ts,tsx}', 'src/real/**/*.{ts,tsx}', 'src/modules/auth/**/*.{ts,tsx}', 'src/config.ts', 'src/main.tsx'],
+    // Every source file: the whole app is the real app now (Stage 9 removed the demo and its practice book)
+    files: ['src/**/*.{ts,tsx}'],
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     languageOptions: { ecmaVersion: 2022, globals: globals.browser },
     plugins: { 'react-hooks': reactHooks },

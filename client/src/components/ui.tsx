@@ -1,14 +1,32 @@
 import { AlertTriangle, Flame, Loader2, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { useWritesPaused } from '../store/network';
-import type { CreditStatus, HandoverStatus, OrderPriority, OrderStatus, TripStatus } from '../types';
+import { MetricValue } from './MetricValue';
+import { Tooltip } from './Tooltip';
+import type { CreditStatus, OrderPriority, OrderStatus, TripStatus } from '../types';
 
-// The shared pieces (rule.md, section 6), exported here with the demo's own so every screen imports from one place
+// The shared pieces (rule.md, section 6), exported here with the rest so every screen imports from one place
 export { Dialog, Modal, type DialogProps } from './Dialog';
 export { Toaster } from './Toaster';
 export { Menu, type MenuItem } from './Menu';
 export { ErrorBox, Notice, SkeletonRows } from './messages';
+export { EmptyState, type EmptyStateProps } from './EmptyState';
+export { Pagination, type PaginationProps } from './Pagination';
+export { SkeletonTable, SkeletonMetricGrid, SkeletonForm, PageLoadingIndicator } from './LoadingStates';
 export { DialogHost } from './DialogHost';
+export { Tooltip, OverflowText } from './Tooltip';
+export { TableScroll } from './TableScroll';
+export { Table, THead, TH, TBody, TR, TD, TFoot, TableEmpty, TableLoading, nextSort, type TableDensity, type SortDirection, type ColumnWidth } from './Table';
+export { ResultsRegion } from './ResultsRegion';
+// The shared form controls in place of the browser's own (19 Nov 2026): consistent in every browser
+export { DateField } from './DateField';
+export { NumberInput } from './NumberInput';
+export { SuggestInput } from './SuggestInput';
+export { Disclosure } from './Disclosure';
+export { Select } from './Select';
+export { FileButton } from './FileButton';
+export { MonthField } from './MonthField';
+export { StatMetricGrid as MetricGrid } from './StatMetric';
 export { confirm } from '../store/confirm';
 export { toast } from '../store/toast';
 
@@ -29,10 +47,12 @@ const VARIANTS: Record<Variant, string> = {
 };
 
 const SIZES: Record<Size, string> = {
-  sm: 'h-8 px-2.5 text-xs',
-  md: 'h-9 px-3.5 text-sm',
-  lg: 'min-h-[48px] px-4 text-base', // touch target for inventory & driver screens
-  xl: 'min-h-[56px] px-5 text-base',
+  // On a touch screen (phone or tablet) the small sizes grow to a finger-sized target; a mouse keeps the dense ones
+  sm: 'h-8 whitespace-nowrap px-2.5 text-xs [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:px-3',
+  md: 'h-9 whitespace-nowrap px-3.5 text-sm [@media(pointer:coarse)]:h-12',
+  // Touch targets for the phone desks: a long label ("Complete pick & stage for dispatch") wraps rather than running off a phone
+  lg: 'min-h-[48px] px-4 py-2 text-center text-base leading-snug',
+  xl: 'min-h-[56px] px-5 py-2 text-center text-base leading-snug',
 };
 
 /** D: offline on a desktop screen, buttons of these variants (the ones that save) are disabled. */
@@ -46,6 +66,12 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   /** Working: disabled, same width, a small spinner and `busyLabel` ("Saving…") in place of the label. */
   busy?: boolean;
   busyLabel?: ReactNode;
+  /**
+   * A hint shown with the app's own Tooltip (on hover and keyboard focus), in place of the browser's `title` bubble. A
+   * disabled button gets no pointer events in Chromium, so then a text hint falls back to `title`, as the offline note does.
+   * An icon-only button still needs its `aria-label`.
+   */
+  tooltip?: ReactNode;
 };
 
 /**
@@ -54,24 +80,41 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
  * The ref reaches the <button> (a dialog can focus it).
  */
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = 'primary', size = 'md', className, offline, busy = false, busyLabel, children, ...props },
+  { variant = 'primary', size = 'md', className, offline, busy = false, busyLabel, tooltip, children, ...props },
   ref,
 ) {
   const paused = useWritesPaused() && (offline === 'pause' || (offline !== 'ok' && PAUSABLE.includes(variant)));
-  return (
+  // Busy (saving): not natively disabled, which would throw keyboard focus onto the page; marked aria-disabled and its
+  // clicks swallowed instead (a form's Enter submits by clicking its default button, so that is blocked too)
+  const waiting = busy && !props.disabled && !paused;
+  const off = props.disabled || paused;
+  const native = paused ? OFFLINE_PAUSED_TITLE : props.title ?? (off && typeof tooltip === 'string' ? tooltip : undefined);
+  const button = (
     <button
       ref={ref}
       type="button"
       {...props}
-      disabled={props.disabled || paused || busy}
+      disabled={props.disabled || paused}
+      aria-disabled={waiting || undefined}
       aria-busy={busy || undefined}
-      title={paused ? OFFLINE_PAUSED_TITLE : props.title}
+      onClick={
+        waiting
+          ? (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          : props.onClick
+      }
+      // A dialog focuses its footer's main button first when it has no field (components/Dialog.tsx firstFocus)
+      data-variant={variant}
+      title={native}
       className={cx(
-        'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl font-semibold transition-all',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 active:scale-[0.98] disabled:cursor-not-allowed disabled:active:scale-100',
+        // Colours change softly (fast, standard easing) and a press sinks it a touch; no press movement under reduced motion
+        'inline-flex items-center justify-center gap-1.5 rounded-xl font-semibold transition-[color,background-color,border-color,box-shadow,transform] duration-fast ease-standard',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 active:scale-[0.98] disabled:cursor-not-allowed disabled:active:scale-100 motion-reduce:active:scale-100',
         VARIANTS[variant],
         SIZES[size],
-        busy && 'disabled:cursor-progress',
+        busy && 'cursor-progress disabled:cursor-progress active:scale-100',
         className,
       )}
     >
@@ -85,6 +128,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       )}
     </button>
   );
+  return tooltip && !off ? <Tooltip content={tooltip}>{button}</Tooltip> : button;
 });
 
 export type Tone = 'slate' | 'blue' | 'emerald' | 'amber' | 'rose' | 'violet' | 'indigo' | 'teal';
@@ -100,12 +144,47 @@ const TONES: Record<Tone, { pill: string; dot: string }> = {
   teal: { pill: 'bg-teal-50 text-teal-700 ring-teal-600/20', dot: 'bg-teal-500' },
 };
 
+/** A status's label and tone, as the screens' status maps hold them. */
+export interface StatusLook {
+  label: string;
+  tone: Tone;
+}
+
+/** A code as words for a person: `REVERSED` → "Reversed", `PART_A` → "Part a". */
+export const humanCode = (code: string) => {
+  const words = code.replace(/_/g, ' ').trim().toLowerCase();
+  return words ? words[0].toUpperCase() + words.slice(1) : code;
+};
+
+/**
+ * A status's look from its map. A value the screen does not know (the server added one before this screen did) shows as
+ * its own words, in grey, instead of breaking the screen: `MAP[status].tone` throws on an unknown status.
+ */
+export function lookOf(map: Readonly<Partial<Record<string, StatusLook>>>, key: string | null | undefined): StatusLook {
+  // Own keys only: a status such as "constructor" must not pick up the object prototype's
+  const known = key && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+  return known ?? { label: key ? humanCode(key) : 'Unknown', tone: 'slate' };
+}
+
 export function Badge({ tone = 'slate', children, className, dot }: { tone?: Tone; children: ReactNode; className?: string; dot?: boolean }) {
+  // An unknown tone (a value from data) falls back to grey rather than throwing
+  const look = TONES[tone] ?? TONES.slate;
   return (
-    <span className={cx('inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-label-sm font-semibold ring-1 ring-inset', TONES[tone].pill, className)}>
-      {dot && <span className={cx('h-1.5 w-1.5 rounded-full', TONES[tone].dot)} />}
+    // One line from 640 px; on a phone a long badge wraps inside its card instead of running past it
+    <span className={cx('inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-label-sm font-semibold ring-1 ring-inset sm:whitespace-nowrap', look.pill, className)}>
+      {dot && <span className={cx('h-1.5 w-1.5 shrink-0 rounded-full', look.dot)} />}
       {children}
     </span>
+  );
+}
+
+/** A badge for a status read from data, by the screen's map; an unknown value shows as its own words in grey. */
+export function MappedBadge({ map, value, dot, className }: { map: Readonly<Partial<Record<string, StatusLook>>>; value: string | null | undefined; dot?: boolean; className?: string }) {
+  const { label, tone } = lookOf(map, value);
+  return (
+    <Badge tone={tone} dot={dot} className={className}>
+      {label}
+    </Badge>
   );
 }
 
@@ -136,27 +215,23 @@ export const TRIP_STATUS: Record<TripStatus, { label: string; tone: Tone }> = {
   CANCELLED: { label: 'Cancelled', tone: 'slate' },
 };
 
-export const StatusBadge = ({ status }: { status: OrderStatus }) => (
-  <Badge tone={ORDER_STATUS[status].tone} dot>
-    {ORDER_STATUS[status].label}
-  </Badge>
-);
-
-export const TripBadge = ({ status }: { status: TripStatus }) => (
-  <Badge tone={TRIP_STATUS[status].tone} dot>
-    {TRIP_STATUS[status].label}
-  </Badge>
-);
-
-/** C2 responsibility handovers. */
-export const HANDOVER_STATUS: Record<HandoverStatus, { label: string; tone: Tone }> = {
-  PENDING: { label: 'Waiting for answer', tone: 'amber' },
-  ACCEPTED: { label: 'Accepted', tone: 'emerald' },
-  DECLINED: { label: 'Declined', tone: 'slate' },
-  FORCED: { label: 'Forced by supervisor', tone: 'violet' },
+export const StatusBadge = ({ status }: { status: OrderStatus }) => {
+  const { label, tone } = lookOf(ORDER_STATUS, status);
+  return (
+    <Badge tone={tone} dot>
+      {label}
+    </Badge>
+  );
 };
 
-export const HandoverBadge = ({ status }: { status: HandoverStatus }) => <Badge tone={HANDOVER_STATUS[status].tone}>{HANDOVER_STATUS[status].label}</Badge>;
+export const TripBadge = ({ status }: { status: TripStatus }) => {
+  const { label, tone } = lookOf(TRIP_STATUS, status);
+  return (
+    <Badge tone={tone} dot>
+      {label}
+    </Badge>
+  );
+};
 
 /** C2: a product's 3-letter billing shorthand, shown next to its name in billing. */
 export const CodeChip = ({ code }: { code: string | null | undefined }) =>
@@ -176,7 +251,9 @@ const CREDIT_STAGE = {
 };
 
 export const CreditStageBadge = ({ stage }: { stage: 'GOOD' | 'WARN' | 'BLOCK' }) => {
-  const { label, tone, Icon } = CREDIT_STAGE[stage];
+  const known = CREDIT_STAGE[stage] as (typeof CREDIT_STAGE)[keyof typeof CREDIT_STAGE] | undefined;
+  if (!known) return <Badge>{humanCode(String(stage))}</Badge>;
+  const { label, tone, Icon } = known;
   return (
     <Badge tone={tone}>
       <Icon className="h-3 w-3" /> {label}
@@ -191,8 +268,11 @@ const CREDIT_STATUS: Record<CreditStatus, { label: string; tone: Tone }> = {
   OVERRIDDEN: { label: 'Override approved', tone: 'violet' },
 };
 
-export const CreditStatusBadge = ({ status }: { status: CreditStatus | null }) =>
-  status ? <Badge tone={CREDIT_STATUS[status].tone}>{CREDIT_STATUS[status].label}</Badge> : null;
+export const CreditStatusBadge = ({ status }: { status: CreditStatus | null }) => {
+  if (!status) return null;
+  const { label, tone } = lookOf(CREDIT_STATUS, status);
+  return <Badge tone={tone}>{label}</Badge>;
+};
 
 export function Avatar({ name, className }: { name: string; className?: string }) {
   const initials = name
@@ -209,23 +289,12 @@ export function Avatar({ name, className }: { name: string; className?: string }
   );
 }
 
-export function EmptyState({ icon, title, hint, action }: { icon: ReactNode; title: string; hint?: ReactNode; action?: ReactNode }) {
-  return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
-      <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-50 text-brand-400">{icon}</div>
-      <p className="font-display text-title-md font-semibold text-slate-800">{title}</p>
-      {hint && <p className="mt-1 max-w-sm text-sm text-slate-500">{hint}</p>}
-      {action && <div className="mt-4">{action}</div>}
-    </div>
-  );
-}
-
 export function Stat({ label, value, tone, sub }: { label: string; value: ReactNode; tone?: 'rose' | 'emerald' | 'amber'; sub?: ReactNode }) {
   const color = tone === 'rose' ? 'text-rose-600' : tone === 'emerald' ? 'text-emerald-600' : tone === 'amber' ? 'text-amber-600' : 'text-slate-900';
   return (
-    <div className="min-w-0">
+    <div className="metric min-w-0">
       <div className="text-label-sm font-medium uppercase tracking-wider text-slate-500">{label}</div>
-      <div className={cx('mt-0.5 truncate text-title-md font-semibold tabular-nums', color)}>{value}</div>
+      <MetricValue value={value} size="md" className={cx('mt-0.5 font-semibold', color)} />
       {sub && <div className="text-label-sm text-slate-500">{sub}</div>}
     </div>
   );
@@ -259,12 +328,17 @@ export function KpiTile({
     <Tag
       type={onClick ? 'button' : undefined}
       onClick={onClick}
-      className={cx('card flex items-start gap-3 p-4 text-left', onClick && 'transition hover:-translate-y-0.5 hover:shadow-lift')}
+      className={cx(
+        'metric card flex min-w-0 items-start gap-3 p-4 text-left',
+        onClick && 'transition hover:-translate-y-0.5 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
+      )}
     >
-      <span className={cx('flex h-10 w-10 shrink-0 items-center justify-center rounded-xl', chip)}>{icon}</span>
-      <span className="min-w-0">
+      <span className={cx('metric-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl', chip)} aria-hidden="true">
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1">
         <span className="block text-label-md font-medium text-slate-500">{label}</span>
-        <span className="mt-0.5 block truncate font-display text-title-lg font-bold text-slate-900 tabular-nums">{value}</span>
+        <MetricValue value={value} size="lg" withIcon className="mt-0.5 font-display font-bold text-slate-900" />
         {sub && <span className="mt-0.5 block text-xs text-slate-500">{sub}</span>}
       </span>
     </Tag>
@@ -276,23 +350,29 @@ export function Segmented<T extends string | boolean>({
   options,
   onChange,
   size = 'sm',
+  ariaLabel,
 }: {
   value: T;
   options: { value: T; label: ReactNode }[];
   onChange: (v: T) => void;
   size?: 'sm' | 'lg';
+  /** What the choice is about, for screen readers ("Show"). */
+  ariaLabel?: string;
 }) {
+  // Wraps onto a second line on a narrow phone rather than running off the screen
   return (
-    <div className="inline-flex rounded-xl bg-slate-100 p-1 ring-1 ring-inset ring-slate-200/70">
+    <div className="inline-flex max-w-full flex-wrap gap-0.5 rounded-xl bg-slate-100 p-1 ring-1 ring-inset ring-slate-200/70" role="group" aria-label={ariaLabel}>
       {options.map((o) => (
         <button
           key={String(o.value)}
           type="button"
           onClick={() => onChange(o.value)}
+          aria-pressed={value === o.value}
           className={cx(
-            'inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition-all',
-            size === 'lg' ? 'min-h-[44px] px-4 text-sm' : 'px-3 py-1 text-xs',
-            value === o.value ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-900/5' : 'text-slate-500 hover:text-slate-800',
+            'inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
+            // 48 px on touch screens (the phone desks' finger size); a mouse keeps the smaller control
+            size === 'lg' ? 'min-h-[44px] px-4 text-sm [@media(pointer:coarse)]:min-h-[48px]' : 'min-h-[28px] px-3 py-1 text-xs [@media(pointer:coarse)]:min-h-[48px]',
+            value === o.value ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-900/5' : 'text-slate-600 hover:text-slate-900',
           )}
         >
           {o.label}
@@ -305,21 +385,22 @@ export function Segmented<T extends string | boolean>({
 export function PageHeader({ title, subtitle, actions, eyebrow }: { title: string; subtitle?: ReactNode; actions?: ReactNode; eyebrow?: string }) {
   return (
     <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-      <div>
+      <div className="min-w-0 max-w-full">
         {eyebrow && <div className="mb-1 text-label-md font-semibold uppercase tracking-wider text-brand-600">{eyebrow}</div>}
-        <h1 className="text-headline-sm font-bold text-slate-900">{title}</h1>
-        {subtitle && <p className="mt-1 text-sm text-slate-500">{subtitle}</p>}
+        <h1 className="break-words text-title-lg font-bold text-slate-900 sm:text-headline-sm">{title}</h1>
+        {/* A back link in the subtitle gets a finger-sized target on touch screens */}
+        {subtitle && <p className="mt-1 max-w-prose text-sm text-slate-600 [overflow-wrap:anywhere] [@media(pointer:coarse)]:[&_a]:inline-flex [@media(pointer:coarse)]:[&_a]:min-h-[44px] [@media(pointer:coarse)]:[&_a]:items-center">{subtitle}</p>}
       </div>
-      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+      {actions && <div className="flex max-w-full flex-wrap gap-2">{actions}</div>}
     </div>
   );
 }
 
 export function SectionTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
-    <div className="mb-3 flex items-center justify-between gap-2">
-      <h2 className="text-title-sm font-semibold text-slate-900">{children}</h2>
-      {action}
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <h2 className="min-w-0 break-words text-title-sm font-semibold text-slate-900">{children}</h2>
+      {action && <div className="shrink-0">{action}</div>}
     </div>
   );
 }

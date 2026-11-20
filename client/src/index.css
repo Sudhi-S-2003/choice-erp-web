@@ -2,9 +2,71 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * The app's look, beyond Tailwind's utilities (rule.md section 5). Standards kept here (20 Nov 2026):
+ * - Scrolling is the browser's own (no scroll library), with one look: thin scrollbars everywhere (slate-300 thumb on a
+ *   clear track), the page's gutter always kept (no sideways jump when a scrollbar appears), no pull-to-refresh or
+ *   rubber-band on the page, and inner scroll boxes (dialogs, menus, lists, wide tables) that do not hand their scroll on
+ *   to the page (`overscroll-contain` on the box itself). Smooth scrolling from code goes through src/lib/scroll.ts.
+ * - Motion is calm and short (tokens in tailwind.config.js): entrances only, a fade and a few pixels; reduced motion
+ *   (the system setting) cuts every animation and transition to nothing (end of this file).
+ * - Native controls look like the app's: no number spinners, no search-box clear button (SearchFilterBar has its own),
+ *   no Edge password reveal (the sign-in page has its own Show), no autofill tint on `.input`.
+ * - One scrollbar: the page scrolls; a table's box scrolls sideways only, and a long list's header floats under the app's
+ *   sticky top bar (`--app-top`, src/lib/appTop.ts; `scroll-padding-top` keeps scrolled-to things clear of the bar).
+ *   No list scrolls inside a box of its own (`.table-fill` is retired). A list's results keep their place while it is
+ *   filtered (`.results-region`, and the screen's scroll keeper: src/lib/scrollKeeper.ts).
+ * - Tables: the header band is opaque, with the same colour on a pinned cell (`--table-head-bg`); column widths, when a
+ *   table gives them, come from a <colgroup> with a fixed layout, so the rows never move them. See components/Table.tsx
+ *   and components/TableScroll.tsx.
+ */
 @layer base {
   html {
     -webkit-tap-highlight-color: transparent;
+    /* The app is light only: native controls, scrollbars and pickers stay light in a dark system theme */
+    color-scheme: light;
+    /* Native ticks, radios, progress and range controls the forms plugin does not draw take the brand colour */
+    accent-color: theme('colors.brand.600');
+    /* Room for the scrollbar is always kept, so a page does not jump sideways when it grows long enough to scroll (or when
+       a dialog locks the page's scroll) */
+    scrollbar-gutter: stable;
+    /* No pull-to-refresh on a phone and no rubber-band or back-swipe from the page: a stray swipe in the middle of entering
+       an order must never reload the screen or leave it. Inner boxes contain their own scroll (overscroll-contain). */
+    overscroll-behavior: none;
+    /* Thin scrollbars everywhere: the thumb's colour is inherited by every box (standard property: Chrome, Edge, Firefox) */
+    scrollbar-color: theme('colors.slate.300') transparent;
+    /* The app's sticky top bars cover this much of the window (src/lib/appTop.ts keeps --app-top): scrollIntoView, a
+       #anchor and a focused field stop below them, never under them */
+    scroll-padding-top: var(--app-top, 0px);
+  }
+  * {
+    scrollbar-width: thin;
+  }
+  /* Safari has no scrollbar-color: the same thin, rounded thumb on a clear track, without arrow buttons. Browsers that
+     know the standard properties ignore these. */
+  @supports not (scrollbar-color: auto) {
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    ::-webkit-scrollbar-track,
+    ::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      border: 2px solid transparent;
+      border-radius: 9999px;
+      background-color: theme('colors.slate.300');
+      background-clip: content-box;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background-color: theme('colors.slate.400');
+    }
+    ::-webkit-scrollbar-button {
+      display: none;
+      width: 0;
+      height: 0;
+    }
   }
   body {
     @apply bg-[#f2f4f5] text-slate-900 antialiased; /* neutral N tone 96 */
@@ -18,10 +80,89 @@
   ::selection {
     @apply bg-brand-100 text-brand-900;
   }
+  /* Keyboard focus always shows: anything without a focus style of its own gets this ring (a control's own
+     focus-visible:ring or focus:outline-none, in the utilities layer, wins over it) */
+  :focus-visible {
+    outline: 2px solid theme('colors.brand.500');
+    outline-offset: 2px;
+  }
+  /* No spinners on number fields (Chrome, Safari: the buttons; Firefox: textfield). A wheel over a focused one scrolls the
+     page instead of changing it (src/lib/numberWheel.ts). */
   input[type='number']::-webkit-inner-spin-button,
   input[type='number']::-webkit-outer-spin-button {
     -webkit-appearance: none;
     margin: 0;
+  }
+  input[type='number'] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+  /* No browser clear button or magnifier in search boxes: SearchFilterBar has its own clear button, and Esc clears or
+     closes where a screen offers it */
+  input[type='search'] {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  input[type='search']::-webkit-search-cancel-button,
+  input[type='search']::-webkit-search-decoration,
+  input[type='search']::-webkit-search-results-button,
+  input[type='search']::-webkit-search-results-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  /* Edge's own password reveal and clear buttons: the sign-in page has its own Show / Hide. One rule each, as another
+     browser drops a whole rule over a selector it does not know. */
+  input::-ms-reveal {
+    display: none;
+  }
+  input::-ms-clear {
+    display: none;
+  }
+  /* A note box grows downwards only (dragging it wider would break the form's columns), and never shrinks below a
+     finger's height */
+  textarea {
+    resize: vertical;
+    min-height: 2.75rem;
+  }
+  /* The interface's own controls do not select as text when clicked or dragged across (a double click on a button, a
+     drag along the tabs); content, inputs and badges stay selectable and copy with their row */
+  button,
+  summary,
+  nav,
+  [role='tab'],
+  [role='menuitem'],
+  [role='option'],
+  .pager,
+  .kbd {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  /* Every control a click acts on shows the hand, as buttons and links already do (Tailwind's preflight); a disabled one
+     says so. Covers the native controls the shared components and screens use. */
+  select,
+  input[type='checkbox'],
+  input[type='radio'],
+  input[type='file'],
+  input[type='color'],
+  summary,
+  [role='menuitem'],
+  [role='option'],
+  [role='tab'] {
+    cursor: pointer;
+  }
+  /* Their own rules: a browser that does not know one of these selectors drops the whole rule it is in */
+  label:has(> input[type='checkbox']),
+  label:has(> input[type='radio']) {
+    cursor: pointer;
+  }
+  ::-webkit-calendar-picker-indicator {
+    cursor: pointer;
+  }
+  select:disabled,
+  input:disabled,
+  button:disabled,
+  [aria-disabled='true'] {
+    cursor: not-allowed;
   }
 }
 
@@ -33,6 +174,27 @@
   .input-lg {
     @apply block min-h-[48px] w-full rounded-xl border-slate-300 bg-white px-3.5 text-base shadow-sm placeholder:text-slate-400
       focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20;
+  }
+  /* A finger needs 44 px, and 16 px text stops a phone zooming in when a box takes focus (17 Nov 2026) */
+  @media (pointer: coarse) {
+    .input {
+      min-height: 44px;
+      font-size: 16px;
+    }
+  }
+  /* A field the browser filled in (a saved sign-in, an address) keeps the app's white box and text colour instead of
+     Chrome's tinted one: a white inner shadow over the tint (the field's own shadow and focus ring kept with it), and the
+     tint's own change held off by a long delay (a delay, not a duration, so reduced motion does not undo it). */
+  .input:-webkit-autofill,
+  .input-lg:-webkit-autofill {
+    -webkit-text-fill-color: theme('colors.slate.900');
+    caret-color: theme('colors.slate.900');
+    box-shadow:
+      inset 0 0 0 1000px theme('colors.white'),
+      var(--tw-ring-offset-shadow, 0 0 #0000),
+      var(--tw-ring-shadow, 0 0 #0000),
+      var(--tw-shadow, 0 0 #0000);
+    transition: background-color 0s linear 86400s;
   }
   .label {
     @apply mb-1.5 block text-label-sm font-semibold uppercase tracking-wider text-slate-500;
@@ -46,8 +208,12 @@
   .num {
     @apply tabular-nums;
   }
+  /* The header band of every table. Opaque, as it can be pinned over the rows (a sticky thead, TableScroll's `fill`); its
+     colour is a variable so a pinned header cell can take the same one (tinted headers included). */
   .table-head {
-    @apply bg-slate-50/80 text-left text-label-sm font-semibold uppercase tracking-wider text-slate-500;
+    --table-head-bg: theme(colors.slate.50);
+    background-color: var(--table-head-bg);
+    @apply text-left text-label-sm font-semibold uppercase tracking-wider text-slate-500;
   }
   /* Type tints (tonal palette, tailwind.config.js): add to a .card or list row, or to a .table-head. */
   .tint-order {
@@ -63,13 +229,225 @@
     @apply border-cash-200 bg-cash-100;
   }
   .table-head.tint-order {
-    @apply bg-order-100;
+    --table-head-bg: theme(colors.order.100);
+    background-color: var(--table-head-bg);
   }
   .table-head.tint-trip {
-    @apply bg-trip-100;
+    --table-head-bg: theme(colors.trip.100);
+    background-color: var(--table-head-bg);
   }
   .table-head.tint-alert {
-    @apply bg-alert-100;
+    --table-head-bg: theme(colors.alert.100);
+    background-color: var(--table-head-bg);
+  }
+  .table-head.tint-cash {
+    --table-head-bg: theme(colors.cash.100);
+    background-color: var(--table-head-bg);
+  }
+  /* The table pieces (components/Table.tsx). A header cell keeps a line under it, drawn inside the cell so it stays with a
+     pinned header (a collapsed table's borders stay behind when the cell is sticky). */
+  .table-th {
+    box-shadow: inset 0 -1px 0 theme(colors.slate.200);
+  }
+  /* The totals row: a line above, a light band, figures in bold; opaque, so it can be pinned at the bottom */
+  .table-foot {
+    --table-foot-bg: theme(colors.slate.50);
+    @apply font-semibold text-slate-900;
+  }
+  .table-foot > tr > * {
+    background-color: var(--table-foot-bg);
+  }
+  .table-foot > tr:first-child > * {
+    box-shadow: inset 0 1px 0 theme(colors.slate.200);
+  }
+
+  /* Wide tables (components/TableScroll.tsx). The pinned first column: opaque, so the rows scroll under it, with a line on
+     its right once the table has scrolled. */
+  .table-sticky-first tbody td:first-child,
+  .table-sticky-first tfoot td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background-color: theme(colors.white);
+  }
+  .table-sticky-first tfoot td:first-child {
+    background-color: var(--table-foot-bg, theme(colors.white));
+  }
+  /* The pinned cell follows its row's tint: hover (only where there is a mouse, as the hover: utilities) and a selected
+     row (TR `selected`) */
+  @media (hover: hover) and (pointer: fine) {
+    .table-sticky-first tbody tr:not([data-selected]):hover > td:first-child {
+      background-color: theme(colors.slate.50);
+    }
+  }
+  .table-sticky-first tbody tr[data-selected] > td:first-child {
+    background-color: theme(colors.brand.50);
+  }
+  .table-sticky-first thead th:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 3;
+    background-color: var(--table-head-bg, theme(colors.slate.50));
+  }
+  .table-sticky-first[data-scrolled] td:first-child,
+  .table-sticky-first[data-scrolled] th:first-child {
+    box-shadow: inset -1px 0 0 theme(colors.slate.200);
+  }
+  .table-sticky-first[data-scrolled] th.table-th:first-child {
+    box-shadow:
+      inset -1px 0 0 theme(colors.slate.200),
+      inset 0 -1px 0 theme(colors.slate.200);
+  }
+  /* The row the keyboard is on (components/rowAction.ts): a bar down its first cell, which a pinned first column would
+     otherwise hide the row's ring under */
+  tbody tr:focus-visible > td:first-child {
+    box-shadow: inset 3px 0 0 theme(colors.brand.600);
+  }
+  .table-sticky-first tbody tr:focus-visible > td:first-child {
+    background-color: theme(colors.brand.50);
+  }
+  .table-sticky-first[data-scrolled] tbody tr:focus-visible > td:first-child {
+    box-shadow:
+      inset 3px 0 0 theme(colors.brand.600),
+      inset -1px 0 0 theme(colors.slate.200);
+  }
+  /* `.table-fill` (20 Nov 2026: no longer a box of its own). A long list used to scroll inside a box as tall as the window,
+     next to the page's own scrollbar: two scrollbars, and the wheel moved one or the other. The page scrolls now; the
+     table box scrolls sideways only, and its header row floats under the app's top bar instead (TableScroll's floating
+     header). The class stays, doing nothing, so screens that still pass it compile. */
+
+  /* Columns that keep their widths while the rows change (components/Table.tsx `widths`, KeyTable `Column.width`): the
+     widths come from the <colgroup>, never from the rows on this page, so a search or a filter cannot reshuffle them.
+     Long text wraps inside its column (never cut, never spilling into the next); figures stay on one line. */
+  table[data-layout='fixed'] {
+    table-layout: fixed;
+  }
+  table[data-layout='fixed'] td,
+  table[data-layout='fixed'] th {
+    overflow-wrap: anywhere;
+  }
+  /* A table whose header floats (TableScroll): a row brought into view by the keys stops below the floating header as
+     well as below the app's top bar (scroll-padding-top on <html>) */
+  .table-floating tbody tr {
+    scroll-margin-top: var(--table-head-h, 0px);
+  }
+
+  /* The place a list's results take, under its search and filters (components/ResultsRegion.tsx): never shorter than the
+     window below the app's top bar, so a shorter result (a search, a filter, an empty or loading state) cannot pull the
+     page up and move the filter bar under the person's eyes. */
+  .results-region {
+    min-height: calc(100vh - var(--app-top, 3rem));
+  }
+  @supports (height: 100dvh) {
+    .results-region {
+      min-height: calc(100dvh - var(--app-top, 3rem));
+    }
+  }
+
+  /* Figures that fit their card (components/StatMetric.tsx, KpiTile, Stat). The value's size follows the card's width and
+     the value's own length (--chars), between a smallest and a largest size, so "₹1,07,644.00" is never cut to "…". */
+  .metric {
+    container-type: inline-size;
+  }
+  .metric-value {
+    font-size: clamp(var(--metric-min), calc((100cqi - var(--metric-offset)) / (var(--chars, 10) * 0.6)), var(--metric-max));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .metric-value-lg {
+    --metric-min: 0.9375rem;
+    --metric-max: 1.375rem;
+    --metric-offset: 2rem;
+    line-height: 1.3;
+  }
+  .metric-value-lg.metric-has-icon {
+    --metric-offset: 5.25rem;
+  }
+  .metric-value-md {
+    --metric-min: 0.8125rem;
+    --metric-max: 1rem;
+    --metric-offset: 0rem;
+    line-height: 1.5;
+  }
+  .metric-value-sm {
+    --metric-min: 0.75rem;
+    --metric-max: 0.875rem;
+    --metric-offset: 0rem;
+    line-height: 1.4;
+  }
+  /* A narrow tile drops its icon and gives the room to the figure. */
+  @container (max-width: 13rem) {
+    .metric-icon {
+      display: none;
+    }
+    .metric-value-lg.metric-has-icon {
+      --metric-offset: 2rem;
+    }
+  }
+
+  /* A row of figure tiles that follows the room it has (not the window), so a sidebar never squeezes four tiles into a
+     laptop's width: one column, then two, then all of them. `data-cols` is how many tiles there are. */
+  .metric-grid-wrap {
+    container-type: inline-size;
+  }
+  .metric-grid {
+    display: grid;
+    gap: 1rem;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @container (min-width: 28rem) {
+    .metric-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @container (min-width: 42rem) {
+    .metric-grid[data-cols='3'],
+    .metric-grid[data-cols='5'],
+    .metric-grid[data-cols='6'] {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  @container (min-width: 58rem) {
+    .metric-grid[data-cols='4'] {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  @container (min-width: 80rem) {
+    .metric-grid[data-cols='5'] {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+    .metric-grid[data-cols='6'] {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+  }
+}
+
+@layer components {
+  /* The page bar (components/Pagination.tsx) lays out by the room its list has, not by the screen: in a narrow side card
+     on a wide screen it is the compact [Prev] Page 1 of 4 [Next], under a wide list the full bar. */
+  .pager {
+    container-type: inline-size;
+  }
+  .pager-compact {
+    display: flex;
+  }
+  .pager-full,
+  .pager-label {
+    display: none;
+  }
+  @container (min-width: 30rem) {
+    .pager-compact {
+      display: none;
+    }
+    .pager-full {
+      display: flex;
+    }
+  }
+  @container (min-width: 44rem) {
+    .pager-label {
+      display: inline;
+    }
   }
 }
 
@@ -80,6 +458,52 @@
   .scrollbar-none::-webkit-scrollbar {
     display: none;
   }
+  /* Kept as a name only: every scrollbar is slim now (the base layer above). Screens that still carry it lose nothing. */
+  .scroll-thin {
+    scrollbar-width: thin;
+  }
+}
+
+/* Entrances (tailwind.config.js `motion`). Progressive: a browser without the feature shows the element at once, never
+   half-drawn; exits are always instant.
+   - A dialog (components/Dialog.tsx `.dialog-motion`, the browser's <dialog> opened with showModal()) rises a little as a
+     sheet on a phone and settles from 97 % on a wide screen, while its backdrop fades. @starting-style: the <dialog> is
+     not drawn until it opens, so the browser starts it from these values.
+   - A pop-up list in the top layer (Menu, SearchSelect: `.popover-motion`) fades in 4 px from its control's side
+     (popoverPlace.ts sets `data-side`). An animation, not a starting style: SearchSelect's list can be laid out a moment
+     before it is shown, and a starting style would then not apply. */
+.dialog-motion[open] {
+  transition-property: opacity, transform;
+  transition-duration: theme('transitionDuration.slow');
+  transition-timing-function: theme('transitionTimingFunction.emphasized');
+}
+.dialog-motion[open]::backdrop {
+  transition: opacity theme('transitionDuration.base') theme('transitionTimingFunction.standard');
+}
+@starting-style {
+  .dialog-motion[open] {
+    opacity: 0;
+    transform: translateY(1.5rem);
+  }
+  .dialog-motion[open]::backdrop {
+    opacity: 0;
+  }
+}
+@media (min-width: 640px) {
+  .dialog-motion[open] {
+    transition-duration: theme('transitionDuration.base');
+  }
+  @starting-style {
+    .dialog-motion[open] {
+      transform: scale(0.97);
+    }
+  }
+}
+.popover-motion:popover-open {
+  @apply animate-pop-in;
+}
+.popover-motion[data-side='above'] {
+  --pop-from: 4px;
 }
 
 @media print {
@@ -101,7 +525,47 @@
     position: absolute;
     inset: 0;
   }
+  /* A whole screen that prints as it stands, page after page in its own flow (the keyboard shortcuts). Unlike a
+     .print-area sheet it is not lifted out of the page, so it can run over several pages; the app's sidebar and top bar
+     are .no-print, so it starts at the top of the first page. */
+  .print-page,
+  .print-page * {
+    visibility: visible;
+  }
   .no-print {
     display: none !important;
+  }
+  /* Room the screen holds for the scroll position (lib/scrollKeeper.ts) and a list's results region are for the window,
+     not for paper */
+  [data-screen-area],
+  .results-region {
+    min-height: 0 !important;
+  }
+}
+
+/* Stage 8: the thin line along the top while a list reads again (components/LoadingStates.tsx PageLoadingIndicator). */
+@keyframes page-loading {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+/* Reduced motion (the system setting): every animation and transition ends at once, and scrolling jumps instead of
+   gliding. Last in the file and !important, so no component's own motion outlives it. Spinners stop where they are (the
+   busy label still says "Saving…"). Code that moves things checks prefersReducedMotion() (src/lib/scroll.ts). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  ::backdrop {
+    transition-duration: 0.01ms !important;
   }
 }

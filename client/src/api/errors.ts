@@ -78,3 +78,20 @@ export function errorFromResponse(status: number, body: unknown, headers: Header
     retryAfterSeconds: fromDetails ?? (Number.isFinite(header) && header > 0 ? header : null),
   });
 }
+
+// ---------------------------------------------------------------- an older service (staging between releases)
+// The services refuse a query parameter they do not know (ValidationPipe forbidNonWhitelisted), and answer Nest's own
+// 404 for a route they do not have yet. A screen that uses a new filter or route reads these to fall back honestly (the
+// old way, or a note that the filter comes with the next update) instead of showing a refusal or a false empty list.
+
+/** The older service does not know the query parameter `name` yet: 400 "property <name> should not exist". */
+export function refusesParam(e: unknown, ...names: string[]): boolean {
+  if (!isApiError(e) || e.status !== 400) return false;
+  const said = [e.message, ...(Array.isArray(e.details) ? e.details.map(String) : [])].join(' ');
+  return names.some((n) => said.includes(`property ${n} should not exist`));
+}
+
+/** The service has no such route yet (an older release): Nest's 404 "Cannot GET /path", never a record not found. */
+export function isMissingRoute(e: unknown): boolean {
+  return isApiError(e) && e.status === 404 && /^Cannot (GET|POST|PUT|PATCH|DELETE) /.test(e.message);
+}

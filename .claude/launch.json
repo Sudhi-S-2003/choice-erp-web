@@ -10,7 +10,13 @@
     {
       "name": "client-real",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "client", "run", "dev:real"],
+      "runtimeArgs": ["--prefix", "client", "run", "dev"],
+      "port": 3000
+    },
+    {
+      "name": "client-real-docker",
+      "runtimeExecutable": "docker",
+      "runtimeArgs": ["run", "--rm", "-p", "3000:3000", "-e", "CHOKIDAR_USEPOLLING=true", "-e", "CHOKIDAR_INTERVAL=500", "-v", "C:\\Users\\SUDHI\\Desktop\\choice-project\\choice-erp\\choice-erp-web\\client:/app", "-v", "choice-erp-client-node-modules-26:/app/node_modules", "-w", "/app", "node:26-bookworm-slim", "npm", "run", "dev", "--", "--host", "0.0.0.0"],
       "port": 3000
     },
     {

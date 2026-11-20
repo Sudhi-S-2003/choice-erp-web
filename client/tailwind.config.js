@@ -14,9 +14,24 @@ const tertiaryDriver = { 50: '#fbf8ff', 100: '#f0efff', 200: '#e2e3ff', 300: '#c
 const primarySky = { 50: '#eaf9ff', 100: '#dbf5ff', 200: '#a9e9ff', 300: '#89d4ec', 400: '#6fbbd2', 500: '#59a5bc', 600: '#39889e', 700: '#0e6c82', 800: '#005d70', 900: '#004e5e', 950: '#00313c' };
 const primaryBlue = { 50: '#eaf9ff', 100: '#c3efff', 200: '#97e2fa', 300: '#80cce3', 400: '#61adc4', 500: '#4290a6', 600: '#21768c', 700: '#006579', 800: '#005364', 900: '#004655', 950: '#002c37' };
 
+// Motion (calm and short: small fades and a few pixels of travel, no bounce, no overshoot). Durations: fast for small
+// things (a menu, a press), base for most (a toast, the screen's fade), slow for the largest (a dialog). Easings: standard
+// for anything that changes in place, emphasized (decelerate) for things that come in. JavaScript motion (the screen fade,
+// src/lib/motion.ts) uses the same values; change both together. Reduced motion cuts all of it (src/index.css).
+const motion = {
+  fast: '120ms',
+  base: '180ms',
+  slow: '240ms',
+  standard: 'cubic-bezier(0.2, 0, 0, 1)',
+  emphasized: 'cubic-bezier(0.05, 0.7, 0.1, 1)',
+};
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ['./index.html', './src/**/*.{ts,tsx}'],
+  // hover: styles only on a device that can hover (a mouse), so a tapped button on a phone or tablet does not stay
+  // "hovered" after the finger lifts. Nothing in the app shows essential content on hover alone.
+  future: { hoverOnlyWhenSupported: true },
   theme: {
     extend: {
       // Typefaces (Material 3 roles, bundled with the app so they work offline): plain = Inter for
@@ -68,6 +83,29 @@ export default {
         // Primary tone 40 → 30; the driver app uses tertiary tone 40 → 30.
         'brand-gradient': 'linear-gradient(135deg, #00677c 0%, #004e5e 100%)',
         'driver-gradient': 'linear-gradient(135deg, #585c7e 0%, #404565 100%)',
+      },
+      // `duration-fast|base|slow`, `ease-standard|emphasized` (see `motion` above)
+      transitionDuration: { fast: motion.fast, base: motion.base, slow: motion.slow },
+      transitionTimingFunction: { standard: motion.standard, emphasized: motion.emphasized },
+      // Entrances only: each keyframe starts from a slightly faded, slightly moved state and ends at the element's own
+      // style (no fill mode), so nothing is held after it ends. Exits are instant on purpose (a closing menu or dialog
+      // must never take a second click, or keep focus waiting).
+      keyframes: {
+        'fade-in': { from: { opacity: '0' } },
+        // A dialog on a wide screen
+        'scale-in': { from: { opacity: '0', transform: 'scale(0.97)' } },
+        // The phone's bottom sheet: up from just below where it rests
+        'slide-up': { from: { opacity: '0', transform: 'translateY(1.5rem)' } },
+        'toast-in': { from: { opacity: '0', transform: 'translateY(0.5rem)' } },
+        // A pop-up list: 4 px from its control's side (--pop-from: -4px under the control, 4px above it)
+        'pop-in': { from: { opacity: '0', transform: 'translateY(var(--pop-from, -4px))' } },
+      },
+      animation: {
+        'fade-in': `fade-in ${motion.base} ${motion.emphasized}`,
+        'scale-in': `scale-in ${motion.base} ${motion.emphasized}`,
+        'slide-up': `slide-up ${motion.slow} ${motion.emphasized}`,
+        'toast-in': `toast-in ${motion.base} ${motion.emphasized}`,
+        'pop-in': `pop-in ${motion.fast} ${motion.standard}`,
       },
     },
   },

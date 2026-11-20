@@ -1,5 +1,6 @@
-// A temporary password, shown once: after a person is added or a supervisor resets one. It lives only in this dialog's
-// props; closing it drops it, and nothing writes it anywhere (no storage, no cache, no log).
+// A temporary password, shown once: after a person is added or a supervisor resets one. It comes from the write's answer:
+// the screen that opened this dialog holds it in its state, and the write's mutation keeps it no longer than that (its
+// gcTime is 0 and closing this dialog resets it), so closing drops it everywhere. Nothing writes it to storage or a log.
 import { Copy } from 'lucide-react';
 import { useState } from 'react';
 import { Dialog } from '../../components/Dialog';

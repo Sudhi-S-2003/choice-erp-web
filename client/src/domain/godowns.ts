@@ -1,0 +1,21 @@
+// A1: Company master → Godowns. Each company's book has its own godowns (CTL: Main + World Market; FS: Main).
+// The Tally posting labels and the godown form's schema.
+import { z } from 'zod';
+import type { Godown } from '../types';
+
+export const TALLY_POSTING_LABEL: Record<NonNullable<Godown['tallyPosting']>, string> = {
+  MAIN_LOCATION: 'Main Location (the plain stock item)',
+  WM_ITEMS: 'WM- stock items (World Market workaround)',
+};
+
+export const godownSchema = z.object({
+  name: z.string().trim().min(2, 'Name the godown').max(40, 'At most 40 characters'),
+  code: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^GDN-[A-Z0-9]{2,8}$/, 'Code is GDN- and 2–8 letters or digits, e.g. GDN-WM'),
+  address: z.string().trim().min(4, 'Enter the address printed on e-Way Bills and challans'),
+  pincode: z.string().trim().regex(/^\d{6}$/, 'Pincode is 6 digits'),
+  tallyPosting: z.enum(['MAIN_LOCATION', 'WM_ITEMS']),
+});

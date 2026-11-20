@@ -2,11 +2,12 @@
 // in words that name the person and the consequence. Every action is in the "Actions" menu (keyboard: Tab to it, Enter) and
 // as a button where it is most used.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, MoreHorizontal } from 'lucide-react';
+import { ArrowLeft, Loader2, MoreHorizontal } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { rolesApi, staffApi, type Account, type ResetResult } from '../../api/staff';
+import { rolesApi, staffApi, type Account, type ResetResult, type Role } from '../../api/staff';
 import { ACCESS } from '../../auth/access';
+import { useSession } from '../../auth/session';
 import { useAllows } from '../../auth/useAccess';
 import { Menu, type MenuItem } from '../../components/Menu';
 import { Badge, Button, ErrorBox, PageHeader, SkeletonRows } from '../../components/ui';
@@ -17,28 +18,37 @@ import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import { EditDetailsDialog } from './EditDetailsDialog';
 import { RolesBooksDialog } from './RolesBooksDialog';
+import { refreshStaff } from './staffCache';
 import { TemporaryPasswordDialog } from './TemporaryPasswordDialog';
 import { withStaffWords } from './words';
+
+const NO_ROLES: readonly Role[] = [];
 
 export function StaffDetailPage() {
   const { id = '' } = useParams();
   const queryClient = useQueryClient();
-  const account = useQuery({ queryKey: ['staff', 'one', id], queryFn: ({ signal }) => staffApi.get(id, signal) });
-  const roles = useQuery({ queryKey: ['roles', 'all'], queryFn: ({ signal }) => rolesApi.all(signal), staleTime: 5 * 60_000 });
-  const [editing, setEditing] = useState<null | 'details' | 'access'>(null);
-  const [reset, setReset] = useState<ResetResult | null>(null);
   // Each action shows only for a person its backend route lets through (auth/access.ts)
   const may = useAllows();
+  const myId = useSession((s) => s.me?.id);
+  const account = useQuery({ queryKey: ['staff', 'one', id], queryFn: ({ signal }) => staffApi.get(id, signal) });
+  // The role list is the roles screen's route (GET /admin/roles): asked only by those who may read it
+  const canReadRoles = may(ACCESS.rolesScreen);
+  const roles = useQuery({ queryKey: ['roles', 'all'], queryFn: ({ signal }) => rolesApi.all(signal), enabled: canReadRoles, staleTime: 5 * 60_000 });
+  const [editing, setEditing] = useState<null | 'details' | 'access'>(null);
+  const [reset, setReset] = useState<ResetResult | null>(null);
 
+  // The answer is the account as saved; every list that names staff is refreshed (the Staff screen, the desks' pickers)
   const saved = (next: Account) => {
     queryClient.setQueryData(['staff', 'one', id], next);
-    void queryClient.invalidateQueries({ queryKey: ['staff'], exact: false, refetchType: 'none' });
+    refreshStaff(queryClient, { except: id });
   };
   const failed = (err: unknown) => toast.error(withStaffWords(err));
 
   const disable = useMutation({ mutationFn: (reason: string) => staffApi.disable(id, reason), onSuccess: (a) => (saved(a), toast.success(`${a.fullName}'s account is disabled.${a.sessionsEnded ? ` Signed out of ${a.sessionsEnded} ${a.sessionsEnded === 1 ? 'device' : 'devices'}.` : ''}`)), onError: failed });
   const enable = useMutation({ mutationFn: () => staffApi.enable(id), onSuccess: (a) => (saved(a), toast.success(`${a.fullName} can sign in again.`)), onError: failed });
+  // The answer may carry a temporary password: the mutation keeps no copy once it is done with (gcTime 0, reset on close)
   const resetPassword = useMutation({
+    gcTime: 0,
     mutationFn: (method: 'TEMPORARY_PASSWORD' | 'EMAIL_CODE') => staffApi.resetPassword(id, method),
     onSuccess: (r) => {
       void queryClient.invalidateQueries({ queryKey: ['staff', 'one', id] });
@@ -93,11 +103,17 @@ export function StaffDetailPage() {
     if (ok) resetPassword.mutate('EMAIL_CODE');
   };
 
-  const canAccess = may(ACCESS.staffRoles) || may(ACCESS.staffBooks);
-  const canReset = may(ACCESS.staffResetPassword);
+  // Roles can be changed only by someone who may also read the role list; books need no list
+  const editsRoles = may(ACCESS.staffRoles) && canReadRoles;
+  const editsBooks = may(ACCESS.staffBooks);
+  const canAccess = editsRoles || editsBooks;
+  // The API refuses a reset or a disable of your own account (OWN_ACCOUNT): your own password changes under My account
+  const own = !!myId && a.id === myId;
+  const canReset = may(ACCESS.staffResetPassword) && !own;
+  const accessLabel = editsRoles && editsBooks ? 'Roles and books' : editsRoles ? 'Roles' : 'Books';
   const actions: MenuItem[] = [
     ...(may(ACCESS.staffEdit) ? [{ key: 'details', label: 'Edit details', text: 'Edit details', hint: 'Name, e-mail, phone', onSelect: () => setEditing('details') }] : []),
-    ...(canAccess ? [{ key: 'access', label: 'Roles and books', text: 'Roles and books', onSelect: () => setEditing('access') }] : []),
+    ...(canAccess ? [{ key: 'access', label: accessLabel, text: accessLabel, onSelect: () => setEditing('access') }] : []),
     ...(canReset
       ? [
           { key: 'sep1', kind: 'separator' as const, label: '' },
@@ -105,7 +121,7 @@ export function StaffDetailPage() {
           { key: 'code', label: 'E-mail a reset code', text: 'E-mail a reset code', disabled: !a.isActive, reason: 'Enable the account first', onSelect: () => void askResetEmail() },
         ]
       : []),
-    ...(a.isActive && may(ACCESS.staffDisable)
+    ...(a.isActive && may(ACCESS.staffDisable) && !own
       ? [{ key: 'sep2', kind: 'separator' as const, label: '' }, { key: 'disable', label: 'Disable account', text: 'Disable account', tone: 'danger' as const, onSelect: () => void askDisable() }]
       : []),
     ...(!a.isActive && may(ACCESS.staffEnable)
@@ -115,7 +131,7 @@ export function StaffDetailPage() {
 
   return (
     <>
-      <Link to="/admin/staff" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800">
+      <Link to="/admin/staff" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800 [@media(pointer:coarse)]:min-h-[44px]">
         <ArrowLeft className="h-4 w-4" /> Staff
       </Link>
       <PageHeader
@@ -129,9 +145,15 @@ export function StaffDetailPage() {
         }
         actions={
           <>
+            {busy && (
+              <span className="inline-flex h-9 items-center gap-1.5 px-1 text-sm font-semibold text-slate-600" role="status">
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                {disable.isPending ? 'Disabling…' : enable.isPending ? 'Enabling…' : resetPassword.variables === 'EMAIL_CODE' ? 'Sending the code…' : 'Resetting…'}
+              </span>
+            )}
             {canAccess && (
               <Button variant="secondary" onClick={() => setEditing('access')} disabled={busy} offline="ok">
-                Roles and books
+                {accessLabel}
               </Button>
             )}
             {actions.length > 0 && <Menu
@@ -183,14 +205,26 @@ export function StaffDetailPage() {
       </section>
 
       <EditDetailsDialog open={editing === 'details'} account={a} onClose={() => setEditing(null)} onSaved={saved} />
-      <RolesBooksDialog open={editing === 'access'} account={a} roles={roles.data ?? []} onClose={() => setEditing(null)} onSaved={() => void account.refetch()} />
+      <RolesBooksDialog
+        open={editing === 'access'}
+        account={a}
+        roles={roles.data ?? NO_ROLES}
+        editRoles={editsRoles}
+        editBooks={editsBooks}
+        onClose={() => setEditing(null)}
+        onSaved={() => void account.refetch()}
+      />
       {reset && (
         <TemporaryPasswordDialog
           title={`New temporary password for ${a.fullName}`}
           username={a.username}
           temporaryPassword={reset.temporaryPassword}
           expiresAt={reset.temporaryPasswordExpiresAt}
-          onClose={() => setReset(null)}
+          onClose={() => {
+            setReset(null);
+            // The password leaves the mutation's state too, not only this dialog
+            resetPassword.reset();
+          }}
         />
       )}
     </>

@@ -1,23 +1,20 @@
-// Real mode: what shows follows the session. While it is being checked, the shape of the page and never the sign-in screen;
-// signed out, the sign-in screens; signed in with two books and none chosen, the choice; then the app.
+// What shows follows the session. While it is being checked, the shape of the page and never the sign-in screen;
+// signed out, the sign-in screens; signed in with two books and none chosen, the choice; then the app. A page opened
+// without a session comes back after signing in: /sign-in?redirect-to=… (auth/returnTo.ts).
 import { Loader2, WifiOff } from 'lucide-react';
 import { lazy, Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ACCESS } from '../auth/access';
 import { allows } from '../auth/can';
-import { homeFor } from '../auth/desks';
+import { afterSignIn, signInRedirect } from '../auth/returnTo';
+import { homeEntry } from '../layouts/deskNav';
+import { mayOpen } from './screens';
 import { useSession } from '../auth/session';
 import { Button, DialogHost, Toaster } from '../components/ui';
-import { AccountPage } from '../modules/account/AccountPage';
-import { RoleEditorPage } from '../modules/admin/RoleEditorPage';
-import { RolesPage } from '../modules/admin/RolesPage';
-import { StaffDetailPage } from '../modules/admin/StaffDetailPage';
-import { StaffListPage } from '../modules/admin/StaffListPage';
 import { ForgotPasswordPage } from '../modules/auth/ForgotPasswordPage';
 import { ResetPasswordPage } from '../modules/auth/ResetPasswordPage';
 import { SetPasswordPage } from '../modules/auth/SetPasswordPage';
 import { SignInPage } from '../modules/auth/SignInPage';
-import { ShortcutsPage } from '../modules/help/ShortcutsPage';
 import { AppShell } from './AppShell';
 import { ChooseBookPage } from './ChooseBookPage';
 import { RealHome } from './RealHome';
@@ -27,7 +24,11 @@ export function RealApp() {
   const status = useSession((s) => s.status);
   const activeCompany = useSession((s) => s.activeCompany);
   const permissions = useSession((s) => s.permissions);
+  const endReason = useSession((s) => s.endReason);
   const location = useLocation();
+  // Once signed in, the sign-in and password pages give way to the page asked for (?redirect-to=, checked and only if
+  // the person may open it), else their home desk: decided here, from the address, so no second navigation races it
+  const signedInFrom = <Navigate to={afterSignIn(location.search, permissions, { open: mayOpen, home: homeEntry })} replace />;
 
   let page;
   if (status === 'checking') page = <Checking />;
@@ -38,7 +39,8 @@ export function RealApp() {
         <Route path="/set-password" element={<SetPasswordPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
-        <Route path="*" element={<Navigate to="/sign-in" replace state={{ from: `${location.pathname}${location.search}` }} />} />
+        {/* Any other page: sign in, carrying it (auth/returnTo.ts), except after a deliberate sign-out */}
+        <Route path="*" element={<Navigate to={signInRedirect(location, endReason)} replace />} />
       </Routes>
     );
   else if (!activeCompany) page = <ChooseBookPage />;
@@ -54,8 +56,10 @@ export function RealApp() {
           <Route path="/admin/roles/new" element={<RequirePermission rule={ACCESS.roleCreate} what="making roles"><RoleEditorPage /></RequirePermission>} />
           <Route path="/admin/roles/:id" element={<RequirePermission rule={ACCESS.rolesScreen} what="roles"><RoleEditorPage key="edit" /></RequirePermission>} />
           <Route path="/account" element={<AccountPage />} />
+          <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="/help/shortcuts" element={<ShortcutsPage />} />
-          <Route path="/sign-in" element={<Navigate to={homeFor(permissions)} replace />} />
+          <Route path="/sign-in" element={signedInFrom} />
+          <Route path="/set-password" element={signedInFrom} />
         </Route>
         {/* Every other path is a desk: it opens in its own layout, loaded the first time (plan section 9). Unknown paths
             go back to the overview from there. */}
@@ -63,7 +67,7 @@ export function RealApp() {
           path="*"
           element={
             <Suspense fallback={<OpeningDesk />}>
-              <DeskFrame />
+              <Desks />
             </Suspense>
           }
         />
@@ -79,8 +83,16 @@ export function RealApp() {
   );
 }
 
-// The desks and their practice data load only when a desk opens, so sign-in and the staff screens stay small
-const DeskFrame = lazy(() => import('./DeskFrame'));
+// The desks load only when a desk opens, so sign-in and the main screens stay small
+const Desks = lazy(() => import('./Desks'));
+// The main screens beyond the home overview load the first time they open (AppShell's ScreenBoundary shows a skeleton)
+const AccountPage = lazy(() => import('../modules/account/AccountPage').then((m) => ({ default: m.AccountPage })));
+const RoleEditorPage = lazy(() => import('../modules/admin/RoleEditorPage').then((m) => ({ default: m.RoleEditorPage })));
+const RolesPage = lazy(() => import('../modules/admin/RolesPage').then((m) => ({ default: m.RolesPage })));
+const StaffDetailPage = lazy(() => import('../modules/admin/StaffDetailPage').then((m) => ({ default: m.StaffDetailPage })));
+const StaffListPage = lazy(() => import('../modules/admin/StaffListPage').then((m) => ({ default: m.StaffListPage })));
+const ShortcutsPage = lazy(() => import('../modules/help/ShortcutsPage').then((m) => ({ default: m.ShortcutsPage })));
+const NotificationsPage = lazy(() => import('../modules/notifications/NotificationsPage'));
 
 function OpeningDesk() {
   return (

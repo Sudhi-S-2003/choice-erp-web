@@ -2,27 +2,35 @@
 import { CheckCircle2, ChevronRight, CloudUpload, Flag, Gauge, HandCoins, Hourglass, MapPin, Navigation, Phone, Route, Truck, Undo2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { shortName } from '../../components/RoleSwitcherBar';
+import { countOf, shortName } from '../../lib/format';
 import { SyncChip } from '../../components/Offline';
 import { YardPicker } from '../../components/YardPicker';
-import { Badge, Button, EmptyState, PriorityBadge, TripBadge, cx } from '../../components/ui';
+import { Badge, Button, EmptyState, NumberInput, PriorityBadge, TripBadge, cx } from '../../components/ui';
+import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useDriverTrips, useYards } from '../../hooks/useApi';
+import { useDriverTrips, useMyCash, useYards } from '../../hooks/useApi';
 import { formatDateTime, formatINR, formatKm } from '../../lib/format';
+import type { DriverTripCash } from '../../domain/counter';
 import { unitsSummary } from '../../lib/units';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { HandoverButton } from '../staff/Handover';
 import { MyDesk } from '../staff/MyDesk';
-import type { OrderView, TripView } from '../../services/views';
+import type { OrderView, TripView } from '../../domain/views';
 import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
-import { useSession } from '../../store/session';
+import { useSession } from '../../auth/session';
 import { toast } from '../../store/toast';
+import { PhoneReadProblem, PhoneSheetSkeleton, readProblem } from '../inventory/PhoneSkeletons';
+import { driverTripCash, handoverState, otherTripsOwing } from './handover';
 
+const NO_TRIPS: TripView[] = [];
+
+/** The driver's open trip and last closed one, with the read itself so a screen tells "no trip" from "did not load". */
 export function useActiveTrip() {
-  const driverId = useSession((s) => s.userId);
-  const { data: trips = [], isLoading } = useDriverTrips(driverId);
+  const driverId = useSession((s) => s.me?.id ?? '');
+  const query = useDriverTrips(driverId);
+  const trips = query.data ?? NO_TRIPS;
   const active = trips.find((t) => t.status !== 'TRIP_CLOSED') ?? null;
-  return { trip: active, lastClosed: trips.find((t) => t.status === 'TRIP_CLOSED') ?? null, isLoading };
+  return { trip: active, lastClosed: trips.find((t) => t.status === 'TRIP_CLOSED') ?? null, isLoading: query.isLoading, query };
 }
 
 /**
@@ -107,55 +115,61 @@ export function TripCard({ trip }: { trip: TripView }) {
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
             <Truck className="h-4 w-4 text-teal-600" /> {trip.vehicle.model}
           </div>
-          <div className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">
+          <div className="mt-0.5 flex items-center gap-1 text-xs text-slate-600">
             <Route className="h-3.5 w-3.5" /> {trip.routeName}
           </div>
         </div>
         <TripBadge status={trip.status} />
       </div>
-      <div className="mt-3 grid grid-cols-3 divide-x divide-trip-200 border-t border-trip-200 text-center">
+      <div className="mt-3 grid grid-cols-1 divide-y min-[360px]:grid-cols-3 min-[360px]:divide-x min-[360px]:divide-y-0 divide-trip-200 border-t border-trip-200 text-center">
         <div className="p-3">
           <div className="font-display text-2xl font-semibold tracking-tight">{trip.orders.length}</div>
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Stops</div>
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">Stops</div>
         </div>
         <div className="p-3">
           <div className="text-sm font-semibold leading-8">{unitsSummary(trip.orders)}</div>
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Load</div>
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">Load</div>
         </div>
         <div className="p-3">
           <div className="text-lg font-semibold leading-8 tabular-nums">{formatINR(collectable)}</div>
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">To collect</div>
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">To collect</div>
         </div>
       </div>
     </section>
   );
 }
 
-/** After the trip closes, the cash goes to the trip's collector: the billing counter, or a colleague billing named (C2). */
-function CashHandoverCard({ trip }: { trip: TripView }) {
-  const h = trip.handover;
+/**
+ * After the trip closes, the cash goes to the trip's collector: the billing counter, or a colleague billing named (C2).
+ * `state` comes from handoverState (./handover.ts): the trip's own handover state (the 19 Nov 2026 update, `cash`), or from an
+ * older service the driver's cash still held, says whether it is settled.
+ */
+function CashHandoverCard({ trip, state, cash }: { trip: TripView; state: 'owe' | 'settled'; cash?: DriverTripCash | null }) {
   const to = trip.collector ? shortName(trip.collector.fullName) : 'the billing counter';
-  return h ? (
+  // What is still to hand over: the cash still held on this trip when the service says, else what the trip collected
+  const owed = cash ? cash.cashHeld : trip.cashCollected;
+  return state === 'settled' ? (
     <section className="card tint-cash flex items-center gap-3 p-4">
       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
         <HandCoins className="h-5 w-5" />
       </span>
       <div className="text-sm">
-        <div className="font-semibold text-slate-900">{formatINR(h.amount)} handed over</div>
-        <div className="text-xs text-slate-500">
-          {trip.tripNumber} · received by {trip.collector ? to : 'the counter'} {formatDateTime(h.at)}
+        <div className="font-semibold text-slate-900">{formatINR(cash?.handover?.amount ?? trip.cashCollected)} handed over</div>
+        <div className="text-xs text-slate-600">
+          {trip.tripNumber} · received by {cash?.handover ? shortName(cash.handover.receivedBy.fullName) : trip.collector ? to : 'the counter'}
+          {cash?.handover && ` · ${formatDateTime(cash.handover.receivedAt)}`}
         </div>
       </div>
     </section>
   ) : (
     <section className="rounded-2xl bg-yellow-300 p-4 text-yellow-950 shadow-card">
       <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider">
-        <HandCoins className="h-4 w-4" /> Hand over {trip.cheques.length === 0 ? 'cash' : trip.cashCollected > 0 ? 'cash & cheques' : 'cheques'} {trip.collector ? `to ${to} (collector)` : 'at the billing counter'}
+        <HandCoins className="h-4 w-4" /> Hand over {trip.cheques.length === 0 ? 'cash' : owed > 0 ? 'cash & cheques' : 'cheques'} {trip.collector ? `to ${to} (collector)` : 'at the billing counter'}
       </div>
-      <div className="mt-1 font-display text-3xl font-semibold tabular-nums">{formatINR(trip.cashCollected)}</div>
+      <div className="mt-1 font-display text-3xl font-semibold tabular-nums">{formatINR(owed)}</div>
       {trip.cheques.length > 0 && (
         <div className="mt-1 text-sm font-semibold">
-          + {trip.cheques.length} cheque(s) {formatINR(trip.chequeTotal)}: {trip.cheques.map((c) => c.number).join(', ')}
+          + {countOf(trip.cheques.length, 'cheque')} {formatINR(trip.chequeTotal)}: {trip.cheques.map((c) => c.number).join(', ')}
         </div>
       )}
       <div className="text-xs">
@@ -176,8 +190,8 @@ function WaitingForRelease({ trip }: { trip: TripView }) {
       </span>
       <div className="text-sm">
         <div className="font-semibold text-slate-900">{trip.status === 'LOADING' ? 'Loading · security is checking the load' : 'Load checked · waiting for billing to release'}</div>
-        <div className="text-xs text-slate-500">
-          {trip.status === 'LOADING' ? `${ticked}/${lines.length} line(s) ticked. ` : ''}You can start once billing releases the trip with the invoices and e-Way Bills.
+        <div className="text-xs text-slate-600">
+          {trip.status === 'LOADING' ? `${ticked}/${countOf(lines.length, 'line')} ticked. ` : ''}You can start once billing releases the trip with the invoices and e-Way Bills.
         </div>
       </div>
     </section>
@@ -185,8 +199,14 @@ function WaitingForRelease({ trip }: { trip: TripView }) {
 }
 
 export default function RunSheet() {
-  const { trip, lastClosed, isLoading } = useActiveTrip();
+  const { trip, lastClosed, isLoading, query } = useActiveTrip();
+  const problem = readProblem(query);
   const actor = useActor();
+  // Starting the trip with its odometer reading is POST /driver/trips/:id/start's (trip:odometer_log)
+  const canStart = actor.can(DESK_ACCESS.tripOdometer);
+  // The driver's own trips and their handover state, or the cash still held from an older service, settle
+  // the last trip's "hand over" card (asked only once a trip has closed); the same read as the desk's own cash (MyDesk)
+  const { data: myCash } = useMyCash(!trip && lastClosed ? actor.id : '');
   const navigate = useNavigate();
   const [odo, setOdo] = useState('');
   const [yardId, setYardId] = useState('');
@@ -196,16 +216,59 @@ export default function RunSheet() {
     queued('startTrip', [trip!.id, Number(odo), yardId, actor.id], `Start ${trip!.tripNumber} at ${odo} km from ${yards.find((y) => y.id === yardId)?.name ?? 'a yard'}`, [`trip:${trip!.id}`]),
   );
 
-  if (isLoading) return null;
+  if (isLoading) {
+    return (
+      <>
+        <DriverHeader trip={null} title="Run sheet" />
+        <MobileSheet>
+          <PhoneSheetSkeleton lines={3} label="Loading your run sheet…" />
+        </MobileSheet>
+      </>
+    );
+  }
 
-  if (!trip) {
+  if (problem === 'offline' || problem === 'failed') {
     return (
       <>
         <DriverHeader trip={null} title="Run sheet" />
         <MobileSheet>
           <div className="space-y-3">
             <MyDesk />
-            {lastClosed && (lastClosed.cashCollected > 0 || lastClosed.cheques.length > 0) && <CashHandoverCard trip={lastClosed} />}
+            <PhoneReadProblem problem={problem} query={query} what="your run sheet" />
+          </div>
+        </MobileSheet>
+      </>
+    );
+  }
+
+  if (!trip) {
+    const cash = lastClosed ? driverTripCash(myCash?.driverTrips, lastClosed.id) : undefined;
+    const handover = lastClosed ? handoverState(lastClosed, myCash?.unhandedAmount, new Date().toLocaleDateString('en-CA'), cash) : null;
+    // Earlier trips whose cash the driver still holds (the 19 Nov 2026 update says per trip)
+    const earlier = otherTripsOwing(myCash?.driverTrips, lastClosed?.id ?? null);
+    return (
+      <>
+        <DriverHeader trip={null} title="Run sheet" />
+        <MobileSheet>
+          <div className="space-y-3">
+            <MyDesk />
+            {lastClosed && handover && <CashHandoverCard trip={lastClosed} state={handover} cash={cash} />}
+            {earlier.length > 0 && (
+              <section className="card p-4 text-sm">
+                <div className="mb-1 font-semibold text-slate-900">Still to hand over from earlier trips</div>
+                <ul className="space-y-1 text-xs text-slate-700">
+                  {earlier.map((t) => (
+                    <li key={t.tripId} className="flex flex-wrap justify-between gap-2">
+                      <span className="font-mono font-semibold">{t.tripNumber ?? 'A trip'}</span>
+                      <span className="tabular-nums">
+                        {formatINR(t.cashHeld)}
+                        {t.chequeCount > 0 && ` + ${countOf(t.chequeCount, 'cheque')} ${formatINR(t.chequeTotal)}`}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
             <EmptyState
               icon={<Truck className="h-7 w-7" />}
               title="No trip assigned"
@@ -240,7 +303,7 @@ export default function RunSheet() {
           <TripCard trip={trip} />
 
           {(trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED' || trip.status === 'STAGED') && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-600">
               <span>Cash goes to {trip.collector ? `${shortName(trip.collector.fullName)} (collector)` : 'the billing counter'}.</span>
               <HandoverButton kind="TRIP" tripId={trip.id} doc={trip.tripNumber} holderId={trip.driverId} />
             </div>
@@ -255,19 +318,23 @@ export default function RunSheet() {
                 <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-900">
                   Trip start saved on this phone <SyncChip refKey={`trip:${trip.id}`} op="startTrip" />
                 </div>
-                <div className="text-xs text-slate-500">You can deliver now; everything syncs in order when you're back online.</div>
+                <div className="text-xs text-slate-600">You can deliver now; everything syncs in order when you're back online.</div>
               </div>
             </section>
           )}
 
-          {trip.status === 'STAGED' && !sync.startQueued && (
+          {trip.status === 'STAGED' && !sync.startQueued && !canStart && (
+            <section className="card p-4 text-sm text-slate-600">Released and ready to start. The driver starts the run with the odometer reading.</section>
+          )}
+
+          {trip.status === 'STAGED' && !sync.startQueued && canStart && (
             <section className="card space-y-3 p-4">
               <div className="flex items-center gap-2 font-semibold">
                 <Gauge className="h-5 w-5 text-teal-600" /> Start of day
               </div>
               <div>
                 <span className="label">Taken from (yard)</span>
-                <YardPicker value={yardId} onChange={setYardId} recordedId={trip.vehicle.currentYardId} />
+                <YardPicker label="Taken from (yard)" value={yardId} onChange={setYardId} recordedId={trip.vehicle.currentYardId} />
                 {yardId && recordedYard && yardId !== recordedYard.id && (
                   <p className="mt-1.5 text-xs text-amber-700">
                     {trip.vehicle.regNumber} is recorded at {recordedYard.name}. That's fine if it was moved: the office sees a location mismatch.
@@ -276,10 +343,10 @@ export default function RunSheet() {
               </div>
               <label className="block">
                 <span className="label">Starting odometer (km)</span>
-                <input
-                  type="number"
+                <NumberInput
+                  large
                   inputMode="numeric"
-                  className={cx('input-lg text-right text-xl font-semibold tabular-nums', odoError && 'border-rose-400')}
+                  className={cx('text-right text-xl font-semibold tabular-nums', odoError && 'border-rose-400')}
                   placeholder={String(minOdo)}
                   value={odo}
                   onChange={(e) => setOdo(e.target.value)}
@@ -289,8 +356,11 @@ export default function RunSheet() {
               <Button
                 size="xl"
                 className="w-full bg-teal-600 shadow-teal-600/20 hover:bg-teal-700 disabled:bg-teal-300"
-                disabled={odo === '' || !!odoError || !yardId || start.isPending}
-                onClick={() => start.mutate(undefined, { onSuccess: () => toast.success('Trip started. Drive safe!') })}
+                disabled={odo === '' || !!odoError || !yardId}
+                busy={start.isPending}
+                busyLabel="Starting…"
+                // Kept on the phone (offline): the outbox says it is saved and will sync; sent: this message
+                onClick={() => start.mutate(undefined, { onSuccess: () => toast.success(`${trip.tripNumber} started at ${formatKm(Number(odo))} km. Drive safe!`) })}
               >
                 <Navigation className="h-5 w-5" /> Begin delivery run
               </Button>
@@ -305,7 +375,7 @@ export default function RunSheet() {
                 <span className="font-semibold text-slate-800">
                   {delivered}/{trip.orders.length} stops delivered
                 </span>
-                <span className="text-xs text-slate-500">{trip.startOdometer != null ? `Started at ${formatKm(trip.startOdometer)} km${trip.takenFromYard ? ` · from ${trip.takenFromYard}` : ''}` : 'Start waiting to sync'}</span>
+                <span className="text-xs text-slate-600">{trip.startOdometer != null ? `Started at ${formatKm(trip.startOdometer)} km${trip.takenFromYard ? ` · from ${trip.takenFromYard}` : ''}` : 'Start waiting to sync'}</span>
               </div>
               <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200">
                 <div className="h-full rounded-full bg-teal-500 transition-all" style={{ width: `${(delivered / trip.orders.length) * 100}%` }} />
@@ -331,8 +401,8 @@ export default function RunSheet() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="truncate text-base font-semibold text-slate-900">{o.customer.name}</div>
-                        <div className="flex items-start gap-1 text-xs text-slate-500">
+                        <div className="break-words text-base font-semibold leading-snug text-slate-900">{o.customer.name}</div>
+                        <div className="flex items-start gap-1 text-xs text-slate-600">
                           <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {o.customer.address}
                         </div>
                       </div>
@@ -377,7 +447,7 @@ export default function RunSheet() {
             })}
           </ol>
 
-          {started && allDone && !sync.closeQueued && (
+          {started && allDone && !sync.closeQueued && canStart && (
             <Button size="xl" variant="success" className="w-full" onClick={() => navigate('/driver/trip-end')}>
               <Flag className="h-5 w-5" /> All stops done — close trip
             </Button>
@@ -389,7 +459,7 @@ export default function RunSheet() {
                 <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-900">
                   Trip close saved on this phone <SyncChip refKey={`trip:${trip.id}`} op="completeTrip" />
                 </div>
-                <div className="text-xs text-slate-500">It closes, and the vehicle is recorded at its yard, once the phone is back online.</div>
+                <div className="text-xs text-slate-600">It closes, and the vehicle is recorded at its yard, once the phone is back online.</div>
               </div>
             </section>
           )}

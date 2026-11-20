@@ -11,9 +11,8 @@ describe('the access map', () => {
     expect(ACCESS.rolesScreen).toEqual(ROUTES['GET /admin/roles'].anyOf);
     expect(ACCESS.salesVoucher).toEqual(ROUTES['POST /orders'].anyOf);
   });
-  it('treats a route with no permission of its own as open to anyone signed in', () => {
-    expect(ACCESS.ownAccount).toEqual([]);
-    expect(allows(new Set(), ACCESS.ownAccount)).toBe(true);
+  it('treats a rule with no permission (a route with none of its own) as open to anyone signed in', () => {
+    expect(allows(new Set(), [])).toBe(true);
   });
   it('unions the routes a screen uses', () => {
     expect(ACCESS.receiptNote).toEqual(expect.arrayContaining([...ROUTES['POST /purchase/receiving/arrival'].anyOf, ...ROUTES['POST /purchase/receiving/:id/inspect'].anyOf]));

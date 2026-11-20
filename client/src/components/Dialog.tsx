@@ -1,7 +1,11 @@
-// The one dialog every screen uses (the demo's `Modal` is this, with the same props), on the browser's own <dialog>:
+// The one dialog every screen uses (`Modal` is this, with the same props), on the browser's own <dialog>:
 // showModal() puts it in the top layer and makes the page behind inert, so focus and clicks cannot escape and no z-index is
 // needed. What the browser leaves to us is here: the first focus, focus back to the opener, Esc closing only this dialog
 // (and asking first when a form in it has changes), the page not scrolling behind it, and when a click outside closes it.
+// Motion (index.css `.dialog-motion`): it rises a little as a sheet on a phone and settles from 97 % on a wide screen while
+// the backdrop fades, all in CSS (@starting-style; a browser without it shows the dialog at once). It closes at once: no
+// exit animation, so the unsaved-changes check, the focus return and a dialog opened straight after never wait on one.
+// Only its body scrolls, and that scroll stays inside it (overscroll-contain).
 // Design: api-integration-doc/frontend-lead-integration-doc/reusable-notifications-and-confirm-dialogs.md
 import { X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from 'react';
@@ -27,10 +31,16 @@ export interface DialogProps {
   role?: 'dialog' | 'alertdialog';
   /** Extra keys while it is open (the confirm's Y and N). Called before the dialog's own Esc handling. */
   onKeyDown?: (e: ReactKeyboardEvent<HTMLDialogElement>) => void;
+  /**
+   * Where focus goes on close when the opener is gone (the button whose action opened it, then left the screen): the
+   * control that took its place, so the next key acts there rather than at the top of the screen.
+   */
+  returnFocus?: () => HTMLElement | null | undefined;
 }
 
 const WIDTH = { sm: 'sm:max-w-md', md: 'sm:max-w-lg', lg: 'sm:max-w-3xl', xl: 'sm:max-w-5xl' } as const;
-const FIELDS = 'input:not([type=hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled])';
+// A searchable dropdown (components/SearchSelect.tsx) is a field too: its button opens a listbox
+const FIELDS = 'input:not([type=hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled]), button[aria-haspopup="listbox"]:not([disabled])';
 const FOCUSABLE = `${FIELDS}, button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])`;
 
 /** Open dialogs, counted, so the page stays unscrollable until the last one closes. */
@@ -45,12 +55,16 @@ function unlockScroll() {
   }
 }
 
-/** The first focus: what asks for it (`data-autofocus`), else the first field, else the main button, else the first control. */
+/**
+ * The first focus: what asks for it (`data-autofocus`), else the first field, else the main button (`data-primary`, or the
+ * footer's primary or success `Button`; never a danger one, so Enter cannot delete by accident), else the first control.
+ */
 function firstFocus(dialog: HTMLDialogElement): HTMLElement | null {
   return (
     dialog.querySelector<HTMLElement>('[data-autofocus]') ??
     dialog.querySelector<HTMLElement>(`[data-dialog-body] :is(${FIELDS})`) ??
     dialog.querySelector<HTMLElement>('[data-primary]:not([disabled])') ??
+    dialog.querySelector<HTMLElement>('[data-dialog-footer] :is([data-variant="primary"], [data-variant="success"]):not([disabled])') ??
     dialog.querySelector<HTMLElement>(`[data-dialog-body] :is(${FOCUSABLE})`) ??
     dialog.querySelector<HTMLElement>(FOCUSABLE)
   );
@@ -61,18 +75,19 @@ export function Dialog({ open, ...props }: DialogProps) {
   return <OpenDialog {...props} />;
 }
 
-function OpenDialog({ onClose, title, subtitle, children, footer, size = 'md', dirty = false, dismissible = true, role = 'dialog', onKeyDown }: Omit<DialogProps, 'open'>) {
+function OpenDialog({ onClose, title, subtitle, children, footer, size = 'md', dirty = false, dismissible = true, role: ariaRole = 'dialog', onKeyDown, returnFocus }: Omit<DialogProps, 'open'>) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const subtitleId = useId();
   const pressedOutside = useRef(false);
   // Read through refs, so the open/close effect runs once and a new onClose each render does not reopen the dialog
-  const latest = useRef({ onClose, dirty, dismissible });
-  latest.current = { onClose, dirty, dismissible };
+  const latest = useRef({ onClose, dirty, dismissible, returnFocus });
+  latest.current = { onClose, dirty, dismissible, returnFocus };
 
   useLayoutEffect(() => {
     const dialog = ref.current!;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Focus on <body> when it opened (its opener had already left the screen) is no opener at all
+    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     try {
       dialog.showModal();
     } catch {
@@ -85,11 +100,15 @@ function OpenDialog({ onClose, title, subtitle, children, footer, size = 'md', d
       unblock();
       unlockScroll();
       if (dialog.open) dialog.close(); // the browser returns focus to the opener here
-      // The opener may be gone (the row this dialog deleted): then the screen's heading, so focus is never lost on <body>
+      // The opener may be gone (the row this dialog deleted, the button a payment replaced): then what the screen names in
+      // its place (returnFocus), else the screen's content (`<main id="main" tabIndex={-1}>`, so the next Tab goes on from
+      // the screen's start), so focus is never lost on <body>
       queueMicrotask(() => {
         if (document.activeElement && document.activeElement !== document.body) return;
+        const instead = opener?.isConnected ? null : latest.current.returnFocus?.();
         if (opener?.isConnected) opener.focus();
-        else document.querySelector<HTMLElement>('main h1, main [tabindex="-1"]')?.focus();
+        else if (instead?.isConnected) instead.focus();
+        else document.querySelector<HTMLElement>('main[tabindex="-1"]')?.focus({ preventScroll: true });
       });
     };
   }, []);
@@ -121,12 +140,15 @@ function OpenDialog({ onClose, title, subtitle, children, footer, size = 'md', d
   return (
     <dialog
       ref={ref}
-      role={role === 'alertdialog' ? 'alertdialog' : undefined}
+      role={ariaRole === 'alertdialog' ? 'alertdialog' : undefined}
       aria-labelledby={titleId}
       aria-describedby={subtitle ? subtitleId : undefined}
       className={cx(
-        'm-0 mt-auto max-h-[92vh] w-full max-w-full overflow-hidden rounded-t-3xl border-0 bg-white p-0 text-slate-700 shadow-2xl ring-1 ring-slate-900/5 open:flex open:flex-col',
-        'sm:m-auto sm:w-[calc(100%-2rem)] sm:rounded-2xl',
+        // A bottom sheet on phones, a centred card from 640 px. Heights follow the dynamic viewport (dvh), which shrinks
+        // when a phone's keyboard opens, so the buttons stay on screen; vh where a browser has no dvh.
+        'dialog-motion m-0 mt-auto max-h-[92vh] w-full max-w-full overflow-hidden rounded-t-3xl border-0 bg-white p-0 text-slate-700 shadow-2xl ring-1 ring-slate-900/5 open:flex open:flex-col',
+        'supports-[height:100dvh]:max-h-[92dvh]',
+        'sm:m-auto sm:max-h-[88vh] sm:w-[calc(100%-2rem)] sm:rounded-2xl sm:supports-[height:100dvh]:max-h-[88dvh]',
         'backdrop:bg-slate-950/50 backdrop:backdrop-blur-[2px]',
         WIDTH[size],
       )}
@@ -152,9 +174,9 @@ function OpenDialog({ onClose, title, subtitle, children, footer, size = 'md', d
         void requestClose();
       }}
     >
-      <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4 no-print">
+      <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-100 px-4 py-3 sm:px-5 sm:py-4 no-print">
         <div className="min-w-0">
-          <h2 id={titleId} className="text-title-md font-semibold text-slate-900">
+          <h2 id={titleId} className="break-words text-title-md font-semibold text-slate-900">
             {title}
           </h2>
           {subtitle && (
@@ -167,24 +189,28 @@ function OpenDialog({ onClose, title, subtitle, children, footer, size = 'md', d
           type="button"
           onClick={() => void requestClose()}
           disabled={!dismissible}
-          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:opacity-40"
+          className="-mr-1 shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:opacity-40 [@media(pointer:coarse)]:p-3"
           aria-label="Close"
         >
           <X className="h-5 w-5" />
         </button>
       </div>
       {children !== undefined && children !== null && (
-        <div data-dialog-body className="overflow-y-auto px-5 py-4">
+        // The only part that scrolls (min-h-0 lets it shrink inside the sheet); a wide table in it scrolls sideways here,
+        // never the dialog or the page
+        <div data-dialog-body className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">
           {children}
         </div>
       )}
-      {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-3 no-print">{footer}</div>}
+      {/* Stays at the bottom while the body scrolls, clear of a phone's home bar */}
+      {footer && (
+        <div data-dialog-footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-100 bg-slate-50/95 px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:px-5 sm:pb-3 no-print">
+          {footer}
+        </div>
+      )}
     </dialog>
   );
 }
 
-/** Keeps the old name working: the demo's 31 dialogs use `Modal`. */
+/** The older name, which many screens' dialogs still use. */
 export const Modal = Dialog;
-
-/** Whether any dialog is open now (the toasts stay out of reach behind one). */
-export const anyDialogOpen = () => openCount > 0;

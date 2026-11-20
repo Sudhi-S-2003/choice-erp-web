@@ -1,0 +1,624 @@
+// The billing desk's order routes (order-sales-service, port 4003). Shapes are the real answers, read from the staging
+// traces (choice-doc/api-integration/services/order-sales-service/orders.md) and checked against the service's DTOs
+// and view mapper. The schemas name only what the app reads; anything else is dropped. Paths come from ./endpoints.ts.
+//
+// Where the API differs from 01-BILLING-DESK.md (the spec was written before the service; the service is the truth):
+// - POST /orders takes `items` and `submitToInventory` (false = draft), not `lines` / `isDraft`; paymentMode is CASH, UPI or
+//   CREDIT; channel is INSTITUTIONAL, RETAIL or LULU; priceLevel is INSTITUTIONAL, CASH_AND_CARRY, RETAIL, LULU or MRP.
+// - A price hold or a credit hold is not an error: POST /orders answers 201 with status PRICE_HOLD or CREDIT_HOLD.
+// - The price check answers needsApproval / holdReasons / missing, and per line listPrice and cutHold (no floor price:
+//   approval is needed past a % cut, rules.rateCutHoldPct). cost and marginPct come only with pricing:cost_view.
+// - POST /orders/counter-sale is { order, payment }. On a 503 the sale is kept: retry POST /orders/:id/counter-complete
+//   with the same payment, never enter the sale again.
+// - Real error codes: PRICE_REASON 400, ORDER_INSUFFICIENT_STOCK 422, CREDIT_BLOCKED 409, NO_CREDIT 400,
+//   PRICE_APPROVAL_NEEDED 409, UNBALANCED / CASH_SHORT / REFERENCE_REQUIRED 400.
+import { z } from 'zod';
+import { request, type Query } from './client';
+import { ENDPOINTS, pathOf } from './endpoints';
+import { refusesParam } from './errors';
+
+const text = z.string().nullish();
+
+export const ORDER_STATUSES = [
+  'DRAFT',
+  'CREDIT_HOLD',
+  'PRICE_HOLD',
+  'PENDING_INVENTORY',
+  'DISCREPANCY_FLAGGED',
+  'RECHECK',
+  'VERIFIED',
+  'LOADING',
+  'LOAD_CHECKED',
+  'COMPLETED_COUNTER',
+  'ASSIGNED_TO_VEHICLE',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'RETURNED_TO_DEPOT',
+  'CANCELLED',
+] as const;
+const OrderStatusSchema = z.enum(ORDER_STATUSES);
+
+/** The API's price levels (the screens name them INSTITUTIONAL, Cash & Carry, Retail, Lulu, MRP). */
+export type ApiPriceLevel = 'INSTITUTIONAL' | 'CASH_AND_CARRY' | 'RETAIL' | 'LULU' | 'MRP';
+export type ApiChannel = 'INSTITUTIONAL' | 'RETAIL' | 'LULU';
+export type TenderMode = 'CASH' | 'UPI' | 'CARD' | 'BANK' | 'CHEQUE';
+
+// The page path (no cursor sent) and the cursor path answer different pagination objects.
+const PageMetaSchema = z.object({
+  totalItems: z.number(),
+  totalPages: z.number(),
+  currentPage: z.number(),
+  limit: z.number(),
+  hasNextPage: z.boolean(),
+  hasPrevPage: z.boolean(),
+});
+const ListPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]);
+
+// ---------------------------------------------------------------- shared pieces
+
+const CreditCheckSchema = z.object({
+  stage: z.enum(['GOOD', 'WARN', 'BLOCK']),
+  reasons: z.array(z.string()),
+  applies: z.boolean(),
+  limit: z.number(),
+  outstanding: z.number(),
+  overdueAmount: z.number(),
+  oldestOverdueDays: z.number(),
+  available: z.number(),
+  orderAmount: z.number(),
+  projected: z.number(),
+  availableAfter: z.number(),
+  utilisationPct: z.number().nullable(),
+  previousOutstanding: z.number(),
+  newProjectedOutstanding: z.number(),
+  creditLimitExceeded: z.boolean(),
+  overrideRequired: z.boolean(),
+});
+export type ApiCreditCheck = z.infer<typeof CreditCheckSchema>;
+
+const WarningSchema = z.object({ code: z.string(), orderId: z.string(), orderNo: z.string(), status: z.string(), at: z.string() });
+export type OrderWarning = z.infer<typeof WarningSchema>;
+
+const OrderLineSchema = z.object({
+  id: z.string(),
+  itemId: z.string(),
+  sku: z.string(),
+  itemName: z.string(),
+  uom: z.string(),
+  hsnCode: text,
+  godownId: z.string(),
+  batchId: text,
+  requestedQty: z.number(),
+  verifiedQty: z.number().nullable(),
+  unitPrice: z.number(),
+  listPrice: z.number().nullable(),
+  priceSource: z.string(),
+  rateReason: text,
+  rateNote: text,
+  gstRate: z.number(),
+  taxableAmount: z.number(),
+  cgstAmount: z.number(),
+  sgstAmount: z.number(),
+  igstAmount: z.number(),
+  lineTotal: z.number(),
+  reservedQty: z.number(),
+  isDiscrepancy: z.boolean(),
+  discrepancyReason: text,
+  discrepancyNotes: text,
+  loaded: z.boolean(),
+});
+
+const PriceApprovalSchema = z.object({
+  by: z.string(),
+  at: z.string(),
+  note: z.string(),
+  lines: z.array(z.object({ itemId: z.string(), rate: z.number() })),
+  discount: z.number(),
+});
+
+/** The full order, as POST /orders, the counter sale and GET /orders/:id give it. */
+export const ApiOrderSchema = z.object({
+  id: z.string(),
+  companyId: z.string(),
+  orderNo: z.string(),
+  invoiceNo: text,
+  channel: z.string(),
+  channelReason: text,
+  seriesPrefix: z.string(),
+  sisterCompany: text,
+  customerId: z.string(),
+  customerName: z.string(),
+  customerGstin: text,
+  billingAgentId: z.string(),
+  billingOwnerId: z.string(),
+  inventoryCheckerId: text,
+  priceLevel: z.string(),
+  status: OrderStatusSchema,
+  priority: z.string(),
+  wantedBy: text,
+  deliveryRequired: z.boolean(),
+  deliveryTripId: text,
+  tripNumber: text,
+  vehicleReg: text,
+  tripStopPriority: z.number().nullish(),
+  placeOfSupply: z.string(),
+  placeOfSupplyLabel: z.string(),
+  isInterState: z.boolean(),
+  subtotal: z.number(),
+  cgstAmount: z.number(),
+  sgstAmount: z.number(),
+  igstAmount: z.number(),
+  extraCharges: z.number(),
+  discountAmount: z.number(),
+  discountReason: text,
+  discountNote: text,
+  roundOff: z.number(),
+  grandTotal: z.number(),
+  priceHoldReasons: z.array(z.string()),
+  priceApproval: PriceApprovalSchema.nullish(),
+  paymentMode: text,
+  paymentReference: text,
+  amountReceived: z.number(),
+  creditAmount: z.number(),
+  creditStatus: text,
+  creditReasons: z.array(z.string()),
+  creditRequestNote: text,
+  creditOverrideApproved: z.boolean(),
+  creditOverrideBy: text,
+  creditOverrideNote: text,
+  creditApprovedAmount: z.number().nullish(),
+  receiptNo: text,
+  invoicedAt: text,
+  dueDate: text,
+  discrepancyNote: text,
+  discrepancyFlaggedAt: text,
+  discrepancyReasons: z.array(z.string()),
+  recheckReason: text,
+  recheckRequestedBy: text,
+  recheckRequestedAt: text,
+  deliveredAt: text,
+  podReceiverName: text,
+  podPhotoUrl: text,
+  podNotes: text,
+  deliveredByDriverId: text,
+  cancelReason: text,
+  cancelledAt: text,
+  editable: z.boolean(),
+  onLoadingTruck: z.boolean(),
+  collectable: z.number(),
+  items: z.array(OrderLineSchema),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ApiOrder = z.infer<typeof ApiOrderSchema>;
+
+const ReceiptOnOrderSchema = z.object({
+  id: z.string(),
+  receiptNo: z.string(),
+  context: z.string(),
+  total: z.number(),
+  createdAt: z.string(),
+  components: z.array(z.object({ mode: z.string(), amount: z.number() })),
+});
+
+const OrderDetailSchema = ApiOrderSchema.extend({ receipts: z.array(ReceiptOnOrderSchema), ewayBillRequired: z.boolean() });
+export type ApiOrderDetail = z.infer<typeof OrderDetailSchema>;
+
+const CreateOrderResultSchema = ApiOrderSchema.extend({
+  creditCheck: CreditCheckSchema.nullable(),
+  message: z.string(),
+  warnings: z.array(WarningSchema),
+});
+
+// ---------------------------------------------------------------- the order list
+
+/** A row of the order register: a summary, not the full order (no lines; their count). */
+export const OrderSummarySchema = z.object({
+  id: z.string(),
+  companyId: z.string(),
+  orderNo: z.string(),
+  invoiceNo: text,
+  invoicedAt: text,
+  channel: z.string(),
+  channelReason: text,
+  seriesPrefix: z.string(),
+  customerId: z.string(),
+  customerName: z.string(),
+  status: OrderStatusSchema,
+  priority: z.string(),
+  paymentMode: text,
+  deliveryRequired: z.boolean(),
+  wantedBy: text,
+  discountAmount: z.number(),
+  grandTotal: z.number(),
+  amountReceived: z.number(),
+  creditAmount: z.number(),
+  priceHoldReasons: z.array(z.string()),
+  creditStatus: text,
+  creditReasons: z.array(z.string()),
+  creditRequestNote: text,
+  discrepancyNote: text,
+  discrepancyReasons: z.array(z.string()),
+  recheckReason: text,
+  deliveryTripId: text,
+  tripNumber: text,
+  vehicleReg: text,
+  itemCount: z.number(),
+  billingAgentId: z.string(),
+  billingOwnerId: z.string(),
+  editable: z.boolean(),
+  onLoadingTruck: z.boolean(),
+  collectable: z.number(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  // The 19 Nov 2026 update: who checked and who delivered the order, with their names, and whether it was delivered late. An older
+  // service leaves them out (undefined: the row does not say)
+  inventoryCheckerId: text,
+  inventoryChecker: z.object({ id: z.string(), fullName: z.string().nullable() }).nullish(),
+  deliveredByDriverId: text,
+  deliveredByDriver: z.object({ id: z.string(), fullName: z.string().nullable() }).nullish(),
+  deliveredAt: text,
+  deliveredLate: z.boolean().nullish(),
+});
+export type ApiOrderSummary = z.infer<typeof OrderSummarySchema>;
+
+const OrderPageSchema = z.object({ items: z.array(OrderSummarySchema), pagination: ListPaginationSchema, nextCursor: z.string().nullable() });
+
+export interface ListOrdersParams extends Query {
+  /** One status or several, comma-separated (at most 20). */
+  status?: string;
+  priority?: 'URGENT' | 'STANDARD';
+  channel?: ApiChannel;
+  customerId?: string;
+  paymentMode?: string;
+  deliveryRequired?: boolean;
+  search?: string;
+  from?: string;
+  to?: string;
+  /** Business days on invoicedAt (ListOrdersQueryDto invoiceFrom / invoiceTo). */
+  invoiceFrom?: string;
+  invoiceTo?: string;
+  /** The 19 Nov 2026 update: the godown person who verified or flagged the pick (a user id). */
+  checkedBy?: string;
+  /** The 19 Nov 2026 update: the driver who delivered it, or the driver of the trip it is on until then. */
+  driverId?: string;
+  /** The 19 Nov 2026 update: business days (IST) on deliveredAt. */
+  deliveredFrom?: string;
+  deliveredTo?: string;
+  /** The 19 Nov 2026 update: delivered after (true) or by (false) the wanted-by day; needs both delivered dates, at most 366 days. */
+  late?: boolean;
+  sortBy?: 'createdAt' | 'invoicedAt' | 'orderNo' | 'deliveredAt';
+  sortOrder?: 'asc' | 'desc';
+  limit?: number;
+  cursor?: string;
+}
+
+// ---------------------------------------------------------------- overview, audit, receipts, settings
+
+const OverviewSchema = z.object({
+  date: z.string(),
+  draftCount: z.number(),
+  creditHoldCount: z.number(),
+  priceHoldCount: z.number(),
+  discrepancyCount: z.number(),
+  pickingCount: z.number(),
+  stagingCount: z.number(),
+  outForDeliveryCount: z.number(),
+  deliveredToday: z.number(),
+  todayOrderCount: z.number(),
+  todayTotalValue: z.number(),
+  /** Only the statuses that have orders. */
+  byStatus: z.record(z.number()),
+  salesToday: z.number(),
+  invoicesToday: z.number(),
+  creditToday: z.number(),
+  collections: z.record(z.number()),
+  collectedToday: z.number(),
+  receivables: z.number(),
+  overdueAmount: z.number(),
+  overdueCustomers: z.number(),
+  tripsOnRoad: z.number(),
+  tripsStaged: z.number(),
+  tripsLoading: z.number(),
+  recent: z.array(
+    z.object({
+      id: z.string(),
+      at: z.string(),
+      userId: z.string(),
+      user: z.object({ id: z.string(), fullName: z.string() }).nullish(),
+      orderId: z.string(),
+      orderNo: z.string(),
+      action: z.string(),
+      detail: z.string(),
+      fromStatus: z.string(),
+      toStatus: z.string(),
+    }),
+  ),
+});
+export type ApiOverview = z.infer<typeof OverviewSchema>;
+
+const AuditPageSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      fromStatus: z.string(),
+      toStatus: z.string(),
+      actorId: z.string(),
+      actorRole: z.string(),
+      user: z.object({ id: z.string(), fullName: z.string() }).nullish(),
+      timestamp: z.string(),
+      note: text,
+      action: z.string(),
+      detail: z.string(),
+    }),
+  ),
+  pagination: PageMetaSchema,
+});
+export type ApiAuditEntry = z.infer<typeof AuditPageSchema>['items'][number];
+
+const CounterReceiptPageSchema = z.object({
+  items: z.array(
+    z.object({
+      id: text,
+      receiptNo: z.string(),
+      orderId: z.string(),
+      orderNo: z.string(),
+      invoiceNo: text,
+      customerId: z.string(),
+      customerName: z.string(),
+      amount: z.number(),
+      mode: text,
+      paymentComponents: z.array(z.object({ mode: z.string(), amount: z.number(), reference: text })),
+      changeReturned: z.number(),
+      issuedBy: z.string(),
+      createdAt: z.string(),
+    }),
+  ),
+  pagination: ListPaginationSchema,
+  nextCursor: z.string().nullable(),
+});
+
+const PriceSettingsSchema = z.object({
+  companyId: z.string(),
+  rateCutHoldPct: z.number(),
+  minMarginPct: z.number(),
+  discountLimitAmount: z.number(),
+  discountLimitPct: z.number(),
+  discountLedger: z.string(),
+  freightLedger: z.string(),
+  updatedBy: text,
+  updatedAt: text,
+});
+
+// ---------------------------------------------------------------- price check
+
+export const PriceCheckSchema = z.object({
+  lines: z.array(
+    z.object({
+      index: z.number(),
+      lineId: z.string().nullable(),
+      itemId: z.string(),
+      name: z.string(),
+      rate: z.number(),
+      listPrice: z.number().nullable(),
+      source: z.enum(['CUSTOMER', 'LEVEL', 'NONE']),
+      customer: z.object({ source: text, sampleCount: z.number().nullish(), lastDate: text, levelLabel: text }).nullish(),
+      deviationPct: z.number().nullable(),
+      needsReason: z.boolean(),
+      reasonMissing: z.boolean(),
+      rateReason: text,
+      rateNote: text,
+      cutHold: z.boolean(),
+      above: z.boolean(),
+      belowCost: z.boolean(),
+      belowMinMargin: z.boolean(),
+      cost: z.number().optional(),
+      marginPct: z.number().nullable().optional(),
+    }),
+  ),
+  discount: z.object({
+    amount: z.number(),
+    reason: text,
+    note: text,
+    gross: z.number(),
+    pct: z.number().nullable(),
+    limitAmount: z.number(),
+    limitPct: z.number(),
+    allowed: z.number().nullable(),
+    over: z.boolean(),
+    reasonMissing: z.boolean(),
+  }),
+  needsApproval: z.boolean(),
+  holdReasons: z.array(z.string()),
+  warnings: z.array(z.string()),
+  missing: z.array(z.string()),
+  rules: z.object({ rateCutHoldPct: z.number(), minMarginPct: z.number() }),
+});
+export type ApiPriceCheck = z.infer<typeof PriceCheckSchema>;
+
+// ---------------------------------------------------------------- counter sales
+
+const CounterSaleResultSchema = ApiOrderSchema.extend({
+  orderId: z.string(),
+  paymentStatus: z.string(),
+  changeDue: z.number(),
+  cashTendered: z.number(),
+  changeReturned: z.number(),
+  paymentComponents: z.array(z.object({ mode: z.string(), amount: z.number(), reference: text })),
+  warnings: z.array(WarningSchema),
+});
+
+const CounterCompleteResultSchema = z.object({
+  id: z.string(),
+  orderId: z.string(),
+  orderNo: z.string(),
+  invoiceNo: text,
+  receiptNo: text,
+  status: OrderStatusSchema,
+  grandTotal: z.number(),
+  paymentStatus: z.string(),
+  changeDue: z.number(),
+  changeReturned: z.number(),
+  completedAt: text,
+});
+
+// ---------------------------------------------------------------- request bodies
+
+export interface OrderLineBody {
+  lineId?: string;
+  itemId: string;
+  godownId: string;
+  quantity: number;
+  unitPrice: number;
+  rateReason?: string | null;
+  rateNote?: string | null;
+}
+
+export interface CreateOrderBody {
+  /** Re-save an existing draft (only while it is DRAFT). */
+  orderId?: string;
+  customerId: string;
+  priceLevel?: ApiPriceLevel;
+  channel?: ApiChannel;
+  channelReason?: string;
+  deliveryRequired: boolean;
+  paymentMode: 'CASH' | 'UPI' | 'CREDIT';
+  priority?: 'URGENT' | 'STANDARD';
+  wantedBy?: string;
+  creditRequestNote?: string;
+  /** false saves a draft; true submits (price reasons, stock, price rules, then credit). */
+  submitToInventory: boolean;
+  discountAmount?: number;
+  discountReason?: string | null;
+  discountNote?: string | null;
+  items: OrderLineBody[];
+}
+
+export interface PricePreviewBody {
+  customerId: string;
+  priceLevel?: ApiPriceLevel;
+  channel?: ApiChannel;
+  extraCharges?: number;
+  discountAmount?: number;
+  discountReason?: string | null;
+  discountNote?: string | null;
+  /** No godownId on a preview line (the API refuses it). */
+  items: { lineId?: string; itemId: string; quantity: number; unitPrice: number; rateReason?: string | null; rateNote?: string | null }[];
+}
+
+export interface CounterPaymentBody {
+  components: { mode: TenderMode; amount: number; reference?: string }[];
+  /** The part on account. */
+  creditAmount?: number;
+  /** Notes handed over; change is worked out from it. Extra cash goes here, never in a component. */
+  cashTendered?: number;
+}
+
+export interface CounterSaleBody {
+  /** A counter sale is always a pickup: deliveryRequired is accepted but ignored, so it is not sent. */
+  order: Omit<CreateOrderBody, 'orderId' | 'submitToInventory' | 'wantedBy' | 'creditRequestNote' | 'deliveryRequired'>;
+  payment: CounterPaymentBody;
+}
+
+// ---------------------------------------------------------------- the calls
+
+const id = (orderId: string) => ({ id: orderId });
+
+export function listOrders(params: ListOrdersParams = {}, signal?: AbortSignal) {
+  return request(ENDPOINTS.orders.list, { query: params, signal, schema: OrderPageSchema });
+}
+
+/** The order list's filters that came with the 19 Nov 2026 update: an older service refuses each (400 "should not exist"). */
+export const ORDER_PEOPLE_FILTERS = ['checkedBy', 'driverId', 'deliveredFrom', 'deliveredTo', 'late'] as const;
+
+/**
+ * One page of the order list, or `unsupported` when the service is from before 19 Nov 2026 and refuses a filter on who checked or
+ * delivered an order, or on late delivery: the screen then says the drill-down comes with the update instead of an empty
+ * list. Any other refusal (late without delivered dates: 400 DELIVERED_DATES_REQUIRED) is thrown with the service's sentence.
+ */
+export async function listOrdersFor(params: ListOrdersParams, signal?: AbortSignal): Promise<{ items: ApiOrderSummary[]; total: number; unsupported: boolean }> {
+  try {
+    const r = await listOrders(params, signal);
+    return { items: r.items, total: r.pagination.totalItems ?? r.items.length, unsupported: false };
+  } catch (e) {
+    if (refusesParam(e, ...ORDER_PEOPLE_FILTERS)) return { items: [], total: 0, unsupported: true };
+    throw e;
+  }
+}
+
+/** Every order matching `params`, page after page (at most `max`). */
+export async function listAllOrders(params: ListOrdersParams = {}, signal?: AbortSignal, max = 1000): Promise<ApiOrderSummary[]> {
+  const out: ApiOrderSummary[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await listOrders({ ...params, limit: 100, cursor }, signal);
+    out.push(...page.items);
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor && out.length < max);
+  return out;
+}
+
+export const getOrderOverview = (signal?: AbortSignal) => request(ENDPOINTS.orders.overview, { signal, schema: OverviewSchema });
+
+export const getOrder = (orderId: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.orders.detail, id(orderId)), { signal, schema: OrderDetailSchema });
+
+/** Saves a draft or submits an order. A price or credit hold comes back as the status, never as an error. */
+export const createOrder = (body: CreateOrderBody) => request(ENDPOINTS.orders.list, { body, schema: CreateOrderResultSchema });
+
+export const previewPrice = (body: PricePreviewBody, signal?: AbortSignal) => request(ENDPOINTS.orders.pricePreview, { body, signal, schema: PriceCheckSchema });
+
+/** A walk-in sale in one go: invoice and receipt. On 503 retry completeCounterSale(details.orderId), never sell again. */
+export const createCounterSale = (body: CounterSaleBody) => request(ENDPOINTS.orders.counterSale, { body, schema: CounterSaleResultSchema });
+
+/** Settles a verified counter pickup, or finishes a counter sale a 503 interrupted. */
+export const completeCounterSale = (orderId: string, payment: CounterPaymentBody) =>
+  request(pathOf(ENDPOINTS.orders.counterComplete, id(orderId)), { body: payment, schema: CounterCompleteResultSchema });
+
+const AdjustResultSchema = z.object({
+  id: z.string(),
+  orderNo: z.string(),
+  status: OrderStatusSchema,
+  grandTotal: z.number(),
+  priceHoldReasons: z.array(z.string()),
+  creditStatus: text,
+  creditReasons: z.array(z.string()),
+  creditCheck: CreditCheckSchema.nullish(),
+  message: z.string(),
+});
+
+export interface AdjustOrderBody {
+  adjustedItems: OrderLineBody[];
+  /** A draft is submitted only when true; a submitted order is always re-routed (changed lines back to the godown). */
+  resubmitToInventory: boolean;
+  priceLevel?: ApiPriceLevel;
+  creditRequestNote?: string;
+  discountAmount?: number;
+  discountReason?: string | null;
+  discountNote?: string | null;
+}
+
+/** PUT /orders/:id/adjust (order:update): edit an order before it is invoiced. Answers a slim summary, not the order. */
+export const adjustOrder = (orderId: string, body: AdjustOrderBody) =>
+  request(pathOf(ENDPOINTS.orders.adjust, id(orderId)), { method: 'PUT', body, schema: AdjustResultSchema });
+
+/** What cancel and recheck answer: the order (only these fields are read). */
+const OrderStatusResultSchema = z.object({ id: z.string(), orderNo: z.string(), status: OrderStatusSchema });
+
+/** POST /orders/:id/cancel (order:cancel): DRAFT, holds, PENDING_INVENTORY, DISCREPANCY_FLAGGED or VERIFIED, not invoiced. */
+export const cancelOrder = (orderId: string, reason?: string) =>
+  request(pathOf(ENDPOINTS.orders.cancel, id(orderId)), { body: { reason: reason?.trim() || undefined }, schema: OrderStatusResultSchema });
+
+/**
+ * POST /orders/:id/recheck (order:update, inventory:pick_verify or dispatch:gate_check): back to the godown from VERIFIED,
+ * LOADING or LOAD_CHECKED, before it is invoiced. The pick card resets through the order service's event.
+ */
+export const recheckOrder = (orderId: string, reason: string) =>
+  request(pathOf(ENDPOINTS.orders.recheck, id(orderId)), { body: { reason }, schema: OrderStatusResultSchema });
+
+export const getOrderAudit = (orderId: string, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.orders.audit, id(orderId)), { query: { limit: 100 }, signal, schema: AuditPageSchema });
+
+export const listCounterReceipts = (params: Query = {}, signal?: AbortSignal) =>
+  request(ENDPOINTS.orders.receipts, { query: { limit: 100, ...params }, signal, schema: CounterReceiptPageSchema });
+
+export const getPriceSettings = (signal?: AbortSignal) => request(ENDPOINTS.orders.priceSettings, { signal, schema: PriceSettingsSchema });

@@ -1,17 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { matches } from './PickerDialog';
-import { screenOf, screensFor } from './screens';
+import { mayOpen, screenOf, screensFor } from './screens';
 
 describe('screens by permission', () => {
   it('shows the supervisor screens only to people holding their permissions', () => {
-    expect(screensFor(new Set(['order:create'])).map((s) => s.key)).toEqual(['home', 'account', 'shortcuts']);
+    // Everyone signed in has their own notifications
+    expect(screensFor(new Set(['order:create'])).map((s) => s.key)).toEqual(['home', 'notifications', 'account', 'shortcuts']);
     // Every role holds crew view for the staff pickers; the Staff screen follows the account routes, so it stays hidden
     expect(screensFor(new Set(['staff:crew_view'])).map((s) => s.key)).not.toContain('staff');
     expect(screensFor(new Set(['admin:users:manage'])).map((s) => s.key)).toContain('staff');
     expect(screensFor(new Set(['admin:users:manage'])).map((s) => s.key)).not.toContain('roles');
-    expect(screensFor(new Set(['*'])).map((s) => s.key)).toEqual(['home', 'staff', 'roles', 'account', 'shortcuts']);
+    expect(screensFor(new Set(['*'])).map((s) => s.key)).toEqual(['home', 'staff', 'roles', 'notifications', 'account', 'shortcuts']);
   });
   it('finds the screen a path belongs to', () => {
+    expect(screenOf('/notifications')?.key).toBe('notifications');
     expect(screenOf('/admin/staff/usr-arun')?.key).toBe('staff');
     expect(screenOf('/admin/roles/new')?.key).toBe('roles');
     expect(screenOf('/')?.key).toBe('home');
@@ -30,5 +32,26 @@ describe('Go To matching', () => {
   });
   it('an empty search shows everything', () => {
     expect(matches(roles, '   ')).toBe(true);
+  });
+});
+
+describe('who may open a page (sign-in sends people back only where they may go)', () => {
+  const guard = new Set(['dispatch:gate_check', 'staff:crew_view']);
+  it('lets the gate open its own desk, not the godown stock page another person left open', () => {
+    expect(mayOpen('/security/trips', guard)).toBe(true);
+    expect(mayOpen('/inventory/stock', guard)).toBe(false);
+  });
+  it('opens everyone’s own screens, and supervisor screens only by their permission', () => {
+    expect(mayOpen('/account', guard)).toBe(true);
+    expect(mayOpen('/notifications', guard)).toBe(true);
+    expect(mayOpen('/admin/staff', guard)).toBe(false);
+    expect(mayOpen('/admin/staff/usr-anjali', new Set(['*']))).toBe(true);
+  });
+});
+
+describe('the picker finds a book by its code', () => {
+  it('"ctl" finds Choice Trade Links (its code is the hint shown beside it)', () => {
+    expect(matches({ label: 'Choice Trade Links', hint: 'CTL' }, 'ctl')).toBe(true);
+    expect(matches({ label: 'Food Solutions', hint: 'FS' }, 'ctl')).toBe(false);
   });
 });

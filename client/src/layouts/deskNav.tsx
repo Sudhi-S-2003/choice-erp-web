@@ -1,0 +1,314 @@
+// The desks' side menu (billing, supervisor, purchase, management), as data. Every group and every item names the
+// permission rule that lets a person in: the rule of the desk gate its page sits behind (auth/deskAccess.ts, built from
+// the backend routes), and for one desk's own work a rule held BY NAME, where the supervisor's wildcard does not count.
+// Nothing here knows a role: a custom role sees exactly the menus its permissions open (rule.md, section 1).
+import {
+  AlertTriangle,
+  ArrowDownToLine,
+  BadgePercent,
+  Banknote,
+  BarChart3,
+  BookUser,
+  Building2,
+  CalendarCheck,
+  CarFront,
+  ClipboardList,
+  FileCheck2,
+  FileMinus2,
+  FilePlus2,
+  FileSpreadsheet,
+  History,
+  Keyboard,
+  LayoutDashboard,
+  Mail,
+  MailPlus,
+  Package,
+  PackagePlus,
+  PackageSearch,
+  ReceiptText,
+  RefreshCw,
+  Scale,
+  ScanLine,
+  Settings2,
+  ShieldCheck,
+  Tags,
+  Truck,
+  Users,
+  UsersRound,
+  Vault,
+  Wallet,
+  Warehouse,
+} from 'lucide-react';
+import { useCallback, type ReactNode } from 'react';
+import type { Permission } from '../auth/permissions.generated';
+import { ACCESS } from '../auth/access';
+import { DESK_ACCESS, DESK_BY_NAME } from '../auth/deskAccess';
+import { allows as rulePasses, heldByName } from '../auth/can';
+import { homeFor, type Desk, type DeskKey } from '../auth/desks';
+import { ROUTES, type RouteKey } from '../auth/routes.generated';
+import { useActor } from '../hooks/useActor';
+
+type Rule = readonly Permission[];
+
+export interface NavItem {
+  to: string;
+  label: string;
+  icon: ReactNode;
+  /**
+   * The backend routes that fill the page: it shows only to a person who may read one of them. The desk gate opens on any
+   * one of the desk's permissions, so without this the MD (who reads invoices and customers, not orders) was offered
+   * Orders, Dispatch and Credit approvals, which then showed empty lists.
+   */
+  reads?: readonly RouteKey[];
+  /** Shown when the person passes this rule (any one permission; the wildcard counts). */
+  rule: Rule;
+  /** …and also holds one of these by name (the wildcard does not count). */
+  byName?: Rule;
+  count?: number;
+  tone?: 'rose' | 'amber';
+}
+
+export interface NavGroup {
+  /** The desk the group's pages belong to: the open desk's group comes first. */
+  desk: DeskKey;
+  title: string;
+  /** The whole group is hidden without it. */
+  rule: Rule;
+  items: NavItem[];
+}
+
+export interface NavChecks {
+  allows(rule: Rule): boolean;
+  byName(rule: Rule): boolean;
+  /** May the person call this route (its permissions, from auth/routes.generated.ts)? */
+  reads(route: RouteKey): boolean;
+}
+
+/** The badge counts the menu shows (work waiting). */
+export interface NavCounts {
+  flagged: number;
+  creditHolds: number;
+  priceHolds: number;
+  poApprovals: number;
+  billApprovals: number;
+  countApprovals: number;
+  orderScans: number;
+  billScans: number;
+  pendingProducts: number;
+  incomingOpen: number;
+  creditNoteFlags: number;
+  cashStockWaiting: number;
+  /** Tally jobs waiting to be sent, and those that failed and need a person (that count shows first, in rose). */
+  tally: { count: number; needsPerson: number };
+}
+
+/** The groups after the open desk's own, in this order. */
+const GROUP_ORDER: readonly DeskKey[] = ['billing', 'admin', 'purchase', 'management'];
+
+const icon = 'h-[18px] w-[18px]';
+
+function groups(checks: NavChecks, c: NavCounts): NavGroup[] {
+  const tallyCount = c.tally.needsPerson || c.tally.count || 0;
+  const tallyTone = c.tally.needsPerson ? ('rose' as const) : ('amber' as const);
+  return [
+    {
+      desk: 'billing',
+      title: 'Sales desk',
+      rule: DESK_ACCESS.billingDesk,
+      items: [
+        { to: '/billing/overview', label: 'Overview', icon: <LayoutDashboard className={icon} />, reads: ['GET /orders/overview'], rule: DESK_ACCESS.billingDesk },
+        { to: '/billing/new', label: 'New order', icon: <FilePlus2 className={icon} />, reads: ['POST /orders'], rule: DESK_ACCESS.billingDesk },
+        { to: '/billing/scan', label: 'Scan order', icon: <ScanLine className={icon} />, reads: ['GET /documents'], rule: DESK_ACCESS.billingDesk, count: c.orderScans, tone: 'amber' },
+        { to: '/billing/orders', label: 'Orders', icon: <ClipboardList className={icon} />, reads: ['GET /orders'], rule: DESK_ACCESS.billingDesk },
+        { to: '/billing/discrepancies', label: 'Discrepancies', icon: <AlertTriangle className={icon} />, reads: ['GET /orders'], rule: DESK_ACCESS.billingDesk, count: c.flagged, tone: 'amber' },
+        { to: '/billing/dispatch', label: 'Dispatch', icon: <Truck className={icon} />, reads: ['GET /dispatch/trips'], rule: DESK_ACCESS.billingDesk },
+        { to: '/billing/receipts', label: 'Receipts', icon: <ReceiptText className={icon} />, reads: ['GET /receivables/receipts'], rule: DESK_ACCESS.billingDesk },
+        { to: '/billing/customers', label: 'Customers & dues', icon: <BookUser className={icon} />, reads: ['GET /receivables'], rule: DESK_ACCESS.billingDesk },
+        { to: '/billing/counter', label: 'Counter closing', icon: <Vault className={icon} />, reads: ['GET /counter/day'], rule: DESK_ACCESS.billingDesk },
+        { to: '/billing/credit-notes', label: 'Credit notes', icon: <FileMinus2 className={icon} />, reads: ['GET /receivables/credit-notes'], rule: DESK_ACCESS.billingDesk, count: c.creditNoteFlags, tone: 'amber' },
+        { to: '/billing/office-cash', label: 'Office cash', icon: <Banknote className={icon} />, reads: ['GET /office-cash'], rule: DESK_ACCESS.billingDesk },
+        { to: '/billing/codes', label: 'Product codes', icon: <Keyboard className={icon} />, reads: ['GET /inventory/items'], rule: DESK_ACCESS.billingDesk },
+        { to: '/billing/crew', label: 'Crew board', icon: <UsersRound className={icon} />, reads: ['GET /staff/crew-board'], rule: DESK_ACCESS.billingDesk },
+        { to: '/billing/email', label: 'E-mail outbox', icon: <Mail className={icon} />, reads: ['GET /email/outbox'], rule: DESK_ACCESS.billingDesk },
+        { to: '/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} />, rule: DESK_ACCESS.billingDesk, byName: DESK_BY_NAME.billingWork },
+      ],
+    },
+    {
+      desk: 'admin',
+      title: 'Supervisor',
+      rule: DESK_ACCESS.supervisorDesk,
+      items: [
+        { to: '/admin/overrides', label: 'Credit approvals', icon: <ShieldCheck className={icon} />, reads: ['GET /orders/credit-overrides'], rule: DESK_ACCESS.supervisorDesk, count: c.creditHolds },
+        { to: '/admin/price-approvals', label: 'Price approvals', icon: <BadgePercent className={icon} />, reads: ['GET /orders'], rule: DESK_ACCESS.supervisorDesk, count: c.priceHolds },
+        { to: '/admin/cash-stock-approvals', label: 'Cash & stock approvals', icon: <Scale className={icon} />, reads: ['GET /receivables/credit-notes', 'GET /office-cash', 'GET /stock-docs'], rule: DESK_ACCESS.supervisorDesk, count: c.cashStockWaiting, tone: 'amber' },
+        // The vehicle master: the supervisor adds and edits (logistics:vehicle_manage), the MD reads it
+        { to: '/admin/vehicles', label: 'Vehicles', icon: <CarFront className={icon} />, reads: ['GET /fleet/vehicles'], rule: DESK_ACCESS.supervisorDesk },
+        // The supervisor's own menu
+        { to: '/admin/purchase-approvals', label: 'Purchase approvals', icon: <ShieldCheck className={icon} />, reads: ['GET /purchase/orders', 'GET /payables/bills'], rule: DESK_ACCESS.supervisorMenu, count: c.poApprovals + c.billApprovals, tone: 'amber' },
+        { to: '/admin/stocktake', label: 'Stock-take', icon: <CalendarCheck className={icon} />, reads: ['GET /inventory/stocktake/overview'], rule: DESK_ACCESS.supervisorMenu, count: c.countApprovals, tone: 'amber' },
+        { to: '/admin/staff', label: 'Staff & roles', icon: <Users className={icon} />, rule: ACCESS.staffScreen },
+        { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} />, reads: ['GET /inventory/items'], rule: DESK_ACCESS.supervisorMenu },
+        { to: '/admin/settings', label: 'Rules & settings', icon: <Settings2 className={icon} />, rule: DESK_ACCESS.supervisorMenu },
+        { to: '/admin/settings/tally', label: 'Tally sync', icon: <RefreshCw className={icon} />, reads: ['GET /tally/console'], rule: DESK_ACCESS.supervisorMenu, count: tallyCount, tone: tallyTone },
+        { to: '/admin/email', label: 'Customer e-mail', icon: <MailPlus className={icon} />, reads: ['GET /email/settings'], rule: DESK_ACCESS.supervisorMenu },
+        // The MD's own items on this menu (the rules' screens they view, not edit)
+        { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} />, reads: ['GET /inventory/items'], rule: DESK_ACCESS.supervisorDesk, byName: DESK_BY_NAME.mdOwn },
+        { to: '/admin/settings/company', label: 'Company master', icon: <Building2 className={icon} />, reads: ['GET /compliance/companies'], rule: DESK_ACCESS.supervisorDesk, byName: DESK_BY_NAME.mdOwn },
+        { to: '/admin/settings/tally', label: 'Tally sync', icon: <RefreshCw className={icon} />, reads: ['GET /tally/console'], rule: DESK_ACCESS.supervisorDesk, byName: DESK_BY_NAME.mdOwn, count: tallyCount, tone: tallyTone },
+      ],
+    },
+    {
+      desk: 'purchase',
+      title: 'Purchase',
+      rule: DESK_ACCESS.purchaseDesk,
+      items: [
+        // The approvals count is purchase's own work, so it shows for those who raise purchase orders by name
+        { to: '/purchase/orders', label: 'Purchase orders', icon: <ClipboardList className={icon} />, reads: ['GET /purchase/orders'], rule: DESK_ACCESS.purchaseDesk, count: checks.byName(DESK_BY_NAME.purchaseWork) ? c.poApprovals : undefined, tone: 'amber' },
+        { to: '/purchase/receiving', label: 'Receiving', icon: <PackageSearch className={icon} />, reads: ['GET /purchase/receiving'], rule: DESK_ACCESS.purchaseDesk },
+        { to: '/purchase/incoming', label: 'Incoming (sister)', icon: <ArrowDownToLine className={icon} />, reads: ['GET /purchase/incoming'], rule: DESK_ACCESS.purchaseDesk, count: c.incomingOpen, tone: 'amber' },
+        { to: '/purchase/bills', label: 'Supplier bills', icon: <FileCheck2 className={icon} />, reads: ['GET /payables/bills'], rule: DESK_ACCESS.purchaseDesk },
+        { to: '/purchase/scan', label: 'Scan bill', icon: <ScanLine className={icon} />, reads: ['GET /documents'], rule: DESK_ACCESS.purchaseDesk, count: c.billScans, tone: 'amber' },
+        { to: '/purchase/new-products', label: 'New products', icon: <PackagePlus className={icon} />, reads: ['GET /products/requests'], rule: DESK_ACCESS.purchaseDesk, count: c.pendingProducts, tone: 'amber' },
+        // The item master: purchase and the supervisor edit it (product:master_manage), anyone who reads stock sees it
+        { to: '/purchase/items', label: 'Items', icon: <Package className={icon} />, reads: ['GET /inventory/items'], rule: DESK_ACCESS.purchaseDesk },
+        { to: '/purchase/prices', label: 'Price lists', icon: <Tags className={icon} />, reads: ['GET /inventory/price-lists'], rule: DESK_ACCESS.purchaseDesk },
+        { to: '/purchase/payments', label: 'Supplier payments', icon: <Wallet className={icon} />, reads: ['GET /payables/payments'], rule: DESK_ACCESS.purchaseDesk },
+        { to: '/purchase/suppliers', label: 'Suppliers', icon: <Truck className={icon} />, reads: ['GET /purchase/suppliers'], rule: DESK_ACCESS.purchaseDesk },
+        { to: '/purchase/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} />, rule: DESK_ACCESS.purchaseDesk, byName: DESK_BY_NAME.purchaseWork },
+      ],
+    },
+    {
+      desk: 'management',
+      title: 'Management',
+      rule: DESK_ACCESS.managementDesk,
+      items: [
+        { to: '/management/dashboard', label: 'MD dashboard', icon: <BarChart3 className={icon} />, reads: ['GET /analytics/dashboard'], rule: DESK_ACCESS.managementDesk },
+        // Reports sits behind the sales desk's gate; the activity log and the fleet board behind the supervisor's
+        { to: '/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} />, rule: DESK_ACCESS.billingDesk },
+        { to: '/admin/activity', label: 'Activity log', icon: <History className={icon} />, reads: ['GET /activity'], rule: DESK_ACCESS.supervisorDesk },
+        { to: '/admin/fleet', label: 'Fleet board', icon: <CarFront className={icon} />, reads: ['GET /fleet/board'], rule: DESK_ACCESS.supervisorDesk },
+      ],
+    },
+  ];
+}
+
+/** No work counts: for a list of the pages alone (Go To, F10). */
+export const NO_COUNTS: NavCounts = {
+  flagged: 0,
+  creditHolds: 0,
+  priceHolds: 0,
+  poApprovals: 0,
+  billApprovals: 0,
+  countApprovals: 0,
+  orderScans: 0,
+  billScans: 0,
+  pendingProducts: 0,
+  incomingOpen: 0,
+  creditNoteFlags: 0,
+  cashStockWaiting: 0,
+  tally: { count: 0, needsPerson: 0 },
+};
+
+export type PhoneDesk = 'inventory' | 'security' | 'driver';
+
+/**
+ * The phone desks' pages (godown, gate, driver) in their bottom-bar order. The layouts add each one's icon and count
+ * (layouts/Layouts.tsx); Go To lists them for whoever passes the desk's gate. The godown's transfers show in its bar only
+ * when the book has more than one godown.
+ */
+export interface PhonePage {
+  to: string;
+  label: string;
+  /** The route that fills the page: the tab, Go To and the page check show it only to a person who may read it. */
+  reads: readonly RouteKey[];
+}
+
+export const PHONE_NAV: Record<PhoneDesk, readonly PhonePage[]> = {
+  inventory: [
+    { to: '/inventory/queue', label: 'Pick queue', reads: ['GET /inventory/queue'] },
+    { to: '/inventory/receiving', label: 'Receive', reads: ['GET /purchase/receiving/inspection-queue'] },
+    { to: '/inventory/returns', label: 'Returns', reads: ['GET /inventory/returns'] },
+    { to: '/inventory/counts', label: 'Counts', reads: ['GET /inventory/stocktake/counts-due'] },
+    { to: '/inventory/alerts', label: 'Alerts', reads: ['GET /inventory/alerts'] },
+    { to: '/inventory/transfers', label: 'Transfers', reads: ['GET /inventory/transfers'] },
+    { to: '/inventory/damaged', label: 'Damage', reads: ['GET /inventory/damage-log'] },
+    { to: '/inventory/stock-docs', label: 'Write-offs', reads: ['GET /stock-docs'] },
+    { to: '/inventory/stock', label: 'Stock', reads: ['GET /inventory/items'] },
+    { to: '/inventory/crew', label: 'Crew', reads: ['GET /staff/crew-board'] },
+  ],
+  security: [
+    { to: '/security/trips', label: 'Load check', reads: ['GET /security/loading-trips'] },
+    { to: '/security/crew', label: 'Crew', reads: ['GET /staff/crew-board'] },
+  ],
+  driver: [
+    { to: '/driver/run-sheet', label: 'Run sheet', reads: ['GET /driver/trips'] },
+    { to: '/driver/crew', label: 'Crew', reads: ['GET /staff/crew-board'] },
+  ],
+};
+
+/** A page with routes to read shows when the person may read one of them; a page without `reads` follows its rules alone. */
+const pageReadable = (item: Pick<NavItem, 'reads'>, checks: Pick<NavChecks, 'reads'>) => !item.reads || item.reads.some((r) => checks.reads(r));
+
+const ANYONE: NavChecks = { allows: () => true, byName: () => true, reads: () => true };
+
+/**
+ * The routes a desk page reads, by its address (the first menu item for it), for the page check of a screen opened by
+ * address or bookmark (layouts/Layouts.tsx): undefined for a page the menus do not list.
+ */
+export function pageReads(path: string): readonly RouteKey[] | undefined {
+  for (const g of groups(ANYONE, NO_COUNTS)) for (const i of g.items) if (i.to === path) return i.reads;
+  for (const pages of Object.values(PHONE_NAV)) for (const p of pages) if (p.to === path) return p.reads;
+  return undefined;
+}
+
+/**
+ * Where a desk opens for this person: the first page of it they may read (its own menu group, or its phone tabs, in order),
+ * else its usual entry. The desk gates open on any one of a desk's permissions (the MD views every desk through the
+ * dashboard's), so the usual entry can be a page the person cannot read; this never opens on a refusal.
+ */
+export function deskEntry(desk: Desk, checks: NavChecks): string {
+  if (desk.phone) return PHONE_NAV[desk.key as PhoneDesk].find((p) => pageReadable(p, checks))?.to ?? desk.entry;
+  const group = groups(checks, NO_COUNTS).find((g) => g.desk === desk.key);
+  const first = group?.items.find((i) => checks.allows(i.rule) && (!i.byName || checks.byName(i.byName)) && pageReadable(i, checks));
+  return first?.to ?? desk.entry;
+}
+
+/**
+ * The menu for the open desk: the groups and items the person's permissions open, the open desk's group first, each page
+ * once (the first group that offers it keeps it).
+ */
+export function deskNav(desk: DeskKey, checks: NavChecks, counts: NavCounts): NavGroup[] {
+  const seen = new Set<string>();
+  const visible = (item: NavItem) => checks.allows(item.rule) && (!item.byName || checks.byName(item.byName)) && pageReadable(item, checks);
+  const order = [desk, ...GROUP_ORDER.filter((d) => d !== desk)];
+  return groups(checks, counts)
+    .filter((g) => checks.allows(g.rule))
+    .sort((a, b) => order.indexOf(a.desk) - order.indexOf(b.desk))
+    .map((g) => ({
+      ...g,
+      items: g.items.filter((i) => {
+        if (!visible(i) || seen.has(i.to)) return false;
+        seen.add(i.to);
+        return true;
+      }),
+    }))
+    .filter((g) => g.items.length > 0);
+}
+
+/** The menu checks for a set of held permissions, outside React (sign-in, redirects). */
+export function checksFor(held: ReadonlySet<string>): NavChecks {
+  return {
+    allows: (rule) => rulePasses(held, rule),
+    byName: (rule) => rule.some((p) => heldByName(held, p)),
+    reads: (route) => rulePasses(held, ROUTES[route].anyOf),
+  };
+}
+
+/** The person's home screen, opening their desk on its first page they may read (never on a refusal). */
+export const homeEntry = (held: ReadonlySet<string>) => homeFor(held, (d) => deskEntry(d, checksFor(held)));
+
+/** Where each desk opens for the signed-in person: for desk links, the desk switcher and Go To. */
+export function useDeskEntry(): (desk: Desk) => string {
+  const { allows, canByName } = useActor();
+  return useCallback((desk: Desk) => deskEntry(desk, { allows, byName: canByName, reads: (route) => allows(ROUTES[route].anyOf) }), [allows, canByName]);
+}

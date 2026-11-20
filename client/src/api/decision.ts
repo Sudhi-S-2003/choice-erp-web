@@ -1,5 +1,6 @@
 // What the client does with each refusal: the decision table of the Phase 1 plan (Stage 1, item 4), as a pure function so
 // it can be tested row by row.
+import { ENDPOINTS } from './endpoints';
 
 /**
  * The auth routes whose 401 is an answer about what was typed (a wrong password, an unknown token), never a sign that the
@@ -7,15 +8,15 @@
  * on the signed-in person.
  */
 export const PUBLIC_AUTH_PATHS = [
-  '/auth/login',
-  '/auth/refresh',
-  '/auth/reauthenticate-remember-me',
-  '/auth/change-temporary-password',
-  '/auth/forgot-password',
-  '/auth/reset-password',
+  ENDPOINTS.auth.login,
+  ENDPOINTS.auth.refresh,
+  ENDPOINTS.auth.rememberMe,
+  ENDPOINTS.auth.changeTemporaryPassword,
+  ENDPOINTS.auth.forgotPassword,
+  ENDPOINTS.auth.resetPassword,
 ] as const;
 
-const NO_REFRESH_PATHS: readonly string[] = [...PUBLIC_AUTH_PATHS, '/auth/change-password'];
+const NO_REFRESH_PATHS: readonly string[] = [...PUBLIC_AUTH_PATHS, ENDPOINTS.auth.changePassword];
 
 export const isPublicAuthPath = (path: string) => (PUBLIC_AUTH_PATHS as readonly string[]).includes(stripQuery(path));
 const stripQuery = (path: string) => path.split('?')[0];

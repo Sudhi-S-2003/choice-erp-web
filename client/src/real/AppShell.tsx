@@ -1,14 +1,19 @@
 // The real app's main frame: the sidebar of the screens and desks the person may open, the top bar (book, acting role,
 // account menu), and the global keys (real/shell.tsx). Every list is filtered by permission; no role name is tested.
-// A desk opens in its own layout (real/DeskFrame.tsx), outside this frame.
+// A desk opens in its own layout (real/Desks.tsx), outside this frame.
 import { Menu as MenuIcon } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { useSession } from '../auth/session';
+import { useAppBar } from '../lib/appTop';
 import { BrandMark } from '../components/BrandMark';
+import { ScreenBoundary } from '../components/ErrorScreen';
 import { Menu } from '../components/Menu';
+import { SkipLink } from '../components/SkipLink';
+import { useFocusRecovery } from '../components/useFocusRecovery';
 import { cx } from '../components/ui';
-import { practiceDesksFor, type PracticeDesk } from './practiceDesks';
+import { desksFor, type Desk } from '../auth/desks';
+import { useDeskEntry } from '../layouts/deskNav';
 import { screensFor, type Screen } from './screens';
 import { TopBarControls, useShellCommands } from './shell';
 
@@ -20,11 +25,21 @@ export function AppShell() {
   const shell = useShellCommands();
 
   const screens = useMemo(() => screensFor(permissions), [permissions]);
-  const desks = useMemo(() => practiceDesksFor(permissions), [permissions]);
+  const desks = useMemo(() => desksFor(permissions), [permissions]);
+  const entryOf = useDeskEntry();
   const main = useRef<HTMLElement>(null);
+  const appBar = useAppBar();
 
+  useFocusRecovery();
   // A new screen: focus moves to its content, so a keyboard user starts there (not on the link they left)
   const firstPath = useRef(location.pathname);
+  // Arrived from a desk (the control pressed left with that frame): focus the content, as for any new screen. Not on a
+  // fresh page load or Back/Forward (POP).
+  const arrival = useNavigationType();
+  useEffect(() => {
+    if (arrival !== 'POP' && (!document.activeElement || document.activeElement === document.body)) main.current?.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the frame opens
+  }, []);
   useEffect(() => {
     if (location.pathname === firstPath.current) return;
     firstPath.current = '';
@@ -36,14 +51,15 @@ export function AppShell() {
   const phoneItems = [
     ...screens.map((s) => ({ key: s.key, label: s.label, text: s.label, onSelect: () => navigate(s.route) })),
     ...(desks.length ? [{ key: 'desks-h', kind: 'heading' as const, label: 'Desks' }] : []),
-    ...desks.map((d) => ({ key: `desk-${d.key}`, label: d.label, text: d.label, hint: 'Practice data', onSelect: () => navigate(d.entry) })),
+    ...desks.map((d) => ({ key: `desk-${d.key}`, label: d.label, text: d.label, onSelect: () => navigate(entryOf(d)) })),
   ];
 
   return (
     <div className="min-h-screen lg:flex">
-      <aside className="hidden w-60 shrink-0 border-r border-slate-200 bg-white lg:block">
+      <SkipLink />
+      <aside className="hidden w-60 shrink-0 border-r border-slate-200 bg-white lg:block no-print">
         <div className="sticky top-0 flex h-screen flex-col">
-          <div className="flex h-14 items-center gap-2 px-4">
+          <div className="flex h-14 shrink-0 items-center gap-2 border-b border-slate-200 px-4">
             <BrandMark />
             <span className="font-display text-sm font-bold text-slate-900">Choice ERP</span>
           </div>
@@ -55,14 +71,15 @@ export function AppShell() {
       </aside>
 
       <div className="min-w-0 flex-1">
-        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95">
+        {/* Pinned at the top: screens keep clear of it (lib/appTop.ts) */}
+        <header ref={appBar} className="sticky top-0 z-30 border-b border-slate-200 bg-white no-print">
           <div className="flex h-14 items-center gap-2 px-3 sm:gap-3 sm:px-5">
             <div className="lg:hidden">
               <Menu
                 ariaLabel="Screens and desks"
                 align="start"
                 label={<MenuIcon className="h-5 w-5" />}
-                buttonClassName="inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100"
+                buttonClassName="inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 [@media(pointer:coarse)]:h-12 [@media(pointer:coarse)]:w-12"
                 items={phoneItems}
               />
             </div>
@@ -72,8 +89,8 @@ export function AppShell() {
           </div>
         </header>
 
-        <main ref={main} id="main" tabIndex={-1} className="mx-auto max-w-6xl px-4 py-6 focus:outline-none sm:px-6">
-          <Outlet />
+        <main ref={main} id="main" tabIndex={-1} className="mx-auto max-w-[1440px] px-4 py-6 focus:outline-none sm:px-6">
+          <ScreenBoundary><Outlet /></ScreenBoundary>
         </main>
       </div>
 
@@ -88,19 +105,20 @@ const linkClass = ({ isActive }: { isActive: boolean }) =>
     isActive ? 'bg-brand-50 font-semibold text-brand-800' : 'text-slate-700 hover:bg-slate-100',
   );
 
-function Nav({ screens, desks }: { screens: readonly Screen[]; desks: readonly PracticeDesk[] }) {
+function Nav({ screens, desks }: { screens: readonly Screen[]; desks: readonly Desk[] }) {
+  const entryOf = useDeskEntry();
   const groups = useMemo(() => {
     const order: Screen['group'][] = ['Supervisor', 'You', 'Help'];
     return order.map((g) => ({ group: g, items: screens.filter((s) => s.group === g) })).filter((g) => g.items.length);
   }, [screens]);
   return (
-    <nav aria-label="Screens and desks" className="flex-1 overflow-y-auto px-2">
+    <nav aria-label="Screens and desks" className="scroll-thin flex-1 overflow-y-auto px-2 pt-3">
       {desks.length > 0 && (
         <div className="mb-4">
           <div className="px-3 pb-1 text-label-sm font-semibold uppercase tracking-wider text-slate-400">Desks</div>
           {desks.map((d) => (
-            // Each desk opens in its own layout; until it is on the real API it runs on practice data
-            <NavLink key={d.key} to={d.entry} className={linkClass} title="Opens in its own layout. Practice data until this desk is connected to the company's books.">
+            // Each desk opens in its own layout
+            <NavLink key={d.key} to={entryOf(d)} className={linkClass} title="Opens in its own layout">
               {d.label}
             </NavLink>
           ))}

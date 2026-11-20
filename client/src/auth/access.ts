@@ -32,18 +32,6 @@ export const ACCESS = {
   rolesScreen: route('GET /admin/roles'),
   roleCreate: route('POST /admin/roles'),
   roleEdit: route('PUT /admin/roles/:id'),
-  permissionCatalogue: route('GET /admin/permissions'),
-
-  // The person's own account: open to anyone signed in
-  ownAccount: route('GET /auth/sessions', 'POST /auth/change-password'),
-  actingRole: route('POST /auth/acting-role'),
-
-  // The desks, each by the route its first screen calls (Phase 2 makes them live, one by one)
-  billingDesk: route('POST /orders'),
-  inventoryDesk: route('GET /inventory/stock'),
-  purchaseDesk: route('GET /purchase/orders'),
-  securityDesk: route('GET /security/loading-trips'),
-  driverDesk: route('GET /driver/trips'),
   managementDesk: route('GET /analytics/dashboard'),
 
   // TallyPrime's voucher keys, each by the route its screen saves through

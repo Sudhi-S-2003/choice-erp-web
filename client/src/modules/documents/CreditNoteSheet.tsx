@@ -3,7 +3,7 @@ import { QrCode as QrImage } from '../../components/QrCode';
 import { amountInWords, hsnSummary } from '../../lib/calc';
 import { formatDateTime, formatINR, formatQty } from '../../lib/format';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
-import type { CreditNoteView } from '../../services/creditNotes';
+import type { CreditNoteView } from '../../domain/creditNotes';
 import { CompanyHeader } from '../billing/shared';
 
 const label = 'text-[11px] font-bold uppercase tracking-wider text-slate-400';
@@ -29,7 +29,7 @@ export function CreditNoteSheet({ note: n }: { note: CreditNoteView }) {
               <span className="ml-3 font-bold uppercase tracking-wider text-slate-400">Ack Date </span>
               {formatDateTime(n.einvoice.ackDate)}
             </div>
-            <div className="text-[11px] font-semibold text-amber-700">DEMO e-Invoice (document type CRN): generated locally, not registered with the IRP</div>
+            <div className="text-[11px] font-semibold text-amber-700">e-Invoice (document type CRN): not registered with the IRP, a stand-in until the GSP connection is live</div>
           </div>
           <QrImage value={n.einvoice.signedQr} size={84} className="shrink-0" />
         </div>
@@ -88,12 +88,12 @@ export function CreditNoteSheet({ note: n }: { note: CreditNoteView }) {
                 <div className="text-[11px] text-slate-500">HSN {l.hsnCode}</div>
               </td>
               <td className="text-right tabular-nums">{l.qty != null ? `${formatQty(l.qty, l.item.uomPrecision)} ${l.item.primaryUom}` : 'Value only'}</td>
-              <td className="text-right tabular-nums">{l.rate != null ? l.rate.toFixed(2) : '—'}</td>
-              <td className="text-right tabular-nums">{l.taxableAmount.toFixed(2)}</td>
+              <td className="text-right tabular-nums">{l.rate != null ? formatINR(l.rate) : '—'}</td>
+              <td className="text-right tabular-nums">{formatINR(l.taxableAmount)}</td>
               <td className="text-right tabular-nums">
-                {l.gstRate}%<div className="text-[11px] text-slate-500">{inter ? `IGST ${l.igstAmount.toFixed(2)}` : (l.cgstAmount + l.sgstAmount).toFixed(2)}</div>
+                {l.gstRate}%<div className="text-[11px] text-slate-500">{inter ? `IGST ${formatINR(l.igstAmount)}` : formatINR(l.cgstAmount + l.sgstAmount)}</div>
               </td>
-              <td className="pr-1 text-right font-medium tabular-nums">{l.lineTotal.toFixed(2)}</td>
+              <td className="pr-1 text-right font-medium tabular-nums">{formatINR(l.lineTotal)}</td>
             </tr>
           ))}
         </tbody>
@@ -121,14 +121,14 @@ export function CreditNoteSheet({ note: n }: { note: CreditNoteView }) {
               {summary.map((s) => (
                 <tr key={`${s.hsnCode}-${s.gstRate}`} className="border-b border-slate-100">
                   <td className="py-0.5">{s.hsnCode}</td>
-                  <td className="text-right">{s.taxable.toFixed(2)}</td>
+                  <td className="text-right">{formatINR(s.taxable)}</td>
                   <td className="text-right">{s.gstRate}%</td>
                   {inter ? (
-                    <td className="text-right">{s.igst.toFixed(2)}</td>
+                    <td className="text-right">{formatINR(s.igst)}</td>
                   ) : (
                     <>
-                      <td className="text-right">{s.cgst.toFixed(2)}</td>
-                      <td className="text-right">{s.sgst.toFixed(2)}</td>
+                      <td className="text-right">{formatINR(s.cgst)}</td>
+                      <td className="text-right">{formatINR(s.sgst)}</td>
                     </>
                   )}
                 </tr>
@@ -150,7 +150,7 @@ export function CreditNoteSheet({ note: n }: { note: CreditNoteView }) {
             ].map(([k, v]) => (
               <tr key={k as string}>
                 <td className="pr-6 text-slate-600">{k}</td>
-                <td className="text-right">{(v as number).toFixed(2)}</td>
+                <td className="text-right">{formatINR(v as number)}</td>
               </tr>
             ))}
             <tr className="border-t border-slate-300 font-bold">

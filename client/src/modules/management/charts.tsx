@@ -1,7 +1,7 @@
 // Inline SVG charts for the management dashboard (no chart library). Marks follow the dataviz
 // specs: bars ≤ 24px with a 4px rounded data end, 2px surface gaps between stacked segments,
 // hairline grid, values in text tokens, and a hover tooltip on every bar.
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { cx } from '../../components/ui';
 import { formatINR, formatINRCompact } from '../../lib/format';
 
@@ -35,7 +35,25 @@ export function StackedColumns({
   onSelect?: (key: string) => void;
 }) {
   const [hover, setHover] = useState<number | null>(null);
+  // Touch has no hover: the first tap on a day shows its figures, a second tap opens it
+  const lastPointer = useRef<string>('mouse');
   const max = niceMax(Math.max(...data.map((d) => d.total)));
+  // The chart is one Tab stop: Left and Right move between days, Enter opens one, Escape hides the figures
+  const onKey = (e: KeyboardEvent<SVGSVGElement>) => {
+    if (!data.length) return;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setHover((h) => Math.min(Math.max((h ?? (e.key === 'ArrowRight' ? -1 : data.length)) + (e.key === 'ArrowRight' ? 1 : -1), 0), data.length - 1));
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      setHover(e.key === 'Home' ? 0 : data.length - 1);
+    } else if (e.key === 'Enter' && hover != null) onSelect?.(data[hover].key);
+    else if (e.key === 'Escape' && hover != null) {
+      // Taken here, so the same press does not also go back a screen (the shell's Esc); with no day shown it does
+      e.preventDefault();
+      setHover(null);
+    }
+  };
   const plotW = W - PAD.l - PAD.r;
   const plotH = H - PAD.t - PAD.b;
   const slot = plotW / data.length;
@@ -45,7 +63,15 @@ export function StackedColumns({
 
   return (
     <div className="relative">
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Daily sales by customer type">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="h-auto w-full rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+        role="img"
+        aria-label={`Daily sales by customer type. Use the left and right arrow keys to read each day${onSelect ? ', Enter to open it' : ''}.`}
+        tabIndex={0}
+        onKeyDown={onKey}
+        onBlur={() => setHover(null)}
+      >
         {ticks.map((t) => (
           <g key={t}>
             <line x1={PAD.l} x2={W - PAD.r} y1={y(t)} y2={y(t)} stroke={t === 0 ? '#cdd6d9' : '#ecf5f9'} strokeWidth={1} />
@@ -84,17 +110,23 @@ export function StackedColumns({
                 height={plotH + PAD.b}
                 fill="transparent"
                 className={onSelect ? 'cursor-pointer' : undefined}
+                onPointerDown={(e) => (lastPointer.current = e.pointerType)}
                 onMouseEnter={() => setHover(i)}
                 onMouseLeave={() => setHover(null)}
-                onClick={() => onSelect?.(d.key)}
+                onClick={() => {
+                  if (lastPointer.current !== 'mouse' && hover !== i) setHover(i);
+                  else onSelect?.(d.key);
+                }}
               />
             </g>
           );
         })}
       </svg>
-      {hover != null && (
+      {hover != null && data[hover] && (
         <div
-          className="pointer-events-none absolute top-0 z-10 w-52 rounded-xl bg-white p-3 text-xs shadow-lift ring-1 ring-slate-900/10"
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute top-0 z-10 w-52 max-w-full rounded-xl bg-white p-3 text-xs shadow-lift ring-1 ring-slate-900/10"
           style={{ left: `clamp(0px, calc(${((PAD.l + slot * hover + slot / 2) / W) * 100}% - 104px), calc(100% - 208px))` }}
         >
           {data[hover].tooltip}

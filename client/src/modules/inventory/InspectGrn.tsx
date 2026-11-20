@@ -3,20 +3,21 @@
 // is accepted. Only the accepted quantity enters stock; excess over the PO is flagged and never accepted;
 // any other quantity not accepted needs a reason (damaged, wrong item / brand, short expiry).
 import { AlertTriangle, ArrowLeft, CheckCircle2, PackageCheck } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SyncChip } from '../../components/Offline';
-import { Badge, Button, cx } from '../../components/ui';
+import { Badge, Button, DateField, EmptyState, NumberInput, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useReceivingNote, useSettings } from '../../hooks/useApi';
+import { useCompanyRules, useReceivingNote } from '../../hooks/useApi';
 import { round3 } from '../../lib/calc';
-import { daysUntil, formatExpiry, formatQty } from '../../lib/format';
+import { countOf, daysUntil, formatExpiry, formatQty } from '../../lib/format';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
-import { localDate } from '../../services/orders';
-import { REJECT_REASON_LABEL, type GrnView } from '../../services/purchase';
+import { localDate } from '../../domain/orders';
+import { REJECT_REASON_LABEL, type GrnView } from '../../domain/purchase';
 import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import type { GoodsCondition, RejectReason } from '../../types';
+import { PhoneReadProblem, PhoneSheetSkeleton, readProblem } from './PhoneSkeletons';
 
 type Reason = Exclude<RejectReason, 'EXCESS'>;
 interface Check {
@@ -57,9 +58,12 @@ function evaluate(l: Line, c: Check) {
 
 export default function InspectGrn() {
   const { id } = useParams();
-  const { data: grn, isLoading } = useReceivingNote(id);
-  const { data: settings } = useSettings();
+  const grnQ = useReceivingNote(id);
+  const { data: grn } = grnQ;
+  const problem = readProblem(grnQ);
+  const { data: rules } = useCompanyRules();
   const actor = useActor();
+  const fieldId = useId();
   const navigate = useNavigate();
   const [checks, setChecks] = useState<Record<string, Check>>({});
   useEffect(() => {
@@ -92,16 +96,43 @@ export default function InspectGrn() {
     ),
   );
 
-  if (isLoading) return null;
-  if (!grn) return <p className="p-4 text-slate-500">Receiving note not found.</p>;
+  if (!grn) {
+    return (
+      <>
+        <MobileHeader
+          subtitle={
+            <Link to="/inventory/receiving" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
+              <ArrowLeft className="h-3.5 w-3.5" /> Receiving
+            </Link>
+          }
+          title="Inspect delivery"
+        />
+        <MobileSheet wide>
+          {problem === 'loading' ? (
+            <PhoneSheetSkeleton lines={3} label="Loading the receiving note…" />
+          ) : problem === 'offline' || problem === 'failed' ? (
+            <PhoneReadProblem problem={problem} query={grnQ} what="the receiving note" />
+          ) : (
+            <EmptyState
+              icon={PackageCheck}
+              title="Receiving note not found"
+              description="It may already be inspected on another phone. Go back to the receiving queue to see what is still waiting."
+              actionLabel="Back to receiving"
+              onAction={() => navigate('/inventory/receiving')}
+            />
+          )}
+        </MobileSheet>
+      </>
+    );
+  }
   if (waiting) {
     return (
       <div className="mx-auto mt-10 max-w-md px-3">
         <div className="card space-y-2 p-6 text-center">
           <p className="font-semibold">{grn.grnNo}</p>
           <SyncChip refKey={`grn:${grn.id}`} op="inspectGrn" />
-          <p className="text-sm text-slate-500">Inspection saved on this phone. Stock is added when it syncs.</p>
-          <Link to="/inventory/receiving" className="inline-block font-semibold text-brand-700">
+          <p className="text-sm text-slate-600">Inspection saved on this phone. Stock is added when it syncs.</p>
+          <Link to="/inventory/receiving" className="inline-flex min-h-[48px] items-center font-semibold text-brand-700">
             Back to receiving
           </Link>
         </div>
@@ -113,7 +144,7 @@ export default function InspectGrn() {
       <div className="mx-auto mt-10 max-w-md px-3">
         <div className="card p-6 text-center">
           <p className="mb-2 font-semibold">{grn.grnNo} is already inspected.</p>
-          <Link to="/inventory/receiving" className="font-semibold text-brand-700">
+          <Link to="/inventory/receiving" className="inline-flex min-h-[48px] items-center font-semibold text-brand-700">
             Back to receiving
           </Link>
         </div>
@@ -126,7 +157,7 @@ export default function InspectGrn() {
   const done = evals.filter((e) => e?.ok).length;
   const acceptedTotal = grn.lines.filter((_, i) => (evals[i]?.accepted ?? 0) > 0).length;
   const set = (lineId: string, patch: Partial<Check>) => setChecks((s) => ({ ...s, [lineId]: { ...s[lineId], ...patch } }));
-  const near = settings?.nearExpiryDays ?? 30;
+  const near = rules?.nearExpiryDays ?? 30;
 
   return (
     <div className="pb-28">
@@ -152,7 +183,7 @@ export default function InspectGrn() {
             {grn.supplierDocNo} · {grn.po.poNo} · into <b>{grn.godown.name}</b>
           </div>
           {!mine && <p className="mt-2 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">Assigned to {grn.assignee?.fullName.split(' (')[0]}. Ask purchase to reassign it to you.</p>}
-          <p className="mt-2 text-xs text-slate-500">Count what actually arrived, read the batch and expiry off the label, and accept only sound goods. Nothing enters stock until you complete the inspection.</p>
+          <p className="mt-2 text-xs text-slate-600">Count what actually arrived, read the batch and expiry off the label, and accept only sound goods. Nothing enters stock until you complete the inspection.</p>
         </div>
         <ul className="space-y-3">
           {grn.lines.map((l, i) => {
@@ -166,7 +197,7 @@ export default function InspectGrn() {
                 <div className="flex items-start justify-between gap-3 p-4">
                   <div className="min-w-0">
                     <h4 className="text-base font-bold text-slate-900">{l.item.name}</h4>
-                    <div className="text-xs text-slate-500">
+                    <div className="text-xs text-slate-600">
                       SKU {l.item.sku} · ordered {formatQty(l.ordered, p)} · open {formatQty(e.open, p)} {l.item.primaryUom}
                     </div>
                   </div>
@@ -178,11 +209,11 @@ export default function InspectGrn() {
                   <div className="grid grid-cols-2 gap-2">
                     <label>
                       <span className="label">Received</span>
-                      <input
-                        type="number"
+                      <NumberInput
+                        large
                         inputMode="decimal"
                         min={0}
-                        className="input-lg text-right text-lg font-bold"
+                        className="text-right text-lg font-bold"
                         value={c.received}
                         onChange={(x) => {
                           const r = Number(x.target.value) || 0;
@@ -193,33 +224,45 @@ export default function InspectGrn() {
                     </label>
                     <label>
                       <span className="label">Accepted into stock</span>
-                      <input type="number" inputMode="decimal" min={0} className="input-lg text-right text-lg font-bold text-emerald-700" value={c.accepted} onChange={(x) => set(l.id, { accepted: x.target.value })} aria-label={`${l.item.name} accepted`} />
+                      <NumberInput large inputMode="decimal" min={0} className="text-right text-lg font-bold text-emerald-700" value={c.accepted} onChange={(x) => set(l.id, { accepted: x.target.value })} aria-label={`${l.item.name} accepted`} />
                     </label>
                   </div>
                   {e.received !== l.deliveredQty && <p className="text-xs text-amber-700">{formatQty(Math.abs(round3(l.deliveredQty - e.received)), p)} {e.received < l.deliveredQty ? 'short of' : 'more than'} the supplier's note.</p>}
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-2">
                     <label>
                       <span className="label">Batch no.</span>
                       <input className="input-lg font-mono uppercase" value={c.batch} onChange={(x) => set(l.id, { batch: x.target.value })} placeholder="From the label" aria-label={`${l.item.name} batch`} />
                     </label>
-                    <label>
-                      <span className="label">Expiry</span>
-                      <input type="date" className="input-lg" value={c.expiry} onChange={(x) => set(l.id, { expiry: x.target.value })} aria-label={`${l.item.name} expiry`} />
-                    </label>
+                    <div>
+                      <label htmlFor={`${fieldId}-${l.id}-expiry`} className="label">
+                        Expiry
+                      </label>
+                      <DateField id={`${fieldId}-${l.id}-expiry`} large value={c.expiry} onChange={(expiry) => set(l.id, { expiry })} ariaLabel={`${l.item.name} expiry`} />
+                    </div>
                   </div>
                   {l.existingBatches.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                      <span className="text-slate-500">Same batch as on the shelf?</span>
-                      {l.existingBatches.map((b) => (
-                        <button key={b.batchNumber} type="button" className="min-h-[36px] rounded-lg bg-slate-100 px-2.5 font-mono font-semibold text-slate-700 ring-1 ring-slate-200" onClick={() => set(l.id, { batch: b.batchNumber, expiry: b.expiryDate })}>
-                          {b.batchNumber} · {formatExpiry(b.expiryDate)}
-                        </button>
-                      ))}
+                    <div role="group" aria-label={`${l.item.name}: same batch as on the shelf`} className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="text-slate-600">Same batch as on the shelf?</span>
+                      {l.existingBatches.map((b) => {
+                        // Chosen once the batch box holds it (typed or picked here), so the button says so
+                        const chosen = c.batch.trim().toUpperCase() === b.batchNumber.toUpperCase();
+                        return (
+                          <button
+                            key={b.batchNumber}
+                            type="button"
+                            aria-pressed={chosen}
+                            className={cx('min-h-[48px] rounded-lg px-2.5 font-mono font-semibold ring-1', chosen ? 'bg-brand-600 text-white ring-brand-600' : 'bg-slate-100 text-slate-700 ring-slate-200')}
+                            onClick={() => set(l.id, { batch: b.batchNumber, expiry: b.expiryDate })}
+                          >
+                            {b.batchNumber} · {formatExpiry(b.expiryDate)}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                   {expDays != null && expDays <= near && (
                     <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-700">
-                      <AlertTriangle className="h-3.5 w-3.5" /> {expDays < 0 ? 'Expired' : `Expires in ${expDays} days`} — consider not accepting it (short expiry).
+                      <AlertTriangle className="h-3.5 w-3.5" /> {expDays < 0 ? 'Expired' : `Expires in ${countOf(expDays, 'day')}`} — consider not accepting it (short expiry).
                     </p>
                   )}
                   <fieldset>
@@ -230,6 +273,7 @@ export default function InspectGrn() {
                           key={o.value}
                           type="button"
                           className={cx('min-h-[48px] rounded-xl border px-2 text-sm font-semibold', c.condition === o.value ? (o.value === 'GOOD' ? 'border-emerald-500 bg-emerald-50 text-emerald-800' : 'border-rose-500 bg-rose-50 text-rose-800') : 'border-slate-200 text-slate-600')}
+                          aria-pressed={c.condition === o.value}
                           onClick={() => set(l.id, { condition: o.value, reason: o.value === 'DAMAGED' && !c.reason ? 'DAMAGED' : c.reason })}
                         >
                           {o.label}
@@ -255,6 +299,7 @@ export default function InspectGrn() {
                                 key={r}
                                 type="button"
                                 className={cx('min-h-[48px] rounded-xl border bg-white px-3 text-left font-semibold', c.reason === r ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-200 text-slate-700')}
+                                aria-pressed={c.reason === r}
                                 onClick={() => set(l.id, { reason: r })}
                               >
                                 {REJECT_REASON_LABEL[r]}
@@ -279,18 +324,21 @@ export default function InspectGrn() {
           })}
         </ul>
       </MobileSheet>
-      <div className="fixed inset-x-0 bottom-[60px] z-20 border-t border-slate-200/80 bg-white/90 p-3 backdrop-blur">
+      <div data-action-bar className="fixed inset-x-0 bottom-[calc(60px+env(safe-area-inset-bottom,0px))] z-20 border-t border-slate-200/80 bg-white/90 p-3 backdrop-blur">
         <div className="mx-auto max-w-3xl">
           <Button
             size="xl"
             variant="success"
             className="w-full"
-            disabled={!allOk || !mine || inspect.isPending}
+            disabled={!allOk || !mine}
+            busy={inspect.isPending}
+            busyLabel="Completing…"
             onClick={() =>
               inspect.mutate(undefined, {
+                // Kept on the phone: the outbox says it is saved and will sync; sent: the message below
                 onQueued: () => navigate('/inventory/receiving'),
-                onSuccess: (g) => {
-                  toast.success(`${g.grnNo} inspected: ${acceptedTotal} line(s) into stock.`);
+                onSuccess: () => {
+                  toast.success(`${grn.grnNo} inspected: ${countOf(acceptedTotal, 'line')} into stock.`);
                   navigate('/inventory/receiving');
                 },
               })
@@ -298,7 +346,7 @@ export default function InspectGrn() {
           >
             <PackageCheck className="h-5 w-5" /> Complete inspection
           </Button>
-          {!allOk && <p className="mt-1 text-center text-xs text-slate-500">Check every line to continue.</p>}
+          {!allOk && <p className="mt-1 text-center text-xs text-slate-600">Check every line to continue.</p>}
         </div>
       </div>
     </div>

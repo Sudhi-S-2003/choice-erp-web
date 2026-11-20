@@ -4,29 +4,39 @@
 // receiving note must be settled by a person: choose the product (searchable, keyboard-first), ask for
 // a new product, fix the quantity, or leave the line off with a reason. Confirming creates a DRAFT order
 // (billing reviews and submits it in order entry) or the supplier bill (through the 3-way check).
-import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, Ban, CheckCircle2, ExternalLink, FilePlus2, FileCheck2, Info, PackagePlus, Trash2, Undo2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+// Live, document-scan-service reads the upload by itself: the screen waits while it is being read, and offers to read it
+// again when it could not be read.
+import { useKeys } from '../../keyboard/useKeys';
+import { AlertTriangle, ArrowLeft, Ban, CheckCircle2, ExternalLink, FilePlus2, FileCheck2, Info, Loader2, PackagePlus, RefreshCw, Trash2, Undo2 } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+
+import type { ScanDetailView } from '../../api/scanViews';
 import { Combobox, tokenMatch } from '../../components/Combobox';
-import { Badge, Button, CodeChip, EmptyState, Modal, PageHeader, Segmented, cx, type Tone } from '../../components/ui';
+import { Badge, MappedBadge, Button, CodeChip, DateField, EmptyState, Modal, NumberInput, PageHeader, Segmented, Select, SkeletonTable, SuggestInput, Table, TBody, TD, TH, THead, TR, cx, type Tone, TableScroll } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useCustomers, useGodowns, useItems, useProductGroups, useScan, useSuppliers } from '../../hooks/useApi';
-import { formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
-import { shortGodown } from '../../lib/godown';
-import { api } from '../../services/api';
-import { rankItems } from '../../services/lookups';
-import { LINE_STATE_LABEL, SCAN_DESK, type LineAnalysis, type LineState, type ProductSuggestion, type ScanDetail, type ScanOverrides } from '../../services/scan';
-import { GST_RATES } from '../../services/schemas';
-import type { ItemView } from '../../services/views';
+import { useAction, useBillPreview, useCustomer, useCustomerPicker, useGodowns, useItems, useProductGroups, useScan, type BillCheckView } from '../../hooks/useApi';
+import { useDebouncedValue } from '../../hooks/useDebounce';
+import { useSupplierRecord, useSupplierSearch } from '../../hooks/usePurchaseLists';
+import { useScanActions } from '../../hooks/useScanActions';
+import { countOf, formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { shortGodown, usableGodowns } from '../../lib/godown';
+import { rankItems } from '../../domain/lookups';
+import { LINE_STATE_LABEL, SCAN_DESK, type LineAnalysis, type LineState, type ProductSuggestion, type ScanOverrides } from '../../domain/scan';
+import { GST_RATES } from '../../domain/schemas';
+import type { ItemView } from '../../domain/views';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import type { PaymentMode, PriceLevel, ScanKind } from '../../types';
 import { loadDraftIntoEntry } from '../billing/OrderDetail';
-import { ScanStatusBadge, SimulatedBanner } from './ScanDesk';
+import { ScanStatusBadge } from './ScanDesk';
 
 const STATE_TONE: Record<LineState, Tone> = { MATCHED: 'emerald', NEEDS_CHOICE: 'amber', UNMATCHED: 'rose', PENDING_PRODUCT: 'violet', QTY_PROBLEM: 'amber', NOT_ON_PO: 'rose' };
 const PRICE_LEVELS: PriceLevel[] = ['Cash & Carry', 'INSTITUTIONAL', 'Retail'];
+const PRICE_LEVEL_OPTIONS = PRICE_LEVELS.map((p) => ({ value: p, label: p === 'INSTITUTIONAL' ? 'Institutional' : p }));
+const UNIT_OPTIONS = ['Nos', 'Pack', 'Kg', 'Ltr'].map((u) => ({ value: u, label: u }));
+/** "Choose…" first (no rate yet), then every GST rate. */
+const GST_OPTIONS = [{ value: '', label: 'Choose…' }, ...GST_RATES.map((r) => ({ value: String(r), label: `${r}%` }))];
 const BASE: Record<ScanKind, string> = { CUSTOMER_ORDER: '/billing/scan', SUPPLIER_BILL: '/purchase/scan' };
 
 const pct = (n: number) => `${Math.round(n * 100)}%`;
@@ -59,7 +69,7 @@ function ProductPicker({ items, line, value, onPick }: { items: ItemView[]; line
         <span className="flex items-center justify-between gap-2">
           <span className="flex min-w-0 items-center gap-1.5">
             <CodeChip code={i.shortCode} />
-            <span className="truncate">{i.name}</span>
+            <span className="min-w-0 break-words">{i.name}</span>
           </span>
           {cand.has(i.id) && <span className="shrink-0 text-[11px] font-semibold text-slate-500">{pct(cand.get(i.id)!)}</span>}
         </span>
@@ -68,32 +78,73 @@ function ProductPicker({ items, line, value, onPick }: { items: ItemView[]; line
   );
 }
 
-function Original({ scan }: { scan: ScanDetail }) {
+/**
+ * The original's address: the file is fetched with the book's header (an
+ * <img> or <object> cannot send it, and the server forbids framing) and shown from a blob address, freed on leaving.
+ */
+function useOriginalUrl(scan: ScanDetailView): { url: string | null; failed: string | null } {
+  const [state, setState] = useState<{ url: string | null; failed: string | null }>({ url: null, failed: null });
+  useEffect(() => {
+    const ctl = new AbortController();
+    let made: string | null = null;
+    void import('../../api/billingLive')
+      .then((m) => m.getDocumentFile(scan.id, ctl.signal))
+      .then(({ blob }) => {
+        made = URL.createObjectURL(blob);
+        setState({ url: made, failed: null });
+      })
+      .catch((e: Error) => {
+        if (!ctl.signal.aborted) setState({ url: null, failed: e.message });
+      });
+    return () => {
+      ctl.abort();
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [scan.id]);
+  return state;
+}
+
+function Original({ scan }: { scan: ScanDetailView }) {
   const isPdf = scan.file.mimeType === 'application/pdf';
+  const { url, failed } = useOriginalUrl(scan);
+  const download = !!url && (url.startsWith('data:') || url.startsWith('blob:'));
   return (
     <div className="card overflow-hidden xl:sticky xl:top-20">
       <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
         <span className="text-sm font-semibold text-slate-900">Original</span>
         {/* Browsers refuse to open a data URL in a new tab, so an uploaded original is downloaded instead. */}
-        <a
-          href={scan.file.url}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:underline"
-          download={scan.file.url.startsWith('data:') ? scan.file.name.replace(/\.(png|webp)$/i, '.jpg') : undefined}
-        >
-          {scan.file.url.startsWith('data:') ? 'Download original' : 'Open full size'} <ExternalLink className="h-3.5 w-3.5" />
-        </a>
+        {url && (
+          <a
+            href={url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px]"
+            download={download ? (url.startsWith('data:') ? scan.file.name.replace(/\.(png|webp)$/i, '.jpg') : scan.file.name) : undefined}
+          >
+            {download ? 'Download original' : 'Open full size'} <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        )}
       </div>
-      {isPdf ? (
-        <object data={scan.file.url} type="application/pdf" className="h-[70vh] w-full" aria-label={scan.file.name}>
-          <p className="p-4 text-sm text-slate-500">This browser can’t show the PDF here; open it full size.</p>
+      {!url ? (
+        failed ? (
+          <p className="flex h-40 items-center justify-center bg-slate-50 px-4 text-center text-sm text-slate-600" role="alert">
+            The original could not be shown: {failed}
+          </p>
+        ) : (
+          <div role="status" className="h-64 animate-pulse bg-slate-100 motion-reduce:animate-none xl:h-[60vh]">
+            <span className="sr-only">Loading the original…</span>
+          </div>
+        )
+      ) : isPdf ? (
+        <object data={url} type="application/pdf" className="h-[70vh] w-full" aria-label={scan.file.name}>
+          <p className="p-4 text-sm text-slate-600">This browser can’t show the PDF here; download it.</p>
         </object>
       ) : (
-        <img src={scan.file.url} alt={`Scanned ${scan.fileName}`} className="max-h-[50vh] w-full bg-slate-50 object-contain xl:max-h-[75vh]" />
+        <img src={url} alt={`Scanned ${scan.fileName}`} className="max-h-[50vh] w-full bg-slate-50 object-contain xl:max-h-[75vh]" />
       )}
-      <div className="border-t border-slate-100 px-4 py-2 text-xs text-slate-500">
-        {scan.fileName} · read by {scan.extraction.reader.name}
+      <div className="border-t border-slate-100 px-4 py-2 text-xs text-slate-600 [overflow-wrap:anywhere]">
+        {scan.fileName}
+        {scan.extraction.reader.name && ` · read by ${scan.extraction.reader.name}`}
         {scan.extraction.notes.map((n) => (
           <div key={n} className="mt-1 text-slate-600">
             <Info className="mr-1 inline h-3.5 w-3.5" />
@@ -121,7 +172,9 @@ function ScanReview({ kind }: { kind: ScanKind }) {
   const { id } = useParams();
   const navigate = useNavigate();
   const actor = useActor();
+  const scanActions = useScanActions();
   const isOrder = kind === 'CUSTOMER_ORDER';
+  const fieldId = useId();
   // A person's choices: sent to the engine, which re-matches with them.
   const [partyId, setPartyId] = useState<string | null | undefined>(undefined);
   const [picks, setPicks] = useState<Record<number, string | null>>({});
@@ -144,13 +197,22 @@ function ScanReview({ kind }: { kind: ScanKind }) {
   }, [scan, head]);
 
   const { data: items = [] } = useItems('');
-  const { data: customers = [] } = useCustomers('');
-  const { data: suppliers = [] } = useSuppliers();
   const { data: godowns = [] } = useGodowns();
   const a = scan?.analysis;
-  const open = !!scan && (scan.status === 'READ' || scan.status === 'NEEDS_REVIEW');
+  // The party picker searches the server as the person types (issue 11: it loaded every customer or supplier); the chosen
+  // party is read on its own, for its label and, on an order, its credit limit
+  const [partyText, setPartyText] = useState('');
+  const partyQuery = useDebouncedValue(partyText);
+  const { data: customerMatches } = useCustomerPicker(partyQuery, isOrder);
+  const supplierMatches = useSupplierSearch(partyQuery, !isOrder);
+  const matchedPartyId = a?.party.partyId ?? null;
+  const { data: customerRecord } = useCustomer(isOrder ? matchedPartyId : null);
+  const { data: supplierRecord } = useSupplierRecord(isOrder ? null : matchedPartyId);
+  // Open for review: read (or read badly). A document still being read waits; one that could not be read can be read
+  // again or discarded.
+  const open = !!scan && (scan.status === 'READ' || scan.status === 'NEEDS_REVIEW' || scan.status === 'UNREADABLE');
   const canAct = open && actor.heldCan(SCAN_DESK[kind]);
-  const customer = isOrder && a?.party.partyId ? customers.find((c) => c.id === a.party.partyId) : undefined;
+  const customer = isOrder && matchedPartyId && customerRecord?.id === matchedPartyId ? customerRecord : undefined;
   useEffect(() => {
     if (customer && customer.creditLimit <= 0) setPaymentMode((m) => (m === 'CREDIT' ? 'CASH' : m));
   }, [customer]);
@@ -179,10 +241,11 @@ function ScanReview({ kind }: { kind: ScanKind }) {
           else if (qty == null || !(qty > 0)) block = 'enter the quantity';
           else if (item && Math.abs(Math.round(qty * 10 ** item.uomPrecision) - qty * 10 ** item.uomPrecision) > 1e-6) block = `quantity is in whole ${item.primaryUom}`;
           else if (rate == null || rate < 0) block = 'enter the rate';
+          else if (isOrder && !godownId) block = 'choose the godown';
         }
         return { l, qty, rate, godownId, skip, item, block };
       }),
-    [a, edits, skipped, items, open],
+    [a, edits, skipped, items, open, isOrder],
   );
   const blockers = rows.filter((r) => r.block);
   const used = rows.filter((r) => !r.skip && !r.block);
@@ -202,68 +265,79 @@ function ScanReview({ kind }: { kind: ScanKind }) {
         : null,
     [isOrder, a, head, used, scan],
   );
-  const { data: check, error: checkError } = useQuery({
-    queryKey: ['scan-bill-check', bill],
-    queryFn: () => api.previewBill({ ...bill, supplierBillNo: bill!.supplierBillNo || '—' }),
-    enabled: !!bill && bill.lines.length > 0 && bill.grnIds.length > 0 && !!bill.billDate,
-    retry: false,
-    placeholderData: (p) => p,
-  });
+  // The 3-way check (POST /payables/bills/preview): the same check the bill will go through, nothing saved
+  const { data: check, error: checkError } = useBillPreview(bill && bill.lines.length > 0 && bill.grnIds.length > 0 && bill.billDate ? { ...bill, supplierBillNo: bill.supplierBillNo || '—' } : null);
 
+  const leftOff = rows.filter((r) => r.skip).map((r) => ({ lineNo: r.l.line.lineNo, reason: r.skip }));
   const toOrder = useAction(() =>
-    api.scanToOrder(
+    scanActions.toOrder(
       id!,
       {
-        customerId: a!.party.partyId,
+        customerId: a!.party.partyId!,
         priceLevel: a!.priceLevel,
         deliveryRequired,
         paymentMode,
         lines: used.map((r) => ({ lineNo: r.l.line.lineNo, itemId: r.l.itemId!, godownId: r.godownId!, quantity: r.qty!, unitPrice: r.rate! })),
-        skipped: rows.filter((r) => r.skip).map((r) => ({ lineNo: r.l.line.lineNo, reason: r.skip })),
+        skipped: leftOff,
       },
       actor.id,
     ),
   );
-  const toBill = useAction(() =>
-    api.scanToBill(id!, { bill, lineMap: used.map((r) => ({ lineNo: r.l.line.lineNo, poLineId: r.l.poLineId! })), skipped: rows.filter((r) => r.skip).map((r) => ({ lineNo: r.l.line.lineNo, reason: r.skip })) }, actor.id),
-  );
-  const discard = useAction((note: string) => api.discardScan(id!, note, actor.id));
+  const toBill = useAction(() => scanActions.toBill(id!, { bill: bill!, lineMap: used.map((r) => ({ lineNo: r.l.line.lineNo, poLineId: r.l.poLineId! })), skipped: leftOff }, actor.id));
+  const discard = useAction((note: string) => scanActions.discard(id!, note, actor.id));
+  const readAgain = useAction(() => scanActions.readAgain(id!));
 
   const blocked = !canAct || partyMissing || blockers.length > 0 || used.length === 0 || (!isOrder && (!head?.no.trim() || !head?.date || !!a?.duplicateOf || !check || !!checkError));
+  const scanNo = scan?.scanNo ?? '';
   const confirm = useCallback(() => {
+    // F4 on a scan already confirmed or discarded: say so, rather than nothing happening
+    if (!open) {
+      toast.info(`${scanNo || 'This scan'} is already done: there is nothing to confirm.`, { key: 'scan-confirm' });
+      return;
+    }
     if (blocked || toOrder.isPending || toBill.isPending) return;
     if (isOrder)
       toOrder.mutate(undefined, {
         onSuccess: async (r) => {
-          loadDraftIntoEntry(await api.order(r.orderId));
-          toast.success(`${r.scan.scanNo} confirmed: draft ${r.orderNo} is open in order entry. Review it and submit to the godown (F4).`);
-          navigate('/billing/new');
+          try {
+            loadDraftIntoEntry(await scanActions.loadOrder(r.orderId));
+            toast.success(`${scanNo} confirmed: draft ${r.orderNo} is open in order entry. Review it and submit to the godown (F4).`);
+            navigate('/billing/new');
+          } catch {
+            toast.success(`${scanNo} confirmed: draft ${r.orderNo} saved. Open it from the orders list to submit it.`);
+            navigate(`/billing/orders?open=${r.orderId}`);
+          }
         },
       });
     else
       toBill.mutate(undefined, {
         onSuccess: (r) => {
-          toast[r.status === 'AWAITING_ACCEPTANCE' ? 'warning' : 'success'](
-            `${r.scan.scanNo} confirmed: ${r.billRef} entered${r.status === 'AWAITING_ACCEPTANCE' ? ' — differences wait for the supervisor' : r.status === 'NOTED' ? ' with your note on the differences' : ': matches the PO and receipts'}.`,
+          toast[r.billStatus === 'AWAITING_ACCEPTANCE' ? 'warning' : 'success'](
+            `${scanNo} confirmed: ${r.billRef} entered${r.billStatus === 'AWAITING_ACCEPTANCE' ? '; differences wait for the supervisor' : r.billStatus === 'NOTED' ? ' with your note on the differences' : ': matches the PO and receipts'}.`,
           );
         },
       });
-  }, [blocked, isOrder, toOrder, toBill, navigate]);
+  }, [open, blocked, isOrder, toOrder, toBill, navigate, scanActions, scanNo]);
 
-  // Keyboard-first: F4 confirms, as in order entry.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'F4' || (e.ctrlKey && e.key === 'Enter')) {
-        e.preventDefault();
-        confirm();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [confirm]);
+  // Keyboard-first: F4 confirms, as in order entry (keyboard/keys.ts scanConfirm). Through the key engine, so it wins over
+  // the shell's F4 (Contra) here and an open dialog blocks it.
+  useKeys('Scanned document', [{ id: 'scanConfirm', run: () => confirm() }]);
 
-  if (error) return <EmptyState icon={<Ban className="h-7 w-7" />} title="Scanned document not found" hint={(error as Error).message} action={<Link to={BASE[kind]}>Back to scans</Link>} />;
-  if (!scan || !a || !head) return null;
+  if (error && !scan) return <EmptyState icon={<Ban className="h-7 w-7" />} title="Scanned document not found" hint={error.message} action={<Link to={BASE[kind]}>Back to scans</Link>} />;
+  if (!scan || !a || !head)
+    return (
+      <div className="space-y-5" role="status" aria-busy="true">
+        <span className="sr-only">Opening the scanned document…</span>
+        <div aria-hidden className="space-y-2">
+          <span className="block h-3 w-40 animate-pulse rounded bg-slate-200/80 motion-reduce:animate-none" />
+          <span className="block h-7 w-72 max-w-full animate-pulse rounded bg-slate-200/80 motion-reduce:animate-none" />
+        </div>
+        <div aria-hidden className="grid gap-5 xl:grid-cols-[340px_minmax(0,1fr)] 2xl:grid-cols-[420px_minmax(0,1fr)]">
+          <div className="card h-64 animate-pulse bg-slate-100 motion-reduce:animate-none xl:h-[60vh]" />
+          <SkeletonTable columns={5} rows={8} widths={[2.4, 1, 1, 1, 1.2]} tableOnly label="Reading the lines…" />
+        </div>
+      </div>
+    );
 
   const askSkip = async (l: LineAnalysis) => {
     const note = await askNote({ title: `Leave line ${l.line.lineNo} off?`, message: `“${l.line.raw}” will not be on the ${isOrder ? 'order' : 'bill'}. Say why (kept with the scan).`, label: 'Reason', confirmLabel: 'Leave it off', tone: 'warning', placeholder: isOrder ? 'Not stocked; told the customer' : 'Not ordered; returned to the supplier' });
@@ -274,8 +348,10 @@ function ScanReview({ kind }: { kind: ScanKind }) {
     if (note) discard.mutate(note, { onSuccess: () => toast.info(`${scan.scanNo} discarded.`) });
   };
 
-  const parties = isOrder ? customers.map((c) => ({ id: c.id, label: c.name, sub: `${c.code} · ${c.area} · ${c.phone}` })) : suppliers.map((s) => ({ id: s.id, label: s.name, sub: `${s.code} · ${s.gstin}` }));
-  const party = parties.find((p) => p.id === a.party.partyId) ?? null;
+  const customerParty = (c: { id: string; name: string; code: string; area: string; phone: string }) => ({ id: c.id, label: c.name, sub: `${c.code} · ${c.area} · ${c.phone}` });
+  const supplierParty = (s: { id: string; name: string; code: string; gstin: string }) => ({ id: s.id, label: s.name, sub: `${s.code} · ${s.gstin}` });
+  const parties = isOrder ? (customerMatches?.rows ?? []).map(customerParty) : supplierMatches.rows.map(supplierParty);
+  const party = !matchedPartyId ? null : isOrder ? (customer ? customerParty(customer) : null) : supplierRecord?.id === matchedPartyId ? supplierParty(supplierRecord) : null;
 
   return (
     <div className="space-y-5">
@@ -289,13 +365,35 @@ function ScanReview({ kind }: { kind: ScanKind }) {
         }
         actions={<ScanStatusBadge status={scan.status} />}
       />
-      {scan.simulated && <SimulatedBanner />}
+      {scan.status === 'READING' && (
+        <div className="flex items-start gap-3 rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-sm text-violet-900" role="status">
+          <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" />
+          <span>
+            <b>Being read.</b> The server is reading the document; this page fills in by itself in a few seconds.{scan.readError && ` ${scan.readError}`}
+          </span>
+        </div>
+      )}
+      {scan.status === 'UNREADABLE' && (
+        <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900" role="alert">
+          <span className="flex min-w-0 items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              <b>This document could not be read.</b> {scan.readError ?? ''} Read it again, or discard it and scan a clearer photo.
+            </span>
+          </span>
+          {canAct && (
+            <Button size="sm" variant="secondary" offline="pause" busy={readAgain.isPending} busyLabel="Asking…" onClick={() => readAgain.mutate(undefined, { onSuccess: () => toast.info(`${scan.scanNo}: reading it again.`) })}>
+              <RefreshCw className="h-4 w-4" /> Read again
+            </Button>
+          )}
+        </div>
+      )}
 
       <div className="grid gap-5 xl:grid-cols-[340px_minmax(0,1fr)] 2xl:grid-cols-[420px_minmax(0,1fr)]">
         <Original scan={scan} />
 
         <div className="min-w-0 space-y-4">
-          {!open && <Outcome scan={scan} items={items} />}
+          {!open && scan.status !== 'READING' && <Outcome scan={scan} items={items} />}
 
           {/* Party */}
           <section className="card p-4">
@@ -320,6 +418,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
                     getKey={(p) => p.id}
                     getLabel={(p) => p.label}
                     filter={(p, q) => tokenMatch(q, p.label, p.sub)}
+                    onQueryChange={setPartyText}
                     onSelect={(p) => setPartyId(p.id)}
                     placeholder={isOrder ? 'Choose the customer…' : 'Choose the supplier…'}
                     className="flex-1"
@@ -342,16 +441,13 @@ function ScanReview({ kind }: { kind: ScanKind }) {
             </div>
             {canAct && isOrder && (
               <div className="mt-4 flex flex-wrap items-end gap-4 border-t border-slate-100 pt-4">
-                <label>
-                  <span className="label">Price level</span>
-                  <select className="input w-44" value={a.priceLevel ?? 'Cash & Carry'} onChange={(e) => setPriceLevel(e.target.value as PriceLevel)}>
-                    {PRICE_LEVELS.map((p) => (
-                      <option key={p} value={p}>
-                        {p === 'INSTITUTIONAL' ? 'Institutional' : p}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                {/* The label beside the field, not round it: a click in the open list must not reach the field again */}
+                <div>
+                  <label htmlFor={`${fieldId}-price-level`} className="label">
+                    Price level
+                  </label>
+                  <Select id={`${fieldId}-price-level`} className="w-44" value={a.priceLevel ?? 'Cash & Carry'} onChange={(v) => setPriceLevel(v as PriceLevel)} options={PRICE_LEVEL_OPTIONS} />
+                </div>
                 <div>
                   <span className="label">Fulfilment</span>
                   <Segmented value={deliveryRequired} onChange={setDeliveryRequired} options={[{ value: true, label: 'Delivery' }, { value: false, label: 'Counter pickup' }]} />
@@ -372,10 +468,12 @@ function ScanReview({ kind }: { kind: ScanKind }) {
                   <span className="label">Supplier bill no.</span>
                   <input className="input font-mono" value={head.no} onChange={(e) => setHead({ ...head, no: e.target.value })} />
                 </label>
-                <label>
-                  <span className="label">Bill date</span>
-                  <input type="date" className="input" value={head.date} onChange={(e) => setHead({ ...head, date: e.target.value })} />
-                </label>
+                <div>
+                  <label htmlFor={`${fieldId}-bill-date`} className="label">
+                    Bill date
+                  </label>
+                  <DateField id={`${fieldId}-bill-date`} value={head.date} onChange={(date) => setHead({ ...head, date })} />
+                </div>
                 <div>
                   <span className="label">Receiving notes</span>
                   {a.grn && a.grn.available.length > 0 ? (
@@ -403,26 +501,25 @@ function ScanReview({ kind }: { kind: ScanKind }) {
           </section>
 
           {/* Lines */}
-          <section className="card overflow-x-auto">
-            <table className="w-full min-w-[760px] text-sm">
-              <thead className="table-head tint-order">
-                <tr>
-                  <th className="px-3 py-2.5">#</th>
-                  <th className="px-3 py-2.5">As written → product</th>
-                  <th className="px-3 py-2.5 text-right">Qty</th>
-                  <th className="px-3 py-2.5 text-right">{isOrder ? 'Rate' : 'Billed rate'}</th>
-                  {isOrder ? <th className="px-3 py-2.5">Godown</th> : <th className="px-3 py-2.5">PO line</th>}
-                </tr>
-              </thead>
-              <tbody>
+          <TableScroll label="Scanned lines" className="card">
+            <Table className="min-w-[760px]">
+              <THead tint="order">
+                <TH>#</TH>
+                <TH>As written → product</TH>
+                <TH align="right">Qty</TH>
+                <TH align="right">{isOrder ? 'Rate' : 'Billed rate'}</TH>
+                {isOrder ? <TH>Godown</TH> : <TH>PO line</TH>}
+              </THead>
+              <TBody>
                 {rows.map(({ l, qty, rate, godownId, skip, item, block }) => {
                   const lineNo = l.line.lineNo;
                   const e = edits[lineNo] ?? {};
                   const setEdit = (p: LineEdit) => setEdits((x) => ({ ...x, [lineNo]: { ...x[lineNo], ...p } }));
                   return (
-                    <tr key={lineNo} className={cx('border-t border-slate-100 align-top', skip ? 'bg-slate-50 text-slate-400' : block ? 'tint-alert' : '')}>
-                      <td className="px-3 py-3 font-mono text-xs">{lineNo}</td>
-                      <td className="px-3 py-3">
+                    // An entry row: a line left off is grey, one still to settle keeps its alert tint (no hover over either)
+                    <TR key={lineNo} hover={false} muted={!!skip} className={cx('align-top', skip ? 'bg-slate-50' : block && 'tint-alert')}>
+                      <TD className="font-mono text-xs">{lineNo}</TD>
+                      <TD>
                         <div className={cx('mb-1.5 font-medium', skip ? 'line-through' : 'text-slate-900')}>
                           “{l.line.raw}”
                           {l.line.legibility < 0.7 && <span className="ml-2 text-xs font-normal text-amber-700">writing unclear ({pct(l.line.legibility)} legible)</span>}
@@ -461,33 +558,32 @@ function ScanReview({ kind }: { kind: ScanKind }) {
                         {canAct && (
                           <div className="mt-1.5 flex flex-wrap gap-1">
                             {skip ? (
-                              <Button size="sm" variant="ghost" offline="ok" onClick={() => setSkipped(({ [lineNo]: _, ...rest }) => rest)} title="Put the line back">
+                              <Button size="sm" variant="ghost" offline="ok" onClick={() => setSkipped(({ [lineNo]: _, ...rest }) => rest)} tooltip="Put the line back">
                                 <Undo2 className="h-4 w-4" /> Put back
                               </Button>
                             ) : (
                               <>
                                 {(l.state === 'UNMATCHED' || l.state === 'NEEDS_CHOICE') && (!l.request || l.request.status === 'REJECTED') && (
-                                  <Button size="sm" variant="secondary" offline="pause" onClick={() => setNewFor(l)} title="Create as new product (needs approval)">
+                                  <Button size="sm" variant="secondary" offline="pause" onClick={() => setNewFor(l)} tooltip="Create as new product (needs approval)">
                                     <PackagePlus className="h-4 w-4" /> New product
                                   </Button>
                                 )}
-                                <Button size="sm" variant="ghost" offline="ok" onClick={() => void askSkip(l)} title="Leave this line off">
+                                <Button size="sm" variant="ghost" offline="ok" onClick={() => void askSkip(l)} tooltip="Leave this line off">
                                   <Trash2 className="h-4 w-4" /> Leave off
                                 </Button>
                               </>
                             )}
                           </div>
                         )}
-                      </td>
-                      <td className="px-3 py-3 text-right">
+                      </TD>
+                      <TD align="right">
                         {!skip && (
                           <>
                             {canAct ? (
-                              <input
-                                type="number"
+                              <NumberInput
                                 min={0}
                                 step="any"
-                                className={cx('input w-20 text-right', (l.qtyProblem && e.qty === undefined) || (!isOrder && l.expectedQty != null && qty !== l.expectedQty) ? 'border-amber-400 bg-amber-50' : '')}
+                                className={cx('w-20 text-right', (l.qtyProblem && e.qty === undefined) || (!isOrder && l.expectedQty != null && qty !== l.expectedQty) ? 'border-amber-400 bg-amber-50' : '')}
                                 value={e.qty ?? (l.qty ?? '')}
                                 onChange={(x) => setEdit({ qty: x.target.value })}
                                 aria-label={`Line ${lineNo} quantity`}
@@ -501,16 +597,15 @@ function ScanReview({ kind }: { kind: ScanKind }) {
                             {!isOrder && l.expectedQty != null && <div className="text-xs text-slate-500">accepted {formatQty(l.expectedQty, item?.uomPrecision ?? 0)}</div>}
                           </>
                         )}
-                      </td>
-                      <td className="px-3 py-3 text-right">
+                      </TD>
+                      <TD align="right">
                         {!skip && (
                           <>
                             {canAct ? (
-                              <input
-                                type="number"
+                              <NumberInput
                                 min={0}
                                 step="0.01"
-                                className={cx('input w-24 text-right', l.rateNote ? 'border-amber-400 bg-amber-50' : '')}
+                                className={cx('w-24 text-right', l.rateNote ? 'border-amber-400 bg-amber-50' : '')}
                                 value={e.rate ?? (l.rate ?? '')}
                                 onChange={(x) => setEdit({ rate: x.target.value })}
                                 aria-label={`Line ${lineNo} rate`}
@@ -523,34 +618,32 @@ function ScanReview({ kind }: { kind: ScanKind }) {
                             {isOrder && l.line.rate != null && !l.rateNote && <div className="text-xs text-slate-500">written {formatINR(l.line.rate)}</div>}
                           </>
                         )}
-                      </td>
-                      <td className="px-3 py-3">
+                      </TD>
+                      <TD>
                         {!skip &&
                           (isOrder ? (
                             item && canAct ? (
-                              <select className="input w-32" value={godownId ?? ''} onChange={(x) => setEdit({ godownId: x.target.value })} aria-label={`Line ${lineNo} godown`}>
-                                {godowns.map((g) => {
-                                  const avail = item.stock.find((s) => s.godownId === g.id)?.available ?? 0;
-                                  return (
-                                    <option key={g.id} value={g.id}>
-                                      {shortGodown(g.name)} ({formatQty(avail, item.uomPrecision)})
-                                    </option>
-                                  );
-                                })}
-                              </select>
+                              // Each usable godown with what this item has there
+                              <Select
+                                className="w-32"
+                                value={godownId ?? ''}
+                                onChange={(v) => setEdit({ godownId: v })}
+                                ariaLabel={`Line ${lineNo} godown`}
+                                options={usableGodowns(godowns, [godownId]).map((g) => ({ value: g.id, label: `${shortGodown(g.name)} (${formatQty(item.stock.find((s) => s.godownId === g.id)?.available ?? 0, item.uomPrecision)})` }))}
+                              />
                             ) : (
                               <span className="text-xs text-slate-500">{godownId ? shortGodown(godowns.find((g) => g.id === godownId)?.name ?? '') : '—'}</span>
                             )
                           ) : (
                             <span className="font-mono text-xs text-slate-600">{l.poNo ?? '—'}</span>
                           ))}
-                      </td>
-                    </tr>
+                      </TD>
+                    </TR>
                   );
                 })}
-              </tbody>
-            </table>
-          </section>
+              </TBody>
+            </Table>
+          </TableScroll>
 
           {!isOrder && open && (
             <BillCheck scan={scan} check={check} error={checkError as Error | null} head={head} setHead={setHead} canAct={canAct} />
@@ -574,15 +667,15 @@ function ScanReview({ kind }: { kind: ScanKind }) {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-slate-500">
                   {isOrder
-                    ? `${used.length} line(s) go on a draft order at ${a.priceLevel} prices; ${rows.filter((r) => r.skip).length} left off. Nothing is reserved until you submit the draft.`
-                    : `${used.length} line(s) billed against ${a.grn?.nos.join(', ') || '—'}; ${rows.filter((r) => r.skip).length} left off.`}{' '}
+                    ? `${countOf(used.length, 'line')} go on a draft order at ${a.priceLevel} prices; ${rows.filter((r) => r.skip).length} left off. Nothing is reserved until you submit the draft.`
+                    : `${countOf(used.length, 'line')} billed against ${a.grn?.nos.join(', ') || '—'}; ${rows.filter((r) => r.skip).length} left off.`}{' '}
                   <span className="kbd">F4</span> confirms.
                 </p>
-                <div className="flex gap-2">
-                  <Button variant="secondary" offline="pause" disabled={discard.isPending} onClick={() => void askDiscard()}>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button variant="secondary" offline="pause" disabled={toOrder.isPending || toBill.isPending} busy={discard.isPending} busyLabel="Discarding…" onClick={() => void askDiscard()}>
                     <Ban className="h-4 w-4" /> Discard
                   </Button>
-                  <Button disabled={blocked || toOrder.isPending || toBill.isPending} onClick={confirm}>
+                  <Button disabled={blocked || discard.isPending} busy={toOrder.isPending || toBill.isPending} busyLabel={isOrder ? 'Creating the draft…' : 'Entering the bill…'} onClick={confirm}>
                     {isOrder ? <FilePlus2 className="h-4 w-4" /> : <FileCheck2 className="h-4 w-4" />}
                     {isOrder ? 'Confirm: create draft order' : 'Confirm: enter supplier bill'}
                     <span className="kbd ml-1 border-brand-400 bg-brand-500 text-brand-50">F4</span>
@@ -608,8 +701,8 @@ function BillCheck({
   setHead,
   canAct,
 }: {
-  scan: ScanDetail;
-  check: ReturnType<typeof api.previewBill> extends Promise<infer T> ? T | undefined : never;
+  scan: ScanDetailView;
+  check: BillCheckView | undefined;
   error: Error | null;
   head: { no: string; date: string; checkTotal: boolean; note: string };
   setHead: (h: { no: string; date: string; checkTotal: boolean; note: string }) => void;
@@ -633,7 +726,7 @@ function BillCheck({
           ) : check && check.flags.length > 0 ? (
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <div className="flex items-center gap-2 font-semibold">
-                <AlertTriangle className="h-4 w-4" /> 3-way check: {check.flags.length} difference(s), {formatINR(check.total - check.expectedTotal)} vs PO × accepted
+                <AlertTriangle className="h-4 w-4" /> 3-way check: {countOf(check.flags.length, 'difference')}, {formatINR(check.total - check.expectedTotal)} vs PO × accepted
               </div>
               <ul className="mt-1 list-disc pl-5 text-xs">
                 {check.flags.map((f, i) => (
@@ -684,24 +777,24 @@ function BillCheck({
 }
 
 /** What was created from a converted scan (or why it was discarded), line by line. */
-function Outcome({ scan, items }: { scan: ScanDetail; items: ItemView[] }) {
+function Outcome({ scan, items }: { scan: ScanDetailView; items: ItemView[] }) {
   const name = (id: string | null) => items.find((i) => i.id === id)?.name ?? '—';
   const HOW: Record<string, { label: string; tone: Tone }> = { AUTO: { label: 'as read', tone: 'emerald' }, PERSON: { label: 'chosen on review', tone: 'indigo' }, SKIPPED: { label: 'left off', tone: 'slate' } };
   return (
     <section className={cx('card p-4', scan.status === 'DISCARDED' ? '' : 'tint-order')}>
       {scan.status === 'DISCARDED' ? (
         <p className="text-sm text-slate-700">
-          Discarded by <b>{scan.discardedBy}</b>: {scan.discardReason}
+          Discarded{scan.discardedBy && <> by <b>{scan.discardedBy}</b></>}: {scan.discardReason}
         </p>
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <span>
-              Confirmed by <b>{scan.confirmedBy}</b> {scan.confirmedAt && `on ${formatDateTime(scan.confirmedAt)}`}; scanned by {scan.scannedBy} on {formatDate(scan.scannedAt)}.
+              Confirmed{scan.confirmedBy && <> by <b>{scan.confirmedBy}</b></>} {scan.confirmedAt && `on ${formatDateTime(scan.confirmedAt)}`}; scanned{scan.scannedBy && ` by ${scan.scannedBy}`} on {formatDate(scan.scannedAt)}.
             </span>
             {scan.created && (
               <Link to={scan.created.kind === 'ORDER' ? `/billing/orders?open=${scan.created.id}` : `/purchase/bills?bill=${scan.created.id}`} className="inline-flex items-center gap-1 font-mono text-sm font-semibold text-brand-700 hover:underline">
-                {scan.created.no} <ExternalLink className="h-3.5 w-3.5" />
+                {scan.created.no ?? (scan.created.kind === 'ORDER' ? 'Open the draft order' : 'Open the supplier bill')} <ExternalLink className="h-3.5 w-3.5" />
               </Link>
             )}
           </div>
@@ -709,7 +802,7 @@ function Outcome({ scan, items }: { scan: ScanDetail; items: ItemView[] }) {
             {scan.conversion.map((c) => (
               <li key={c.lineNo} className="flex flex-wrap items-center gap-2">
                 <span className="font-mono">#{c.lineNo}</span>
-                <Badge tone={HOW[c.how].tone}>{HOW[c.how].label}</Badge>
+                <MappedBadge map={HOW} value={c.how} />
                 {c.how === 'SKIPPED' ? <span className="text-slate-500">{c.note}</span> : <span>{name(c.itemId)} · {c.qty} @ {formatINR(c.rate ?? 0)}</span>}
               </li>
             ))}
@@ -735,29 +828,44 @@ function NewProductModal({ scanId, line, kind, onClose }: { scanId: string; line
     purchaseRate: s?.purchaseRate != null ? String(s.purchaseRate) : '',
     sellingPrice: s?.sellingPrice != null ? String(s.sellingPrice) : '',
   });
+  const scanActions = useScanActions();
   const request = useAction(() =>
-    api.requestProduct(
+    scanActions.requestProduct(
       {
-        name: f.name,
+        name: f.name.trim(),
         primaryUom: f.primaryUom,
-        gstRate: f.gstRate === '' ? undefined : Number(f.gstRate),
-        hsnCode: f.hsnCode,
-        shortCode: f.shortCode,
-        group: f.group,
+        gstRate: Number(f.gstRate),
+        hsnCode: f.hsnCode.trim(),
+        shortCode: f.shortCode.trim() || null,
+        group: f.group.trim(),
         purchaseRate: num(f.purchaseRate),
         sellingPrice: num(f.sellingPrice),
-        source: { scanId, lineNo: line.line.lineNo },
+        source: { documentId: scanId, lineNo: line.line.lineNo },
       },
       actor.id,
     ),
   );
-  const field = (label: string, el: ReactNode, hint?: string) => (
-    <label className="block">
-      <span className="label">{label}</span>
-      {el}
-      {hint && <span className="mt-1 block text-xs text-slate-500">{hint}</span>}
-    </label>
-  );
+  // What the service checks first: a name of 3 or more letters, a GST rate, an HSN of 4, 6 or 8 digits, and a group
+  const incomplete = f.name.trim().length < 3 || f.gstRate === '' || !/^(\d{4}|\d{6}|\d{8})$/.test(f.hsnCode.trim()) || !f.group.trim() || (f.shortCode.trim() !== '' && !/^[A-Za-z]{3}$/.test(f.shortCode.trim()));
+  const ids = useId();
+  // A field round its control; a dropdown or a suggestion box (htmlFor) has its label beside it instead, so a click in its
+  // open list never reaches the field again
+  const field = (label: string, el: ReactNode, hint?: string, htmlFor?: string) =>
+    htmlFor ? (
+      <div className="block">
+        <label htmlFor={htmlFor} className="label">
+          {label}
+        </label>
+        {el}
+        {hint && <span className="mt-1 block text-xs text-slate-500">{hint}</span>}
+      </div>
+    ) : (
+      <label className="block">
+        <span className="label">{label}</span>
+        {el}
+        {hint && <span className="mt-1 block text-xs text-slate-500">{hint}</span>}
+      </label>
+    );
   return (
     <Modal
       open
@@ -770,7 +878,11 @@ function NewProductModal({ scanId, line, kind, onClose }: { scanId: string; line
             Cancel
           </Button>
           <Button
-            disabled={request.isPending}
+            offline="pause"
+            disabled={incomplete}
+            busy={request.isPending}
+            busyLabel="Sending…"
+            tooltip={incomplete ? 'Name, GST rate, HSN code (4, 6 or 8 digits) and group are needed' : undefined}
             onClick={() => request.mutate(undefined, { onSuccess: (r) => (toast.success(`${r.requestNo} sent for approval: ${r.name}.`), onClose()) })}
           >
             <PackagePlus className="h-4 w-4" /> Ask for approval
@@ -782,41 +894,28 @@ function NewProductModal({ scanId, line, kind, onClose }: { scanId: string; line
         <div className="sm:col-span-2">{field('Product name', <input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} autoFocus />)}</div>
         {field(
           'Unit',
-          <select className="input" value={f.primaryUom} onChange={(e) => setF({ ...f, primaryUom: e.target.value as typeof f.primaryUom })}>
-            {['Nos', 'Pack', 'Kg', 'Ltr'].map((u) => (
-              <option key={u}>{u}</option>
-            ))}
-          </select>,
+          <Select id={`${ids}-unit`} value={f.primaryUom} onChange={(v) => setF({ ...f, primaryUom: v as typeof f.primaryUom })} options={UNIT_OPTIONS} />,
           'Kg and Ltr allow 3 decimals; Nos and Pack are whole units.',
+          `${ids}-unit`,
         )}
         {field(
           'Group',
-          <>
-            <input className="input" list="product-groups" value={f.group} onChange={(e) => setF({ ...f, group: e.target.value })} />
-            <datalist id="product-groups">
-              {groups.map((g) => (
-                <option key={g} value={g} />
-              ))}
-            </datalist>
-          </>,
+          // Any group may be typed; the ones already used are offered as you type
+          <SuggestInput id={`${ids}-group`} value={f.group} onChange={(group) => setF({ ...f, group })} suggestions={groups} />,
+          undefined,
+          `${ids}-group`,
         )}
         {field(
           'GST rate',
-          <select className="input" value={f.gstRate} onChange={(e) => setF({ ...f, gstRate: e.target.value })}>
-            <option value="">Choose…</option>
-            {GST_RATES.map((r) => (
-              <option key={r} value={r}>
-                {r}%
-              </option>
-            ))}
-          </select>,
+          <Select id={`${ids}-gst`} value={f.gstRate} onChange={(gstRate) => setF({ ...f, gstRate })} options={GST_OPTIONS} />,
           s ? `GST and HSN ${s.taxFrom}.` : undefined,
+          `${ids}-gst`,
         )}
         {field('HSN code', <input className="input font-mono" inputMode="numeric" value={f.hsnCode} onChange={(e) => setF({ ...f, hsnCode: e.target.value })} placeholder="4, 6 or 8 digits" />)}
         {field('3-letter code (optional)', <input className="input font-mono uppercase" maxLength={3} value={f.shortCode} onChange={(e) => setF({ ...f, shortCode: e.target.value.toUpperCase() })} />, 'Must be unused.')}
         {kind === 'SUPPLIER_BILL'
-          ? field('Purchase rate (₹)', <input type="number" min={0} step="0.01" className="input text-right" value={f.purchaseRate} onChange={(e) => setF({ ...f, purchaseRate: e.target.value })} />)
-          : field('Selling price (₹, optional)', <input type="number" min={0} step="0.01" className="input text-right" value={f.sellingPrice} onChange={(e) => setF({ ...f, sellingPrice: e.target.value })} />, 'The approver sets the cost and the Cash & Carry price.')}
+          ? field('Purchase rate (₹)', <NumberInput min={0} step="0.01" className="text-right" value={f.purchaseRate} onChange={(e) => setF({ ...f, purchaseRate: e.target.value })} />)
+          : field('Selling price (₹, optional)', <NumberInput min={0} step="0.01" className="text-right" value={f.sellingPrice} onChange={(e) => setF({ ...f, sellingPrice: e.target.value })} />, 'The approver sets the cost and the Cash & Carry price.')}
       </div>
     </Modal>
   );

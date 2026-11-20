@@ -1,155 +1,104 @@
 import {
-  AlertTriangle,
-  ArrowDownToLine,
   ArrowRightLeft,
-  BarChart3,
   BellRing,
-  BookUser,
-  Building2,
   CalendarCheck,
-  CarFront,
   ClipboardCheck,
-  ClipboardList,
-  FileCheck2,
-  FilePlus2,
-  FileSpreadsheet,
-  History,
-  Keyboard,
-  LayoutDashboard,
-  Mail,
-  MailPlus,
-  PackagePlus,
+  MoreHorizontal,
+  Eraser,
   Package,
+  PackageOpen,
   PackageSearch,
   PackageX,
-  ReceiptText,
-  ScanLine,
-  Settings2,
   ShieldCheck,
+  ShieldOff,
   Truck,
-  Users,
   UsersRound,
-  Vault,
-  Wallet,
-  Warehouse,
-  BadgePercent,
-  Banknote,
-  Eraser,
-  FileMinus2,
-  PackageOpen,
-  Scale,
-  Tags, RefreshCw } from 'lucide-react';
-import { useEffect, type ReactNode } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { shortName } from '../components/RoleSwitcherBar';
-import { Avatar, Button, cx } from '../components/ui';
+} from 'lucide-react';
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useAppBar } from '../lib/appTop';
+import { shortName } from '../lib/format';
+import { Avatar, Button, Dialog, EmptyState, cx } from '../components/ui';
 import { useActor } from '../hooks/useActor';
 import {
-  useGodownCounts,
-  useInspectionQueue,
   useInventoryAlerts,
   useLoadingTrips,
-  useOrders,
-  usePickingQueue,
+  useMyCountsCount,
+  useMyInspectionsCount,
+  usePickingQueueCount,
   useProductRequests,
-  usePurchaseOrders,
-  useScans,
-  useStockTake,
-  useSupplierBills,
-  useTransfers,
+  useOpenScanCount,
   useGodowns,
   useIncoming,
   useCreditNotes,
   useOfficeCash,
-  useReturns,
-  useStockDocs,
   useNotYetInTally,
 } from '../hooks/useApi';
+import { useCreditNoteCount, useOrderCount, usePurchaseOrderCount, useReturnPage, useStockDocCount, useSupplierBillCount, useTransferCount } from '../hooks/usePagedLists';
+import { useCountTotal } from '../hooks/useSupervisorPages';
+import { COUNTS_WAITING } from '../api/approvals';
 import { NetworkPill } from '../components/Offline';
-import { useDeskPersona } from '../components/RoleSwitcherBar';
-import type { Permission } from '../auth/permissions.generated';
-import { DEMO_ACCESS, DEMO_BY_NAME } from '../data/demoAccess';
+import { ScreenBoundary } from '../components/ErrorScreen';
+import { DESK_ACCESS } from '../auth/deskAccess';
 import { MyDesk } from '../modules/staff/MyDesk';
-import { useSession, type DeskKey } from '../store/session';
-import type { UserRole } from '../types';
+import { DESKS, type DeskKey } from '../auth/desks';
+import { deskNav, pageReads, PHONE_NAV, type NavItem, type PhoneDesk } from './deskNav';
+import { ROUTES, type RouteKey } from '../auth/routes.generated';
+import { fitTabs } from './fitTabs';
+import { useToastLift } from './toastLift';
 
-interface NavItem {
+/** A bottom tab of the phone desks. */
+interface TabItem {
   to: string;
   label: string;
   icon: ReactNode;
   count?: number;
-  tone?: 'rose' | 'amber';
 }
 
-// The acting role's name under the menu, and the desk's in its gate: labels only, never a check.
-const ROLE_LABEL: Record<UserRole, string> = { BILLING: 'Billing desk', INVENTORY: 'Godown', DRIVER: 'Driver', ADMIN: 'Supervisor', MANAGEMENT: 'Management', SECURITY: 'Security', PURCHASE: 'Purchase desk' };
+/**
+ * A phone desk's tabs: its pages and their labels from PHONE_NAV (the list Go To reads too), each with its icon and count
+ * from `extra`, keyed by the page. A tab shows only to a person who may read its page (the desk gate also lets the MD in,
+ * who reads few of them); `show` leaves a page out of the bar (the godown's transfers with one godown).
+ */
+function phoneItems(desk: PhoneDesk, canRead: (reads: readonly RouteKey[]) => boolean, extra: Record<string, [ReactNode, number?]>, show: (to: string) => boolean = () => true): TabItem[] {
+  return PHONE_NAV[desk]
+    .filter((n) => canRead(n.reads) && show(n.to))
+    .map(({ to, label }) => ({ to, label, icon: extra[to]?.[0], count: extra[to]?.[1] }));
+}
 
-/** What opens each desk (data/demoAccess.ts). PRD §1: the Supervisor and the MD can view every screen. */
-const DESK_OPENS: Record<DeskKey, readonly Permission[]> = {
-  billing: DEMO_ACCESS.billingDesk,
-  purchase: DEMO_ACCESS.purchaseDesk,
-  inventory: DEMO_ACCESS.inventoryDesk,
-  security: DEMO_ACCESS.securityDesk,
-  driver: DEMO_ACCESS.driverDesk,
-  admin: DEMO_ACCESS.supervisorDesk,
-  management: DEMO_ACCESS.managementDesk,
-};
+/** May the person read any of these routes (the phone tabs' check). */
+function useCanRead() {
+  const { allows } = useActor();
+  return (reads: readonly RouteKey[]) => reads.some((r) => allows(ROUTES[r].anyOf));
+}
+
+/** What opens each desk: its gate rule from the one desk list (auth/desks.ts), never a copy that could drift. */
+const deskOpens = (desk: DeskKey) => DESKS.find((d) => d.key === desk)!.rule;
 
 /**
- * A desk's gate: the acting role's permissions open it. C2: a person who holds the desk's own persona but acts as another
- * is switched to it by the persona bar, so the menus and the audit trail follow (Biju opening a load check acts as Security).
+ * A desk's gate: the acting role's permissions open it, as `RequirePermission` does for the main screens. Nothing switches
+ * by itself: a person whose other role opens the desk changes their acting role from the top bar.
  */
 export function DeskGate({ desk, children }: { desk: DeskKey; children: ReactNode }) {
   const { user, can } = useActor();
-  const persona = useDeskPersona(desk);
-  const home = useSession((s) => s.home);
-  // In the real app the acting role menu switches roles; the persona bar's switching is the demo's alone
-  const inRealApp = useSession((s) => s.real !== null);
   const navigate = useNavigate();
-  const opens = can(DESK_OPENS[desk]);
-  const switchToHeld = !inRealApp && !!user && !opens && persona.mine;
-  const { actHere } = persona;
-  useEffect(() => {
-    if (switchToHeld) actHere();
-  }, [switchToHeld, actHere]);
   if (!user) return null;
-  if (opens || (!inRealApp && persona.mine)) return <>{children}</>;
-  if (inRealApp)
-    return (
-      <div className="mx-auto mt-20 max-w-md px-4 text-center">
-        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-50 text-brand-500">
-          <ShieldCheck className="h-7 w-7" />
-        </div>
-        <p className="text-lg font-semibold text-slate-900">You don't have access to this desk.</p>
-        <p className="mt-1 text-sm text-slate-500">If another role of yours opens it, switch to it from the top bar.</p>
-        <div className="mt-5 flex justify-center">
-          <Button variant="secondary" onClick={() => navigate('/')}>
-            Back to the main screens
-          </Button>
-        </div>
-      </div>
-    );
-  const label = ROLE_LABEL[persona.role].toLowerCase();
+  if (can(deskOpens(desk))) return <>{children}</>;
   return (
     <div className="mx-auto mt-20 max-w-md px-4 text-center">
       <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-50 text-brand-500">
         <ShieldCheck className="h-7 w-7" />
       </div>
-      <p className="text-lg font-semibold text-slate-900">This screen belongs to the {label}.</p>
-      <p className="mt-1 text-sm text-slate-500">Switch persona in the bar above to continue.</p>
-      <div className="mt-5 flex justify-center gap-2">
-        <Button disabled={!persona.someone} onClick={persona.switchToSomeone}>
-          Switch to {label}
-        </Button>
-        <Button variant="secondary" onClick={() => navigate(home)}>
-          Back to my screens
+      <p className="text-lg font-semibold text-slate-900">You don't have access to this desk.</p>
+      <p className="mt-1 text-sm text-slate-500">If another role of yours opens it, switch to it from the top bar.</p>
+      <div className="mt-5 flex justify-center">
+        <Button variant="secondary" onClick={() => navigate('/')}>
+          Back to the main screens
         </Button>
       </div>
     </div>
   );
 }
-
-const icon = 'h-[18px] w-[18px]';
 
 function SideNavLink({ item }: { item: NavItem }) {
   return (
@@ -157,7 +106,7 @@ function SideNavLink({ item }: { item: NavItem }) {
       to={item.to}
       className={({ isActive }) =>
         cx(
-          'group flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors',
+          'group flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
           isActive ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
         )
       }
@@ -165,7 +114,7 @@ function SideNavLink({ item }: { item: NavItem }) {
       {({ isActive }) => (
         <>
           <span className={cx(isActive ? 'text-brand-600' : 'text-slate-400 group-hover:text-slate-600')}>{item.icon}</span>
-          <span className="flex-1">{item.label}</span>
+          <span className="min-w-0 flex-1 truncate">{item.label}</span>
           {!!item.count && (
             <span className={cx('rounded-full px-1.5 text-[11px] font-bold leading-5 text-white', item.tone === 'amber' ? 'bg-amber-500' : 'bg-rose-500')}>{item.count}</span>
           )}
@@ -175,125 +124,235 @@ function SideNavLink({ item }: { item: NavItem }) {
   );
 }
 
-/** Billing desk + supervisor shell: sidebar on desktop, scrollable tab strip on narrow screens. */
-function DesktopShell() {
-  const { role, user, id: actorId, can, canByName } = useActor();
-  // A desk's own items go by name, so the supervisor's wildcard does not bring them along (data/demoAccess.ts DEMO_BY_NAME)
-  const purchaseOwn = canByName(DEMO_BY_NAME.purchaseWork);
-  const mdOwn = canByName(DEMO_BY_NAME.mdOwn);
-  const { data: tallyCount } = useNotYetInTally(actorId, can(DEMO_ACCESS.tallyView));
-  const { data: flagged = [] } = useOrders(['DISCREPANCY_FLAGGED']);
-  const { data: holds = [] } = useOrders(['CREDIT_HOLD']);
-  // A3: orders waiting for the supervisor's price approval.
-  const { data: priceHolds = [] } = useOrders(['PRICE_HOLD']);
-  // E: the supervisor's purchase approvals and stock-take adjustments waiting.
-  const { data: poApprovals = [] } = usePurchaseOrders(['AWAITING_APPROVAL']);
-  const { data: bills = [] } = useSupplierBills();
-  const { data: stockTake } = useStockTake();
-  const billApprovals = bills.filter((b) => b.status === 'AWAITING_ACCEPTANCE').length;
-  const countApprovals = stockTake?.counts.filter((c) => c.status === 'AWAITING_APPROVAL').length ?? 0;
-  // F: scanned documents waiting to be confirmed, and new products waiting for approval.
-  const { data: orderScans = [] } = useScans('CUSTOMER_ORDER');
-  const { data: billScans = [] } = useScans('SUPPLIER_BILL');
-  const { data: productRequests = [] } = useProductRequests();
-  const openScans = (rows: typeof orderScans) => rows.filter((r) => r.status === 'READ' || r.status === 'NEEDS_REVIEW').length;
-  const pendingProducts = productRequests.filter((r) => r.status === 'PENDING').length;
-  // A1: sister-company invoices waiting to be received or billed.
-  const { data: incoming = [] } = useIncoming();
-  const incomingOpen = incoming.filter((r) => r.stage === 'NEW' || r.stage === 'TO_BILL').length;
-  // A4: credit notes, petty cash and stock documents waiting for the supervisor; goods credited but not received.
-  const { data: creditNotes = [] } = useCreditNotes();
-  const { data: officeCash } = useOfficeCash();
-  const { data: stockDocs = [] } = useStockDocs(user?.id ?? '', role);
-  const cnFlags = creditNotes.filter((n) => n.inspection && n.inspection.notReceivedQty > 0 && !n.inspection.flagAckAt).length;
-  const cashStockWaiting = creditNotes.filter((n) => n.status === 'AWAITING_APPROVAL').length + stockDocs.filter((d) => d.status === 'AWAITING_APPROVAL').length + (officeCash?.pettyWaiting.length ?? 0);
+const STRIP_GAP = 4; // gap-1
+const stripTab = 'flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium';
+const stripBadge = 'rounded-full bg-rose-500 px-1.5 text-[11px] font-bold leading-5 text-white';
 
-  const management: { title: string; items: NavItem[] } = {
-    title: 'Management',
-    items: [
-      { to: '/management/dashboard', label: 'MD dashboard', icon: <BarChart3 className={icon} /> },
-      { to: '/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} /> },
-      { to: '/admin/activity', label: 'Activity log', icon: <History className={icon} /> },
-      { to: '/admin/fleet', label: 'Fleet board', icon: <CarFront className={icon} /> },
-    ],
-  };
-  // E: the Purchase desk (Purchase role; the supervisor and the MD see it too).
-  const purchase: { title: string; items: NavItem[] } = {
-    title: 'Purchase',
-    items: [
-      { to: '/purchase/orders', label: 'Purchase orders', icon: <ClipboardList className={icon} />, count: purchaseOwn ? poApprovals.length : undefined, tone: 'amber' },
-      { to: '/purchase/receiving', label: 'Receiving', icon: <PackageSearch className={icon} /> },
-      { to: '/purchase/incoming', label: 'Incoming (sister)', icon: <ArrowDownToLine className={icon} />, count: incomingOpen, tone: 'amber' },
-      { to: '/purchase/bills', label: 'Supplier bills', icon: <FileCheck2 className={icon} /> },
-      { to: '/purchase/scan', label: 'Scan bill', icon: <ScanLine className={icon} />, count: openScans(billScans), tone: 'amber' },
-      { to: '/purchase/new-products', label: 'New products', icon: <PackagePlus className={icon} />, count: pendingProducts, tone: 'amber' },
-      { to: '/purchase/prices', label: 'Price lists', icon: <Tags className={icon} /> },
-      { to: '/purchase/payments', label: 'Supplier payments', icon: <Wallet className={icon} /> },
-      { to: '/purchase/suppliers', label: 'Suppliers', icon: <Truck className={icon} /> },
-      ...(purchaseOwn ? [{ to: '/purchase/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} /> }] : []),
-    ],
-  };
-  // The menus follow the acting role's permissions
-  const groups: { title: string; items: NavItem[] }[] = purchaseOwn ? [purchase] : [
-    ...(mdOwn ? [management] : []),
-    {
-      title: 'Sales desk',
-      items: [
-        { to: '/billing/overview', label: 'Overview', icon: <LayoutDashboard className={icon} /> },
-        { to: '/billing/new', label: 'New order', icon: <FilePlus2 className={icon} /> },
-        { to: '/billing/scan', label: 'Scan order', icon: <ScanLine className={icon} />, count: openScans(orderScans), tone: 'amber' },
-        { to: '/billing/orders', label: 'Orders', icon: <ClipboardList className={icon} /> },
-        { to: '/billing/discrepancies', label: 'Discrepancies', icon: <AlertTriangle className={icon} />, count: flagged.length, tone: 'amber' },
-        { to: '/billing/dispatch', label: 'Dispatch', icon: <Truck className={icon} /> },
-        { to: '/billing/receipts', label: 'Receipts', icon: <ReceiptText className={icon} /> },
-        { to: '/billing/customers', label: 'Customers & dues', icon: <BookUser className={icon} /> },
-        { to: '/billing/counter', label: 'Counter closing', icon: <Vault className={icon} /> },
-        { to: '/billing/credit-notes', label: 'Credit notes', icon: <FileMinus2 className={icon} />, count: cnFlags, tone: 'amber' },
-        { to: '/billing/office-cash', label: 'Office cash', icon: <Banknote className={icon} /> },
-        { to: '/billing/codes', label: 'Product codes', icon: <Keyboard className={icon} /> },
-        { to: '/billing/crew', label: 'Crew board', icon: <UsersRound className={icon} /> },
-        { to: '/billing/email', label: 'E-mail outbox', icon: <Mail className={icon} /> },
-        ...(canByName(DEMO_BY_NAME.billingWork) ? [{ to: '/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} /> }] : []),
-      ],
-    },
-    {
-      title: 'Supervisor',
-      items: [
-        { to: '/admin/overrides', label: 'Credit approvals', icon: <ShieldCheck className={icon} />, count: holds.length },
-        { to: '/admin/price-approvals', label: 'Price approvals', icon: <BadgePercent className={icon} />, count: priceHolds.length },
-        { to: '/admin/cash-stock-approvals', label: 'Cash & stock approvals', icon: <Scale className={icon} />, count: cashStockWaiting, tone: 'amber' },
-        ...(can(DEMO_ACCESS.supervisorMenu)
-          ? [
-              { to: '/admin/purchase-approvals', label: 'Purchase approvals', icon: <ShieldCheck className={icon} />, count: poApprovals.length + billApprovals, tone: 'amber' as const },
-              { to: '/admin/stocktake', label: 'Stock-take', icon: <CalendarCheck className={icon} />, count: countApprovals, tone: 'amber' as const },
-              { to: '/admin/staff', label: 'Staff & roles', icon: <Users className={icon} /> },
-              { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} /> },
-              { to: '/admin/settings', label: 'Rules & settings', icon: <Settings2 className={icon} /> },
-              { to: '/admin/settings/tally', label: 'Tally sync', icon: <RefreshCw className={icon} />, count: tallyCount?.needsPerson || tallyCount?.count || 0, tone: tallyCount?.needsPerson ? ('rose' as const) : ('amber' as const) },
-              { to: '/admin/email', label: 'Customer e-mail', icon: <MailPlus className={icon} /> },
-            ]
-          : []),
-        ...(mdOwn
-          ? [
-              { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} /> },
-              { to: '/admin/settings/company', label: 'Company master', icon: <Building2 className={icon} /> },
-              { to: '/admin/settings/tally', label: 'Tally sync', icon: <RefreshCw className={icon} />, count: tallyCount?.needsPerson || tallyCount?.count || 0, tone: tallyCount?.needsPerson ? ('rose' as const) : ('amber' as const) },
-            ]
-          : []),
-      ],
-    },
-    // The supervisor and the MD view the purchase desk too; the supervisor gets the MD's menu last.
-    ...(can(DEMO_ACCESS.managementDesk) ? [purchase] : []),
-    ...(can(DEMO_ACCESS.supervisorMenu) ? [management] : []),
-  ];
+/** The open screen's menu item: the longest `to` the address starts with. */
+function activeIndex(items: NavItem[], pathname: string): number {
+  let best = -1;
+  items.forEach((i, n) => {
+    if ((pathname === i.to || pathname.startsWith(`${i.to}/`)) && (best < 0 || i.to.length > items[best].to.length)) best = n;
+  });
+  return best;
+}
+
+/**
+ * The desk menu under the top bar below 1024 px (the sidebar takes over from there). One line, never cut at the edge: the
+ * tabs that fit show (the open screen's tab always among them) and a More button opens the rest, grouped as in the sidebar,
+ * with their badges added together on it. Widths come from a hidden copy of every tab, measured again when the bar
+ * resizes or a label or badge changes (./fitTabs.ts).
+ */
+function DeskStrip({ groups }: { groups: ReturnType<typeof deskNav> }) {
+  const { pathname } = useLocation();
   const all = groups.flatMap((g) => g.items);
+  const active = activeIndex(all, pathname);
+  const bar = useRef<HTMLElement | null>(null);
+  // The strip is pinned under the desk top bar: screens keep clear of it (lib/appTop.ts)
+  const appBar = useAppBar();
+  const setBar = useCallback(
+    (el: HTMLElement | null) => {
+      bar.current = el;
+      appBar(el);
+    },
+    [appBar],
+  );
+  const ruler = useRef<HTMLDivElement>(null);
+  const [shown, setShown] = useState<number[] | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const shape = all.map((i) => `${i.to}:${i.label}:${i.count ?? 0}`).join('|');
+
+  useLayoutEffect(() => {
+    const el = bar.current;
+    const r = ruler.current;
+    if (!el || !r) return;
+    const measure = () => {
+      const kids = [...r.children] as HTMLElement[];
+      const more = kids.pop();
+      const style = getComputedStyle(el);
+      const available = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const next = fitTabs(kids.map((k) => k.offsetWidth), available, more?.offsetWidth ?? 0, active, STRIP_GAP);
+      setShown((prev) => (prev && prev.length === next.length && prev.every((v, n) => v === next[n]) ? prev : next));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [shape, active]);
+
+  const visible = new Set(shown ?? all.map((_, n) => n));
+  const hidden = all.filter((_, n) => !visible.has(n));
+  const hiddenCount = hidden.reduce((s, i) => s + (i.count ?? 0), 0);
 
   return (
+    <nav
+      ref={setBar}
+      className="sticky top-12 z-30 flex gap-1 overflow-hidden border-b border-slate-200 bg-white/90 px-3 py-2 backdrop-blur lg:hidden no-print"
+      aria-label="Desk menu"
+      // The ruler below is far wider than the bar, so anything that scrolls an element into view (assistive tools, a test
+      // driver) could shift the visible tabs out of sight: the bar never scrolls sideways
+      onScroll={(e) => {
+        if (e.currentTarget.scrollLeft !== 0) e.currentTarget.scrollLeft = 0;
+      }}
+    >
+      {/* The ruler: every tab and the More button, invisible, for their widths */}
+      <div ref={ruler} aria-hidden="true" className="pointer-events-none invisible absolute left-0 top-0 flex">
+        {all.map((i) => (
+          <span key={i.to} className={stripTab}>
+            {i.icon}
+            {i.label}
+            {!!i.count && <span className={stripBadge}>{i.count}</span>}
+          </span>
+        ))}
+        <span className={stripTab}>
+          <MoreHorizontal className="h-4 w-4" />
+          More
+          <span className={stripBadge}>99</span>
+        </span>
+      </div>
+      {all.map((i, n) =>
+        visible.has(n) ? (
+          <NavLink
+            key={i.to}
+            to={i.to}
+            className={({ isActive }) =>
+              cx(stripTab, 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500', isActive ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900')
+            }
+          >
+            {i.icon}
+            {i.label}
+            {!!i.count && <span className={stripBadge}>{i.count}</span>}
+          </NavLink>
+        ) : null,
+      )}
+      {hidden.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setMoreOpen(true)}
+          aria-haspopup="dialog"
+          aria-label={`More: ${hidden.length} more screens${hiddenCount ? `, ${hiddenCount} waiting` : ''}`}
+          className={cx(stripTab, 'ml-auto text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500')}
+        >
+          <MoreHorizontal className="h-4 w-4" />
+          More
+          {!!hiddenCount && <span className={stripBadge}>{hiddenCount > 99 ? '99+' : hiddenCount}</span>}
+        </button>
+      )}
+      <Dialog open={moreOpen} onClose={() => setMoreOpen(false)} title="More screens" size="sm">
+        <div className="-mx-2 space-y-4">
+          {groups.map((g) => {
+            const rest = g.items.filter((i) => hidden.includes(i));
+            if (!rest.length) return null;
+            return (
+              <section key={g.desk} aria-label={g.title}>
+                <h3 className="mb-1 px-3 text-label-sm font-semibold uppercase tracking-wider text-slate-500">{g.title}</h3>
+                <ul className="space-y-1">
+                  {rest.map((i) => (
+                    <li key={i.to}>
+                      <NavLink
+                        to={i.to}
+                        onClick={() => setMoreOpen(false)}
+                        className={({ isActive }) =>
+                          cx(
+                            'flex min-h-[48px] items-center gap-3 rounded-xl px-3 text-base font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
+                            isActive ? 'bg-brand-50 text-brand-800' : 'text-slate-800 hover:bg-slate-50',
+                          )
+                        }
+                      >
+                        <span className="text-slate-500">{i.icon}</span>
+                        <span className="flex-1">{i.label}</span>
+                        {!!i.count && <span className={cx(stripBadge, 'px-2 text-xs')}>{i.count}</span>}
+                      </NavLink>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
+        </div>
+      </Dialog>
+    </nav>
+  );
+}
+
+/**
+ * A desk page opened by address or bookmark that the person cannot read (none of the routes its menu item names): a plain
+ * "no access" note instead of the page's empty lists, which would claim there is nothing there.
+ */
+function PageAccess({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation();
+  const { allows } = useActor();
+  const reads = pageReads(pathname);
+  if (!reads || reads.some((r) => allows(ROUTES[r].anyOf))) return <>{children}</>;
+  return (
+    <EmptyState
+      icon={ShieldOff}
+      title="Your role can't open this screen"
+      description="What this screen shows needs a permission your acting role does not have. If you have another role, switch to it (Alt+G, then Act as); otherwise ask the supervisor."
+    />
+  );
+}
+
+/**
+ * The billing, purchase, supervisor and MD desks' shell: sidebar on desktop, a one-line menu with More on narrow screens. Every
+ * menu group and link shows by the person's permissions alone (./deskNav.tsx); the acting role is only a label here.
+ */
+function DesktopShell({ desk }: { desk: DeskKey }) {
+  const { roleName, user, id: actorId, can, allows, canByName } = useActor();
+  const { data: tallyCount } = useNotYetInTally(actorId, can(DESK_ACCESS.tallyView));
+  // The badges count with one-row reads (exact however long the list; no list downloaded for a number)
+  const { data: flagged = 0 } = useOrderCount('DISCREPANCY_FLAGGED');
+  const { data: creditHolds = 0 } = useOrderCount('CREDIT_HOLD');
+  // A3: orders waiting for the supervisor's price approval.
+  const { data: priceHolds = 0 } = useOrderCount('PRICE_HOLD');
+  // E: the supervisor's purchase approvals, bill differences and stock-take adjustments waiting.
+  const { data: poApprovals = 0 } = usePurchaseOrderCount(['AWAITING_APPROVAL']);
+  const { data: billApprovals = 0 } = useSupplierBillCount('AWAITING_ACCEPTANCE');
+  // Stock counts waiting for approval: the server's total for that status (a one-row page), not the newest 100 counts
+  const { data: countsWaiting = 0 } = useCountTotal(COUNTS_WAITING);
+  // F: scanned documents waiting to be confirmed, and new products waiting for approval.
+  const { data: orderScans = 0 } = useOpenScanCount('CUSTOMER_ORDER');
+  const { data: billScans = 0 } = useOpenScanCount('SUPPLIER_BILL');
+  const { data: productRequests = [] } = useProductRequests();
+  // A1: sister-company invoices waiting to be received or billed.
+  const { data: incoming = [] } = useIncoming();
+  // A4: credit notes, petty cash and stock documents waiting for the supervisor; goods credited but not received, counted
+  // by the service (`flag=OPEN`, A1). A service without that filter answers `unsupported`: then the newest notes are read.
+  const { data: openFlags } = useCreditNoteCount({ flag: 'OPEN' });
+  const { data: creditNotes = [] } = useCreditNotes(!!openFlags?.unsupported);
+  const { data: notesWaiting } = useCreditNoteCount({ status: 'AWAITING_APPROVAL' });
+  const { data: officeCash } = useOfficeCash();
+  const { data: docsWaiting = 0 } = useStockDocCount('AWAITING_APPROVAL');
+
+  const groups = deskNav(
+    desk,
+    { allows, byName: canByName, reads: (route) => allows(ROUTES[route].anyOf) },
+    {
+      flagged,
+      creditHolds,
+      priceHolds,
+      poApprovals,
+      billApprovals,
+      countApprovals: countsWaiting,
+      orderScans,
+      billScans,
+      pendingProducts: productRequests.filter((r) => r.status === 'PENDING').length,
+      incomingOpen: incoming.filter((r) => r.stage === 'NEW' || r.stage === 'TO_BILL').length,
+      creditNoteFlags:
+        openFlags && !openFlags.unsupported
+          ? openFlags.total
+          : creditNotes.filter((n) => n.inspection && n.inspection.notReceivedQty > 0 && !n.inspection.flagAckAt).length,
+      cashStockWaiting:
+        (notesWaiting?.total ?? 0) + docsWaiting + (officeCash?.pettyWaiting.length ?? 0),
+      tally: { count: tallyCount?.count ?? 0, needsPerson: tallyCount?.needsPerson ?? 0 },
+    },
+  );
+  return (
     <div className="lg:grid lg:grid-cols-[248px_minmax(0,1fr)]">
-      <aside className="sticky top-12 hidden h-[calc(100vh-3rem)] flex-col border-r border-slate-200/80 bg-white/80 backdrop-blur lg:flex no-print">
-        <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
+      <aside className="sticky top-12 hidden h-[calc(100dvh-3rem)] flex-col border-r border-slate-200/80 bg-white/80 backdrop-blur lg:flex no-print">
+        <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5" aria-label="Desk menu">
           {groups.map((g) => (
-            <div key={g.title}>
+            <div key={g.desk}>
               <div className="mb-1.5 px-3 text-label-sm font-semibold uppercase tracking-wider text-slate-400">{g.title}</div>
               <div className="space-y-0.5">
                 {g.items.map((i) => (
@@ -308,30 +367,22 @@ function DesktopShell() {
             <Avatar name={shortName(user.fullName)} />
             <div className="min-w-0 leading-tight">
               <div className="truncate text-sm font-semibold text-slate-900">{shortName(user.fullName)}</div>
-              <div className="text-xs text-slate-500">{ROLE_LABEL[role]}</div>
+              {/* The acting role's name, a label only */}
+              <div className="truncate text-xs text-slate-500">{roleName || 'Staff'}</div>
             </div>
           </div>
         )}
       </aside>
-      <nav className="sticky top-12 z-30 flex gap-1 overflow-x-auto border-b border-slate-200 bg-white/90 px-3 py-2 backdrop-blur scrollbar-none lg:hidden no-print">
-        {all.map((i) => (
-          <NavLink
-            key={i.to}
-            to={i.to}
-            className={({ isActive }) =>
-              cx('flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium', isActive ? 'bg-brand-50 text-brand-700' : 'text-slate-600')
-            }
-          >
-            {i.icon}
-            {i.label}
-            {!!i.count && <span className="rounded-full bg-rose-500 px-1.5 text-[11px] font-bold text-white">{i.count}</span>}
-          </NavLink>
-        ))}
-      </nav>
-      <main className="min-w-0 px-4 py-6 sm:px-6 lg:px-8">
-        <div className="mx-auto max-w-[1360px]">
+      <DeskStrip groups={groups} />
+      <main id="main" tabIndex={-1} className="min-w-0 px-4 py-6 focus:outline-none sm:px-6 lg:px-8">
+        {/* Wide enough for a register's columns on a large screen; beyond that, lines get too long to read */}
+        <div className="mx-auto max-w-[1680px]">
           <MyDesk className="mb-5" />
-          <Outlet />
+          <ScreenBoundary>
+            <PageAccess>
+              <Outlet />
+            </PageAccess>
+          </ScreenBoundary>
         </div>
       </main>
     </div>
@@ -341,7 +392,7 @@ function DesktopShell() {
 export function BillingLayout() {
   return (
     <DeskGate desk="billing">
-      <DesktopShell />
+      <DesktopShell desk="billing" />
     </DeskGate>
   );
 }
@@ -350,7 +401,7 @@ export function BillingLayout() {
 export function ManagementLayout() {
   return (
     <DeskGate desk="management">
-      <DesktopShell />
+      <DesktopShell desk="management" />
     </DeskGate>
   );
 }
@@ -359,7 +410,7 @@ export function ManagementLayout() {
 export function PurchaseLayout() {
   return (
     <DeskGate desk="purchase">
-      <DesktopShell />
+      <DesktopShell desk="purchase" />
     </DeskGate>
   );
 }
@@ -367,35 +418,94 @@ export function PurchaseLayout() {
 export function AdminLayout() {
   return (
     <DeskGate desk="admin">
-      <DesktopShell />
+      <DesktopShell desk="admin" />
     </DeskGate>
   );
 }
 
 /** Bottom tab bar. E: more than six tabs (the godown app) scroll sideways at phone width, each keeping a 64 px target. */
-function MobileNav({ items }: { items: NavItem[] }) {
-  const many = items.length > 6;
+/** How many tabs a phone shows before the rest go under More (four and More share 320 px, about 62 px each). */
+const PHONE_TABS = 4;
+
+/**
+ * The phone desks' bottom bar. Below 768 px it shows the first four tabs and a More tab: More opens a sheet with the rest,
+ * carries their badges added together, and is the active tab while one of them is open (no tab hides off the edge). From
+ * 768 px every tab fits in the bar and More goes. Each tab is at least 60 px tall; the tabs share the width and a long label wraps.
+ */
+function MobileNav({ items }: { items: TabItem[] }) {
+  const { pathname } = useLocation();
+  const [moreOpen, setMoreOpen] = useState(false);
+  // Messages sit above this bar, and above any action bar docked on it, at every width while the desk is open (./toastLift.ts)
+  const navRef = useRef<HTMLElement>(null);
+  useToastLift(navRef);
+  const overflow = items.length > PHONE_TABS + 1;
+  const extra = overflow ? items.slice(PHONE_TABS) : [];
+  const onExtra = extra.some((i) => pathname === i.to || pathname.startsWith(`${i.to}/`));
+  const extraCount = extra.reduce((s, i) => s + (i.count ?? 0), 0);
+  const badge = (count: number | undefined) =>
+    !!count && <span className="absolute right-[calc(50%-26px)] top-1.5 rounded-full bg-rose-500 px-1.5 text-[11px] font-bold leading-4 text-white">{count > 99 ? '99+' : count}</span>;
+  // Five tabs share the width (at 320 px about 62 px each); a long label wraps onto a second line, never cut
+  const tab = 'relative flex min-h-[60px] min-w-0 flex-1 flex-col items-center justify-center gap-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-500';
+  const pill = (active: boolean) => cx('flex h-8 w-14 items-center justify-center rounded-full transition-colors', active && 'bg-brand-100');
   return (
-    <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/80 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur no-print">
-      <div className={cx('mx-auto flex max-w-3xl px-2', many && 'overflow-x-auto scrollbar-none')}>
-        {items.map((i) => (
+    <nav ref={navRef} aria-label="Desk tabs" className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/80 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur no-print">
+      <div className="mx-auto flex max-w-3xl px-1">
+        {items.map((i, n) => (
           <NavLink
             key={i.to}
             to={i.to}
-            className={({ isActive }) =>
-              cx('relative flex min-h-[60px] flex-1 flex-col items-center justify-center gap-1 text-[11px] font-semibold', many && 'min-w-[64px] shrink-0', isActive ? 'text-brand-700' : 'text-slate-500')
-            }
+            // Past the fourth: only from 768 px, under More below that
+            className={({ isActive }) => cx(tab, overflow && n >= PHONE_TABS && 'hidden md:flex', isActive ? 'text-brand-700' : 'text-slate-600')}
           >
             {({ isActive }) => (
               <>
-                <span className={cx('flex h-8 w-14 items-center justify-center rounded-full transition-colors', isActive && 'bg-brand-100')}>{i.icon}</span>
-                {i.label}
-                {!!i.count && <span className="absolute right-[calc(50%-26px)] top-1.5 rounded-full bg-rose-500 px-1.5 text-[11px] font-bold text-white">{i.count}</span>}
+                <span className={pill(isActive)}>{i.icon}</span>
+                <span className="max-w-full break-words px-0.5 text-center">{i.label}</span>
+                {badge(i.count)}
               </>
             )}
           </NavLink>
         ))}
+        {overflow && (
+          <button
+            type="button"
+            onClick={() => setMoreOpen(true)}
+            aria-haspopup="dialog"
+            aria-label={`More: ${extra.map((i) => i.label).join(', ')}${extraCount ? `, ${extraCount} waiting` : ''}`}
+            className={cx(tab, 'md:hidden', onExtra ? 'text-brand-700' : 'text-slate-600')}
+          >
+            <span className={pill(onExtra)}>
+              <MoreHorizontal className={mIcon} />
+            </span>
+            More
+            {badge(extraCount)}
+          </button>
+        )}
       </div>
+      {overflow && (
+        <Dialog open={moreOpen} onClose={() => setMoreOpen(false)} title="More" size="sm">
+          <ul className="-mx-2 space-y-1">
+            {extra.map((i) => (
+              <li key={i.to}>
+                <NavLink
+                  to={i.to}
+                  onClick={() => setMoreOpen(false)}
+                  className={({ isActive }) =>
+                    cx(
+                      'flex min-h-[52px] items-center gap-3 rounded-xl px-3 text-base font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
+                      isActive ? 'bg-brand-50 text-brand-800' : 'text-slate-800 hover:bg-slate-50',
+                    )
+                  }
+                >
+                  <span className="text-slate-500">{i.icon}</span>
+                  <span className="flex-1">{i.label}</span>
+                  {!!i.count && <span className="rounded-full bg-rose-500 px-2 text-xs font-bold leading-5 text-white">{i.count}</span>}
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+        </Dialog>
+      )}
     </nav>
   );
 }
@@ -408,7 +518,8 @@ export function MobileHeader({ title, subtitle, variant = 'brand', right }: { ti
       <div className="pointer-events-none absolute -bottom-20 left-10 h-40 w-40 rounded-full bg-white/5" />
       <div className="relative mx-auto flex max-w-3xl items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-label-md font-medium uppercase tracking-wider text-white/70">{subtitle}</div>
+          {/* A back link in the subtitle gets a finger-sized target */}
+          <div className="text-label-md font-medium uppercase tracking-wider text-white/70 [&_a]:inline-flex [&_a]:min-h-[48px] [&_a]:items-center">{subtitle}</div>
           <h1 className="mt-0.5 text-headline-sm font-bold">{title}</h1>
         </div>
         {/* D: connection state and the outbox count, on every phone screen. */}
@@ -424,40 +535,49 @@ export function MobileHeader({ title, subtitle, variant = 'brand', right }: { ti
 const mIcon = 'h-5 w-5';
 
 export function InventoryLayout() {
-  const { data: queue = [] } = usePickingQueue();
+  const canRead = useCanRead();
+  // The tab badges read numbers alone (no directories): the lists they count are the same cached answers the screens read
+  const { data: queued = 0 } = usePickingQueueCount();
   const { data: alerts } = useInventoryAlerts();
-  const { data: transfers = [] } = useTransfers();
-  const transfersInTransit = transfers.filter((t) => t.status === 'IN_TRANSIT').length;
+  // Badge counts from the server's own total for that status (a one-row page), not from a first page of mixed rows
+  const { data: transfersInTransit = 0 } = useTransferCount('IN_TRANSIT');
   // A1: transfers stay within one company, so a company with one godown has none.
   const { data: godowns = [] } = useGodowns();
   const canTransfer = godowns.filter((g) => g.active !== false).length > 1 || transfersInTransit > 0;
   // E: receiving inspections and stock counts for this person (badges match the "for you" on each page).
   const { id: me } = useActor();
-  const { data: inspections = [] } = useInspectionQueue();
-  const { data: counts } = useGodownCounts();
-  const myInspections = inspections.filter((g) => g.assignedTo === me).length;
-  const myCounts = counts ? [...counts.due, ...counts.open].filter((c) => c.assignedTo === me).length : 0;
+  const { data: myInspections = 0 } = useMyInspectionsCount(me);
+  const { data: myCounts = 0 } = useMyCountsCount(me);
   // A4: returned goods waiting for the godown's sign-off.
-  const { data: returns = [] } = useReturns();
-  const returnsWaiting = returns.filter((r) => r.status === 'AWAITING_INSPECTION').length;
+  const { data: waitingReturnsPage } = useReturnPage({ page: 1, limit: 1, status: 'AWAITING_INSPECTION' });
+  const returnsWaiting = waitingReturnsPage?.total ?? 0;
   return (
     <DeskGate desk="inventory">
-      <div className="pb-24">
-        <Outlet />
-      </div>
+      <main id="main" tabIndex={-1} className="pb-24 focus:outline-none">
+        <ScreenBoundary>
+          <PageAccess>
+            <Outlet />
+          </PageAccess>
+        </ScreenBoundary>
+      </main>
       <MobileNav
-        items={[
-          { to: '/inventory/queue', label: 'Pick queue', icon: <ClipboardCheck className={mIcon} />, count: queue.length },
-          { to: '/inventory/receiving', label: 'Receive', icon: <PackageSearch className={mIcon} />, count: myInspections },
-          { to: '/inventory/returns', label: 'Returns', icon: <PackageOpen className={mIcon} />, count: returnsWaiting },
-          { to: '/inventory/counts', label: 'Counts', icon: <CalendarCheck className={mIcon} />, count: myCounts },
-          { to: '/inventory/alerts', label: 'Alerts', icon: <BellRing className={mIcon} />, count: alerts?.count },
-          ...(canTransfer ? [{ to: '/inventory/transfers', label: 'Transfers', icon: <ArrowRightLeft className={mIcon} />, count: transfersInTransit }] : []),
-          { to: '/inventory/damaged', label: 'Damage', icon: <PackageX className={mIcon} /> },
-          { to: '/inventory/stock-docs', label: 'Write-offs', icon: <Eraser className={mIcon} /> },
-          { to: '/inventory/stock', label: 'Stock', icon: <Package className={mIcon} /> },
-          { to: '/inventory/crew', label: 'Crew', icon: <UsersRound className={mIcon} /> },
-        ]}
+        items={phoneItems(
+          'inventory',
+          canRead,
+          {
+            '/inventory/queue': [<ClipboardCheck className={mIcon} />, queued],
+            '/inventory/receiving': [<PackageSearch className={mIcon} />, myInspections],
+            '/inventory/returns': [<PackageOpen className={mIcon} />, returnsWaiting],
+            '/inventory/counts': [<CalendarCheck className={mIcon} />, myCounts],
+            '/inventory/alerts': [<BellRing className={mIcon} />, alerts?.count],
+            '/inventory/transfers': [<ArrowRightLeft className={mIcon} />, transfersInTransit],
+            '/inventory/damaged': [<PackageX className={mIcon} />],
+            '/inventory/stock-docs': [<Eraser className={mIcon} />],
+            '/inventory/stock': [<Package className={mIcon} />],
+            '/inventory/crew': [<UsersRound className={mIcon} />],
+          },
+          (to) => to !== '/inventory/transfers' || canTransfer,
+        )}
       />
     </DeskGate>
   );
@@ -470,33 +590,43 @@ export function MobileSheet({ children, wide }: { children: ReactNode; wide?: bo
 
 /** C1 security load check: a phone app like the godown's, one screen per loading trip. */
 export function SecurityLayout() {
+  const canRead = useCanRead();
   const { data: loading = [] } = useLoadingTrips();
   return (
     <DeskGate desk="security">
-      <div className="pb-40">
-        <Outlet />
-      </div>
+      <main id="main" tabIndex={-1} className="pb-40 focus:outline-none">
+        <ScreenBoundary>
+          <PageAccess>
+            <Outlet />
+          </PageAccess>
+        </ScreenBoundary>
+      </main>
       <MobileNav
-        items={[
-          { to: '/security/trips', label: 'Load check', icon: <ShieldCheck className={mIcon} />, count: loading.filter((t) => t.status === 'LOADING').length },
-          { to: '/security/crew', label: 'Crew', icon: <UsersRound className={mIcon} /> },
-        ]}
+        items={phoneItems('security', canRead, {
+          '/security/trips': [<ShieldCheck className={mIcon} />, loading.filter((t) => t.status === 'LOADING').length],
+          '/security/crew': [<UsersRound className={mIcon} />],
+        })}
       />
     </DeskGate>
   );
 }
 
 export function DriverLayout() {
+  const canRead = useCanRead();
   return (
     <DeskGate desk="driver">
-      <div className="pb-24">
-        <Outlet />
-      </div>
+      <main id="main" tabIndex={-1} className="pb-24 focus:outline-none">
+        <ScreenBoundary>
+          <PageAccess>
+            <Outlet />
+          </PageAccess>
+        </ScreenBoundary>
+      </main>
       <MobileNav
-        items={[
-          { to: '/driver/run-sheet', label: 'Run sheet', icon: <Truck className={mIcon} /> },
-          { to: '/driver/crew', label: 'Crew', icon: <UsersRound className={mIcon} /> },
-        ]}
+        items={phoneItems('driver', canRead, {
+          '/driver/run-sheet': [<Truck className={mIcon} />],
+          '/driver/crew': [<UsersRound className={mIcon} />],
+        })}
       />
     </DeskGate>
   );

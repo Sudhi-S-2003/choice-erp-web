@@ -6,13 +6,19 @@ import { useNavigate } from 'react-router-dom';
 import { Badge, EmptyState, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useInspectionQueue, usePurchaseOrders } from '../../hooks/useApi';
-import { formatDate, formatDateTime, formatQty } from '../../lib/format';
+import { countOf, formatDate, formatDateTime, formatQty } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
-import { localDate } from '../../services/orders';
+import { localDate } from '../../domain/orders';
+import type { GrnList } from '../../domain/answers';
+import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
+
+const NO_NOTES: GrnList = [];
 
 export default function Inspections() {
-  const { data: queue = [] } = useInspectionQueue();
+  const queueQ = useInspectionQueue();
+  const queue = queueQ.data ?? NO_NOTES;
+  const problem = readProblem(queueQ);
   const actor = useActor();
   const navigate = useNavigate();
   const mine = queue.filter((g) => g.assignedTo === actor.id);
@@ -24,13 +30,17 @@ export default function Inspections() {
         title="Inspect deliveries"
         right={
           <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="font-display text-2xl font-semibold leading-none">{mine.length}</div>
+            <div className="font-display text-2xl font-semibold leading-none">{queueQ.data ? mine.length : '–'}</div>
             <div className="text-[11px] uppercase tracking-wider text-white/70">for you</div>
           </div>
         }
       />
       <MobileSheet wide>
-        {queue.length === 0 ? (
+        {problem === 'loading' ? (
+          <PhoneCardsSkeleton cards={3} label="Loading deliveries to inspect…" />
+        ) : problem === 'offline' || problem === 'failed' ? (
+          <PhoneReadProblem problem={problem} query={queueQ} what="the deliveries to inspect" />
+        ) : queue.length === 0 ? (
           <EmptyState icon={<PackageSearch className="h-7 w-7" />} title="Nothing to inspect" hint="Deliveries appear here when purchase records goods arriving against a PO." />
         ) : (
           <ul className="space-y-3">
@@ -48,13 +58,13 @@ export default function Inspections() {
                         <span className="font-mono text-sm font-bold">{g.grnNo}</span>
                         {isMine ? <Badge tone="amber">Yours to inspect</Badge> : <Badge>Assigned to {g.assignee?.fullName.split(' (')[0]}</Badge>}
                       </div>
-                      <div className="mt-0.5 truncate font-semibold text-slate-900">{g.supplier.name}</div>
-                      <div className="text-xs text-slate-500">
+                      <div className="mt-0.5 break-words font-semibold leading-snug text-slate-900">{g.supplier.name}</div>
+                      <div className="text-xs text-slate-600">
                         {g.supplierDocNo} · {g.po.poNo} · {shortGodown(g.godown.name)} · arrived {formatDateTime(g.createdAt)}
                       </div>
                       <div className="mt-1 text-xs text-slate-600">{g.lines.map((l) => `${formatQty(l.deliveredQty, l.item.uomPrecision)} ${l.item.primaryUom} ${l.item.name}`).join(' · ')}</div>
                     </div>
-                    <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" />
+                    <ChevronRight className="h-5 w-5 shrink-0 text-slate-600" />
                   </button>
                 </li>
               );
@@ -87,11 +97,11 @@ function ExpectedDeliveries() {
             <li key={p.id} className="card p-4">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-mono text-sm font-bold">{p.poNo}</span>
-                {late > 0 ? <Badge tone="rose">{late} day(s) late</Badge> : <Badge tone="blue">Due today</Badge>}
+                {late > 0 ? <Badge tone="rose">{countOf(late, 'day')} late</Badge> : <Badge tone="blue">Due today</Badge>}
                 {p.status === 'PARTLY_RECEIVED' && <Badge>Partly received</Badge>}
               </div>
               <div className="mt-0.5 font-semibold text-slate-900">{p.supplier.name}</div>
-              <div className="text-xs text-slate-500">
+              <div className="text-xs text-slate-600">
                 into {shortGodown(p.godown.name)} · expected {formatDate(p.expectedDate)}
               </div>
               <ul className="mt-2 space-y-0.5 text-sm text-slate-700">
@@ -99,7 +109,7 @@ function ExpectedDeliveries() {
                   .filter((l) => l.progress.pending > 0)
                   .map((l) => (
                     <li key={l.id} className="flex justify-between gap-2">
-                      <span className="truncate">{l.item.name}</span>
+                      <span className="min-w-0 break-words">{l.item.name}</span>
                       <span className="shrink-0 font-semibold tabular-nums">
                         {formatQty(l.progress.pending, l.item.uomPrecision)} {l.item.primaryUom}
                       </span>

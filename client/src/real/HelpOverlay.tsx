@@ -4,6 +4,9 @@ import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { Dialog } from '../components/Dialog';
 import { KEYS, type KeyDef, type KeyId } from '../keyboard/keys';
+import { allows } from '../auth/can';
+import { allowedDesk, VOUCHER_SCREENS } from '../auth/desks';
+import { useSession } from '../auth/session';
 
 export function KeyList({ ids }: { ids: readonly KeyId[] }) {
   return (
@@ -14,7 +17,8 @@ export function KeyList({ ids }: { ids: readonly KeyId[] }) {
           <div key={id} className="flex items-start justify-between gap-4 py-2">
             <dt className="text-sm text-slate-700">
               {def.does}
-              {def.tally ? <span className="block text-xs text-slate-400">In Tally: {def.tally}</span> : null}
+              {/* slate-500: small text needs 4.5:1 on white (slate-400 was about 2.8:1) */}
+              {def.tally ? <span className="block text-xs text-slate-500">In Tally: {def.tally}</span> : null}
             </dt>
             <dd className="flex shrink-0 flex-wrap justify-end gap-1">
               {def.keys.map((k) => (
@@ -35,7 +39,18 @@ const ALWAYS: readonly KeyId[] = ['dialogClose', 'confirmYes', 'confirmNo', 'men
 /** `ids`: the keys that worked when F1 was pressed (the overlay's own dialog blocks the scopes below it once open). */
 export function HelpOverlay({ open, ids, onClose }: { open: boolean; ids: readonly KeyId[]; onClose: () => void }) {
   const screenIds = useMemo(() => ids.filter((id) => KEYS[id].group !== 'Vouchers'), [ids]);
-  const voucherIds = useMemo(() => ids.filter((id) => KEYS[id].group === 'Vouchers'), [ids]);
+  // Only the voucher keys that would open something for this person: the key's own rule and the desk it opens (as pressing it checks)
+  const held = useSession((s) => s.permissions);
+  const voucherIds = useMemo(
+    () =>
+      ids.filter((id) => {
+        const def: KeyDef = KEYS[id];
+        if (def.group !== 'Vouchers') return false;
+        const target = VOUCHER_SCREENS[id];
+        return (!def.needs || allows(held, def.needs)) && (!target || !!allowedDesk(held, target.desk));
+      }),
+    [ids, held],
+  );
   return (
     <Dialog
       open={open}
@@ -58,7 +73,7 @@ export function HelpOverlay({ open, ids, onClose }: { open: boolean; ids: readon
           <KeyList ids={ALWAYS} />
           {voucherIds.length > 0 && (
             <>
-              <h3 className="mb-1 mt-5 text-label-md font-semibold uppercase tracking-wider text-slate-500">Vouchers (Phase 2)</h3>
+              <h3 className="mb-1 mt-5 text-label-md font-semibold uppercase tracking-wider text-slate-500">Vouchers</h3>
               <KeyList ids={voucherIds} />
             </>
           )}

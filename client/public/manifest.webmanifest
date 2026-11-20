@@ -1,7 +1,7 @@
 {
   "name": "Choice ERP",
   "short_name": "Choice ERP",
-  "description": "Billing, godown, security, driver and management apps for Choice Trade Links (MVP demo).",
+  "description": "Billing, godown, purchase, security gate, driver, supervisor and MD desks for Choice Trade Links and Food Solutions.",
   "id": "/",
   "start_url": "/",
   "scope": "/",

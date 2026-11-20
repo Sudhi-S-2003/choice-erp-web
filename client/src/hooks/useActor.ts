@@ -1,42 +1,43 @@
-import { canAny, heldByName as nameHeld } from '../auth/can';
+import { useMemo } from 'react';
+import { allows as rulePasses, canAny, heldByName as nameHeld } from '../auth/can';
 import type { Permission } from '../auth/permissions.generated';
-import { everyRoleCan, heldByName, heldCan, listsByName, rolePermissions } from '../services/roles';
-import { useSession } from '../store/session';
+import { useSession } from '../auth/session';
 import type { User } from '../types';
-import { useUsers } from './useApi';
 
 /**
- * The person signed in and the role they act as (C2) — the person is stamped on every write for traceability.
- * Checks ask for permissions (rule.md, section 1), always a set from data/demoAccess.ts, and pass when one is held:
- * `can` reads the acting role's permissions, as menus do; `heldCan` reads every role the person holds, as the demo's
- * backend gates do; `everyRoleCan` is for rules that one role of theirs rules out. The `ByName` pair is for one desk's
- * own work: the role must name the permission itself, and the supervisor's wildcard does not count.
+ * The person signed in and the role they act as (C2): the person is stamped on every write for traceability. Everything
+ * comes from the real session (GET /auth/me): the acting role's permissions answer every check, as the backend reads only
+ * the acting role.
  *
- * In the real app (its desks on practice data, plan section 9) the person and the permissions are the real session's:
- * the acting role's permissions answer every check, as the real backend reads only the acting role.
+ * Checks ask for permissions (rule.md, section 1), always a set from auth/deskAccess.ts, and pass when one is held:
+ * - `can` / `heldCan` / `everyRoleCan`: any one of the set is held (the supervisor's `*` holds them all);
+ * - `allows`: the same with the access map's rule semantics (an empty rule is anyone signed in), for the desks' menus;
+ * - `canByName` / `heldByName`: for one desk's own work (separation of duties): the role must name the permission itself,
+ *   and the supervisor's wildcard does not count.
+ * The three names for "any one is held" stay because screens were written against them; they answer the same.
+ *
+ * `role` is the acting role's code, used only as part of a cache key; `roleName` is its name, for display. Never compare
+ * either, never branch on them.
  */
 export function useActor() {
-  const { role, userId, real } = useSession();
-  const { data: users = [] } = useUsers();
-  const known = users.find((u) => u.id === (real?.id ?? userId));
-  if (real) {
-    // A real person the practice data does not know (staff added on staging) still gets a name on screen
-    const user: User = known ?? { id: real.id, username: real.username, fullName: real.fullName, roles: [role], phone: '' };
-    const held = real.permissions;
+  const me = useSession((s) => s.me);
+  const held = useSession((s) => s.permissions);
+  return useMemo(() => {
+    const role = me?.actingRole ?? '';
+    const user: User | undefined = me ? { id: me.id, username: me.username, fullName: me.fullName, roles: [], phone: me.phone ?? '' } : undefined;
     const can = (anyOf: readonly Permission[]) => canAny(held, anyOf);
     const byName = (anyOf: readonly Permission[]) => anyOf.some((p) => nameHeld(held, p));
-    return { role, user, id: real.id, can, heldCan: can, everyRoleCan: can, canByName: byName, heldByName: byName };
-  }
-  const user = known;
-  const acting = rolePermissions(role);
-  return {
-    role,
-    user,
-    id: user?.id ?? '',
-    can: (anyOf: readonly Permission[]) => canAny(acting, anyOf),
-    heldCan: (anyOf: readonly Permission[]) => heldCan(user, anyOf),
-    everyRoleCan: (anyOf: readonly Permission[]) => everyRoleCan(user, anyOf),
-    canByName: (anyOf: readonly Permission[]) => listsByName(acting, anyOf),
-    heldByName: (anyOf: readonly Permission[]) => heldByName(user, anyOf),
-  };
+    return {
+      // The acting role's name, for display only: no screen may decide anything by role, so the raw code is not handed out
+      roleName: me?.roles.find((r) => r.code === me.actingRole)?.name ?? role,
+      user,
+      id: me?.id ?? '',
+      can,
+      allows: (rule: readonly Permission[]) => rulePasses(held, rule),
+      heldCan: can,
+      everyRoleCan: can,
+      canByName: byName,
+      heldByName: byName,
+    };
+  }, [me, held]);
 }

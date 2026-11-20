@@ -1,7 +1,10 @@
 // A button and its list: the profile menu, row actions, the role switch. The list uses the browser's popover (top layer;
 // a click outside or Esc closes it). Keys: Enter, Space or Down open on the first item, Up on the last; Up, Down, Home, End
 // move; a letter jumps to the next item starting with it; Enter chooses; Esc closes and returns focus to the button.
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+// The list fades in a few pixels from its button (index.css `.popover-motion`) and closes at once; it contains its own
+// scroll (overscroll-contain). A disabled item says why in its second line, on screen (no native title tooltip).
+import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { placePopover } from './popoverPlace';
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
 
@@ -56,25 +59,36 @@ export function Menu({ label, ariaLabel, items, align = 'end', buttonClassName, 
     if (returnFocus) button.current?.focus();
   };
 
-  // Place the list under its button and keep the popover in step with `open`
+  // Place the list under its button, kept inside the screen (components/popoverPlace.ts)
+  const place = useCallback(() => {
+    if (list.current && button.current) placePopover(list.current, button.current, { align });
+  }, [align]);
+
+  // Keep the popover in step with `open`, and in place while the page scrolls or the screen turns or resizes
   useLayoutEffect(() => {
     const el = list.current;
-    const btn = button.current;
-    if (!el || !btn) return;
-    if (open) {
-      const r = btn.getBoundingClientRect();
-      el.style.top = `${Math.round(r.bottom + 6)}px`;
-      if (align === 'end') {
-        el.style.right = `${Math.round(window.innerWidth - r.right)}px`;
-        el.style.left = 'auto';
-      } else {
-        el.style.left = `${Math.round(r.left)}px`;
-        el.style.right = 'auto';
-      }
-      if (supportsPopover && !el.matches(':popover-open')) el.showPopover();
-      el.focus();
-    } else if (supportsPopover && el.matches(':popover-open')) el.hidePopover();
-  }, [open, align, supportsPopover]);
+    if (!el) return;
+    if (!open) {
+      if (supportsPopover && el.matches(':popover-open')) el.hidePopover();
+      return;
+    }
+    if (supportsPopover && !el.matches(':popover-open')) el.showPopover();
+    place();
+    el.focus();
+    const vv = window.visualViewport;
+    // A scroll inside the list itself must not re-place it: placing clears its height to measure, which resets its scroll
+    const onScroll = (e: Event) => {
+      if (!(e.target instanceof Node && el.contains(e.target))) place();
+    };
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', onScroll, true);
+    vv?.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', onScroll, true);
+      vv?.removeEventListener('resize', place);
+    };
+  }, [open, place, supportsPopover]);
 
   // The browser closed it (a click outside, Esc): follow
   useLayoutEffect(() => {
@@ -155,7 +169,8 @@ export function Menu({ label, ariaLabel, items, align = 'end', buttonClassName, 
         aria-activedescendant={active >= 0 ? `${id}-${active}` : undefined}
         onKeyDown={onListKey}
         className={cx(
-          'fixed m-0 max-h-[70vh] overflow-y-auto rounded-xl border-0 bg-white p-1 text-sm text-slate-700 shadow-lift ring-1 ring-slate-900/10 focus:outline-none',
+          // Height and edges are set when it opens (place); overscroll-contain keeps a long list from scrolling the page
+          'popover-motion fixed m-0 overflow-y-auto overscroll-contain rounded-xl border-0 bg-white p-1 text-sm text-slate-700 shadow-lift ring-1 ring-slate-900/10 focus:outline-none',
           !supportsPopover && !open && 'hidden',
           !supportsPopover && 'z-[60]',
           width,
@@ -175,11 +190,11 @@ export function Menu({ label, ariaLabel, items, align = 'end', buttonClassName, 
               id={`${id}-${i}`}
               role="menuitem"
               aria-disabled={item.disabled || undefined}
-              title={item.disabled ? item.reason : undefined}
               onMouseEnter={() => choosable(item) && setActive(i)}
               onClick={() => choose(i)}
               className={cx(
-                'flex cursor-default select-none items-start gap-2.5 rounded-lg px-3 py-2',
+                'flex select-none items-start gap-2.5 rounded-lg px-3 py-2 [@media(pointer:coarse)]:min-h-[48px] [@media(pointer:coarse)]:items-center',
+                item.disabled ? 'cursor-not-allowed' : 'cursor-pointer',
                 i === active && 'bg-slate-100',
                 item.disabled ? 'text-slate-400' : item.tone === 'danger' ? 'text-rose-700' : 'text-slate-700',
               )}

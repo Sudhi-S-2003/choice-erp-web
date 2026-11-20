@@ -1,19 +1,17 @@
-# Only client/ (source and lock file) and nginx/ are needed to build the image.
+# The image is built from client/ (source, lock file, tests and scripts the build stage runs) and sws.toml. Everything
+# else stays out of the build context.
 **/node_modules
 **/dist
-**/dist-real
 **/coverage
+**/*.tsbuildinfo
 .git
 .github
 .claude
 **/*.log
 
-# Never in an image: secrets, and the real client data (local only)
+# Never in an image: secrets, keys and client documents
 **/.env
 **/.env.*
-!client/.env.real
 **/*.pem
 **/*.key
-client/src/data/real/
-essential docs/
 **/*.pdf

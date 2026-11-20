@@ -1,0 +1,196 @@
+// The supervisor desk's writes, on the live API (Stage 6). Each answers in the narrow shape the screens read (typed
+// below, no casts). A body keeps only the fields the service takes; decisions that take an idempotency key get one per
+// click. The person is the session's: the `actorId` the screens pass is not sent.
+import { useQueryClient } from '@tanstack/react-query';
+import { useMemo } from 'react';
+import { decisionKey, type ApiCountApproval, type ScheduleBody } from '../api/approvals';
+import { toApiLevel } from '../api/billingViews';
+import type { ApiListLevel, CashListBody, CompanyBody, ComplianceSettingsBody, GodownBody, PriceRulesBody } from '../api/settings';
+import type { ApiOpeningPreview, OpeningKind } from '../api/opening';
+import { toPricePreview } from '../api/adminViews';
+import { useSession } from '../auth/session';
+import { saveFile } from '../lib/csv';
+import type { PriceImportPreview } from '../domain/pricing';
+import { COMPANY_FIELDS } from '../domain/company';
+import type { Company, CompanyCode, ListLevel } from '../types';
+import { LIVE, OPEN_BOOK_PROFILE } from './useApi';
+
+const loadLive = () => import('../api/billingLive');
+type Live = Awaited<ReturnType<typeof loadLive>>;
+
+/** What a screen reads back from each write. */
+export interface AdminActions {
+  approveCredit: (orderId: string, note: string, actorId: string) => Promise<{ status: string }>;
+  rejectCredit: (orderId: string, note: string, actorId: string) => Promise<{ status: string }>;
+  approvePrice: (orderId: string, note: string, actorId: string) => Promise<{ status: string }>;
+  rejectPrice: (orderId: string, note: string, actorId: string) => Promise<{ status: string }>;
+  approveCreditNote: (id: string, note: string, actorId: string) => Promise<{ cnNo: string | null }>;
+  rejectCreditNote: (id: string, note: string, actorId: string) => Promise<unknown>;
+  approvePetty: (id: string, note: string, actorId: string) => Promise<{ voucherNo: string }>;
+  rejectPetty: (id: string, note: string, actorId: string) => Promise<{ voucherNo: string }>;
+  approveStockDoc: (id: string, note: string, actorId: string) => Promise<{ docNo: string }>;
+  rejectStockDoc: (id: string, note: string, actorId: string) => Promise<{ docNo: string }>;
+  acknowledgeReturnFlag: (inspectionId: string, note: string, actorId: string) => Promise<unknown>;
+  approveCount: (id: string, note: string, actorId: string) => Promise<ApiCountApproval>;
+  rejectCount: (id: string, note: string, actorId: string) => Promise<unknown>;
+  createCountSchedule: (body: unknown, actorId: string) => Promise<{ name: string; nextDue: string }>;
+  setCountScheduleActive: (id: string, active: boolean, actorId: string) => Promise<unknown>;
+  updateCompany: (id: string, body: unknown, actorId: string, current?: Company) => Promise<unknown>;
+  updateNumbering: (body: Record<string, number>, actorId: string, company?: CompanyCode) => Promise<unknown>;
+  updateSettings: (body: Record<string, unknown>, actorId: string) => Promise<unknown>;
+  createGodown: (body: unknown, actorId: string) => Promise<{ name: string }>;
+  updateGodown: (id: string, body: unknown, actorId: string) => Promise<{ name: string }>;
+  setGodownActive: (id: string, active: boolean, actorId: string) => Promise<unknown>;
+  moveGodown: (id: string, to: CompanyCode, actorId: string) => Promise<unknown>;
+  setListPrice: (body: { itemId: string; level: ListLevel; price: number; effectiveFrom: string; reason: string }, actorId: string) => Promise<{ newPrice: number | null; effectiveFrom: string | null }>;
+  cancelScheduledPrice: (body: { itemId: string; level: ListLevel; effectiveFrom: string }, actorId: string) => Promise<unknown>;
+  exportPriceCsv: () => Promise<string>;
+  priceSampleCsv: () => Promise<string>;
+  previewPriceCsv: (text: string) => Promise<PriceImportPreview>;
+  importPriceCsv: (text: string, reason: string, actorId: string) => Promise<{ changes: number; items: number }>;
+  setCustomerPrice: (body: { customerId: string | null; itemId: string; price: number; reason: string }, actorId: string) => Promise<unknown>;
+  removeCustomerPrice: (body: { customerId: string | null; itemId: string; reason: string }, actorId: string) => Promise<unknown>;
+  setOwnerStaff: (ownerId: string, staffUserId: string | null, actorId: string) => Promise<{ staffUserId: string | null }>;
+  // Stage 9 (no actorId: the service reads the person from the session)
+  saveBank: (body: CashListBody) => Promise<{ name: string; active: boolean }>;
+  saveExpenseHead: (body: CashListBody) => Promise<{ name: string; active: boolean }>;
+  confirmWmLink: (itemId: string) => Promise<{ name: string }>;
+  unlinkWm: (itemId: string, reason: string) => Promise<{ name: string }>;
+  linkWm: (wmItemId: string, targetItemId: string) => Promise<{ name: string }>;
+  setItemDormant: (itemId: string, dormant: boolean, reason?: string) => Promise<{ dormant: boolean }>;
+  /** Saves the kind's sample CSV in the browser; answers its file name. */
+  downloadOpeningSample: (kind: OpeningKind) => Promise<{ fileName: string }>;
+  previewOpening: (kind: OpeningKind, csv: string) => Promise<ApiOpeningPreview>;
+  postOpening: (kind: OpeningKind, csv: string, importId: string | null, replace: boolean) => Promise<{ posted: number }>;
+  markGoLive: () => Promise<unknown>;
+}
+
+/** The numbering screen names the invoice series by channel; the service by company (CW in CTL, FW in FS ...). */
+const SERIES_KEY: Record<CompanyCode, Record<string, string>> = {
+  CTL: { INST: 'CW', RET: 'CR', LULU: 'CLU' },
+  FS: { INST: 'FW', RET: 'FR', LULU: 'FLU' },
+};
+export const numberingBody = (body: Record<string, number>, company: CompanyCode) => Object.fromEntries(Object.entries(body).map(([k, v]) => [SERIES_KEY[company][k] ?? k, v]));
+/** The screen's series (INST, RET, LULU, CN) for the service's key in a refusal (CW in CTL is INST ...): numberingBody turned round. */
+export const screenSeriesKey = (serviceKey: string, company: string | null) =>
+  Object.entries(SERIES_KEY[(company ?? '') as CompanyCode] ?? {}).find(([, v]) => v === serviceKey)?.[0] ?? serviceKey;
+
+/** Only the company fields that changed (the service refuses a masked value sent back unchanged as a change). */
+export function companyBody(form: Partial<Record<(typeof COMPANY_FIELDS)[number], string>>, current?: Company): CompanyBody {
+  const out: Record<string, string> = {};
+  for (const k of COMPANY_FIELDS) {
+    const v = form[k];
+    if (v === undefined) continue;
+    if (current && (current[k] ?? '') === v) continue;
+    out[k] = v.trim();
+  }
+  return out as CompanyBody;
+}
+
+const COMPLIANCE_KEYS = ['creditWarnPct', 'overdueGraceDays', 'ewayThreshold', 'nearExpiryDays', 'changeFloat', 'poApprovalLimit', 'creditNoteLimit', 'pettyCashLimit', 'officeCashLedger', 'mdCashLedger'] as const;
+const PRICE_KEYS = ['rateCutHoldPct', 'minMarginPct', 'discountLimitAmount', 'discountLimitPct', 'discountLedger', 'freightLedger'] as const;
+/** The rules form split between the two services that keep them. */
+export function settingsBodies(body: Record<string, unknown>): { compliance: ComplianceSettingsBody; prices: PriceRulesBody } {
+  const pick = (keys: readonly string[]) => Object.fromEntries(keys.filter((k) => body[k] !== undefined && body[k] !== '').map((k) => [k, body[k]]));
+  return { compliance: pick(COMPLIANCE_KEYS) as ComplianceSettingsBody, prices: pick(PRICE_KEYS) as PriceRulesBody };
+}
+
+/** The schedule form as the service takes it: items only for an ITEMS count, a group only for a GROUP count. */
+export function scheduleBody(f: ScheduleBody): ScheduleBody {
+  return {
+    name: f.name.trim(),
+    godownId: f.godownId,
+    scope: f.scope,
+    ...(f.scope === 'ITEMS' ? { itemIds: f.itemIds ?? [] } : {}),
+    ...(f.scope === 'GROUP' && f.group ? { group: f.group } : {}),
+    frequency: f.frequency,
+    startDate: f.startDate,
+    assignedTo: f.assignedTo,
+  };
+}
+
+const apiLevel = (l: ListLevel) => toApiLevel(l) as ApiListLevel;
+
+const BOOKS: readonly CompanyCode[] = ['CTL', 'FS'];
+/** The open book (auth/session), for a write that names it. The desks open only once one is chosen. */
+function openBook(company: string | null): CompanyCode {
+  const book = BOOKS.find((c) => c === company);
+  if (!book) throw new Error('Choose a book first.');
+  return book;
+}
+
+function liveActions(refresh: () => void, company: string | null): AdminActions {
+  const write = async <T>(run: (b: Live) => Promise<T>): Promise<T> => {
+    const result = await run(await loadLive());
+    refresh();
+    return result;
+  };
+  return {
+    approveCredit: (id, note) => write((b) => b.approveCredit(id, note)),
+    rejectCredit: (id, note) => write((b) => b.rejectCredit(id, note)),
+    approvePrice: (id, note) => write((b) => b.approvePrice(id, note)),
+    rejectPrice: (id, note) => write((b) => b.rejectPrice(id, note)),
+    approveCreditNote: (id, note) => write(async (b) => ({ cnNo: (await b.approveCreditNote(id, note, decisionKey('cn-ok', id))).cnNo ?? null })),
+    rejectCreditNote: (id, note) => write((b) => b.rejectCreditNote(id, note, decisionKey('cn-no', id))),
+    approvePetty: (id, note) => write((b) => b.approvePetty(id, note, decisionKey('pcv-ok', id))),
+    rejectPetty: (id, note) => write((b) => b.rejectPetty(id, note, decisionKey('pcv-no', id))),
+    approveStockDoc: (id, note) => write((b) => b.approveStockDoc(id, note, decisionKey('doc-ok', id))),
+    rejectStockDoc: (id, note) => write((b) => b.rejectStockDoc(id, note, decisionKey('doc-no', id))),
+    acknowledgeReturnFlag: (inspectionId, note) => write((b) => b.acknowledgeReturnFlag(inspectionId, note, decisionKey('ack', inspectionId))),
+    approveCount: (id, note) => write((b) => b.approveCount(id, note)),
+    rejectCount: (id, note) => write((b) => b.rejectCount(id, note)),
+    createCountSchedule: (body) => write((b) => b.createSchedule(scheduleBody(body as ScheduleBody))),
+    setCountScheduleActive: (id, active) => write((b) => b.setScheduleActive(id, active)),
+    updateCompany: (id, body, _actorId, current) => write((b) => b.updateCompany(id, current?.code ?? openBook(company), companyBody(body as Partial<Record<(typeof COMPANY_FIELDS)[number], string>>, current))),
+    updateNumbering: (body, _actorId, code) => write((b) => b.updateNumbering(numberingBody(body, code ?? openBook(company)))),
+    updateSettings: (body) =>
+      write(async (b) => {
+        const { compliance, prices } = settingsBodies(body);
+        if (Object.keys(compliance).length) await b.updateComplianceSettings(compliance);
+        if (Object.keys(prices).length) await b.updatePriceRules(prices);
+        return null;
+      }),
+    createGodown: (body) => write((b) => b.createGodown(body as GodownBody)),
+    updateGodown: (id, body) => write((b) => b.updateGodown(id, body as GodownBody)),
+    setGodownActive: (id, active) => write((b) => b.updateGodown(id, { isActive: active })),
+    moveGodown: (id, to) => write((b) => b.moveGodown(id, to)),
+    setListPrice: (body) =>
+      write(async (b) => {
+        const r = await b.setListPrice(body.itemId, { level: apiLevel(body.level), price: body.price, effectiveFrom: body.effectiveFrom, reason: body.reason.trim() });
+        return { newPrice: r.newPrice, effectiveFrom: r.effectiveFrom ?? body.effectiveFrom };
+      }),
+    cancelScheduledPrice: (body) => write((b) => b.cancelScheduledPrice(body.itemId, apiLevel(body.level), body.effectiveFrom)),
+    exportPriceCsv: async () => (await loadLive()).exportPriceCsv(),
+    priceSampleCsv: async () => (await loadLive()).priceSampleCsv(),
+    previewPriceCsv: async (text) => toPricePreview(await (await loadLive()).previewPriceCsv(text)),
+    importPriceCsv: (text, reason) => write((b) => b.importPriceCsv(text, reason)),
+    // The screen offers these only once a customer is chosen
+    setCustomerPrice: (body) => write((b) => b.setCustomerPrice(body.customerId ?? '', body.itemId, body.price, body.reason)),
+    removeCustomerPrice: (body) => write((b) => b.removeCustomerPrice(body.customerId ?? '', body.itemId, body.reason)),
+    setOwnerStaff: (ownerId, staffUserId) => write(async (b) => ({ staffUserId: (await b.setOwnerStaff(ownerId, staffUserId)).staffUserId ?? null })),
+    saveBank: (body) => write((b) => b.saveBank(body)),
+    saveExpenseHead: (body) => write((b) => b.saveExpenseHead(body)),
+    confirmWmLink: (itemId) => write((b) => b.confirmWmLink(itemId)),
+    unlinkWm: (itemId, reason) => write((b) => b.unlinkWm(itemId, reason)),
+    linkWm: (wmItemId, targetItemId) => write((b) => b.linkWm(wmItemId, targetItemId)),
+    setItemDormant: (itemId, dormant, reason) => write((b) => b.setItemDormant(itemId, dormant, reason)),
+    downloadOpeningSample: async (kind) => {
+      const { blob, fileName } = await (await loadLive()).downloadOpeningSample(kind);
+      const name = fileName ?? `opening-${kind.toLowerCase().replace(/_/g, '-')}-sample.csv`;
+      saveFile(name, blob);
+      return { fileName: name };
+    },
+    // Nothing to refresh: a check posts nothing (stock keeps the file for the confirm)
+    previewOpening: async (kind, csv) => (await loadLive()).previewOpening(kind, csv),
+    postOpening: (kind, csv, importId, replace) => write((b) => b.postOpening(kind, csv, importId, replace)),
+    markGoLive: () => write((b) => b.markGoLive()),
+  };
+}
+
+/** The supervisor desk's writes for the book open in the session. */
+export function useAdminActions(): AdminActions {
+  const qc = useQueryClient();
+  const company = useSession((s) => s.activeCompany);
+  // The seller block too: the company master is one of these writes
+  return useMemo(() => liveActions(() => void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE || q.queryKey[0] === OPEN_BOOK_PROFILE }), company), [qc, company]);
+}

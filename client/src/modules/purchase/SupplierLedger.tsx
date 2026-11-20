@@ -1,14 +1,21 @@
 // E: one supplier — payables ageing, open bills, the running ledger (bills Cr, payments Dr) and payments.
+// Review 19 Nov 2026: the ledger pages on the server, newest entries first (GET /purchase/suppliers/:id/ledger with `page`,
+// `limit` and `sortOrder=desc`); each entry keeps the running balance the service works out over the whole ledger.
 import { ArrowLeft, CalendarClock, ClipboardList, Pencil, ShieldAlert, Wallet } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Badge, Button, KpiTile, PageHeader, SectionTitle, cx } from '../../components/ui';
-import { DEMO_ACCESS } from '../../data/demoAccess';
+import { PageLoadingIndicator, SkeletonMetricGrid, SkeletonTable } from '../../components/LoadingStates';
+import { LoadFailed } from '../../components/messages';
+import { Badge, Button, EmptyState, KpiTile, PageHeader, SectionTitle, Tooltip, cx, MetricGrid, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
+import { VirtualList, tableSpacer } from '../../components/VirtualList';
+import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useSupplierLedger } from '../../hooks/useApi';
-import { formatDate, formatINR } from '../../lib/format';
+import { usePageState } from '../../hooks/usePager';
+import { useSupplierLedgerPage } from '../../hooks/usePurchaseLists';
+import { Pagination } from '../../components/Pagination';
+import { countOf, formatDate, formatINR } from '../../lib/format';
 import { stateName } from '../../lib/gstStates';
-import { AGE_BUCKETS } from '../../services/collections';
+import { AGE_BUCKETS } from '../../domain/collections';
 import { BUCKET_STYLE } from '../billing/Customers';
 import { PayModal } from './Payments';
 import { BillStatusBadge } from './shared';
@@ -16,18 +23,40 @@ import { SupplierForm } from './Suppliers';
 
 export default function SupplierLedger() {
   const { id } = useParams();
-  const { data } = useSupplierLedger(id);
+  // The ledger one page at a time from the server, newest first; another supplier opens on page 1
+  const pages = usePageState(id ?? '');
+  const { data: page, isLoading, isFetching, error, refetch } = useSupplierLedgerPage(id, pages.page, pages.pageSize);
+  // The last page stays on screen while the next loads, but never another supplier's
+  const data = page?.supplier.id === id ? page : undefined;
+  const ledgerBox = useRef<HTMLDivElement>(null);
   const actor = useActor();
   const navigate = useNavigate();
   const [paying, setPaying] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [showAll, setShowAll] = useState(false);
-  if (!data) return null;
+  if (!data)
+    return isLoading || (isFetching && !error) ? (
+      <div className="space-y-5">
+        <SkeletonMetricGrid />
+        <SkeletonTable columns={5} rows={8} widths={[1, 2.2, 1, 1, 1.1]} tableOnly label="Loading the supplier's ledger…" />
+      </div>
+    ) : error ? (
+      <div className="space-y-3">
+        <LoadFailed error={error} onRetry={refetch} what="the supplier's ledger" />
+        <Link to="/purchase/suppliers" className="inline-flex items-center gap-1 text-sm text-brand-700 hover:text-brand-800">
+          <ArrowLeft className="h-3.5 w-3.5" /> Suppliers
+        </Link>
+      </div>
+    ) : (
+      <EmptyState icon={ClipboardList} title="Supplier not found" description="The link may be old. Open the suppliers list to find them." actionLabel="Suppliers" onAction={() => navigate('/purchase/suppliers')} />
+    );
   const s = data.supplier;
-  const canEdit = actor.heldCan(DEMO_ACCESS.supplierManage);
-  const canPay = actor.heldCan(DEMO_ACCESS.supplierPay);
+  const canEdit = actor.heldCan(DESK_ACCESS.supplierManage);
+  const canPay = actor.heldCan(DESK_ACCESS.supplierPay);
+  const seeBills = actor.can(DESK_ACCESS.billsView);
+  const seePayments = actor.can(DESK_ACCESS.paymentsView);
   const total = data.buckets.reduce((x, b) => x + b.amount, 0);
-  const entries = showAll ? data.entries : data.entries.slice(-25);
+  const entries = data.entries;
+  const refreshing = isFetching && !isLoading;
 
   return (
     <div className="space-y-5">
@@ -56,28 +85,31 @@ export default function SupplierLedger() {
           )
         }
       />
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiTile icon={<Wallet className="h-5 w-5" />} accent="violet" label="Payable (Cr)" value={formatINR(s.outstanding)} sub={`${s.openBills} open bill(s) · ledger ${formatINR(data.closingBalance)}`} />
-        <KpiTile icon={<ShieldAlert className="h-5 w-5" />} accent="rose" label="Overdue" value={formatINR(s.overdue)} sub={s.oldestOverdueDays ? `oldest ${s.oldestOverdueDays} days past due` : 'nothing past due'} />
+      <MetricGrid columns={4}>
+        <KpiTile icon={<Wallet className="h-5 w-5" />} accent="violet" label="Payable (Cr)" value={formatINR(s.outstanding)} sub={`${countOf(s.openBills, 'open bill')} · ledger ${formatINR(data.closingBalance)}`} />
+        <KpiTile icon={<ShieldAlert className="h-5 w-5" />} accent="rose" label="Overdue" value={formatINR(s.overdue)} sub={s.oldestOverdueDays ? `oldest ${countOf(s.oldestOverdueDays, 'day')} past due` : 'nothing past due'} />
         <KpiTile icon={<CalendarClock className="h-5 w-5" />} accent="amber" label="Terms" value={`${s.paymentTermsDays} days`} sub={s.nextDue ? `next due ${formatDate(s.nextDue)}` : 'no bill coming due'} />
-        <KpiTile icon={<ClipboardList className="h-5 w-5" />} label="Open purchase orders" value={s.openPos} sub={`GSTIN ${s.gstin}`} onClick={() => navigate('/purchase/orders')} />
-      </div>
+        <KpiTile icon={<ClipboardList className="h-5 w-5" />} label="Open purchase orders" value={s.openPos} sub={`GSTIN ${s.gstin}`} onClick={actor.can(DESK_ACCESS.poView) ? () => navigate('/purchase/orders') : undefined} />
+      </MetricGrid>
 
       <section className="card p-5">
-        <SectionTitle action={<span className="text-xs text-slate-500">By days past each bill's due date (bill date + {s.paymentTermsDays} days)</span>}>Payables ageing</SectionTitle>
+        <SectionTitle action={<span className="text-xs text-slate-600">By days past each bill's due date (bill date + {s.paymentTermsDays} days)</span>}>Payables ageing</SectionTitle>
         {total > 0 && (
           <div className="mb-3 flex h-3 gap-0.5 overflow-hidden rounded-full">
             {data.buckets
               .filter((b) => b.amount > 0)
               .map((b) => (
-                <div key={b.key} className={BUCKET_STYLE[b.key].bar} style={{ width: `${(b.amount / total) * 100}%` }} title={`${b.label}: ${formatINR(b.amount)}`} />
+                // The bucket's words and amount are on screen below; the tooltip repeats them over the bar for a mouse
+                <Tooltip key={b.key} content={`${b.label}: ${formatINR(b.amount)}`} block className={BUCKET_STYLE[b.key].bar} style={{ width: `${(b.amount / total) * 100}%` }}>
+                  <span aria-hidden="true" className="block h-full" />
+                </Tooltip>
               ))}
           </div>
         )}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
           {data.buckets.map((b) => (
             <div key={b.key} className="rounded-xl border border-slate-200 px-3 py-2">
-              <span className="flex items-center gap-1.5 text-xs text-slate-500">
+              <span className="flex items-center gap-1.5 text-xs text-slate-600">
                 <span className={cx('h-2 w-2 rounded-full', BUCKET_STYLE[b.key].bar)} />
                 {b.key === 'CURRENT' ? AGE_BUCKETS[0].label : `${b.label} past due`}
               </span>
@@ -87,91 +119,108 @@ export default function SupplierLedger() {
         </div>
       </section>
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
         <section className="card p-5">
           <SectionTitle>Open bills</SectionTitle>
           {data.openBills.length === 0 ? (
-            <p className="text-sm text-slate-500">Nothing to pay — the account is clear.</p>
+            <p className="text-sm text-slate-600">Nothing to pay — the account is clear.</p>
           ) : (
-            <table className="w-full text-sm tabular-nums">
-              <thead className="text-left text-[11px] uppercase tracking-wider text-slate-500">
-                <tr>
-                  <th className="py-2">Bill</th>
-                  <th>Due</th>
-                  <th className="text-right">Pending</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.openBills.map((b) => (
-                  <tr key={b.id} className="border-t border-slate-100 align-top">
-                    <td className="py-2">
-                      {b.status === 'OPENING' ? (
-                        <span className="font-mono text-xs font-semibold">{b.billRef}</span>
-                      ) : (
-                        <Link to={`/purchase/bills?bill=${b.id}`} className="font-mono text-xs font-semibold text-brand-700 hover:underline">
-                          {b.billRef}
-                        </Link>
-                      )}
-                      <div className="flex items-center gap-1 text-xs text-slate-500">
-                        {b.supplierBillNo} {b.status !== 'MATCHED' && <BillStatusBadge status={b.status} />}
-                      </div>
-                    </td>
-                    <td className={cx(b.overdueDays > 0 && 'text-rose-700')}>
-                      {formatDate(b.dueDate)}
-                      {b.overdueDays > 0 && <div className="text-xs">{b.overdueDays} days late</div>}
-                    </td>
-                    <td className="text-right font-semibold">{formatINR(b.pending)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <TableScroll label="Open bills">
+              <Table density="compact" className="min-w-[420px] tabular-nums">
+                <THead>
+                  <TH>Bill</TH>
+                  <TH>Due</TH>
+                  <TH numeric>Pending</TH>
+                </THead>
+                <TBody>
+                  {data.openBills.map((b) => (
+                    <TR key={b.id} className="align-top">
+                      <TD>
+                        {b.status === 'OPENING' || !seeBills ? (
+                          <span className="font-mono text-xs font-semibold">{b.billRef}</span>
+                        ) : (
+                          <Link to={`/purchase/bills?bill=${b.id}`} className="font-mono text-xs font-semibold text-brand-700 hover:underline">
+                            {b.billRef}
+                          </Link>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1 text-xs text-slate-600">
+                          <span className="[overflow-wrap:anywhere]">{b.supplierBillNo}</span> {b.status !== 'MATCHED' && <BillStatusBadge status={b.status} />}
+                        </div>
+                      </TD>
+                      <TD nowrap className={cx(b.overdueDays > 0 && 'text-rose-700')}>
+                        {formatDate(b.dueDate)}
+                        {b.overdueDays > 0 && <div className="text-xs">{countOf(b.overdueDays, 'day')} late</div>}
+                      </TD>
+                      <TD numeric className="font-semibold">
+                        {formatINR(b.pending)}
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            </TableScroll>
           )}
         </section>
 
         <section className="card p-5">
-          <SectionTitle
-            action={
-              data.entries.length > 25 && (
-                <button type="button" className="text-xs font-semibold text-brand-700" onClick={() => setShowAll(!showAll)}>
-                  {showAll ? 'Show the last 25' : `Show all ${data.entries.length}`}
-                </button>
-              )
-            }
-          >
-            Ledger
-          </SectionTitle>
-          <table className="w-full text-sm tabular-nums">
-            <thead className="text-left text-[11px] uppercase tracking-wider text-slate-500">
-              <tr>
-                <th className="py-2">Date</th>
-                <th>Entry</th>
-                <th className="text-right">Bill (Cr)</th>
-                <th className="text-right">Paid (Dr)</th>
-                <th className="text-right">Balance</th>
-              </tr>
-            </thead>
-            <tbody>
-              {entries.map((e) => (
-                <tr key={e.id} className="border-t border-slate-100 align-top">
-                  <td className="whitespace-nowrap py-2 text-xs text-slate-500">{formatDate(e.date)}</td>
-                  <td className="py-2">
-                    <Link
-                      to={e.kind === 'PAYMENT' ? `/purchase/payments?pay=${e.paymentId}` : e.kind === 'BILL' ? `/purchase/bills?bill=${e.billId}` : '#'}
-                      className={cx('font-mono text-xs font-semibold', e.kind === 'OPENING' ? 'pointer-events-none text-slate-700' : 'text-brand-700 hover:underline')}
-                    >
-                      {e.ref}
-                    </Link>
-                    {e.kind === 'PAYMENT' && <Badge tone="emerald" className="ml-1">Paid</Badge>}
-                    <div className="text-xs text-slate-500">{e.detail}</div>
-                  </td>
-                  <td className="py-2 text-right">{e.credit ? formatINR(e.credit) : ''}</td>
-                  <td className="py-2 text-right text-emerald-700">{e.debit ? formatINR(e.debit) : ''}</td>
-                  <td className="py-2 text-right font-semibold">{formatINR(e.balance)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <p className="mt-2 text-right text-xs text-slate-500">Closing balance {formatINR(data.closingBalance)} = open bills</p>
+          <SectionTitle action={<span className="text-xs text-slate-600">Newest first; each balance is the running balance after that entry</span>}>Ledger</SectionTitle>
+          <div className="relative">
+            <PageLoadingIndicator active={refreshing} />
+            {error && <LoadFailed error={error} onRetry={refetch} what="this page of the ledger" />}
+            {/* Fixed column widths: another page of entries never moves the columns */}
+            <TableScroll label="Ledger" scrollRef={ledgerBox}>
+              <Table density="compact" className="min-w-[720px] tabular-nums">
+                <THead>
+                  <TH width="7rem">Date</TH>
+                  <TH>Entry</TH>
+                  <TH numeric width="8.5rem">
+                    Bill (Cr)
+                  </TH>
+                  <TH numeric width="8.5rem">
+                    Paid (Dr)
+                  </TH>
+                  <TH numeric width="9rem">
+                    Balance
+                  </TH>
+                </THead>
+                <TBody>
+                  <VirtualList rows={entries} scrollRef={ledgerBox} estimate={57} getKey={(e) => e.id} spacer={tableSpacer(5)}>
+                    {(e, measure) => (
+                      <TR {...measure} className="align-top">
+                        <TD nowrap className="text-xs text-slate-600">
+                          {formatDate(e.date)}
+                        </TD>
+                        <TD>
+                          {(e.kind === 'PAYMENT' && seePayments) || (e.kind === 'BILL' && seeBills) ? (
+                            <Link to={e.kind === 'PAYMENT' ? `/purchase/payments?pay=${e.paymentId}` : `/purchase/bills?bill=${e.billId}`} className="whitespace-nowrap font-mono text-xs font-semibold text-brand-700 hover:underline">
+                              {e.ref}
+                            </Link>
+                          ) : (
+                            <span className="whitespace-nowrap font-mono text-xs font-semibold text-slate-700">{e.ref}</span>
+                          )}
+                          {e.kind === 'PAYMENT' && (
+                            <Badge tone="emerald" className="ml-1">
+                              Paid
+                            </Badge>
+                          )}
+                          <div className="break-words text-xs text-slate-600">{e.detail}</div>
+                        </TD>
+                        <TD numeric>{e.credit ? formatINR(e.credit) : ''}</TD>
+                        <TD numeric className="text-emerald-700">
+                          {e.debit ? formatINR(e.debit) : ''}
+                        </TD>
+                        <TD numeric className="font-semibold">
+                          {formatINR(e.balance)}
+                        </TD>
+                      </TR>
+                    )}
+                  </VirtualList>
+                </TBody>
+              </Table>
+            </TableScroll>
+            <Pagination page={pages.page} pageSize={pages.pageSize} total={data.total} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="ledger lines" loading={refreshing} />
+          </div>
+          <p className="mt-2 text-right text-xs text-slate-600">Closing balance {formatINR(data.closingBalance)} = open bills</p>
         </section>
       </div>
       <PayModal open={paying} onClose={() => setPaying(false)} supplierId={s.id} />

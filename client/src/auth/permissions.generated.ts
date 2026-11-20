@@ -62,6 +62,7 @@ export const PERMISSION_LIST = [
   { code: "inventory:stocktake_approve", module: "Inventory", name: "Approve Stock Adjustments", action: "OVERRIDE", description: "Schedule blind stock-takes and approve or reject count variance adjustments" },
   { code: "inventory:transfer", module: "Inventory", name: "Stock Transfer", action: "EXECUTE", description: "Issue and inward inter-godown transfers within one company (Main <-> World Market)" },
   { code: "logistics:fleet_manage", module: "Logistics & Dispatch", name: "Manage Fleet & Yards", action: "UPDATE", description: "Manage vehicles, staging bays, and yard positions" },
+  { code: "logistics:vehicle_manage", module: "Logistics & Dispatch", name: "Manage Vehicles", action: "UPDATE", description: "Add and edit vehicles, retire and reinstate them, start and end maintenance, and keep their papers (RC, insurance, fitness, permit, PUC, road tax). Supervisor only: no role but the ADMIN wildcard holds it" },
   { code: "logistics:yard_manage", module: "Logistics & Dispatch", name: "Manage Yards", action: "UPDATE", description: "Add, rename and remove yards, and correct where a vehicle is. The supervisor's alone" },
   { code: "notification:broadcast", module: "Notification & Email", name: "Broadcast Staff Announcements", action: "EXECUTE", description: "Send announcements to staff" },
   { code: "notification:staff_security_mail", module: "Notification & Email", name: "Staff Security E-mail", action: "EXECUTE", description: "Send a staff member's one-time code or account notice. auth-staff-service's service token only: no staff role can hold it, and notification-email-service also checks the caller by name" },
@@ -83,6 +84,7 @@ export const PERMISSION_LIST = [
   { code: "pricing:manage", module: "Pricing", name: "Manage Price Lists", action: "UPDATE", description: "Create, update or schedule list rates, and import or export price list CSVs" },
   { code: "pricing:view", module: "Pricing", name: "View Price Lists", action: "READ", description: "View price lists and customer prices, never cost" },
   { code: "product:approval_manage", module: "Compliance & OCR", name: "Approve OCR Products", action: "EXECUTE", description: "Review and approve OCR unmatched product requests" },
+  { code: "product:master_manage", module: "Inventory", name: "Manage the Item Master", action: "UPDATE", description: "Add items and edit the item master (name, brand, category, group, HSN, GST rate, MRP, unit, reorder level, storage zone, barcode), and import items from CSV. A GST rate or HSN change needs a reason and applies to new orders and bills only" },
   { code: "product:shortcode_manage", module: "Inventory", name: "Manage Product Shortcodes", action: "UPDATE", description: "Assign and suggest billing counter product shortcodes" },
   { code: "purchase:bill_accept_difference", module: "Procurement", name: "Accept Bill Differences", action: "OVERRIDE", description: "Accept the differences a 3-way check flagged on a supplier bill. Supervisor only: no role but the ADMIN wildcard holds it" },
   { code: "purchase:bill_match_3way", module: "Procurement", name: "3-Way Match Verification", action: "EXECUTE", description: "Execute 3-way check (PO vs GRN vs Supplier Bill)" },
@@ -122,7 +124,7 @@ export type Permission = (typeof PERMISSION_LIST)[number]['code'];
 export type PermissionDef = (typeof PERMISSION_LIST)[number];
 export type PermissionAction = PermissionDef['action'];
 
-export const PERMISSION_COUNT = 112;
+export const PERMISSION_COUNT = 114;
 
 /** The catalogue by code: `PERMISSIONS_BY_CODE["admin:users:manage"].name`. */
 export const PERMISSIONS_BY_CODE: Readonly<Record<Permission, PermissionDef>> = Object.freeze(

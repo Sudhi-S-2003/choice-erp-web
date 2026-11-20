@@ -1,14 +1,20 @@
 // E: purchase building blocks — status badges and the printable purchase order and payment voucher.
-// The sheets are props-only so lib/pdf.tsx can render them in its detached root.
+// The sheets are props-only so lib/pdf.tsx can render them in its detached root. Their tables keep their paper layout
+// (plain <table>, not the screen's table pieces).
+//
+// The registers no longer scroll inside boxes of their own (20 Nov 2026): the page scrolls, a register's header floats
+// (components/TableScroll.tsx), a filter or a search keeps the results in place (components/ResultsRegion.tsx) and a page
+// turn brings the list's top into view (components/Pagination.tsx). `useBoxesToTop`, which put each box back at its first
+// row, went with the boxes.
 import type { ReactNode } from 'react';
-import { Badge, type Tone } from '../../components/ui';
-import { shortName } from '../../components/RoleSwitcherBar';
+import { Badge, MappedBadge, type StatusLook, type Tone } from '../../components/ui';
+import { shortName } from '../../lib/format';
 import { amountInWords } from '../../lib/calc';
 import { formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
-import type { PaymentView } from '../../services/payables';
-import { BILL_STATUS_LABEL, PAY_MODE_LABEL } from '../../services/payables';
-import { PO_STATUS_LABEL, type PoView } from '../../services/purchase';
+import type { PaymentView } from '../../domain/payables';
+import { BILL_STATUS_LABEL, PAY_MODE_LABEL } from '../../domain/payables';
+import { PO_STATUS_LABEL, type PoView } from '../../domain/purchase';
 import type { GrnStatus, PoStatus, PurchaseBillStatus } from '../../types';
 import { CompanyHeader } from '../billing/shared';
 
@@ -23,15 +29,19 @@ const PO_TONE: Record<PoStatus, Tone> = {
   CANCELLED: 'slate',
 };
 
-export const PoStatusBadge = ({ status }: { status: PoStatus }) => (
-  <Badge tone={PO_TONE[status]} dot>
-    {PO_STATUS_LABEL[status]}
-  </Badge>
-);
+/** Each status's words and tone, for lookOf: a status the screen does not know yet shows as its own words in grey, never blank. */
+function looksOf<K extends string>(labels: Record<K, string>, tones: Record<K, Tone>): Record<K, StatusLook> {
+  return Object.fromEntries((Object.keys(labels) as K[]).map((k) => [k, { label: labels[k], tone: tones[k] }])) as Record<K, StatusLook>;
+}
+
+const PO_LOOK = looksOf(PO_STATUS_LABEL, PO_TONE);
+
+export const PoStatusBadge = ({ status }: { status: PoStatus }) => <MappedBadge map={PO_LOOK} value={status} dot />;
 
 const BILL_TONE: Record<PurchaseBillStatus, Tone> = { OPENING: 'slate', MATCHED: 'emerald', NOTED: 'amber', AWAITING_ACCEPTANCE: 'rose', ACCEPTED: 'violet', CANCELLED: 'slate' };
+const BILL_LOOK = looksOf(BILL_STATUS_LABEL, BILL_TONE);
 
-export const BillStatusBadge = ({ status }: { status: PurchaseBillStatus }) => <Badge tone={BILL_TONE[status]}>{BILL_STATUS_LABEL[status]}</Badge>;
+export const BillStatusBadge = ({ status }: { status: PurchaseBillStatus }) => <MappedBadge map={BILL_LOOK} value={status} />;
 
 export const GrnStatusBadge = ({ status }: { status: GrnStatus }) =>
   status === 'AWAITING_INSPECTION' ? (
@@ -160,7 +170,6 @@ export function PoSheet({ po }: { po: PoView }) {
         <div className="border-t border-slate-400 pt-1">{po.approvedByUser ? `Approved by ${shortName(po.approvedByUser.fullName)}${po.approvalAt ? `, ${formatDate(po.approvalAt)}` : ''}` : 'Within the approval limit'}</div>
         <div className="border-t border-slate-400 pt-1">For {po.company.name}</div>
       </div>
-      <div className="mt-3 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-center text-[11px] font-semibold text-amber-800">DEMO purchase order — supplier names and GSTINs are synthetic</div>
     </div>
   );
 }

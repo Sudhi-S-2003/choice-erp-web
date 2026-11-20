@@ -95,14 +95,20 @@ function changed() {
 
 export const activeKeysSnapshot = () => snapshot;
 
-/** Adds a scope on top of the stack; the returned function removes it. */
-export function pushScope(name: string, bindings: readonly Binding[], blocking = false): () => void {
+/**
+ * Adds a scope; the returned function removes it. A `base` scope (the shell's keys that work everywhere) goes to the bottom
+ * of the stack, under every screen and dialog: React registers a screen's keys before those of the frame around it, so on a
+ * fresh page load the frame's would otherwise land on top and take keys the screen claims (F4 opened Contra on order
+ * entry and scan review after a reload).
+ */
+export function pushScope(name: string, bindings: readonly Binding[], blocking = false, base = false): () => void {
   if (!installed && typeof window !== 'undefined') {
     window.addEventListener('keydown', onKeyDown);
     installed = true;
   }
   const scope: Scope = { name, bindings, blocking };
-  scopes.push(scope);
+  if (base) scopes.unshift(scope);
+  else scopes.push(scope);
   changed();
   return () => {
     const at = scopes.indexOf(scope);
@@ -127,12 +133,6 @@ export function activeKeys(): { scope: string; id: KeyId }[] {
     if (scopes[i].blocking) break;
   }
   return out;
-}
-
-/** Told whenever the stack changes. */
-export function onKeysChange(fn: () => void) {
-  listeners.add(fn);
-  return () => listeners.delete(fn);
 }
 
 /** For tests: the engine's own handler, without a window. */

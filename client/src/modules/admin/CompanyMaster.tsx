@@ -2,14 +2,16 @@
 // e-Way Bill and challan reads. The supervisor edits; the MD may view.
 import { Eye, Lock, Save } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Badge, Button, Segmented } from '../../components/ui';
-import { DEMO_ACCESS } from '../../data/demoAccess';
+import { LoadFailed } from '../../components/messages';
+import { Badge, Button, Segmented, SkeletonForm } from '../../components/ui';
+import { DESK_ACCESS } from '../../auth/deskAccess';
+import { useSession } from '../../auth/session';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useCompanies } from '../../hooks/useApi';
 import { stateName } from '../../lib/gstStates';
-import { api } from '../../services/api';
-import { COMPANY_FIELD_LABELS, COMPANY_FIELDS, companyFieldErrors } from '../../services/company';
-import { isMasked } from '../../services/schemas';
+import { useAdminActions } from '../../hooks/useAdminActions';
+import { COMPANY_FIELD_LABELS, COMPANY_FIELDS, companyFieldErrors } from '../../domain/company';
+import { isMasked } from '../../domain/schemas';
 import { toast } from '../../store/toast';
 import type { Company } from '../../types';
 import { SettingsShell } from './SettingsPage';
@@ -41,14 +43,18 @@ const LAYOUT: { title: string; fields: { key: Field; wide?: boolean; mono?: bool
 ];
 
 const toForm = (c: Company): Form => Object.fromEntries(COMPANY_FIELDS.map((k) => [k, c[k]])) as Form;
+const NO_COMPANIES: Company[] = [];
 
 export default function CompanyMaster() {
-  const { data: companies = [] } = useCompanies();
+  const admin = useAdminActions();
+  const companiesQuery = useCompanies();
+  const companies = companiesQuery.data ?? NO_COMPANIES;
   const actor = useActor();
-  const canEdit = actor.can(DEMO_ACCESS.companyMaster);
-  // A1: each company's book holds its own master, so this is the open company's.
+  const canEdit = actor.can(DESK_ACCESS.companyMaster);
+  // A1: each company's book holds its own master, so this opens on the open book's (the other is a tab away).
+  const book = useSession((s) => s.activeCompany);
   const [picked, setCompanyId] = useState<string | null>(null);
-  const companyId = picked ?? companies[0]?.id ?? '';
+  const companyId = picked ?? (companies.find((c) => c.code === book) ?? companies[0])?.id ?? '';
   const company = companies.find((c) => c.id === companyId);
   const [form, setForm] = useState<Form | null>(null);
   const [tried, setTried] = useState(false);
@@ -61,7 +67,7 @@ export default function CompanyMaster() {
   const errors = useMemo(() => (company && form && tried ? companyFieldErrors(company, form) : {}), [company, form, tried]);
   const dirty = !!company && !!form && COMPANY_FIELDS.some((k) => form[k] !== company[k]);
 
-  const save = useAction(() => api.updateCompany(companyId, form, actor.id));
+  const save = useAction(() => admin.updateCompany(companyId, form, actor.id, company ?? undefined));
   const onSave = () => {
     if (!company || !form) return;
     setTried(true);
@@ -90,12 +96,13 @@ export default function CompanyMaster() {
       <div className="mb-4 flex gap-2.5 rounded-xl bg-amber-50 p-3 text-xs text-amber-900 ring-1 ring-inset ring-amber-200">
         <Lock className="mt-0.5 h-4 w-4 shrink-0" />
         <span>
-          GSTIN, PAN and the bank account number are kept masked with <b>*</b> in the code and on the public demo. A masked value can only be saved
-          unchanged. Full values entered here stay only in this browser's local storage, and the activity log records which fields changed — never the
-          values.
+          GSTIN, PAN and the bank account number may show masked with <b>*</b>. A masked value can only be saved as it is: to change
+          one, enter the full value. The compliance service checks every GSTIN against its PAN and state before it saves.
         </span>
       </div>
 
+      {companiesQuery.error && !companiesQuery.data && <LoadFailed error={companiesQuery.error} onRetry={companiesQuery.refetch} what="the company master" />}
+      {companiesQuery.isLoading && <SkeletonForm fields={8} />}
       {form && company && (
         <section className="card divide-y divide-slate-100">
           {LAYOUT.map((group) => (
@@ -138,7 +145,7 @@ export default function CompanyMaster() {
                   Discard changes
                 </Button>
               )}
-              <Button disabled={!dirty || save.isPending} onClick={onSave}>
+              <Button disabled={!dirty} busy={save.isPending} busyLabel="Saving…" onClick={onSave}>
                 <Save className="h-4 w-4" /> Save company
               </Button>
             </div>

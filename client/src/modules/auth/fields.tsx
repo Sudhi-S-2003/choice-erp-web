@@ -1,4 +1,4 @@
-// The pieces every sign-in screen uses, in the demo's own classes (.label, .input-lg) so they look like the rest of the app.
+// The pieces every sign-in screen uses, in the app's own classes (.label, .input-lg) so they look like the rest of the app.
 // Keyboard: Enter moves to the next field and, on the last, submits; Esc clears a field that has text in it.
 import { Eye, EyeOff } from 'lucide-react';
 import { useId, useState, type KeyboardEvent, type ReactNode } from 'react';

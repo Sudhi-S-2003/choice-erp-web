@@ -1,15 +1,17 @@
-// What the main layout (AppShell) and the desks' top bar (DeskFrame) share: the global keys of the plan's section 5, Go To,
+// What the main layout (AppShell) and the desks' top bar (Desks) share: the global keys of the plan's section 5, Go To,
 // the book and acting-role switches, sign-out, and the controls at the right of the top bar. One implementation, so a key or
 // a menu works the same on every screen.
 import { ChevronDown, KeyRound, LogOut, UserRound } from 'lucide-react';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { allows } from '../auth/can';
-import { homeFor } from '../auth/desks';
+import { allows, heldByName } from '../auth/can';
 import { useSession } from '../auth/session';
 import { Menu, type MenuItem } from '../components/Menu';
+import { NotificationBell } from '../components/NotificationBell';
+import { Tooltip } from '../components/Tooltip';
 import { Avatar, cx } from '../components/ui';
 import { okToDiscardChanges } from '../hooks/useUnsavedGuard';
+import { okToSignOutWithUnsynced } from '../store/outbox';
 import { activeKeysSnapshot, type Binding } from '../keyboard/engine';
 import { KEYS, type KeyId } from '../keyboard/keys';
 import { useKeys } from '../keyboard/useKeys';
@@ -17,8 +19,11 @@ import { toast } from '../store/toast';
 import { companyName } from './companies';
 import { HelpOverlay } from './HelpOverlay';
 import { PickerDialog, type PickItem } from './PickerDialog';
-import { allowedDesk, deskOf, practiceDesksFor, VOUCHER_SCREENS } from './practiceDesks';
-import { screenOf, screensFor } from './screens';
+import { allowedDesk, desksFor, VOUCHER_SCREENS } from '../auth/desks';
+import { mayOpen, screensFor } from './screens';
+import { deskNav, homeEntry, NO_COUNTS, PHONE_NAV, useDeskEntry, type PhoneDesk } from '../layouts/deskNav';
+import type { Permission } from '../auth/permissions.generated';
+import { ROUTES, type RouteKey } from '../auth/routes.generated';
 
 const VOUCHER_KEYS = (Object.keys(KEYS) as KeyId[]).filter((id) => KEYS[id].group === 'Vouchers' && id !== 'allVouchers');
 
@@ -40,7 +45,18 @@ export function useShellCommands(): ShellCommands {
   const navigate = useNavigate();
 
   const screens = useMemo(() => screensFor(permissions), [permissions]);
-  const desks = useMemo(() => practiceDesksFor(permissions), [permissions]);
+  const desks = useMemo(() => desksFor(permissions), [permissions]);
+  const entryOf = useDeskEntry();
+  // Every page inside the desks the person may open, from the desks' own menus (layouts/deskNav.tsx), so Go To and F10
+  // reach "Cash & stock approvals" or "Write-offs" as they reach the main screens. Each page once, under its desk.
+  const deskPages = useMemo(() => {
+    const checks = { allows: (rule: readonly Permission[]) => allows(permissions, rule), byName: (rule: readonly Permission[]) => rule.some((p) => heldByName(permissions, p)), reads: (route: RouteKey) => allows(permissions, ROUTES[route].anyOf) };
+    const pages = deskNav('billing', checks, NO_COUNTS).flatMap((g) => g.items.map((i) => ({ to: i.to, label: i.label, group: g.title })));
+    for (const d of desks)
+      if (d.phone && d.key in PHONE_NAV)
+        pages.push(...PHONE_NAV[d.key as PhoneDesk].filter((p) => p.reads.some((r) => checks.reads(r))).map((p) => ({ to: p.to, label: p.label, group: d.label })));
+    return pages;
+  }, [permissions, desks]);
   const [picker, setPicker] = useState<null | 'goTo' | 'switchTo' | 'book'>(null);
   const [helpIds, setHelpIds] = useState<readonly KeyId[] | null>(null);
 
@@ -65,30 +81,28 @@ export function useShellCommands(): ShellCommands {
       // Stay where you are if the new role may see it; otherwise the home screen
       const held = useSession.getState().permissions;
       const path = window.location.pathname;
-      const screen = screenOf(path);
-      const desk = deskOf(path);
-      const stays = desk ? allows(held, desk.rule) : !screen?.anyOf || allows(held, screen.anyOf);
-      if (!stays) navigate(homeFor(held), { replace: true });
+      if (!mayOpen(path, held)) navigate(homeEntry(held), { replace: true });
       toast.success(`Acting as ${name}.`, { key: 'role' });
     },
     [setActingRole, navigate],
   );
 
   const signOutSafely = useCallback(async () => {
-    if (await okToDiscardChanges()) await signOut();
+    // Unsaved changes on screen, then changes on this phone not synced yet: both are the person's to decide on
+    if ((await okToDiscardChanges()) && (await okToSignOutWithUnsynced())) await signOut();
   }, [signOut]);
 
   const bindings = useMemo<Binding[]>(() => {
-    // A voucher key opens its screen (the desk's practice screen until the desk is on the real API) for a person both
-    // the key's own rule and the desk's gate let through
+    // A voucher key opens its screen for a person both the key's own rule and the desk's gate let through
     const voucher = (id: KeyId): Binding => ({
       id,
       run: () => {
         const def = KEYS[id];
-        const what = 'phase2' in def ? def.phase2 : def.does;
+        const what = 'noun' in def ? def.noun : def.does;
         const keyAllows = 'needs' in def ? allows(permissions, def.needs) : true;
         const target = VOUCHER_SCREENS[id];
-        if (keyAllows && target && allowedDesk(permissions, target.desk)) navigate(target.route);
+        if (keyAllows && target && allowedDesk(permissions, target.desk))
+          navigate(target.entry && target.entry.byName.some((p) => heldByName(permissions, p)) ? target.entry.route : target.route);
         else toast.info(`You don't have access to ${what.toLowerCase()}.`, { key: 'voucher' });
       },
     });
@@ -112,24 +126,31 @@ export function useShellCommands(): ShellCommands {
           navigate(-1);
         },
       },
-      { id: 'closeScreen', run: () => navigate(homeFor(permissions)) },
+      { id: 'closeScreen', run: () => navigate(homeEntry(permissions)) },
       ...VOUCHER_KEYS.map(voucher),
     ];
   }, [me, activeCompany, permissions, navigate]);
-  useKeys('Everywhere', bindings);
+  // At the bottom of the key stack: a screen's own use of a key (F4 submit, Ctrl+K customer) always wins, on a reload too
+  useKeys('Everywhere', bindings, true, true);
 
   const pickItems = useMemo<PickItem[]>(() => {
     if (picker === 'book') return (me?.companies ?? []).map((code) => ({ key: code, label: companyName(code), hint: code, current: code === activeCompany, onSelect: () => void switchBook(code) }));
     const replace = picker === 'switchTo';
     const items: PickItem[] = screens.map((s) => ({ key: s.key, label: s.label, group: s.group, keywords: s.keywords, onSelect: () => navigate(s.route, { replace }) }));
-    for (const d of desks) items.push({ key: `desk-${d.key}`, label: d.label, group: 'Desk', keywords: 'desk practice', onSelect: () => navigate(d.entry, { replace }) });
+    for (const d of desks) items.push({ key: `desk-${d.key}`, label: d.label, group: 'Desk', keywords: 'desk', onSelect: () => navigate(entryOf(d), { replace }) });
+    const listed = new Set(screens.map((s) => s.route));
+    for (const p of deskPages) {
+      if (listed.has(p.to)) continue;
+      listed.add(p.to);
+      items.push({ key: `page-${p.to}`, label: p.label, group: p.group, onSelect: () => navigate(p.to, { replace }) });
+    }
     if ((me?.companies.length ?? 0) > 1) items.push({ key: 'cmd-book', label: 'Switch book', group: 'Command', keywords: 'company ctl fs f3', onSelect: () => setPicker('book') });
     for (const r of me?.roles ?? []) {
       if (r.code !== me?.actingRole) items.push({ key: `cmd-role-${r.code}`, label: `Act as ${r.name}`, group: 'Command', keywords: 'role switch acting', onSelect: () => void switchRole(r.code, r.name) });
     }
     items.push({ key: 'cmd-out', label: 'Sign out', group: 'Command', keywords: 'log out logout exit', onSelect: () => void signOutSafely() });
     return items;
-  }, [picker, me, activeCompany, screens, desks, navigate, switchBook, switchRole, signOutSafely]);
+  }, [picker, me, activeCompany, screens, desks, deskPages, navigate, switchBook, switchRole, signOutSafely, entryOf]);
 
   const closePicker = useCallback(() => setPicker(null), []);
   const closeHelp = useCallback(() => setHelpIds(null), []);
@@ -172,6 +193,8 @@ export function TopBarControls({ shell, compact = false }: { shell: ShellCommand
 
   const profileItems: MenuItem[] = [
     { key: 'who', kind: 'heading', label: `${me.fullName} · ${me.username}` },
+    // On a phone the acting-role switch lives here (the top bar has no room for it)
+    ...(me.roles.length > 1 ? [{ key: 'act-h', kind: 'heading' as const, label: `Acting as ${acting?.name ?? me.actingRole}` }, ...roleItems.map((r) => ({ ...r, key: `act-${r.key}` })), { key: 'act-sep', kind: 'separator' as const, label: '' }] : []),
     { key: 'account', label: 'My account', text: 'My account', hint: 'Password and signed-in devices', icon: <UserRound className="h-4 w-4" />, onSelect: () => navigate('/account') },
     { key: 'keys', label: 'Keyboard shortcuts', text: 'Keyboard shortcuts', hint: 'F1 shows the keys for this screen', icon: <KeyRound className="h-4 w-4" />, onSelect: () => navigate('/help/shortcuts') },
     { key: 'sep', kind: 'separator', label: '' },
@@ -180,21 +203,37 @@ export function TopBarControls({ shell, compact = false }: { shell: ShellCommand
 
   return (
     <div className="flex items-center gap-1 sm:gap-2">
-      <button
-        type="button"
-        onClick={() => (me.companies.length > 1 ? shell.openPicker('book') : undefined)}
-        disabled={me.companies.length < 2}
-        title={me.companies.length > 1 ? 'Switch book (F3)' : undefined}
-        className={cx(
-          'inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:cursor-default disabled:hover:bg-slate-100',
-          h,
-        )}
-      >
-        <span className="font-mono text-xs">{activeCompany}</span>
-        <span className={cx('hidden whitespace-nowrap font-normal text-slate-600', compact ? 'xl:inline' : 'md:inline')}>{activeCompany ? companyName(activeCompany) : ''}</span>
-        {me.companies.length > 1 && <kbd className="kbd hidden sm:inline">F3</kbd>}
-      </button>
+      <NotificationBell compact={compact} />
+      <Tooltip content={me.companies.length > 1 ? `Switch book (F3). Now: ${activeCompany ? companyName(activeCompany) : ''}` : activeCompany ? companyName(activeCompany) : null} side="bottom">
+        <button
+          type="button"
+          onClick={() => (me.companies.length > 1 ? shell.openPicker('book') : undefined)}
+          aria-disabled={me.companies.length < 2 || undefined}
+          aria-label={`Book: ${activeCompany ? companyName(activeCompany) : ''}${me.companies.length > 1 ? '. Switch book (F3)' : ''}`}
+          className={cx(
+            'group inline-flex items-center justify-center rounded-xl focus-visible:outline-none aria-disabled:cursor-default',
+            h,
+            // A finger needs 48 px, as the bell has (the godown, security and driver desks run on phones). Only the area
+            // grows: the pill inside keeps its size, so on a touch screen it does not fill the whole top bar
+            '[@media(pointer:coarse)]:h-12 [@media(pointer:coarse)]:min-w-[48px]',
+          )}
+        >
+          <span
+            className={cx(
+              'inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-2.5 text-sm font-semibold text-slate-700 group-focus-visible:ring-2 group-focus-visible:ring-brand-500 sm:px-3',
+              // One book: nothing to switch to, so no hover
+              me.companies.length > 1 && 'group-hover:bg-slate-200',
+              h,
+            )}
+          >
+            <span className="font-mono text-xs">{activeCompany}</span>
+            <span className={cx('hidden whitespace-nowrap font-normal text-slate-600', compact ? 'xl:inline' : 'md:inline')}>{activeCompany ? companyName(activeCompany) : ''}</span>
+            {me.companies.length > 1 && <kbd className="kbd hidden sm:inline">F3</kbd>}
+          </span>
+        </button>
+      </Tooltip>
       {me.roles.length > 1 ? (
+        <div className="hidden sm:block">
         <Menu
           label={
             <span className="inline-flex items-center gap-1 whitespace-nowrap">
@@ -206,6 +245,7 @@ export function TopBarControls({ shell, compact = false }: { shell: ShellCommand
           buttonClassName={cx('inline-flex items-center rounded-xl px-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100', h)}
           items={[{ key: 'h', kind: 'heading', label: 'Act as' }, ...roleItems]}
         />
+        </div>
       ) : (
         <span className="hidden px-2 text-sm text-slate-500 sm:inline">{acting?.name ?? me.actingRole}</span>
       )}
@@ -218,7 +258,7 @@ export function TopBarControls({ shell, compact = false }: { shell: ShellCommand
             <ChevronDown className="hidden h-4 w-4 text-slate-400 md:inline" />
           </span>
         }
-        buttonClassName={cx('inline-flex items-center rounded-xl px-1.5 hover:bg-slate-100', compact ? 'h-9' : 'h-10')}
+        buttonClassName={cx('inline-flex items-center justify-center rounded-xl px-1.5 hover:bg-slate-100 [@media(pointer:coarse)]:h-12 [@media(pointer:coarse)]:min-w-[48px]', compact ? 'h-9' : 'h-10')}
         items={profileItems}
       />
     </div>

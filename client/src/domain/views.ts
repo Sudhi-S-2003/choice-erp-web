@@ -1,0 +1,156 @@
+// Read models: the joined shapes screens consume (orders with their lines, trips with their orders, customers with
+// their standing, items with stock and prices). The live API adapters (api/*Views.ts) build these from the API's
+// answers.
+import type {
+  CashHandover,
+  Channel,
+  CollectionOwner,
+  Company,
+  Customer,
+  DeliveryTrip,
+  DiscrepancyReason,
+  Godown,
+  ItemBatch,
+  OrderItem,
+  Receipt,
+  SalesOrder,
+  StockItem,
+  User,
+  Vehicle,
+} from '../types';
+import type { CreditAssessment } from './credit';
+import type { GodownStock } from './stock';
+
+export interface OrderLineView extends OrderItem {
+  /** A3: the item without its cost — order views reach billing, who never sees the purchase rate. */
+  item: Omit<StockItem, 'lastPurchaseRate'>;
+  godown: Godown;
+  batch: ItemBatch | null;
+}
+
+export interface ReceiptView extends Receipt {
+  customer: Customer;
+  company: Company;
+  /** Null for collections against old bills — see `allocations`. */
+  order: Pick<SalesOrder, 'id' | 'orderNo' | 'invoiceNo' | 'grandTotal'> | null;
+  user: User | null;
+}
+
+export interface OrderView extends Omit<SalesOrder, 'items'> {
+  customer: Customer;
+  company: Company;
+  billingAgent: User | null;
+  inventoryChecker: User | null;
+  creditOverrideUser: User | null;
+  deliveredBy: User | null;
+  trip: DeliveryTrip | null;
+  vehicle: Vehicle | null;
+  items: OrderLineView[];
+  receipts: Receipt[];
+  placeOfSupplyLabel: string;
+  /** Amount the driver still has to collect: zero for credit sales and once paid. */
+  collectable: number;
+  ewayBillRequired: boolean;
+  /** Reasons the godown flagged on this order, even after billing adjusted the lines. */
+  discrepancyReasons: DiscrepancyReason[];
+  /** C1: billing can still edit / revoke / ask for a recheck (nothing is invoiced yet). */
+  editable: boolean;
+  /** On a truck that is still loading (assigned, not released). */
+  onLoadingTruck: boolean;
+  recheckRequestedByUser: User | null;
+  /** C2: the billing clerk responsible now (after any handover; else the clerk who raised it). */
+  billingOwner: User | null;
+  /** C2: the godown person who claimed the pick or recheck. */
+  picker: User | null;
+  /** A row of the live order register carries no lines (`items` is empty): their count. Absent on a full order. */
+  itemCount?: number;
+  /** The 19 Nov 2026 update order-list rows: delivered after the wanted-by day (null: not delivered or no wanted-by day). Absent elsewhere. */
+  deliveredLate?: boolean | null;
+}
+
+/** A cheque the driver collected on delivery (C1), for the counter to verify at handover. */
+export interface TripCheque {
+  receiptId: string;
+  receiptNo: string;
+  orderId: string;
+  invoiceNo: string | null;
+  customer: string;
+  number: string;
+  bankName: string;
+  chequeDate: string;
+  amount: number;
+  photoUrl: string;
+}
+
+export interface TripView extends DeliveryTrip {
+  vehicle: Vehicle;
+  driver: User;
+  orders: OrderView[];
+  /** Cash taken on this trip's delivery receipts (UPI goes straight to the bank). */
+  cashCollected: number;
+  /** Set once the driver hands the cash over at the billing counter. */
+  handover: CashHandover | null;
+  /** Cheques collected on this trip's deliveries; never part of the cash to hand over. */
+  cheques: TripCheque[];
+  chequeTotal: number;
+  loadCheckedByUser: User | null;
+  releasedByUser: User | null;
+  /** C2: security person who claimed the load check. */
+  securityUser: User | null;
+  /** C2: who receives the driver's cash; null = the billing counter. */
+  collector: User | null;
+  /** D: yard names for the journey, and whether the taken-from yard differed from the vehicle's record. */
+  takenFromYard: string | null;
+  parkedAtYard: string | null;
+  recordedYard: string | null;
+  yardMismatch: boolean;
+  /** D: stops the supervisor took off this trip on the road (returned to the depot or moved). */
+  removedStops: RemovedStop[];
+  /** B10: each stop's invoice, e-Invoice and e-Way Bill as the trip detail gives them, by order id. */
+  stopDocuments: Record<string, StopDocuments>;
+}
+
+/** A trip stop's statutory documents: what is present, and whether an e-Way Bill is needed at all. */
+export interface StopDocuments {
+  invoiceNo: string | null;
+  /** The e-Invoice's IRN, once generated. */
+  irn: string | null;
+  ewbNo: string | null;
+  /** By compliance's rule, when the service can read it; null when it cannot say (never guessed here). */
+  ewayBillNeeded: boolean | null;
+  ewayStatus: string | null;
+}
+
+/** D: an undelivered stop taken off a trip by a supervisor override. */
+export interface RemovedStop {
+  orderId: string;
+  orderNo: string;
+  invoiceNo: string | null;
+  customer: string;
+  /** The trip it was moved to; null = returned to the depot. */
+  movedTo: string | null;
+  detail: string;
+  at: string;
+}
+
+export interface CustomerView extends Omit<Customer, 'channel'> {
+  /** A2: the customer's channel (stored, else inferred from the customer type). */
+  channel: Channel;
+  /** A2: the invoice prefix that channel bills on in this company (CW / CR / CLU…). */
+  seriesPrefix: string;
+  /** A2: the collection owner (null = Unassigned). */
+  owner: CollectionOwner | null;
+  availableCredit: number;
+  isOverdue: boolean;
+  /** Credit standing before any new order (cash-only accounts are always GOOD). */
+  standing: CreditAssessment;
+}
+
+export interface ItemView extends StockItem {
+  prices: Record<string, number>;
+  stock: GodownStock[];
+  totalAvailable: number;
+  batches: ItemBatch[];
+  /** Earliest expiry among batches that still have sellable stock. */
+  nextExpiry: string | null;
+}

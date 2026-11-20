@@ -1,8 +1,11 @@
-// The real app's screens, for the sidebar and Go To. Each is shown only to a person holding one of its permissions (rule.md,
-// section 1: what a person may not do is not shown). Phase 1 has the supervisor's staff and roles screens and everyone's own
-// account; the business desks join in Phase 2.
+// The main frame's screens, for the sidebar and Go To. Each is shown only to a person holding one of its permissions
+// (rule.md, section 1: what a person may not do is not shown): the supervisor's staff and roles screens and everyone's
+// own account, notifications and shortcuts. The business desks open through real/Desks.tsx (auth/desks.ts lists them).
 import { ACCESS, type Rule } from '../auth/access';
 import { allows } from '../auth/can';
+import { allowedDesk, deskOf } from '../auth/desks';
+import { ROUTES } from '../auth/routes.generated';
+import { pageReads } from '../layouts/deskNav';
 
 export interface Screen {
   key: string;
@@ -19,6 +22,7 @@ export const SCREENS: readonly Screen[] = [
   { key: 'home', label: 'Overview', route: '/', group: 'You', keywords: 'home start desks' },
   { key: 'staff', label: 'Staff', route: '/admin/staff', anyOf: ACCESS.staffScreen, group: 'Supervisor', keywords: 'people users accounts employees' },
   { key: 'roles', label: 'Roles and permissions', route: '/admin/roles', anyOf: ACCESS.rolesScreen, group: 'Supervisor', keywords: 'access rights permissions' },
+  { key: 'notifications', label: 'Notifications', route: '/notifications', group: 'You', keywords: 'alerts inbox bell announcements messages approvals' },
   { key: 'account', label: 'My account', route: '/account', group: 'You', keywords: 'password sessions devices profile' },
   { key: 'shortcuts', label: 'Keyboard shortcuts', route: '/help/shortcuts', group: 'Help', keywords: 'keys help tally cheat sheet' },
 ];
@@ -28,4 +32,18 @@ export const screensFor = (held: ReadonlySet<string>) => SCREENS.filter((s) => !
 /** The screen a path belongs to (the longest route that starts it). */
 export function screenOf(pathname: string): Screen | undefined {
   return [...SCREENS].sort((a, b) => b.route.length - a.route.length).find((s) => (s.route === '/' ? pathname === '/' : pathname === s.route || pathname.startsWith(`${s.route}/`)));
+}
+
+/**
+ * Whether a person may open a path: a main screen by its rule, a desk by its gate (auth/desks.ts). Sign-in uses it before
+ * sending someone back where a timed-out session left off, so nobody lands on a page that refuses them.
+ */
+export function mayOpen(pathname: string, held: ReadonlySet<string>): boolean {
+  const screen = screenOf(pathname);
+  if (screen) return !screen.anyOf || allows(held, screen.anyOf);
+  const desk = deskOf(pathname);
+  if (!desk || !allowedDesk(held, desk.key)) return false;
+  // Inside a desk, the page itself: the gate lets the MD into every desk, but not every page reads for them
+  const reads = pageReads(pathname);
+  return !reads || reads.some((r) => allows(held, ROUTES[r].anyOf));
 }

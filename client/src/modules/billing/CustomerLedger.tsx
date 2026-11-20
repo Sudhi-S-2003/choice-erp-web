@@ -1,43 +1,71 @@
 // Customer ledger & collections (blueprint Module H; Tally "Bill-wise Details"): open bills with
 // ageing, the running Dr/Cr ledger, and payments against old bills through the split-payment dialog.
-import { ArrowLeft, FileMinus2, HandCoins, Mail, Truck } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { ArrowLeft, FileMinus2, HandCoins, Mail, Pencil, Truck } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Badge, Button, EmptyState, KpiTile, PageHeader, Segmented, SectionTitle, cx } from '../../components/ui';
-import { DEMO_ACCESS, DEMO_BY_NAME } from '../../data/demoAccess';
+import { Badge, Button, DateField, EmptyState, KpiTile, NumberInput, PageHeader, ResultsRegion, Segmented, SectionTitle, Table, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
+import { TableScroll } from '../../components/TableScroll';
+import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useCustomerLedger, useReceipts } from '../../hooks/useApi';
+import { useBillingActions } from '../../hooks/useBillingActions';
+import { useAction } from '../../hooks/useApi';
+import { LEDGER_PERIOD_PAGES, useCustomerLedgerPeriod, useCustomerReceipt, type LedgerPeriod } from '../../hooks/usePagedLists';
+import { usePager } from '../../hooks/usePager';
+import { PageLoadingIndicator, SkeletonMetricGrid, SkeletonTable } from '../../components/LoadingStates';
+import { LoadFailed, Notice } from '../../components/messages';
+import { Pagination } from '../../components/Pagination';
 import { round2 } from '../../lib/calc';
-import { formatDate, formatDateTime, formatINR } from '../../lib/format';
-import { api } from '../../services/api';
-import { AGE_BUCKETS, allocatePayment, type LedgerEntry } from '../../services/collections';
-import type { ReceiptView } from '../../services/views';
+import { countOf, formatDate, formatDateTime, formatINR, localDay } from '../../lib/format';
+import { AGE_BUCKETS, allocatePayment, type LedgerEntry } from '../../domain/collections';
+import type { ReceiptView } from '../../domain/views';
 import { toast } from '../../store/toast';
 import { BUCKET_STYLE, CUSTOMER_TYPE_LABEL } from './Customers';
 import { CustomerMasterPanel } from './CustomerMasterPanel';
+import { CustomerForm } from './CustomerMaster';
 import { CustomerEmailButton } from '../email/CustomerEmail';
 import { OrderDetailModal } from './OrderDetail';
 import { CollectionReceiptModal, CreditPanel, PaymentModal, type CounterPayment } from './shared';
+import { LEDGER_COLUMNS } from './columns';
 
 type Mode = 'OLDEST_FIRST' | 'SELECTED';
 
+const NO_ENTRIES: LedgerEntry[] = [];
+const NO_BILLS: never[] = [];
+
 const STAGE_LABEL = { GOOD: 'Good', WARN: 'Warning', BLOCK: 'Blocked' } as const;
+
+/** A statement period's default: the last three months to today (business days, as the service reads them). */
+const defaultPeriod = (): LedgerPeriod => {
+  const start = new Date();
+  start.setMonth(start.getMonth() - 3);
+  return { from: start.toLocaleDateString('en-CA'), to: new Date().toLocaleDateString('en-CA') };
+};
 
 export default function CustomerLedger() {
   const { id } = useParams();
-  const { data } = useCustomerLedger(id);
-  const { data: receipts = [] } = useReceipts();
+  // One period of the statement at a time, the newest by default, read newest first (B7): each line with the balance after
+  // it, and the balance before its oldest line (the server's); its lines page here, the newest on page 1
+  const [period, setPeriod] = useState<LedgerPeriod>(defaultPeriod);
+  const { data, error, refetch, isFetching } = useCustomerLedgerPeriod(id, period);
+  // A collection's receipt (no order to open) is read on its own, by id (B8, the 19 Nov 2026 update)
+  const [receiptOf, setReceiptOf] = useState<{ id: string; day: string } | null>(null);
+  const { data: pickedReceipt, isFetching: receiptLoading, error: receiptError } = useCustomerReceipt({ customerId: id, receiptId: receiptOf?.id ?? null, day: receiptOf?.day ?? null });
   const actor = useActor();
+  // POST /receivables/collections (receivables:collect): the MD reads the ledger but does not collect
+  const collects = actor.can(DESK_ACCESS.receivablesCollect);
+  const billing = useBillingActions();
   const navigate = useNavigate();
-  const canSetOff = actor.can(DEMO_ACCESS.creditNoteSetOff);
-  const setOff = useAction((noteId: string) => api.setOffCredit(noteId, {}, actor.id));
+  const canSetOff = actor.can(DESK_ACCESS.creditNoteSetOff);
+  const setOff = useAction((noteId: string) => billing.setOffCredit(noteId, {}, actor.id));
   const [mode, setMode] = useState<Mode>('OLDEST_FIRST');
   const [amount, setAmount] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [paying, setPaying] = useState(false);
-  const [showAll, setShowAll] = useState(false);
   const [orderId, setOrderId] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<ReceiptView | null>(null);
+  // The customer master: name, address, GSTIN, credit terms (customer:manage)
+  const [editing, setEditing] = useState(false);
+  const canEdit = actor.can(DESK_ACCESS.customerMasterManage);
 
   const selectedDue = round2((data?.openBills ?? []).filter((b) => selected.includes(b.id)).reduce((s, b) => s + b.pending, 0));
   const payAmount = mode === 'SELECTED' && amount === '' ? selectedDue : Number(amount) || 0;
@@ -51,12 +79,37 @@ export default function CustomerLedger() {
   }, [data, payAmount, mode, selected]);
 
   const collect = useAction((p: CounterPayment) =>
-    api.recordCollection({ customerId: id, allocation: mode, billIds: mode === 'SELECTED' ? selected : [], components: p.components, cashTendered: p.cashTendered }, actor.id),
+    billing.recordCollection({ customerId: id, allocation: mode, billIds: mode === 'SELECTED' ? selected : [], components: p.components, cashTendered: p.cashTendered }, actor.id),
   );
 
-  if (!data) return null;
+  const statement = usePager(data?.entries ?? NO_ENTRIES, `${id ?? ''}|${period.from}|${period.to}`, 25);
+  const bills = usePager(data?.openBills ?? NO_BILLS, `${id}|${mode}`);
+  // A receipt asked for and not found, or a failed read: said once, and the dialog does not open
+  useEffect(() => {
+    if (!receiptOf || receiptLoading) return;
+    if (receiptError) toast.error(`Could not open the receipt. ${receiptError.message}`);
+    else if (pickedReceipt === null) toast.error('That receipt is not in this book any more.');
+    else return;
+    setReceiptOf(null);
+  }, [receiptOf, receiptLoading, receiptError, pickedReceipt]);
+  if (!data && error) return <LoadFailed error={error} onRetry={refetch} what="the customer's ledger" />;
+  if (!data)
+    return (
+      <div className="space-y-5">
+        <div className="space-y-2">
+          <span className="block h-3 w-40 animate-pulse rounded bg-slate-200/80" />
+          <span className="block h-7 w-64 animate-pulse rounded bg-slate-200/80" />
+        </div>
+        <SkeletonMetricGrid />
+        <SkeletonTable columns={6} rows={6} widths={[1.4, 1, 1, 1, 1, 1]} label="Loading the customer's ledger…" />
+      </div>
+    );
   const c = data.customer;
-  const entries = showAll ? data.entries : data.entries.slice(-25);
+  const entries = statement.rows;
+  // Newest first: what the account stood at before this page's oldest line is the next older line's balance, or the
+  // balance before the oldest line read
+  const end = statement.page * statement.pageSize;
+  const broughtForward = end < data.entries.length ? data.entries[end].balance : data.openingBalance;
   const before = c.standing.stage;
 
   const confirm = (p: CounterPayment) =>
@@ -77,8 +130,15 @@ export default function CustomerLedger() {
   const openEntry = (e: LedgerEntry) => {
     if (e.creditNoteId) navigate(`/billing/credit-notes?note=${e.creditNoteId}`);
     else if (e.kind === 'INVOICE' || (e.kind === 'RECEIPT' && e.orderId)) setOrderId(e.orderId);
-    else if (e.kind === 'RECEIPT') setReceipt(receipts.find((r) => r.id === e.receiptId) ?? null);
+    else if (e.kind === 'RECEIPT' && e.receiptId) setReceiptOf({ id: e.receiptId, day: localDay(e.date) });
   };
+  // A period's end cannot be cleared (the statement needs both days); a start after the end moves the end with it
+  const changePeriod = (patch: Partial<LedgerPeriod>) =>
+    setPeriod((p) => {
+      const next = { ...p, ...patch };
+      if (!next.from || !next.to) return p;
+      return next.from > next.to ? (patch.from ? { from: next.from, to: next.from } : { from: next.to, to: next.to }) : next;
+    });
 
   return (
     <div className="space-y-5">
@@ -92,24 +152,33 @@ export default function CustomerLedger() {
         }
         actions={
           // F: where this customer's e-mail goes (invoice copies, receipts, reminders, statements).
-          <span className="flex items-center gap-2 text-sm text-slate-600">
-            <Mail className="h-4 w-4 text-slate-400" />
-            {c.email ?? <span className="text-slate-400">No e-mail address</span>}
+          // Wraps: on a narrow screen the address and the buttons go onto more lines instead of running off the edge
+          <span className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-sm text-slate-600">
+            <span className="inline-flex min-w-0 max-w-full items-center gap-2 [overflow-wrap:anywhere]">
+              <Mail className="h-4 w-4 shrink-0 text-slate-400" />
+              {c.email ?? <span className="text-slate-400">No e-mail address</span>}
+            </span>
             <CustomerEmailButton customerId={c.id} name={c.name} email={c.email} />
-            {actor.canByName(DEMO_BY_NAME.creditNoteRaise) && (
+            {actor.canByName(DESK_BY_NAME.creditNoteRaise) && (
               <Button size="sm" variant="secondary" onClick={() => navigate(`/billing/credit-notes/new?customer=${c.id}`)}>
                 <FileMinus2 className="h-4 w-4" /> Credit note
+              </Button>
+            )}
+            {canEdit && !c.sisterCompany && (
+              <Button size="sm" variant="secondary" onClick={() => setEditing(true)} offline="ok">
+                <Pencil className="h-4 w-4" /> Edit details
               </Button>
             )}
           </span>
         }
       />
 
+      {editing && <CustomerForm customer={c} onClose={() => setEditing(false)} />}
       <CustomerMasterPanel customer={c} />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="violet" label="Outstanding (Dr)" value={formatINR(c.currentOutstanding)} sub={`${data.openBills.length} open bill(s) · ledger balance ${formatINR(data.closingBalance)}`} />
-        <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="rose" label="Overdue" value={formatINR(c.standing.overdueAmount)} sub={c.standing.oldestOverdueDays ? `oldest ${c.standing.oldestOverdueDays} days past due` : 'nothing past due'} />
+        <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="violet" label="Outstanding (Dr)" value={formatINR(c.currentOutstanding)} sub={`${countOf(data.openBills.length, 'open bill')} · ledger balance ${formatINR(data.closingBalance)}`} />
+        <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="rose" label="Overdue" value={formatINR(c.standing.overdueAmount)} sub={c.standing.oldestOverdueDays ? `oldest ${countOf(c.standing.oldestOverdueDays, 'day')} past due` : 'nothing past due'} />
         <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="emerald" label="Available credit" value={c.creditLimit > 0 ? formatINR(c.availableCredit) : 'Cash only'} sub={c.creditLimit > 0 ? `limit ${formatINR(c.creditLimit)} · ${c.creditDays} days` : undefined} />
         <KpiTile
           icon={<Truck className="h-5 w-5" />}
@@ -139,8 +208,10 @@ export default function CustomerLedger() {
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={setOff.isPending || data.openBills.length === 0}
-                      title={data.openBills.length === 0 ? 'No open bills to set it against' : undefined}
+                      disabled={data.openBills.length === 0}
+                      busy={setOff.isPending && setOff.variables === n.id}
+                      busyLabel="Setting off…"
+                      tooltip={data.openBills.length === 0 ? 'No open bills to set it against' : undefined}
                       onClick={() => setOff.mutate(n.id, { onSuccess: (r) => toast.success(`${r.cnNo}: set against open bills; ${formatINR(r.onAccount)} left on account.`) })}
                     >
                       Set against bills
@@ -159,26 +230,26 @@ export default function CustomerLedger() {
           {data.openBills.length === 0 ? (
             <p className="text-sm text-slate-500">No open bills — the account is clear.</p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[560px] text-sm tabular-nums">
-                <thead className="text-left text-[11px] uppercase tracking-wider text-slate-500">
-                  <tr>
-                    {mode === 'SELECTED' && <th className="w-8 py-2" />}
-                    <th className="py-2">Bill</th>
-                    <th>Date</th>
-                    <th>Due</th>
-                    <th>Age</th>
-                    <th className="text-right">Pending</th>
-                    <th className="text-right">This payment</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.openBills.map((b) => {
+            <div>
+            <TableScroll label="Open bills">
+              <Table density="compact" className="min-w-[560px] tabular-nums">
+                <THead>
+                  {mode === 'SELECTED' && <TH className="w-8" />}
+                  <TH>Bill</TH>
+                  <TH>Date</TH>
+                  <TH>Due</TH>
+                  <TH>Age</TH>
+                  <TH numeric>Pending</TH>
+                  <TH numeric>This payment</TH>
+                </THead>
+                <TBody>
+                  {bills.rows.map((b) => {
                     const alloc = preview.allocations.find((a) => a.billId === b.id);
                     return (
-                      <tr key={b.id} className={cx('border-t border-slate-100', alloc && 'bg-emerald-50/50')}>
+                      // The bills this payment settles show green (a light tint, not a hover)
+                      <TR key={b.id} hover={false} className={cx(alloc && 'bg-emerald-50/50')}>
                         {mode === 'SELECTED' && (
-                          <td className="py-2">
+                          <TD>
                             <input
                               type="checkbox"
                               className="rounded border-slate-300 text-brand-600"
@@ -186,23 +257,33 @@ export default function CustomerLedger() {
                               checked={selected.includes(b.id)}
                               onChange={(e) => setSelected((s) => (e.target.checked ? [...s, b.id] : s.filter((x) => x !== b.id)))}
                             />
-                          </td>
+                          </TD>
                         )}
-                        <td className="py-2 font-mono text-xs">{b.ref}</td>
-                        <td className="text-xs">{formatDate(b.billDate)}</td>
-                        <td className="text-xs">{formatDate(b.dueDate)}</td>
-                        <td>
-                          <span className={cx('text-xs font-semibold', BUCKET_STYLE[b.bucket].text)}>
-                            {b.overdueDays > 0 ? `${b.overdueDays}d overdue` : 'Current'}
-                          </span>
-                        </td>
-                        <td className="text-right font-semibold">{formatINR(b.pending)}</td>
-                        <td className="text-right font-semibold text-emerald-700">{alloc ? formatINR(alloc.amount) : ''}</td>
-                      </tr>
+                        <TD nowrap className="font-mono text-xs">
+                          {b.ref}
+                        </TD>
+                        <TD nowrap className="text-xs">
+                          {formatDate(b.billDate)}
+                        </TD>
+                        <TD nowrap className="text-xs">
+                          {formatDate(b.dueDate)}
+                        </TD>
+                        <TD nowrap>
+                          <span className={cx('text-xs font-semibold', BUCKET_STYLE[b.bucket]?.text)}>{b.overdueDays > 0 ? `${b.overdueDays}d overdue` : 'Current'}</span>
+                        </TD>
+                        <TD numeric className="font-semibold">
+                          {formatINR(b.pending)}
+                        </TD>
+                        <TD numeric className="font-semibold text-emerald-700">
+                          {alloc ? formatINR(alloc.amount) : ''}
+                        </TD>
+                      </TR>
                     );
                   })}
-                </tbody>
-              </table>
+                </TBody>
+              </Table>
+            </TableScroll>
+            <Pagination {...bills.bar} noun="open bills" keyboard={false} />
             </div>
           )}
           <div className="mt-4 flex flex-wrap gap-2">
@@ -210,7 +291,7 @@ export default function CustomerLedger() {
               .filter((b) => b.amount > 0)
               .map((b) => (
                 <Badge key={b.key} tone="slate">
-                  <span className={cx('h-1.5 w-1.5 rounded-full', BUCKET_STYLE[b.key].bar)} />
+                  <span className={cx('h-1.5 w-1.5 rounded-full', BUCKET_STYLE[b.key]?.bar)} />
                   {AGE_BUCKETS.find((x) => x.key === b.key)!.label}
                   {b.key === 'CURRENT' ? '' : ' past due'}: {formatINR(b.amount)}
                 </Badge>
@@ -218,6 +299,12 @@ export default function CustomerLedger() {
           </div>
         </section>
 
+        {!collects ? (
+          <section className="card space-y-4 p-5">
+            <SectionTitle>Credit standing</SectionTitle>
+            <CreditPanel customer={c} credit={c.standing} compact />
+          </section>
+        ) : (
         <section className="card space-y-4 p-5">
           <SectionTitle>Record a payment</SectionTitle>
           <Segmented<Mode>
@@ -233,10 +320,9 @@ export default function CustomerLedger() {
           />
           <label className="block">
             <span className="label">Amount received</span>
-            <input
-              type="number"
+            <NumberInput
               min={0}
-              className="input text-right text-lg font-semibold"
+              className="text-right text-lg font-semibold"
               placeholder={mode === 'SELECTED' ? String(selectedDue || '') : String(c.standing.overdueAmount || c.currentOutstanding || '')}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
@@ -261,61 +347,92 @@ export default function CustomerLedger() {
           </Button>
           <CreditPanel customer={c} credit={c.standing} compact />
         </section>
+        )}
       </div>
 
-      <section className="card p-5">
-        <SectionTitle
-          action={
-            data.entries.length > 25 && (
-              <button type="button" className="text-xs font-semibold text-brand-700" onClick={() => setShowAll(!showAll)}>
-                {showAll ? 'Show last 25' : `Show all ${data.entries.length}`}
-              </button>
-            )
-          }
-        >
-          Ledger
-        </SectionTitle>
-        {data.entries.length === 0 ? (
-          <EmptyState icon={<HandCoins className="h-7 w-7" />} title="No ledger entries yet" />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-sm tabular-nums">
-              <thead className="table-head tint-cash">
-                <tr>
-                  <th className="px-3 py-2">Date</th>
-                  <th className="px-3 py-2">Particulars</th>
-                  <th className="px-3 py-2 text-right">Debit</th>
-                  <th className="px-3 py-2 text-right">Credit</th>
-                  <th className="px-3 py-2 text-right">Balance</th>
-                </tr>
-              </thead>
-              <tbody>
-                {!showAll && data.entries.length > 25 && (
-                  <tr className="border-t border-slate-100 text-xs text-slate-400">
-                    <td className="px-3 py-2" colSpan={4}>
-                      Brought forward
-                    </td>
-                    <td className="px-3 py-2 text-right">{formatINR(data.entries[data.entries.length - 26].balance)} Dr</td>
-                  </tr>
-                )}
-                {entries.map((e) => (
-                  <tr key={`${e.kind}-${e.id}`} onClick={() => openEntry(e)} className={cx('border-t border-slate-100', e.kind !== 'OPENING_BILL' && 'cursor-pointer hover:bg-brand-50/40')}>
-                    <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{e.kind === 'OPENING_BILL' ? formatDate(e.date) : formatDateTime(e.date)}</td>
-                    <td className="px-3 py-2">
-                      <span className="font-mono text-xs font-semibold">{e.ref}</span>
-                      <span className="ml-2 text-xs text-slate-500">{e.detail}</span>
-                    </td>
-                    <td className="px-3 py-2 text-right">{e.debit ? formatINR(e.debit) : ''}</td>
-                    <td className="px-3 py-2 text-right text-emerald-700">{e.credit ? formatINR(e.credit) : ''}</td>
-                    <td className="px-3 py-2 text-right font-medium">
-                      {formatINR(Math.abs(e.balance))} {e.balance >= 0 ? 'Dr' : 'Cr'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <section className="card relative p-5">
+        <PageLoadingIndicator active={isFetching} />
+        <SectionTitle action={<span className="text-xs text-slate-500">Newest first; each line shows the balance after it</span>}>Ledger</SectionTitle>
+        <div className="mb-3 flex flex-wrap items-end gap-3 text-sm">
+          {/* Named by label-for: a wrapping <label> would read the field's hint and calendar button into its name */}
+          <div>
+            <label htmlFor={`ledger-from-${c.id}`} className="label">
+              From
+            </label>
+            <DateField id={`ledger-from-${c.id}`} className="h-9 w-[9.5rem] py-1" value={period.from} max={period.to} onChange={(from) => changePeriod({ from })} />
+          </div>
+          <div>
+            <label htmlFor={`ledger-to-${c.id}`} className="label">
+              To
+            </label>
+            <DateField id={`ledger-to-${c.id}`} className="h-9 w-[9.5rem] py-1" value={period.to} onChange={(to) => changePeriod({ to })} />
+          </div>
+          <span className="pb-2 text-xs text-slate-500">
+            {formatDate(period.from)} to {formatDate(period.to)} · {countOf(data.entries.length, 'line')}
+          </span>
+        </div>
+        {/* The lines keep their place under the period: a shorter period never pulls the page up */}
+        <ResultsRegion aria-busy={isFetching || undefined}>
+        {!data.complete && (
+          <div className="mb-3">
+            <Notice>
+              This period has more than {(LEDGER_PERIOD_PAGES * 100).toLocaleString('en-IN')} ledger lines: only its {data.newestRead ? 'newest' : 'oldest'} {(LEDGER_PERIOD_PAGES * 100).toLocaleString('en-IN')} are shown, so the {data.newestRead ? 'oldest' : 'newest'} are not. Choose a shorter period.
+            </Notice>
           </div>
         )}
+        {data.entries.length === 0 ? (
+          <EmptyState compact icon={HandCoins} title="No ledger entries in this period" description="Invoices, receipts and credit notes for this customer appear here as they are posted. Choose an earlier start to see older ones." />
+        ) : (
+          // The columns keep their widths whatever period or page is shown; the particulars take the rest
+          <TableScroll label="Ledger" floatingHeader>
+            <Table className={cx(LEDGER_COLUMNS.min, 'tabular-nums')}>
+              <THead tint="cash">
+                <TH width={LEDGER_COLUMNS.widths.date}>Date</TH>
+                <TH>Particulars</TH>
+                <TH numeric width={LEDGER_COLUMNS.widths.debit}>
+                  Debit
+                </TH>
+                <TH numeric width={LEDGER_COLUMNS.widths.credit}>
+                  Credit
+                </TH>
+                <TH numeric width={LEDGER_COLUMNS.widths.balance}>
+                  Balance
+                </TH>
+              </THead>
+              <TBody>
+                {entries.map((e) => (
+                  // An opening bill opens nothing; every other line opens its invoice, receipt or credit note
+                  <TR key={`${e.kind}-${e.id}`} onOpen={e.kind !== 'OPENING_BILL' ? () => openEntry(e) : undefined} hover={e.kind !== 'OPENING_BILL'}>
+                    <TD nowrap className="text-xs text-slate-500">
+                      {e.kind === 'OPENING_BILL' ? formatDate(e.date) : formatDateTime(e.date)}
+                    </TD>
+                    <TD className="break-words">
+                      <span className="whitespace-nowrap font-mono text-xs font-semibold">{e.ref}</span>
+                      <span className="ml-2 text-xs text-slate-500">{e.detail}</span>
+                    </TD>
+                    <TD numeric>{e.debit ? formatINR(e.debit) : ''}</TD>
+                    <TD numeric className="text-emerald-700">
+                      {e.credit ? formatINR(e.credit) : ''}
+                    </TD>
+                    <TD numeric className="font-medium">
+                      {formatINR(Math.abs(e.balance))} {e.balance >= 0 ? 'Dr' : 'Cr'}
+                    </TD>
+                  </TR>
+                ))}
+                {(end < data.entries.length || broughtForward !== 0) && (
+                  <TR hover={false} className="text-xs text-slate-400">
+                    <TD colSpan={4}>Brought forward (before these lines)</TD>
+                    <TD numeric>
+                      {formatINR(Math.abs(broughtForward))} {broughtForward >= 0 ? 'Dr' : 'Cr'}
+                    </TD>
+                  </TR>
+                )}
+              </TBody>
+            </Table>
+          </TableScroll>
+        )}
+        <Pagination {...statement.bar} noun="ledger lines" />
+        </ResultsRegion>
         {data.awaitingCollection.length > 0 && (
           <p className="mt-3 text-xs text-slate-500">
             Not in the ledger yet: {data.awaitingCollection.map((a) => `${a.invoiceNo} (${formatINR(a.amount)})`).join(', ')} — cash on delivery, posted when the driver collects.
@@ -344,7 +461,13 @@ export default function CustomerLedger() {
         </div>
       </PaymentModal>
       <OrderDetailModal orderId={orderId} onClose={() => setOrderId(null)} />
-      <CollectionReceiptModal receipt={receipt} onClose={() => setReceipt(null)} />
+      <CollectionReceiptModal
+        receipt={receipt ?? (receiptOf && pickedReceipt ? pickedReceipt : null)}
+        onClose={() => {
+          setReceipt(null);
+          setReceiptOf(null);
+        }}
+      />
     </div>
   );
 }

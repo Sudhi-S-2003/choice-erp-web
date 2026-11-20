@@ -8,15 +8,18 @@
 import { Banknote, CheckCircle2, Coins, HandCoins, Lock, Truck, Vault } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { shortName } from '../../components/RoleSwitcherBar';
-import { Badge, Button, PageHeader, SectionTitle, cx } from '../../components/ui';
+import { countOf, shortName } from '../../lib/format';
+import { Badge, Button, NumberInput, PageHeader, SectionTitle, Table, TableScroll, TBody, TD, TH, THead, Tooltip, TR, cx } from '../../components/ui';
+import { SkeletonForm, SkeletonMetricGrid } from '../../components/LoadingStates';
+import { LoadFailed } from '../../components/messages';
 import { useActor } from '../../hooks/useActor';
+import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useAction, useCounterDay, useUsers } from '../../hooks/useApi';
+import { useBillingActions } from '../../hooks/useBillingActions';
 import { round2 } from '../../lib/calc';
 import { formatDate, formatDateTime, formatINR } from '../../lib/format';
-import { api } from '../../services/api';
-import { DENOMINATIONS, countCash, denominationText, expectedCash, floatBreakdown } from '../../services/counter';
-import type { TripView } from '../../services/views';
+import { DENOMINATIONS, countCash, denominationText, floatBreakdown } from '../../lib/denominations';
+import { expectedCash, type CounterTrip } from '../../domain/counter';
 import { toast } from '../../store/toast';
 import type { CounterClosing as Closing } from '../../types';
 
@@ -30,14 +33,15 @@ export function VarianceBadge({ variance }: { variance: number }) {
  * collector on their own screen (C2) — receives the driver's cash and checks the cheques. Step
  * COLLECTOR (C2): billing receives what a collector has been holding. A different amount needs a note.
  */
-export function HandoverRow({ trip, step = 'DRIVER' }: { trip: TripView; step?: 'DRIVER' | 'COLLECTOR' }) {
+export function HandoverRow({ trip, step = 'DRIVER', canReceive = true }: { trip: CounterTrip; step?: 'DRIVER' | 'COLLECTOR'; canReceive?: boolean }) {
   const actor = useActor();
+  const billing = useBillingActions();
   const expected = step === 'DRIVER' ? trip.cashCollected : (trip.handover?.amount ?? 0);
   const from = shortName((step === 'DRIVER' ? trip.driver : trip.collector)?.fullName ?? '');
   const [amount, setAmount] = useState(String(expected));
   const [note, setNote] = useState('');
   const diff = round2((Number(amount) || 0) - expected);
-  const receive = useAction(() => (step === 'DRIVER' ? api.receiveHandover : api.receiveFromCollector)({ tripId: trip.id, amount: Number(amount), note }, actor.id));
+  const receive = useAction(() => (step === 'DRIVER' ? billing.receiveHandover : billing.receiveFromCollector)({ tripId: trip.id, amount: Number(amount), note }, actor.id));
   return (
     <li className="tint-cash flex flex-wrap items-center gap-2 rounded-xl border p-3">
       <span className="flex min-w-[12rem] flex-1 items-center gap-2 text-sm">
@@ -47,34 +51,43 @@ export function HandoverRow({ trip, step = 'DRIVER' }: { trip: TripView; step?: 
           {step === 'COLLECTOR' && <Badge tone="amber" className="ml-1">Collector</Badge>}
           <span className="block text-xs text-slate-500">
             {step === 'DRIVER'
-              ? `Collected ${formatINR(trip.cashCollected)} cash${trip.cheques.length > 0 ? ` + ${trip.cheques.length} cheque(s) ${formatINR(trip.chequeTotal)}` : ''} · closed ${trip.closedAt ? formatDateTime(trip.closedAt) : ''}`
-              : `Received ${formatINR(expected)} from ${shortName(trip.driver.fullName)} at ${trip.handover ? formatDateTime(trip.handover.at) : ''}${trip.cheques.length > 0 ? ` + ${trip.cheques.length} cheque(s) ${formatINR(trip.chequeTotal)}` : ''}`}
+              ? `Collected ${formatINR(trip.cashCollected)} cash${trip.cheques.length > 0 ? ` + ${countOf(trip.cheques.length, 'cheque')} ${formatINR(trip.chequeTotal)}` : ''} · closed ${trip.closedAt ? formatDateTime(trip.closedAt) : ''}`
+              : `Received ${formatINR(expected)} from ${shortName(trip.driver.fullName)} at ${trip.handover ? formatDateTime(trip.handover.at) : ''}${trip.cheques.length > 0 ? ` + ${countOf(trip.cheques.length, 'cheque')} ${formatINR(trip.chequeTotal)}` : ''}`}
           </span>
         </span>
       </span>
-      <input type="number" min={0} aria-label="Cash received" className="input w-28 text-right font-semibold" value={amount} onChange={(e) => setAmount(e.target.value)} />
-      {diff !== 0 && <input className="input w-48 max-w-full border-amber-400" placeholder={`Why ${diff < 0 ? 'short' : 'over'} ${formatINR(Math.abs(diff))}? *`} value={note} onChange={(e) => setNote(e.target.value)} />}
-      <Button
-        size="sm"
-        variant="success"
-        disabled={amount === '' || (diff !== 0 && !note.trim()) || receive.isPending}
-        onClick={() => receive.mutate(undefined, { onSuccess: () => toast.success(`${formatINR(Number(amount))} received from ${from} for ${trip.tripNumber}.`) })}
-      >
-        <Banknote className="h-3.5 w-3.5" /> {step === 'COLLECTOR' ? `Receive from ${from.split(' ')[0]}` : trip.cheques.length ? 'Receive cash & cheques' : 'Receive cash'}
-      </Button>
+      {canReceive ? (
+        <>
+          <NumberInput min={0} aria-label="Cash received" className="w-28 text-right font-semibold" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          {diff !== 0 && <input className="input w-48 max-w-full border-amber-400" placeholder={`Why ${diff < 0 ? 'short' : 'over'} ${formatINR(Math.abs(diff))}? *`} value={note} onChange={(e) => setNote(e.target.value)} />}
+          <Button
+            size="sm"
+            variant="success"
+            disabled={amount === '' || (diff !== 0 && !note.trim())}
+            busy={receive.isPending}
+            busyLabel="Receiving…"
+            onClick={() => receive.mutate(undefined, { onSuccess: () => toast.success(`${formatINR(Number(amount))} received from ${from} for ${trip.tripNumber}.`) })}
+          >
+            <Banknote className="h-3.5 w-3.5" /> {step === 'COLLECTOR' ? `Receive from ${from.split(' ')[0]}` : trip.cheques.length ? 'Receive cash & cheques' : 'Receive cash'}
+          </Button>
+        </>
+      ) : (
+        // Receiving it is the billing cashier's own duty (held by name): shown, not offered
+        <span className="text-xs font-medium text-slate-600">Waiting for the billing counter · {formatINR(expected)}</span>
+      )}
       {trip.cheques.length > 0 && (
         <div className="w-full space-y-1.5 border-t border-cash-200 pt-2">
           <div className="text-xs font-semibold text-slate-700">Cheques to check against the photos — not counted in the drawer</div>
           {trip.cheques.map((c) => (
             <div key={`${c.receiptId}-${c.number}`} className="flex flex-wrap items-center gap-3 rounded-lg bg-white p-2 text-xs ring-1 ring-inset ring-slate-200">
-              <a href={c.photoUrl} target="_blank" rel="noreferrer" title="Open cheque photo">
-                <img src={c.photoUrl} alt={`Cheque ${c.number}`} className="h-12 w-24 rounded object-cover ring-1 ring-slate-200" />
-              </a>
+              <Tooltip content="Open cheque photo">
+                <a href={c.photoUrl} target="_blank" rel="noreferrer">
+                  <img src={c.photoUrl} alt={`Cheque ${c.number}`} className="h-12 w-24 rounded object-cover ring-1 ring-slate-200" />
+                </a>
+              </Tooltip>
               <span className="min-w-0 flex-1">
                 <b className="font-mono">{c.number}</b> · {c.bankName} · dated {formatDate(c.chequeDate)}
-                <span className="block text-slate-500">
-                  {c.customer} · {c.invoiceNo} · {c.receiptNo}
-                </span>
+                <span className="block text-slate-500">Receipt {c.receiptNo}</span>
               </span>
               <b className="tabular-nums">{formatINR(c.amount)}</b>
             </div>
@@ -98,20 +111,19 @@ function DenominationGrid({ label, counts, setCounts, target }: { label: string;
         <span className="label mb-0">{label}</span>
         <span className={cx('text-sm font-semibold tabular-nums', target != null && (total === target ? 'text-emerald-700' : 'text-rose-600'))}>
           {formatINR(total)}
-          {target != null && total !== target && <span className="ml-1 text-xs font-medium">of {formatINR(target)}</span>}
+          {target != null && total !== target && <span className="text-xs font-medium"> of {formatINR(target)}</span>}
         </span>
       </div>
       <div className="grid grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-1.5 text-sm">
         {DENOMINATIONS.map((d) => (
           <div key={d} className="contents">
             <span className="w-14 font-semibold tabular-nums text-slate-700">₹{d}</span>
-            <input
-              type="number"
+            <NumberInput
               min={0}
               step={1}
               inputMode="numeric"
               aria-label={`${label}: count of ₹${d}`}
-              className="input text-right tabular-nums"
+              className="text-right tabular-nums"
               placeholder="0"
               value={counts[d] ?? ''}
               onChange={(e) => setCounts((c) => ({ ...c, [d]: e.target.value }))}
@@ -165,16 +177,21 @@ function ClosingSummary({ closing, closedBy }: { closing: Closing; closedBy: str
 }
 
 export default function CounterClosing() {
-  const { data: day } = useCounterDay();
+  const { data: day, error: dayError, refetch } = useCounterDay();
   const { data: users = [] } = useUsers();
   const actor = useActor();
+  const billing = useBillingActions();
+  // Separation of duties: opening and closing the counter is billing's own work, held BY NAME (the supervisor's `*` does
+  // not count; the service refuses it with BILLING_ONLY). Closing also needs the close route's own permission.
+  const countsCash = actor.canByName(DESK_BY_NAME.cashDesk);
+  const closesCounter = countsCash && actor.can(DESK_ACCESS.counterClose);
   const [openCounts, setOpenCounts] = useState<Counts>({});
   const [floatCounts, setFloatCounts] = useState<Counts>({});
   const [counts, setCounts] = useState<Counts>({});
   const [notes, setNotes] = useState('');
-  const open = useAction(() => api.openCounter({ denominations: toCounts(openCounts) }, actor.id));
+  const open = useAction(() => billing.openCounter({ denominations: toCounts(openCounts) }, actor.id));
   const close = useAction(() =>
-    api.closeCounter(
+    billing.closeCounter(
       {
         floatDenominations: toCounts(floatCounts),
         denominations: toCounts(counts),
@@ -183,24 +200,33 @@ export default function CounterClosing() {
       actor.id,
     ),
   );
-  if (!day) return null;
+  if (!day && dayError) return <LoadFailed error={dayError} onRetry={refetch} what="the counter's day" />;
+  if (!day)
+    return (
+      <div className="space-y-5" role="status" aria-busy="true">
+        <SkeletonMetricGrid />
+        <SkeletonForm fields={6} />
+      </div>
+    );
 
   const name = (id: string) => shortName(users.find((u) => u.id === id)?.fullName ?? id);
   const expenseTotal = day.supplierCash;
   const expected = expectedCash(day, expenseTotal);
   const counted = countCash(toCounts(counts));
   const variance = round2(counted - expected);
-  const counting = Object.values(counts).some((v) => v !== '');
+  // Counted once a box holds a figure; a day with no cash to expect has nothing to count (the boxes left empty are ₹0),
+  // so it can close without typing a 0 somewhere
+  const counting = Object.values(counts).some((v) => v !== '') || expected === 0;
   const floatSet = countCash(toCounts(floatCounts));
   const floatOk = floatSet === day.changeFloat;
-  const canClose = !!day.opening && floatOk && counting && (variance === 0 || notes.trim()) && !close.isPending;
+  const canClose = closesCounter && !!day.opening && floatOk && counting && (variance === 0 || notes.trim());
   const noDriverCash = day.pendingHandovers.length + day.fromCollectors.length + day.awaitingCollector.length + day.onRoad.length + day.handovers.length === 0;
 
   const line = (label: string, value: number, sub?: string, sign = '+') => (
     <div className="flex items-baseline justify-between py-1.5">
       <span className="text-slate-600">
         {sign} {label}
-        {sub && <span className="ml-1 text-xs text-slate-400">{sub}</span>}
+        {sub && <span className="text-xs text-slate-400"> · {sub}</span>}
       </span>
       <span className="font-semibold tabular-nums">{formatINR(value)}</span>
     </div>
@@ -214,6 +240,11 @@ export default function CounterClosing() {
         subtitle={`${formatDate(day.date)} — count the change float at opening; at closing set it aside and count the collected cash by denomination. It all moves to office cash.`}
       />
 
+      {!countsCash && !day.closing && (
+        <p className="rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-600 ring-1 ring-inset ring-slate-200" role="note">
+          Opening and closing the counter is the billing cashier's own duty: only people who hold it themselves can count the float or close the day. You can view the day here.
+        </p>
+      )}
       {day.closing && <ClosingSummary closing={day.closing} closedBy={name(day.closing.closedBy)} />}
 
       <section id="float" className="card p-5">
@@ -229,6 +260,8 @@ export default function CounterClosing() {
           </p>
         ) : day.closing ? (
           <p className="text-sm text-slate-500">No opening count was recorded for this day.</p>
+        ) : !countsCash ? (
+          <p className="text-sm text-slate-500">The counter has not been opened today: the billing cashier counts the float at opening.</p>
         ) : (
           <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
             <DenominationGrid label="Opening float count" counts={openCounts} setCounts={setOpenCounts} target={day.changeFloat} />
@@ -238,7 +271,9 @@ export default function CounterClosing() {
               </button>
               <Button
                 className="w-full"
-                disabled={countCash(toCounts(openCounts)) !== day.changeFloat || open.isPending}
+                disabled={countCash(toCounts(openCounts)) !== day.changeFloat}
+                busy={open.isPending}
+                busyLabel="Opening…"
                 onClick={() => open.mutate(undefined, { onSuccess: () => toast.success(`Counter open: ${formatINR(day.changeFloat)} float counted.`) })}
               >
                 <Vault className="h-4 w-4" /> Open counter
@@ -253,11 +288,12 @@ export default function CounterClosing() {
         {noDriverCash && <p className="text-sm text-slate-500">No driver cash today.</p>}
         {(day.pendingHandovers.length > 0 || day.fromCollectors.length > 0) && (
           <ul className="space-y-2">
+            {/* The service takes the counter's cash only from those who hold the cash desk themselves (BILLING_ONLY) */}
             {day.pendingHandovers.map((t) => (
-              <HandoverRow key={t.id} trip={t} />
+              <HandoverRow key={t.id} trip={t} canReceive={countsCash} />
             ))}
             {day.fromCollectors.map((h) => (
-              <HandoverRow key={h.id} trip={h.trip} step="COLLECTOR" />
+              <HandoverRow key={h.id} trip={h.trip} step="COLLECTOR" canReceive={countsCash} />
             ))}
           </ul>
         )}
@@ -298,9 +334,9 @@ export default function CounterClosing() {
           <section className="card p-5">
             <SectionTitle>Expected collected cash</SectionTitle>
             <div className="divide-y divide-slate-100 text-sm">
-              {line('Counter sales — cash', day.cashSales, `${day.receipts.filter((r) => r.context === 'COUNTER').length} receipt(s)`, ' ')}
-              {line('Old-bill collections — cash', day.cashCollections, `${day.receipts.filter((r) => r.context === 'COLLECTION').length} receipt(s)`)}
-              {line('Driver cash received by billing', day.driverCash, `${day.handovers.length} trip(s)`)}
+              {line('Counter sales — cash', day.cashSales, `${countOf(day.receipts.filter((r) => r.context === 'COUNTER').length, 'receipt')}`, ' ')}
+              {line('Old-bill collections — cash', day.cashCollections, `${countOf(day.receipts.filter((r) => r.context === 'COLLECTION').length, 'receipt')}`)}
+              {line('Driver cash received by billing', day.driverCash, `${countOf(day.handovers.length, 'trip')}`)}
               {day.supplierPayments.length > 0 && (
                 <div className="py-2">
                   <div className="flex items-baseline justify-between">
@@ -334,12 +370,13 @@ export default function CounterClosing() {
             )}
           </section>
 
+          {closesCounter && (
           <section className="card space-y-5 p-5">
             <SectionTitle>Closing count</SectionTitle>
             {!day.opening && <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">Count the opening float above first; the counter can only close after it opened.</p>}
             <DenominationGrid label="1. Change float set aside" counts={floatCounts} setCounts={setFloatCounts} target={day.changeFloat} />
             <DenominationGrid label="2. Collected cash (everything else)" counts={counts} setCounts={setCounts} />
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
               <div className="rounded-xl bg-slate-950 px-4 py-3 text-white">
                 <div className="text-[11px] uppercase tracking-wider text-slate-400">Collected · to office cash</div>
                 <div className="font-display text-2xl font-semibold tabular-nums">{formatINR(counted)}</div>
@@ -356,6 +393,8 @@ export default function CounterClosing() {
             <Button
               className="w-full"
               disabled={!canClose}
+              busy={close.isPending}
+              busyLabel="Closing the counter…"
               onClick={() =>
                 close.mutate(undefined, {
                   onSuccess: (c) =>
@@ -368,43 +407,48 @@ export default function CounterClosing() {
               <Vault className="h-4 w-4" /> Close counter for today
             </Button>
             {day.opening && !floatOk && floatSet > 0 && <p className="text-center text-xs text-rose-600">Set aside exactly {formatINR(day.changeFloat)} as the float.</p>}
+            {/* Why the button waits, so a keyboard user who Tabs past it knows what is left */}
+            {day.opening && floatOk && !counting && <p className="text-center text-xs text-slate-500">Count the collected cash by denomination to close.</p>}
+            {day.opening && floatOk && counting && variance !== 0 && !notes.trim() && <p className="text-center text-xs text-rose-600">Write a closing note for the {variance < 0 ? 'shortage' : 'excess'}.</p>}
           </section>
+          )}
         </div>
       )}
 
       <section className="card p-5">
         <SectionTitle>Recent closings</SectionTitle>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-sm tabular-nums">
-            <thead className="table-head tint-cash">
-              <tr>
-                <th className="px-3 py-2">Day</th>
-                <th className="px-3 py-2 text-right">Float set aside</th>
-                <th className="px-3 py-2 text-right">Expected</th>
-                <th className="px-3 py-2 text-right">Counted</th>
-                <th className="px-3 py-2">Variance</th>
-                <th className="px-3 py-2 text-right">To office cash</th>
-                <th className="px-3 py-2">Closed by</th>
-              </tr>
-            </thead>
-            <tbody>
+        <TableScroll label="Recent closings">
+          <Table className="min-w-[760px] tabular-nums">
+            <THead tint="cash">
+              <TH>Day</TH>
+              <TH numeric>Float set aside</TH>
+              <TH numeric>Expected</TH>
+              <TH numeric>Counted</TH>
+              <TH>Variance</TH>
+              <TH numeric>To office cash</TH>
+              <TH>Closed by</TH>
+            </THead>
+            <TBody>
               {day.history.map((c) => (
-                <tr key={c.id} className="border-t border-slate-100">
-                  <td className="px-3 py-2">{formatDate(c.date)}</td>
-                  <td className="px-3 py-2 text-right text-slate-500">{formatINR(c.changeFloat)}</td>
-                  <td className="px-3 py-2 text-right">{formatINR(c.expectedCash)}</td>
-                  <td className="px-3 py-2 text-right">{formatINR(c.countedCash)}</td>
-                  <td className="px-3 py-2">
+                <TR key={c.id} hover={false}>
+                  <TD nowrap>{formatDate(c.date)}</TD>
+                  <TD numeric className="text-slate-500">
+                    {formatINR(c.changeFloat)}
+                  </TD>
+                  <TD numeric>{formatINR(c.expectedCash)}</TD>
+                  <TD numeric>{formatINR(c.countedCash)}</TD>
+                  <TD className="min-w-[14rem]">
                     <VarianceBadge variance={c.variance} />
-                    {c.notes && c.variance !== 0 && <div className="mt-0.5 max-w-xs truncate text-[11px] text-slate-500">{c.notes}</div>}
-                  </td>
-                  <td className="px-3 py-2 text-right">{formatINR(c.cashToOffice)}</td>
-                  <td className="px-3 py-2 text-xs text-slate-500">{name(c.closedBy)}</td>
-                </tr>
+                    {/* The whole reason for a short or excess count, wrapped */}
+                    {c.notes && c.variance !== 0 && <div className="mt-0.5 max-w-[28rem] break-words text-[11px] text-slate-500">{c.notes}</div>}
+                  </TD>
+                  <TD numeric>{formatINR(c.cashToOffice)}</TD>
+                  <TD className="min-w-[8rem] break-words text-xs text-slate-500">{name(c.closedBy)}</TD>
+                </TR>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </TBody>
+          </Table>
+        </TableScroll>
       </section>
     </div>
   );

@@ -1,24 +1,28 @@
 // Screen I.3: Standalone Ad-Hoc Damaged & Expiry Logger (prd-requirements.md §3, frontend-ui-spec.md §4.5)
 // Godown alerts open it pre-filled: ?batch=<id>&category=EXPIRED[&qty=<available>].
-import { mainGodownId } from '../../services/lookups';
 import { BellRing, Bug, Clock, Droplets, PackageX, ShieldOff, Box } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Combobox, tokenMatch } from '../../components/Combobox';
-import { shortName } from '../../components/RoleSwitcherBar';
+import { shortName } from '../../lib/format';
 import { SyncChip } from '../../components/Offline';
-import { Button, cx } from '../../components/ui';
+import { Button, NumberInput, Pagination, cx } from '../../components/ui';
+import { PageLoadingIndicator } from '../../components/LoadingStates';
+import { DESK_ACCESS } from '../../auth/deskAccess';
+import { usePageState } from '../../hooks/usePager';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { useActor } from '../../hooks/useActor';
-import { useDamageLogs, useGodowns, useItems } from '../../hooks/useApi';
+import { useGodowns, useItems } from '../../hooks/useApi';
+import { useDamagePage } from '../../hooks/useGodownPages';
 import { round3 } from '../../lib/calc';
-import { formatDateTime, formatQty } from '../../lib/format';
-import { shortGodown } from '../../lib/godown';
-import type { ItemView } from '../../services/views';
+import { formatDate, formatDateTime, formatQty } from '../../lib/format';
+import { mainGodownOf, shortGodown, usableGodowns } from '../../lib/godown';
+import type { ItemView } from '../../domain/views';
 import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import type { DamageCategory } from '../../types';
 import { ExpiryBadge } from './PickVerify';
+import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 
 export const DAMAGE_CATEGORIES: { value: DamageCategory; label: string; icon: ReactNode }[] = [
   { value: 'PEST_DAMAGE', label: 'Pest Damage', icon: <Bug className="h-5 w-5" /> },
@@ -32,10 +36,18 @@ const categoryLabel = (c: DamageCategory) => DAMAGE_CATEGORIES.find((x) => x.val
 
 export default function DamageLogger() {
   const actor = useActor();
+  // Quarantining is inventory:damage_log's (POST /inventory/damage-log): anyone else who opens the desk sees the log only
+  const canLog = actor.can(DESK_ACCESS.damageLog);
   const { data: godowns = [] } = useGodowns();
   const { data: items = [] } = useItems('');
-  const { data: logs = [] } = useDamageLogs();
-  const [godownId, setGodownId] = useState(mainGodownId);
+  // The log, newest first, a page at a time from the server (10 a page), with the server's count of every entry
+  const logPage = usePageState('', 10);
+  const logQ = useDamagePage({ page: logPage.page, limit: logPage.pageSize });
+  const logs = logQ.data?.rows ?? [];
+  const logProblem = readProblem(logQ);
+  // The book's main godown until the person picks another (the godowns load from the API)
+  const [pickedGodown, setGodownId] = useState<string | null>(null);
+  const godownId = pickedGodown ?? mainGodownOf(godowns);
   const [itemId, setItemId] = useState<string | null>(null);
   const [batchId, setBatchId] = useState<string | null>(null);
   const [qty, setQty] = useState('');
@@ -57,7 +69,7 @@ export default function DamageLogger() {
       const cat = params.get('category') as DamageCategory | null;
       if (cat && DAMAGE_CATEGORIES.some((c) => c.value === cat)) setCategory(cat);
       setQty(params.get('qty') ?? '');
-      setRemarks(cat === 'EXPIRED' ? `Batch ${b.batchNumber} past or near expiry (${b.expiryDate}); pulled from the rack.` : '');
+      setRemarks(cat === 'EXPIRED' ? `Batch ${b.batchNumber} past or near expiry (${formatDate(b.expiryDate)}); pulled from the rack.` : '');
       setPrefilled(`${owner.name} · ${b.batchNumber}`);
     }
     setParams({}, { replace: true });
@@ -95,7 +107,7 @@ export default function DamageLogger() {
 
   return (
     <>
-    <MobileHeader subtitle="Godown · I.3" title="Damage & expiry log" />
+    <MobileHeader subtitle="Godown · damage" title="Damage & expiry log" />
     <MobileSheet wide>
     <div className="space-y-5">
       {queuedLogs.map((i) => (
@@ -104,8 +116,9 @@ export default function DamageLogger() {
           <SyncChip refKey={i.refs[0]} op="logDamage" />
         </div>
       ))}
+      {canLog && (
       <section className="card space-y-5 p-5">
-        <p className="-mt-1 text-sm text-slate-500">Quarantine damaged or expired goods found on the shelf so billing can never sell them.</p>
+        <p className="-mt-1 text-sm text-slate-600">Quarantine damaged or expired goods found on the shelf so billing can never sell them.</p>
         {prefilled && (
           <div className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">
             <BellRing className="mt-0.5 h-4 w-4 shrink-0" />
@@ -117,10 +130,11 @@ export default function DamageLogger() {
         <div>
           <span className="label">Godown</span>
           <div className="grid grid-cols-2 gap-2">
-            {godowns.map((g) => (
+            {usableGodowns(godowns, [godownId]).map((g) => (
               <button
                 key={g.id}
                 type="button"
+                aria-pressed={godownId === g.id}
                 onClick={() => {
                   setGodownId(g.id);
                   setBatchId(null);
@@ -154,7 +168,7 @@ export default function DamageLogger() {
             renderOption={(i) => (
               <div className="flex justify-between gap-2">
                 <span className="font-medium">{i.name}</span>
-                <span className="font-mono text-xs text-slate-400">{i.sku}</span>
+                <span className="font-mono text-xs text-slate-600">{i.sku}</span>
               </div>
             )}
           />
@@ -177,7 +191,7 @@ export default function DamageLogger() {
                         <span className="font-mono font-semibold">{b.batchNumber}</span>
                         <ExpiryBadge iso={b.expiryDate} />
                       </div>
-                      <div className="text-xs text-slate-500 tabular-nums">
+                      <div className="text-xs text-slate-600 tabular-nums">
                         Physical {formatQty(b.qtyPhysical, item.uomPrecision)} · Reserved {formatQty(b.qtyReservedInProgress, item.uomPrecision)} · Quarantined{' '}
                         {formatQty(b.qtyQuarantinedDamaged, item.uomPrecision)} · <b className="text-slate-800">Available {formatQty(avail, item.uomPrecision)} {item.primaryUom}</b>
                       </div>
@@ -193,12 +207,12 @@ export default function DamageLogger() {
           <>
             <label className="block">
               <span className="label">Damaged quantity ({item!.primaryUom})</span>
-              <input
-                type="number"
+              <NumberInput
+                large
                 inputMode="decimal"
                 min={0}
                 step={10 ** -(item!.uomPrecision)}
-                className={cx('input-lg text-right text-lg font-bold', qtyError && 'border-rose-400')}
+                className={cx('text-right text-lg font-bold', qtyError && 'border-rose-400')}
                 value={qty}
                 onChange={(e) => setQty(e.target.value)}
                 placeholder={formatQty(0, item!.uomPrecision)}
@@ -212,6 +226,7 @@ export default function DamageLogger() {
                   <button
                     key={c.value}
                     type="button"
+                    aria-pressed={category === c.value}
                     onClick={() => setCategory(c.value)}
                     className={cx(
                       'flex min-h-[56px] items-center gap-2 rounded-lg border px-3 text-left text-sm font-semibold',
@@ -228,20 +243,29 @@ export default function DamageLogger() {
               <span className="label">Remarks</span>
               <textarea className="input text-base" rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Carton crushed during pallet restack. 2 packets ruptured." />
             </label>
-            <Button size="xl" variant="danger" className="w-full" disabled={!q || !!qtyError || !category || log.isPending} onClick={submit}>
+            <Button size="xl" variant="danger" className="w-full" disabled={!q || !!qtyError || !category} busy={log.isPending} busyLabel="Quarantining…" onClick={submit}>
               <PackageX className="h-5 w-5" /> Log Damaged Stock & Quarantine
             </Button>
           </>
         )}
       </section>
+      )}
 
       <section>
-        <h2 className="mb-2 px-1 text-sm font-semibold text-slate-900">Recent damage log</h2>
-        {logs.length === 0 ? (
-          <p className="text-sm text-slate-400">Nothing quarantined yet.</p>
+        <h2 className="mb-2 px-1 text-sm font-semibold text-slate-900">
+          Recent damage log{logQ.data && logQ.data.total > 0 && <span className="font-normal text-slate-600"> · {logQ.data.total.toLocaleString('en-IN')}</span>}
+        </h2>
+        {logProblem === 'loading' ? (
+          <PhoneCardsSkeleton cards={2} label="Loading the damage log…" />
+        ) : logProblem === 'offline' || logProblem === 'failed' ? (
+          <PhoneReadProblem problem={logProblem} query={logQ} what="the damage log" />
+        ) : logs.length === 0 ? (
+          <p className="text-sm text-slate-600">Nothing quarantined yet.</p>
         ) : (
+          <div className="relative">
+          <PageLoadingIndicator active={logQ.isFetching && !logQ.isLoading} />
           <ul className="space-y-2">
-            {logs.slice(0, 15).map((l) => (
+            {logs.map((l) => (
               <li key={l.id} className="card tint-alert px-4 py-3 text-sm">
                 <div className="flex justify-between gap-2">
                   <span className="font-semibold">{l.item.name}</span>
@@ -249,13 +273,23 @@ export default function DamageLogger() {
                     −{formatQty(l.quantity, l.item.uomPrecision)} {l.item.primaryUom}
                   </span>
                 </div>
-                <div className="text-xs text-slate-500">
+                <div className="text-xs text-slate-600">
                   {categoryLabel(l.category)} · {shortGodown(l.godown.name)} · {l.batch.batchNumber} · {l.user ? shortName(l.user.fullName) : ''} · {formatDateTime(l.loggedAt)}
                 </div>
                 {l.remarks && <div className="text-xs italic text-slate-600">“{l.remarks}”</div>}
               </li>
             ))}
           </ul>
+          <Pagination
+            page={logPage.page}
+            pageSize={logPage.pageSize}
+            total={logQ.data?.total ?? 0}
+            onPageChange={logPage.setPage}
+            onPageSizeChange={logPage.setPageSize}
+            loading={logQ.isFetching && !logQ.isLoading}
+            noun="damage entries"
+          />
+          </div>
         )}
       </section>
     </div>

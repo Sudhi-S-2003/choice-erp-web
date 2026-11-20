@@ -1,6 +1,6 @@
 // Typing that could be lost: moving to another screen asks through confirm(); closing or reloading the tab uses the
-// browser's own prompt (the only one a page may show there). Real mode only: in-app blocking needs the data router
-// (real/boot.tsx creates one); the demo's BrowserRouter has none.
+// browser's own prompt (the only one a page may show there). In-app blocking needs the data router (real/boot.tsx
+// creates one).
 import { useCallback, useEffect, useRef } from 'react';
 import { useBlocker, type BlockerFunction } from 'react-router-dom';
 import { confirm } from '../store/confirm';

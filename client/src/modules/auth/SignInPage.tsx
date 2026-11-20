@@ -2,15 +2,14 @@ import { Loader2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { isApiError, type ApiError } from '../../api/errors';
-import { homeFor } from '../../auth/desks';
+import { returnPathIn, withReturnTo } from '../../auth/returnTo';
 import { useSession } from '../../auth/session';
 import { Button } from '../../components/ui';
+import { focusMainWhenReady } from '../../components/focusMain';
 import { AuthShell, handOver } from './AuthShell';
 import { Checkbox, ErrorBox, Notice, onFormEnter, PasswordField, TextField, waitWords } from './fields';
 
 export interface AuthLocationState {
-  /** Where the person was going before signing in. */
-  from?: string;
   /** A line to show at the top: "Your password is set…". */
   notice?: string;
   username?: string;
@@ -20,7 +19,10 @@ export function SignInPage() {
   const signIn = useSession((s) => s.signIn);
   const endReason = useSession((s) => s.endReason);
   const navigate = useNavigate();
-  const state = (useLocation().state ?? {}) as AuthLocationState;
+  const location = useLocation();
+  const state = (location.state ?? {}) as AuthLocationState;
+  // The page asked for before signing in (?redirect-to=, checked), carried through the first-login password step too
+  const back = returnPathIn(location.search);
 
   const [username, setUsername] = useState(state.username ?? '');
   const [password, setPassword] = useState('');
@@ -41,13 +43,17 @@ export function SignInPage() {
     setMissing(null);
     try {
       await signIn({ username, password, rememberMe });
-      // Where they were going, else their home: the first live desk their permissions open (rule.md, section 1)
-      navigate(state.from && state.from !== '/sign-in' && state.from !== '/' ? state.from : homeFor(useSession.getState().permissions), { replace: true });
+      // Signed in, the app leaves this page by itself (real/RealApp.tsx): to the page asked for (?redirect-to=) if the
+      // person may open it, else their home desk (the first their permissions open, rule.md section 1). The address
+      // carries a page only when one was opened without a session or the session ran out on it; never after someone
+      // signed out on purpose, so the next person does not inherit their page. Focus goes to the desk's content once it
+      // is there (for a person in both books, the book choice does it after they pick).
+      focusMainWhenReady();
     } catch (err) {
       if (!isApiError(err)) throw err;
       if (err.code === 'AUTH_PASSWORD_CHANGE_REQUIRED') {
         handOver({ username: username.trim(), temporaryPassword: password, rememberMe });
-        navigate('/set-password');
+        navigate(withReturnTo('/set-password', back));
         return;
       }
       setPassword('');

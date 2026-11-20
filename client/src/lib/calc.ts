@@ -58,10 +58,6 @@ export function orderTotals(lines: LineAmounts[], extraCharges = 0, discountAmou
   };
 }
 
-/** A3: what a discount is measured against: taxable value + GST + freight, before the discount. */
-export const grossBeforeDiscount = (t: Pick<OrderTotals, 'subtotal' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'extraCharges'>) =>
-  round2(t.subtotal + t.cgstAmount + t.sgstAmount + t.igstAmount + t.extraCharges);
-
 /** HSN-wise tax summary printed under GST invoices. */
 export function hsnSummary(lines: { hsnCode: string; gstRate: number; taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number }[]) {
   const map = new Map<string, { hsnCode: string; gstRate: number; taxable: number; cgst: number; sgst: number; igst: number }>();

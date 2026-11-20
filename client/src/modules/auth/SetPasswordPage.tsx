@@ -2,9 +2,10 @@
 // signed in with it. POST /auth/change-temporary-password issues nothing itself, so the sign-in follows.
 import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { authApi } from '../../api/auth';
 import { isApiError, type ApiError } from '../../api/errors';
+import { returnPathIn, withReturnTo } from '../../auth/returnTo';
 import { useSession } from '../../auth/session';
 import { Button } from '../../components/ui';
 import { AuthShell, clearHandoff, peekHandoff } from './AuthShell';
@@ -23,7 +24,9 @@ export function SetPasswordPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const back = useCallback(() => navigate('/sign-in'), [navigate]);
+  // The page asked for before signing in (?redirect-to=, checked) stays with the person through this step
+  const returnTo = returnPathIn(useLocation().search);
+  const back = useCallback(() => navigate(withReturnTo('/sign-in', returnTo)), [navigate, returnTo]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -37,9 +40,10 @@ export function SetPasswordPage() {
       await authApi.changeTemporaryPassword({ username: username.trim(), temporaryPassword, newPassword });
       try {
         await signIn({ username, password: newPassword, rememberMe: given?.rememberMe ?? false });
-        navigate('/', { replace: true });
+        // Signed in, the app leaves this page by itself (real/RealApp.tsx): to the page asked for if the person may open
+        // it, else their own desk, as sign-in gives them, not the overview
       } catch {
-        navigate('/sign-in', { replace: true, state: { notice: 'Your password is set. Sign in with it.', username: username.trim() } });
+        navigate(withReturnTo('/sign-in', returnTo), { replace: true, state: { notice: 'Your password is set. Sign in with it.', username: username.trim() } });
       }
     } catch (err) {
       if (!isApiError(err)) throw err;
@@ -54,7 +58,7 @@ export function SetPasswordPage() {
       title="Set your own password"
       intro="Your supervisor gave you a temporary password. Choose your own to finish signing in."
       onEscape={back}
-      footer={<Link to="/sign-in" className="font-medium text-brand-700 hover:underline">Back to sign in</Link>}
+      footer={<Link to={withReturnTo('/sign-in', returnTo)} className="font-medium text-brand-700 hover:underline">Back to sign in</Link>}
     >
       <form onSubmit={submit} onKeyDown={onFormEnter} noValidate className="space-y-4">
         <TextField label="Username or e-mail" value={username} onChange={setUsername} autoComplete="username" autoFocus={!given} maxLength={254} />
@@ -68,7 +72,7 @@ export function SetPasswordPage() {
           ) : error.code === 'AUTH_PASSWORD_CHANGE_NOT_REQUIRED' ? (
             <ErrorBox error={error}>
               This password is already your own.{' '}
-              <Link to="/sign-in" className="font-medium underline">
+              <Link to={withReturnTo('/sign-in', returnTo)} className="font-medium underline">
                 Sign in
               </Link>{' '}
               with it instead.

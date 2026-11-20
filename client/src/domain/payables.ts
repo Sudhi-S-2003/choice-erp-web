@@ -1,0 +1,128 @@
+// E: supplier bills (checked 3 ways: PO, receipt, bill), supplier payments, the supplier ledger and payables
+// ageing: the status and payment-mode labels and the shapes the purchase screens read.
+import type { BillFlag, Company, PurchaseBill, PurchaseBillLine, PurchaseBillStatus, StockItem, Supplier, SupplierPayMode, SupplierPayment, User } from '../types';
+import type { AgeBucket, BucketTotal } from './collections';
+
+export const BILL_STATUS_LABEL: Record<PurchaseBillStatus, string> = {
+  OPENING: 'Opening balance',
+  MATCHED: 'Matched',
+  NOTED: 'Difference noted',
+  AWAITING_ACCEPTANCE: 'Awaiting supervisor',
+  ACCEPTED: 'Difference accepted',
+  CANCELLED: 'Cancelled',
+};
+
+export const PAY_MODE_LABEL: Record<SupplierPayMode, string> = { CASH: 'Cash (from the counter)', BANK: 'Bank transfer', CHEQUE: 'Cheque' };
+
+// ---------------------------------------------------------------------------
+// Supplier bills and the 3-way check
+// ---------------------------------------------------------------------------
+
+export interface ExpectedLine {
+  poLineId: string;
+  poNo: string;
+  itemId: string;
+  /** From the service: the bill screen shows it even when the person may not read the item catalogue. */
+  itemName: string;
+  expectedQty: number;
+  expectedRate: number;
+  expectedGstRate: number;
+}
+
+/** The 3-way check of a bill being entered: the lines as billed against what was expected, the totals and the flags. */
+export interface BillCheck {
+  lines: PurchaseBillLine[];
+  isInterState: boolean;
+  subtotal: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  roundOff: number;
+  total: number;
+  expectedTotal: number;
+  flags: BillFlag[];
+}
+
+/** An inspected receiving note not billed yet, with something accepted (the bill form's choices). */
+export interface UnbilledGrn {
+  id: string;
+  grnNo: string;
+  poNo: string;
+  supplierDocNo: string;
+  supplierDocDate: string;
+  inspectedAt: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Ledger, ageing, read models
+// ---------------------------------------------------------------------------
+
+export interface AgedPayable extends PurchaseBill {
+  overdueDays: number;
+  bucket: AgeBucket;
+}
+
+export interface SupplierLedgerEntry {
+  id: string;
+  date: string;
+  kind: 'OPENING' | 'BILL' | 'PAYMENT';
+  ref: string;
+  detail: string;
+  /** Bill amounts: what we owe goes up. */
+  credit: number;
+  /** Payments: what we owe goes down. */
+  debit: number;
+  /** Payable after this entry (Cr). */
+  balance: number;
+  billId: string | null;
+  paymentId: string | null;
+}
+
+export interface SupplierView extends Supplier {
+  interState: boolean;
+  outstanding: number;
+  overdue: number;
+  oldestOverdueDays: number;
+  openBills: number;
+  awaitingAcceptance: number;
+  nextDue: string | null;
+  lastPaymentAt: string | null;
+  openPos: number;
+}
+
+/** Running supplier ledger: opening balance and bills (Cr), payments (Dr). Closes at the open bills' total. */
+export interface SupplierLedger {
+  supplier: SupplierView;
+  entries: SupplierLedgerEntry[];
+  closingBalance: number;
+  openBills: AgedPayable[];
+  buckets: BucketTotal[];
+}
+
+/** The line fields a payer without the rate permissions does not get: null when the answer left them out. */
+export type BillRateField = 'rate' | 'taxableAmount' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'lineTotal' | 'expectedRate';
+
+/** A saved bill's line: the rates and amounts null for a payer who may not see them (the screen shows a dash). */
+export type BillLineView = Omit<PurchaseBillLine, BillRateField> & { [K in BillRateField]: number | null } & { item: StockItem };
+
+/** A saved bill's difference: its values null for a payer who may not see them (only its kind and item come). */
+export type BillFlagView = Omit<BillFlag, 'expected' | 'billed' | 'amount'> & { expected: number | null; billed: number | null; amount: number | null };
+
+export interface BillView extends Omit<PurchaseBill, 'lines' | 'flags'> {
+  supplier: Supplier;
+  grns: { id: string; grnNo: string; poNo: string; poId: string; supplierDocNo: string }[];
+  lines: BillLineView[];
+  flags: BillFlagView[];
+  flagTexts: string[];
+  payable: boolean;
+  payments: { id: string; voucherNo: string; amount: number; createdAt: string }[];
+  createdByUser: User | null;
+  acceptedByUser: User | null;
+}
+
+export interface PaymentView extends Omit<SupplierPayment, 'allocations'> {
+  supplier: Supplier;
+  company: Company;
+  allocations: (SupplierPayment['allocations'][number] & { supplierBillNo: string; billDate: string })[];
+  paidBy: string;
+}

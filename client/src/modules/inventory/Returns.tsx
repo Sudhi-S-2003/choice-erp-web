@@ -5,21 +5,36 @@ import { CheckCircle2, ChevronRight, PackageOpen, Undo2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SyncChip } from '../../components/Offline';
-import { Badge, Button, EmptyState, cx } from '../../components/ui';
+import { Badge, Button, DateField, EmptyState, NumberInput, cx } from '../../components/ui';
+import { PageLoadingIndicator } from '../../components/LoadingStates';
+import { Pagination } from '../../components/Pagination';
+import { DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useGodowns, useReturnInspection, useReturns } from '../../hooks/useApi';
+import { useGodowns, useReturnInspection } from '../../hooks/useApi';
+import { useReturnPage } from '../../hooks/usePagedLists';
+import { usePageState, usePager } from '../../hooks/usePager';
 import { round3 } from '../../lib/calc';
 import { formatDateTime, formatExpiry, formatQty } from '../../lib/format';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
-import type { ReturnView } from '../../services/creditNotes';
+import type { ReturnView } from '../../domain/creditNotes';
 import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
+import { PhoneCardsSkeleton, PhoneReadProblem, PhoneSheetSkeleton, readProblem } from './PhoneSkeletons';
 
 export default function Returns() {
-  const { data: returns = [] } = useReturns();
   const navigate = useNavigate();
-  const waiting = returns.filter((r) => r.status === 'AWAITING_INSPECTION');
-  const done = returns.filter((r) => r.status === 'INSPECTED').slice(0, 15);
+  // Waiting: the godown's working list, read whole (up to the service's 100 a page) and paged here.
+  // Signed off: the history, read a page at a time from the server.
+  const queue = useReturnPage({ page: 1, limit: 100, status: 'AWAITING_INSPECTION' });
+  const waiting = queue.data?.rows ?? [];
+  const toCheck = queue.data?.total ?? waiting.length;
+  const pager = usePager(waiting, '', 10);
+  const hist = usePageState('', 10);
+  const history = useReturnPage({ page: hist.page, limit: hist.pageSize, status: 'INSPECTED' });
+  const done = history.data?.rows ?? [];
+  const historyRefreshing = history.isFetching && !history.isLoading;
+  const queueProblem = readProblem(queue);
+  const historyProblem = readProblem(history);
   return (
     <>
       <MobileHeader
@@ -27,37 +42,58 @@ export default function Returns() {
         title="Returned goods"
         right={
           <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="font-display text-2xl font-semibold leading-none">{waiting.length}</div>
+            <div className="font-display text-2xl font-semibold leading-none">{queue.isLoading ? '–' : toCheck}</div>
             <div className="text-[11px] uppercase tracking-wider text-white/70">to check</div>
           </div>
         }
       />
       <MobileSheet wide>
-        {waiting.length === 0 ? (
-          <EmptyState icon={<PackageOpen className="h-7 w-7" />} title="Nothing to check" hint="A credit note with goods appears here once billing issues it." />
+        {queueProblem === 'loading' ? (
+          <PhoneCardsSkeleton cards={3} label="Loading returns to check…" />
+        ) : queueProblem === 'offline' || queueProblem === 'failed' ? (
+          <PhoneReadProblem problem={queueProblem} query={queue} what="the returns to check" />
+        ) : waiting.length === 0 ? (
+          <EmptyState
+            icon={PackageOpen}
+            title="Nothing to check"
+            description="When billing issues a credit note with goods coming back, it appears here for you to count what actually arrived."
+          />
         ) : (
+          <div className="relative">
           <ul className="space-y-3">
-            {waiting.map((r) => (
+            {pager.rows.map((r) => (
               <li key={r.id}>
                 <button type="button" onClick={() => navigate(`/inventory/returns/${r.id}`)} className="card tint-trip flex min-h-[96px] w-full items-center gap-3 p-4 text-left transition active:scale-[0.99]">
                   <div className="min-w-0 flex-1">
                     <div className="font-mono text-sm font-bold">{r.cnNo}</div>
-                    <div className="mt-0.5 truncate font-semibold text-slate-900">{r.customer.name}</div>
-                    <div className="text-xs text-slate-500">
+                    <div className="mt-0.5 break-words font-semibold leading-snug text-slate-900">{r.customer.name}</div>
+                    <div className="text-xs text-slate-600">
                       {r.invoiceNo ? `Invoice ${r.invoiceNo} · ` : ''}
                       {r.reasonLabel} · {formatDateTime(r.createdAt)}
                     </div>
                     <div className="mt-1 text-xs text-slate-600">{r.lines.map((l) => `${formatQty(l.returnedQty, l.item.uomPrecision)} ${l.item.primaryUom} ${l.item.name}`).join(' · ')}</div>
                   </div>
-                  <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" />
+                  <ChevronRight className="h-5 w-5 shrink-0 text-slate-600" />
                 </button>
               </li>
             ))}
           </ul>
+          {/* The signed-off bar below takes the [ ] keys only when this list fits on one page */}
+          <Pagination {...pager.bar} noun="returns waiting" />
+          </div>
         )}
-        {done.length > 0 && (
+        {history.isLoading ? (
           <section className="mt-5">
-            <h2 className="mb-2 px-1 text-sm font-semibold text-slate-700">Signed off recently</h2>
+            <h2 className="mb-2 px-1 text-sm font-semibold text-slate-700">Signed off</h2>
+            <PhoneCardsSkeleton cards={2} label="Loading signed-off returns…" />
+          </section>
+        ) : done.length > 0 && (
+          <section className="mt-5">
+            <h2 className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-slate-700">
+              Signed off <Badge tone="emerald">{(history.data?.total ?? done.length).toLocaleString('en-IN')}</Badge>
+            </h2>
+            <div className="relative">
+            <PageLoadingIndicator active={historyRefreshing} />
             <ul className="space-y-2">
               {done.map((r) => (
                 <li key={r.id} className="card px-4 py-3 text-sm">
@@ -65,14 +101,28 @@ export default function Returns() {
                     <span className="font-mono text-xs font-bold">{r.cnNo}</span>
                     {r.notReceivedQty > 0 ? <Badge tone="rose">{r.notReceivedQty} not received</Badge> : <Badge tone="emerald">All back</Badge>}
                   </div>
-                  <div className="truncate text-slate-700">{r.customer.name}</div>
-                  <div className="text-xs text-slate-500">
+                  <div className="break-words text-slate-700">{r.customer.name}</div>
+                  <div className="text-xs text-slate-600">
                     {r.inspectedByName} · {formatDateTime(r.inspectedAt!)}
                   </div>
                 </li>
               ))}
             </ul>
+            <Pagination
+              page={hist.page}
+              pageSize={hist.pageSize}
+              total={history.data?.total ?? 0}
+              onPageChange={hist.setPage}
+              onPageSizeChange={hist.setPageSize}
+              noun="inspected returns"
+              loading={historyRefreshing}
+              keyboard={pager.total <= pager.pageSize}
+            />
+            </div>
           </section>
+        )}
+        {(historyProblem === 'offline' || historyProblem === 'failed') && (
+          <PhoneReadProblem className="mt-5" problem={historyProblem} query={history} what="the signed-off returns" />
         )}
       </MobileSheet>
     </>
@@ -94,9 +144,14 @@ const NEW_BATCH = 'NEW';
 
 export function InspectReturn() {
   const { id } = useParams();
-  const { data: r, isLoading } = useReturnInspection(id);
+  const returnQ = useReturnInspection(id);
+  const { data: r } = returnQ;
+  const problem = readProblem(returnQ);
   const { data: godowns = [] } = useGodowns();
   const actor = useActor();
+  // Signing off is the godown's own duty, checked by name (returns.service.ts:117-120): the supervisor's `*` and the MD
+  // see the return read-only instead of a form the service would refuse
+  const canInspect = actor.heldByName(DESK_BY_NAME.returnInspect);
   const navigate = useNavigate();
   const [checks, setChecks] = useState<Record<string, LineCheck>>({});
   useEffect(() => {
@@ -134,16 +189,36 @@ export function InspectReturn() {
     ),
   );
 
-  if (isLoading) return null;
-  if (!r) return <p className="p-4 text-slate-500">Return not found.</p>;
+  if (!r) {
+    return (
+      <>
+        <MobileHeader subtitle="Godown · returned goods" title="Return" />
+        <MobileSheet wide>
+          {problem === 'loading' ? (
+            <PhoneSheetSkeleton lines={2} label="Loading the return…" />
+          ) : problem === 'offline' || problem === 'failed' ? (
+            <PhoneReadProblem problem={problem} query={returnQ} what="this return" />
+          ) : (
+            <EmptyState
+              icon={PackageOpen}
+              title="Return not found"
+              description="It may already be signed off on another phone. Go back to the returns list to see what is still waiting."
+              actionLabel="Back to returns"
+              onAction={() => navigate('/inventory/returns')}
+            />
+          )}
+        </MobileSheet>
+      </>
+    );
+  }
   if (waiting) {
     return (
       <div className="mx-auto mt-10 max-w-md px-3">
         <div className="card space-y-2 p-6 text-center">
           <p className="font-semibold">{r.cnNo}</p>
           <SyncChip refKey={`return:${r.id}`} op="inspectReturn" />
-          <p className="text-sm text-slate-500">Sign-off saved on this phone. Stock moves when it syncs.</p>
-          <Link to="/inventory/returns" className="inline-block font-semibold text-brand-700">
+          <p className="text-sm text-slate-600">Sign-off saved on this phone. Stock moves when it syncs.</p>
+          <Link to="/inventory/returns" className="inline-flex min-h-[48px] items-center font-semibold text-brand-700">
             Back to returns
           </Link>
         </div>
@@ -163,7 +238,7 @@ export function InspectReturn() {
     if (g + d > 0 && c.batchId === NEW_BATCH && (!c.newBatch.trim() || !c.expiry)) return 'Enter the new batch number and expiry.';
     return null;
   };
-  const ready = !done && r.lines.every((l) => !lineError(l));
+  const ready = canInspect && !done && r.lines.every((l) => !lineError(l));
   const total = (key: 'good' | 'damaged' | 'missing') => round3(r.lines.reduce((s, l) => s + (Number(checks[l.id]?.[key]) || 0), 0));
 
   return (
@@ -173,7 +248,7 @@ export function InspectReturn() {
         <div className="space-y-4">
           <section className="card p-4 text-sm">
             <div className="font-semibold text-slate-900">{r.customer.name}</div>
-            <div className="text-xs text-slate-500">
+            <div className="text-xs text-slate-600">
               {r.invoiceNo ? `Invoice ${r.invoiceNo} · ` : 'On account · '}
               {r.reasonLabel}
             </div>
@@ -193,6 +268,18 @@ export function InspectReturn() {
                 ))}
               </ul>
             </section>
+          ) : !canInspect ? (
+            <section className="card p-4">
+              <p className="text-sm font-semibold text-slate-900">Waiting for the godown to inspect</p>
+              <ul className="mt-2 space-y-1 text-sm text-slate-700">
+                {r.lines.map((l) => (
+                  <li key={l.id}>
+                    {formatQty(l.returnedQty, l.item.uomPrecision)} {l.item.primaryUom} {l.item.name}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-slate-600">View only: the godown counts what came back and signs the return off.</p>
+            </section>
           ) : (
             r.lines.map((l) => {
               const c = checks[l.id];
@@ -206,7 +293,7 @@ export function InspectReturn() {
                 <section key={l.id} className={cx('card space-y-3 p-4', err ? 'ring-1 ring-amber-300' : 'ring-1 ring-emerald-300')}>
                   <div>
                     <div className="font-semibold text-slate-900">{l.item.name}</div>
-                    <div className="text-xs text-slate-500">
+                    <div className="text-xs text-slate-600">
                       On the credit note: <b>{formatQty(l.returnedQty, l.item.uomPrecision)} {l.item.primaryUom}</b>
                     </div>
                   </div>
@@ -219,8 +306,8 @@ export function InspectReturn() {
                       ] as const
                     ).map(([key, label, tone]) => (
                       <label key={key} className="block min-w-0">
-                        <span className="label truncate">{label}</span>
-                        <input type="number" inputMode="decimal" min={0} step={10 ** -l.item.uomPrecision} className={cx('input-lg text-right font-bold', tone)} value={c[key]} onChange={(e) => patch(l.id, { [key]: e.target.value })} />
+                        <span className="label whitespace-normal leading-tight">{label}</span>
+                        <NumberInput large inputMode="decimal" min={0} step={10 ** -l.item.uomPrecision} className={cx('text-right font-bold', tone)} value={c[key]} onChange={(e) => patch(l.id, { [key]: e.target.value })} />
                       </label>
                     ))}
                   </div>
@@ -234,6 +321,7 @@ export function InspectReturn() {
                               <button
                                 key={g.id}
                                 type="button"
+                                aria-pressed={c.godownId === g.id}
                                 onClick={() => patch(l.id, { godownId: g.id, batchId: l.batches.find((b) => b.godownId === g.id)?.id ?? NEW_BATCH })}
                                 className={cx('min-h-[48px] rounded-lg border text-sm font-semibold', c.godownId === g.id ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600')}
                               >
@@ -250,7 +338,7 @@ export function InspectReturn() {
                             <label key={b.id} className={cx('flex min-h-[48px] cursor-pointer items-center gap-3 rounded-lg border px-3 py-2', c.batchId === b.id ? 'border-blue-500 bg-blue-50' : 'border-slate-200')}>
                               <input type="radio" className="h-4 w-4" name={`batch-${l.id}`} checked={c.batchId === b.id} onChange={() => patch(l.id, { batchId: b.id })} />
                               <span className="font-mono text-sm font-semibold">{b.batchNumber}</span>
-                              <span className="text-xs text-slate-500">Exp {formatExpiry(b.expiryDate)}</span>
+                              <span className="text-xs text-slate-600">Exp {formatExpiry(b.expiryDate)}</span>
                             </label>
                           ))}
                           <label className={cx('flex min-h-[48px] cursor-pointer items-center gap-3 rounded-lg border px-3 py-2', c.batchId === NEW_BATCH ? 'border-blue-500 bg-blue-50' : 'border-slate-200')}>
@@ -260,7 +348,7 @@ export function InspectReturn() {
                           {c.batchId === NEW_BATCH && (
                             <div className="grid grid-cols-2 gap-2">
                               <input className="input-lg" placeholder="Batch number" aria-label="New batch number" value={c.newBatch} onChange={(e) => patch(l.id, { newBatch: e.target.value })} />
-                              <input type="date" className="input-lg" aria-label="New batch expiry" value={c.expiry} onChange={(e) => patch(l.id, { expiry: e.target.value })} />
+                              <DateField large ariaLabel="New batch expiry" value={c.expiry} onChange={(expiry) => patch(l.id, { expiry })} />
                             </div>
                           )}
                         </div>
@@ -274,17 +362,20 @@ export function InspectReturn() {
             })
           )}
 
-          {!done && (
-            <div className="sticky bottom-[72px] space-y-2 rounded-2xl bg-white p-3 shadow-lift ring-1 ring-slate-200">
+          {!done && canInspect && (
+            <div data-action-bar className="sticky bottom-[calc(72px+env(safe-area-inset-bottom,0px))] space-y-2 rounded-2xl bg-white p-3 shadow-lift ring-1 ring-slate-200">
               <p className="text-center text-xs text-slate-600">
                 Good {total('good')} to stock · Damaged {total('damaged')} to quarantine · Not received {total('missing')}
               </p>
               <Button
                 size="xl"
                 className="w-full"
-                disabled={!ready || inspect.isPending}
+                disabled={!ready}
+                busy={inspect.isPending}
+                busyLabel="Signing off…"
                 onClick={() =>
                   inspect.mutate(undefined, {
+                    // Kept on the phone: the outbox says it is saved and will sync; sent: the message below
                     onQueued: () => navigate('/inventory/returns'),
                     onSuccess: (done_) => {
                       if (done_.notReceivedQty > 0) toast.warning(`${done_.cnNo} signed off. ${done_.notReceivedQty} not received: flagged to billing and the supervisor.`);

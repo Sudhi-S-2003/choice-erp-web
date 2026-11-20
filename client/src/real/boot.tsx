@@ -1,11 +1,11 @@
-// Real mode's start: the settings, the query cache, the session's wiring, then the first render and the session check.
-// None of the demo's in-browser books, mail dispatcher or service worker start here.
+// The app's start: the settings, the query cache, the session's wiring, then the first render and the session check.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import { isApiError } from '../api/errors';
 import { useSession, wireSession } from '../auth/session';
+import { RouteErrorScreen } from '../components/ErrorScreen';
 import { loadConfig } from '../config';
 import { RealApp } from './RealApp';
 
@@ -33,7 +33,9 @@ export async function bootReal() {
         refetchOnWindowFocus: false,
         staleTime: 30_000,
       },
-      mutations: { retry: false },
+      // A write tried without a connection fails at once with a clear message instead of waiting silently (the phone
+      // desks queue theirs in the outbox before they get here)
+      mutations: { retry: false, networkMode: 'always' },
     },
   });
 
@@ -42,7 +44,8 @@ export async function bootReal() {
 
   // A data router, so a screen with unsaved typing can ask before the person leaves it (useBlocker). RealApp keeps its own
   // <Routes> inside, chosen by the session's state.
-  const router = createBrowserRouter([{ path: '*', element: <RealApp /> }]);
+  // errorElement: a friendly page instead of the router's developer page if anything outside a screen breaks
+  const router = createBrowserRouter([{ path: '*', element: <RealApp />, errorElement: <RouteErrorScreen /> }]);
 
   root.render(
     <StrictMode>

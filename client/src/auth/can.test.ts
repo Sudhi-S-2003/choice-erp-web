@@ -19,13 +19,23 @@ describe('can', () => {
 });
 
 describe('desks', () => {
-  it('opens a desk by permission, never by role name, and homes on the first live one', () => {
-    expect(desksFor(new Set(['inventory:stock_read', 'reports:executive_dashboard'])).map((d) => d.key)).toEqual(['inventory', 'management']);
+  it('opens a desk by permission, never by role name', () => {
+    // The MD's dashboard permission opens the desks the MD views (PRD section 1)
+    expect(desksFor(new Set(['inventory:stock_read', 'reports:executive_dashboard'])).map((d) => d.key)).toEqual(['inventory', 'security', 'driver', 'admin', 'management']);
     expect(desksFor(new Set(['*'])).length).toBe(7);
-    // Phase 1: only the staff and roles desk is live, so a supervisor homes there and everyone else on the overview
-    expect(homeFor(new Set(['*']))).toBe('/admin');
+  });
+
+  it('homes each person on their own desk, not on one they can only view', () => {
+    expect(homeFor(new Set(['*']))).toBe('/admin/overrides');
+    // The seeded MD reads customers and suppliers (passes the billing and purchase gates) but homes on the dashboard
+    expect(homeFor(new Set(['reports:executive_dashboard', 'customer:read', 'purchase:supplier_read', 'inventory:stock_read']))).toBe('/management/dashboard');
+    expect(homeFor(new Set(['order:create', 'customer:read']))).toBe('/billing/new');
+    expect(homeFor(new Set(['purchase:supplier_read']))).toBe('/purchase/orders');
+    expect(homeFor(new Set(['inventory:pick_view']))).toBe('/inventory/queue');
+    expect(homeFor(new Set(['dispatch:gate_check']))).toBe('/security/trips');
+    expect(homeFor(new Set(['trip:driver_run_view']))).toBe('/driver/run-sheet');
+    // No desk: the staff screens if allowed, else the overview
     expect(homeFor(new Set(['admin:roles:manage']))).toBe('/admin');
-    expect(homeFor(new Set(['order:create']))).toBe('/');
     expect(homeFor(new Set(['order:read']))).toBe('/');
   });
 });

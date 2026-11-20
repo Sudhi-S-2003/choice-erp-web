@@ -3,10 +3,15 @@
 // Prisma `Decimal` columns are plain `number` here; ISO strings stand in for DateTime.
 
 /**
- * MANAGEMENT = the MD persona (blueprint Module K dashboard). SECURITY = the gate's load check (C1).
+ * MANAGEMENT = the MD (blueprint Module K dashboard). SECURITY = the gate's load check (C1).
  * PURCHASE = suppliers, purchase orders, supplier bills and payments (E).
  */
-export type UserRole = 'BILLING' | 'INVENTORY' | 'DRIVER' | 'ADMIN' | 'MANAGEMENT' | 'SECURITY' | 'PURCHASE';
+/**
+ * A role's code. A role is only a label for a group of permissions (any custom role the supervisor makes is one too): it
+ * grants nothing by itself, and no code in this app may decide access, visibility or behaviour by it. Every check is on
+ * permissions (src/auth). Kept as a name so the places that show a person's roles are easy to find.
+ */
+export type UserRole = string;
 
 export type CustomerType = 'HORECA' | 'RETAIL' | 'SUPERMARKET' | 'WALKIN';
 
@@ -40,11 +45,11 @@ export type WmLink = 'EXACT' | 'NORMALISED' | 'MANUAL' | 'WM_ONLY';
 
 /**
  * A1: the two companies (Tally CHOICE TRADE LINKS and FOOD SOLUTIONS). Each has its own book: its own
- * database in storage, masters, godowns, numbering and documents. Users and personas are shared.
+ * masters, godowns, numbering and documents. Users are shared.
  */
 export type CompanyCode = 'CTL' | 'FS';
 
-/** A1: demo data (the repo's seed, also on the public site) or real data built locally from the Tally exports. */
+/** A1: the data source a few older shapes still name: the 'demo' seed or 'real' data from the Tally exports. */
 export type DataMode = 'demo' | 'real';
 
 // CREDIT_HOLD is not in the schema enum, but frontend-ui-spec.md §4.9 and the demo
@@ -113,7 +118,7 @@ export interface Company {
   id: string;
   code: string;
   name: string;
-  /** May hold `*` for digits kept out of the repo and the public demo (masked values). */
+  /** May hold `*` for masked digits. */
   gstin: string;
   /** Equals GSTIN characters 3–12 when both are unmasked. */
   pan: string;
@@ -153,22 +158,9 @@ export interface Godown {
   movedTo?: CompanyCode | null;
 }
 
-/** A1: a godown handed from one company's book to the other's (only an empty godown moves). */
-export interface GodownMove {
-  id: string;
-  mode: DataMode;
-  from: CompanyCode;
-  to: CompanyCode;
-  godown: Godown;
-  at: string;
-  by: string;
-  /** The receiving book has added it. */
-  applied: boolean;
-}
-
 /**
  * C2: a person can hold several roles (Biju Thomas: godown and security). `roles[0]` is the primary
- * role, shown where one label is needed. The persona bar picks the person and the role they act as.
+ * role, shown where one label is needed. The acting role is switched from the top bar.
  */
 export interface User {
   id: string;
@@ -187,7 +179,7 @@ export interface Customer {
   address: string;
   area: string;
   pincode: string;
-  /** Road distance from the godowns, used for e-Way Bill validity (approximate, DEMO). */
+  /** Road distance from the godowns, used for e-Way Bill validity (approximate). */
   distanceKm: number;
   phone: string;
   /** GST state code used for place of supply (first two digits of the GSTIN when registered). */
@@ -241,7 +233,7 @@ export interface StockItem {
   hsnCode: string;
   gstRate: number;
   mrp: number;
-  /** Cost per unit for gross margin (blueprint inventory_ledger.last_purchase_rate). DEMO estimate until Tally purchase rates sync. */
+  /** Cost per unit for gross margin (blueprint inventory_ledger.last_purchase_rate). */
   lastPurchaseRate: number;
   /** Low-stock alert when available stock across all godowns falls to or below this. */
   reorderLevel: number;
@@ -566,19 +558,18 @@ export interface DeliveryTrip {
 }
 
 /**
- * Blueprint Module E e-Invoice. DEMO: the IRN is computed the way the IRP does (SHA-256 of
- * supplier GSTIN + financial year + document type + number), but the Ack and the QR are
- * generated locally and the QR is unsigned until the licensed GSP API is wired in (Phase 2).
+ * Blueprint Module E e-Invoice: the IRN, its acknowledgement and the signed QR (compliance-einvoice-service
+ * registers it with the IRP).
  */
 export interface EInvoiceInfo {
   irn: string;
   ackNo: string;
   ackDate: string;
-  /** What the QR encodes. The IRP returns a signed JWT; here an unsigned DEMO token. */
+  /** What the QR encodes: the IRP's signed JWT. */
   signedQr: string;
 }
 
-/** e-Way Bill (form EWB-01). Part A = document and value; Part B = vehicle. DEMO number until the EWB API lands. */
+/** e-Way Bill (form EWB-01). Part A = document and value; Part B = vehicle. */
 export interface EwayBillInfo {
   ewbNo: string;
   generatedAt: string;
@@ -832,6 +823,11 @@ export interface Settings {
   /** A4: the Tally ledgers cash vouchers post to (CASH IN HAND - OFFICE; Payment to CASH TAKEN BY MD). */
   officeCashLedger: string;
   mdCashLedger: string;
+  /**
+   * Whether the price rules above came from the order service. False for a reader without pricing:view, or when that read
+   * failed: the six price fields then hold the service's defaults for display only, and the rules form never saves them.
+   */
+  priceRulesLoaded: boolean;
 }
 
 /**
@@ -855,7 +851,7 @@ export interface NumberSeries {
   LULU: number;
   CN: number;
   RCT: number;
-  /** e-Invoice acknowledgement, e-Way Bill and delivery challan numbers (DEMO series). */
+  /** e-Invoice acknowledgement, e-Way Bill and delivery challan numbers. */
   ACK: number;
   EWB: number;
   DC: number;
@@ -1136,7 +1132,7 @@ export interface SupplierPayment {
 }
 
 export type CountScope = 'ITEMS' | 'GROUP' | 'GODOWN';
-export type CountFrequency = 'WEEKLY' | 'BIWEEKLY' | 'FOURWEEKLY';
+export type CountFrequency = 'DAILY' | 'WEEKLY' | 'BIWEEKLY' | 'FOURWEEKLY' | 'MONTHLY';
 
 /** A recurring stock-take (point 11): what to count, where, how often and who counts it. */
 export interface CountSchedule {
@@ -1304,7 +1300,7 @@ export interface OpeningState {
 export type CreditNoteKind = 'GOODS_RETURN' | 'PRICE_CORRECTION' | 'ON_ACCOUNT';
 
 /** Numbered only when issued, so a rejected note never leaves a gap in the series (Tally's has none). */
-export type CreditNoteStatus = 'AWAITING_APPROVAL' | 'ISSUED' | 'REJECTED';
+export type CreditNoteStatus = 'AWAITING_APPROVAL' | 'ISSUED' | 'REJECTED' | 'REVERSED';
 
 /** Preset reasons; OTHER needs a note. */
 export type CreditNoteReason = 'GOODS_RETURNED' | 'DAMAGED_IN_TRANSIT' | 'NEAR_EXPIRY' | 'WRONG_ITEM' | 'RATE_CORRECTION' | 'SCHEME' | 'SHORT_SUPPLY' | 'OTHER';
@@ -1547,7 +1543,7 @@ export interface PettyVoucher {
   paidAt: string | null;
 }
 
-/** A per-company bank for Contra vouchers. Demo names are invented; real names come from the local dataset only. */
+/** A per-company bank for Contra vouchers. */
 export interface BankAccount {
   id: string;
   name: string;
@@ -1556,7 +1552,7 @@ export interface BankAccount {
   active: boolean;
 }
 
-/** A per-company expense head: real data from the Tally ledgers under expense groups, the demo has generic ones. */
+/** A per-company expense head: the Tally ledgers under expense groups. */
 export interface ExpenseHead {
   id: string;
   name: string;
@@ -1687,7 +1683,10 @@ export interface ProductRequest {
 // F: customer e-mail (point 12). Production-shaped, delivery not configured yet.
 // ---------------------------------------------------------------------------
 
-export type EmailEvent = 'INVOICE' | 'RECEIPT' | 'CREDIT_WARNING' | 'CREDIT_HOLD' | 'OVERDUE' | 'STATEMENT' | 'DELIVERY' | 'NOTICE';
+/**
+ * The e-mail events of notification-email-service. STAFF_ALERT is a staff notification by e-mail.
+ */
+export type EmailEvent = 'ORDER_CONFIRMATION' | 'INVOICE' | 'RECEIPT' | 'CREDIT_WARNING' | 'CREDIT_HOLD' | 'OVERDUE' | 'STATEMENT' | 'DELIVERY' | 'NOTICE' | 'STAFF_ALERT';
 
 export interface EmailSettings {
   senderName: string;
@@ -1697,8 +1696,8 @@ export interface EmailSettings {
   replyTo: string;
   /** Appended to every e-mail. */
   footer: string;
-  /** One switch per event. */
-  events: Record<EmailEvent, boolean>;
+  /** One switch per event. A switch that is not there is on (the e-mail service's rule): read it as `events[e] !== false`. */
+  events: Partial<Record<EmailEvent, boolean>>;
   /** Credit warning once a customer's outstanding reaches this % of the limit. */
   creditWarnPct: number;
   /** Overdue reminder stages, days past the due date (ascending; each sent once per bill). */
@@ -1714,14 +1713,22 @@ export interface EmailTemplate {
   updatedAt: string;
 }
 
-/** QUEUED → SENDING → SENT; NOT_SENT = refused for good (delivery not configured); FAILED = gave up after retries. */
-export type EmailStatus = 'QUEUED' | 'SENDING' | 'SENT' | 'NOT_SENT' | 'FAILED' | 'SKIPPED';
+/**
+ * QUEUED → SENDING → SENT; NOT_SENT = refused for good (delivery not configured, or not on a test server's allow-list);
+ * FAILED = gave up after retries. After SENT the mail provider reports DELIVERED, DELAYED, HELD, DELIVERY_FAILED or
+ * BOUNCED (live only).
+ */
+export type EmailStatus = 'QUEUED' | 'SENDING' | 'SENT' | 'NOT_SENT' | 'FAILED' | 'SKIPPED' | 'DELIVERED' | 'DELAYED' | 'HELD' | 'DELIVERY_FAILED' | 'BOUNCED';
 
 export interface EmailAttachment {
   name: string;
   kind: 'INVOICE_PDF' | 'RECEIPT_PDF' | 'STATEMENT_PDF' | 'POD_PHOTO';
   /** The record the attachment is rendered from (order, receipt, customer). */
   refId: string;
+  /** A statement's month (yyyy-mm). */
+  month?: string;
+  /** Where a proof-of-delivery photo is. */
+  url?: string;
 }
 
 export interface EmailMessage {
@@ -1744,7 +1751,8 @@ export interface EmailMessage {
   /** Why it was skipped / not sent / failed. */
   reason: string | null;
   attempts: number;
-  maxAttempts: number;
+  /** The retry ceiling, when known (the service keeps its own to itself). */
+  maxAttempts?: number;
   nextAttemptAt: string | null;
   lastAttemptAt: string | null;
   providerMessageId: string | null;
@@ -1964,10 +1972,6 @@ export interface SimVoucher {
   editNote: string | null;
   enteredAt: string;
 }
-
-export type TallyDirectKind =
-  | 'SALE' | 'RECEIPT' | 'SUPPLIER_PAYMENT' | 'SUPPLIER_BILL' | 'CREDIT_NOTE' | 'PETTY_CASH' | 'CASH_TO_MD' | 'CONTRA' | 'STOCK_JOURNAL'
-  | 'SALE_UNKNOWN_PARTY' | 'SALE_UNKNOWN_ITEM' | 'SALE_NO_STOCK';
 
 export interface SimTally {
   /** Faults the console's buttons switch on. */

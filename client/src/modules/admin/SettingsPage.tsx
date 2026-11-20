@@ -3,12 +3,14 @@ import { Building2, Hash, Landmark, Save, Settings2, SlidersHorizontal, Store, T
 import { useEffect, useState, type ReactNode } from 'react';
 import { Navigate, NavLink } from 'react-router-dom';
 import type { Permission } from '../../auth/permissions.generated';
-import { Button, cx, PageHeader } from '../../components/ui';
-import { DEMO_ACCESS } from '../../data/demoAccess';
+import { Button, cx, NumberInput, PageHeader } from '../../components/ui';
+import { SkeletonForm } from '../../components/LoadingStates';
+import { ErrorBox, LoadFailed, Notice } from '../../components/messages';
+import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useSettings } from '../../hooks/useApi';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
-import { api } from '../../services/api';
+import { useAdminActions } from '../../hooks/useAdminActions';
 import { toast } from '../../store/toast';
 
 const FIELDS = [
@@ -34,22 +36,22 @@ const FIELDS = [
 
 type Key = (typeof FIELDS)[number]['key'];
 
-// Each tab shows for the permissions it needs (data/demoAccess.ts). The supervisor edits; the MD views some.
+// Each tab shows for the permissions it needs (auth/deskAccess.ts). The supervisor edits; the MD views some.
 const TABS = [
-  { to: '/admin/settings', label: 'Credit & compliance', icon: SlidersHorizontal, need: DEMO_ACCESS.rulesSettings },
-  { to: '/admin/settings/company', label: 'Company master', icon: Building2, need: DEMO_ACCESS.settingsView },
-  { to: '/admin/settings/godowns', label: 'Godowns', icon: Warehouse, need: DEMO_ACCESS.settingsView },
-  { to: '/admin/settings/numbering', label: 'Document numbering', icon: Hash, need: DEMO_ACCESS.numbering },
-  { to: '/admin/settings/opening', label: 'Opening balances', icon: Upload, need: DEMO_ACCESS.openingBalances },
+  { to: '/admin/settings', label: 'Credit & compliance', icon: SlidersHorizontal, need: DESK_ACCESS.rulesSettings },
+  { to: '/admin/settings/company', label: 'Company master', icon: Building2, need: DESK_ACCESS.settingsView },
+  { to: '/admin/settings/godowns', label: 'Godowns', icon: Warehouse, need: DESK_ACCESS.settingsView },
+  { to: '/admin/settings/numbering', label: 'Document numbering', icon: Hash, need: DESK_ACCESS.numbering },
+  { to: '/admin/settings/opening', label: 'Opening balances', icon: Upload, need: DESK_ACCESS.openingBalances },
   // A2: WM- links (CTL; the tab says when a company has no World Market) and collection owners.
-  { to: '/admin/settings/world-market', label: 'World Market items', icon: Store, need: DEMO_ACCESS.worldMarketView },
-  { to: '/admin/settings/owners', label: 'Collection owners', icon: UsersRound, need: DEMO_ACCESS.settingsView },
+  { to: '/admin/settings/world-market', label: 'World Market items', icon: Store, need: DESK_ACCESS.worldMarketView },
+  { to: '/admin/settings/owners', label: 'Collection owners', icon: UsersRound, need: DESK_ACCESS.settingsView },
   // A3: price lists per level and customer prices (purchase edits them from its own desk).
-  { to: '/admin/settings/prices', label: 'Price lists', icon: Tags, need: DEMO_ACCESS.settingsView },
+  { to: '/admin/settings/prices', label: 'Price lists', icon: Tags, need: DESK_ACCESS.settingsView },
   // A4: per-company banks (Contra) and expense heads (petty cash).
-  { to: '/admin/settings/cash', label: 'Banks & expense heads', icon: Landmark, need: DEMO_ACCESS.settingsView },
+  { to: '/admin/settings/cash', label: 'Banks & expense heads', icon: Landmark, need: DESK_ACCESS.settingsView },
   // A5: the simulated Tally sync (the supervisor runs it, the MD views it).
-  { to: '/admin/settings/tally', label: 'Tally sync', icon: RefreshCw, need: DEMO_ACCESS.tallyView },
+  { to: '/admin/settings/tally', label: 'Tally sync', icon: RefreshCw, need: DESK_ACCESS.tallyView },
 ] as const;
 
 /** Page frame shared by the Rules & settings screens; the MD only sees the company master. */
@@ -68,7 +70,7 @@ export function SettingsShell({ subtitle, children, wide, title = 'Rules & setti
               end
               className={({ isActive }) =>
                 cx(
-                  'flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium ring-1 ring-inset',
+                  'flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium ring-1 ring-inset [@media(pointer:coarse)]:min-h-[44px]',
                   isActive ? 'bg-brand-50 text-brand-700 ring-brand-200' : 'bg-white text-slate-600 ring-slate-200 hover:text-slate-900',
                 )
               }
@@ -91,23 +93,68 @@ export function AdminOnly({ need, children }: { need: readonly Permission[]; chi
 
 export default function SettingsPage() {
   return (
-    <AdminOnly need={DEMO_ACCESS.rulesSettings}>
+    <AdminOnly need={DESK_ACCESS.rulesSettings}>
       <RulesForm />
     </AdminOnly>
   );
 }
 
+/** The price rules live in the order service; the rest in compliance. */
+const PRICE_FIELD_KEYS: ReadonlySet<Key> = new Set(['rateCutHoldPct', 'minMarginPct', 'discountLimitAmount', 'discountLimitPct', 'discountLedger', 'freightLedger']);
+
 function RulesForm() {
-  const { data: settings } = useSettings();
+  const admin = useAdminActions();
+  const { data: settings, isLoading, error, refetch } = useSettings();
   const actor = useActor();
   const [form, setForm] = useState<Record<Key, string>>(() => Object.fromEntries(FIELDS.map((f) => [f.key, ''])) as Record<Key, string>);
+  const [invalid, setInvalid] = useState<string | null>(null);
   useEffect(() => {
     if (settings) setForm(Object.fromEntries(FIELDS.map((f) => [f.key, String(settings[f.key] ?? '')])) as Record<Key, string>);
   }, [settings]);
-  const save = useAction(() => api.updateSettings(Object.fromEntries(FIELDS.map((f) => [f.key, 'text' in f ? form[f.key].trim() : Number(form[f.key])])), actor.id));
+  // Price rules that did not load (the read failed, or no pricing:view) are shown read-only and never saved: the form
+  // would otherwise send the service's defaults over the real rules.
+  const editable = (key: Key) => !PRICE_FIELD_KEYS.has(key) || settings?.priceRulesLoaded === true;
+  const save = useAction(() => {
+    const body: Record<string, string | number> = {};
+    for (const f of FIELDS) {
+      if (!editable(f.key)) continue;
+      body[f.key] = 'text' in f ? form[f.key].trim() : Number(form[f.key]);
+    }
+    return admin.updateSettings(body, actor.id);
+  });
+  const submit = () => {
+    // A cleared number would be sent as 0: every number is required, at zero or above
+    const missing = FIELDS.find((f) => editable(f.key) && !('text' in f) && (form[f.key].trim() === '' || !(Number(form[f.key]) >= 0)));
+    if (missing) {
+      setInvalid(`Enter ${missing.label.toLowerCase()} (${missing.unit}), at zero or above.`);
+      return;
+    }
+    setInvalid(null);
+    save.mutate(undefined, { onSuccess: () => toast.success('Rules saved: they apply to the next order, voucher or credit check.') });
+  };
+
+  if (isLoading) {
+    return (
+      <SettingsShell subtitle="Changes apply immediately to every desk and are written to the audit log.">
+        <SkeletonForm fields={8} className="card p-5" />
+      </SettingsShell>
+    );
+  }
+  if (error || !settings) {
+    return (
+      <SettingsShell subtitle="Changes apply immediately to every desk and are written to the audit log.">
+        <LoadFailed error={error} onRetry={refetch} what="the rules" />
+      </SettingsShell>
+    );
+  }
 
   return (
     <SettingsShell subtitle="Changes apply immediately to every desk and are written to the audit log.">
+      {!settings.priceRulesLoaded && (
+        <div className="mb-4">
+          <Notice>The price rules could not be read, so they are shown as the order service's defaults and are not saved from here. Reload the page to try again.</Notice>
+        </div>
+      )}
       <section className="card divide-y divide-slate-100">
         {FIELDS.map((f) => (
           <label key={f.key} className="grid gap-3 p-5 sm:grid-cols-[1fr_220px] sm:items-center">
@@ -116,16 +163,27 @@ function RulesForm() {
               <span className="mt-0.5 block text-xs text-slate-500">{f.hint}</span>
             </span>
             <span className="flex items-center gap-2">
-              <input type={'text' in f ? 'text' : 'number'} min={0} className={cx('input font-semibold', !('text' in f) && 'text-right')} value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
+              {/* Not in a <form>, so the browser never checks it with its own bubble: Save rules says what is missing
+                  (`required` stays for screen readers) */}
+              {'text' in f ? (
+                <input type="text" disabled={!editable(f.key)} className="input font-semibold" value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
+              ) : (
+                <NumberInput min={0} required disabled={!editable(f.key)} className="text-right font-semibold" value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
+              )}
               <span className="w-28 shrink-0 text-xs text-slate-500">{f.unit}</span>
             </span>
           </label>
         ))}
+        {invalid && (
+          <div className="p-5">
+            <ErrorBox>{invalid}</ErrorBox>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-3 p-5">
           <span className="flex items-center gap-2 text-xs text-slate-500">
-            <Settings2 className="h-4 w-4" /> Supplier state for place of supply: <b>{settings ? placeOfSupplyLabel(settings.companyStateCode) : ''}</b>
+            <Settings2 className="h-4 w-4" /> Supplier state for place of supply: <b>{placeOfSupplyLabel(settings.companyStateCode)}</b>
           </span>
-          <Button disabled={save.isPending} onClick={() => save.mutate(undefined, { onSuccess: () => toast.success('Rules updated.') })}>
+          <Button busy={save.isPending} busyLabel="Saving…" onClick={submit}>
             <Save className="h-4 w-4" /> Save rules
           </Button>
         </div>

@@ -20,9 +20,15 @@ export interface OutboxItem {
   role: string | null;
   /** The device (here: browser tab) that queued it; only that device replays it while it is around. */
   device: string | null;
-  /** A1: the company (and data mode) whose book the change belongs to; it replays only into that book. */
+  /** The person who made it (their user id): it replays only while they are signed in, never under someone else on a shared
+   *  phone. Items stored before 19 Nov 2026 have none. */
+  user?: string | null;
+  /** A1: the company whose book the change belongs to; it replays only into that book. `mode` is 'live' on every item
+   *  queued now (kept: items already stored carry it). */
   company?: string | null;
   mode?: string | null;
+  /** Set on every item queued now; the replay skips an item without it (left in the browser by an older version). */
+  live?: boolean;
   createdAt: string;
   status: OutboxStatus;
   /** The service's message when the replay failed. */
@@ -30,7 +36,7 @@ export interface OutboxItem {
   attempts: number;
 }
 
-export type NewOutboxItem = Pick<OutboxItem, 'op' | 'args' | 'label' | 'refs' | 'role'> & { device?: string | null; company?: string | null; mode?: string | null };
+export type NewOutboxItem = Pick<OutboxItem, 'op' | 'args' | 'label' | 'refs' | 'role'> & { device?: string | null; user?: string | null; company?: string | null; mode?: string | null; live?: boolean };
 
 export interface KeyValueStore {
   getItem(key: string): string | null;

@@ -1,21 +1,24 @@
 // Screen I.2: Line-by-Line Pick Verification (prd-requirements.md §3, frontend-ui-spec.md §4.4)
-import { AlertTriangle, ArrowLeft, Check, CheckCircle2, ChevronDown, PackageCheck, RotateCcw, Send } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, CheckCircle2, ChevronDown, PackageCheck, RotateCcw, ScanLine, Send } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SyncChip } from '../../components/Offline';
-import { Badge, Button, PriorityBadge, StatusBadge, cx } from '../../components/ui';
+import { Badge, Button, EmptyState, NumberInput, PriorityBadge, StatusBadge, cx } from '../../components/ui';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { ClaimBar } from '../staff/Handover';
+import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useOrder } from '../../hooks/useApi';
-import { daysUntil, formatExpiry, formatQty } from '../../lib/format';
+import { usePickOrder } from '../../hooks/useApi';
+import { countOf, daysUntil, formatDate, formatExpiry, formatQty } from '../../lib/format';
+import { matchesScan, scannable } from '../../lib/scan';
 import { shortGodown } from '../../lib/godown';
-import { DISCREPANCY_LABELS } from '../../services/inventory';
-import type { OrderLineView } from '../../services/views';
+import { DISCREPANCY_LABELS } from '../../domain/inventory';
+import type { OrderLineView } from '../../domain/views';
 import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import type { DiscrepancyReason } from '../../types';
 import { askNote } from '../../store/noteDialog';
+import { PhoneReadProblem, PhoneSheetSkeleton, readProblem } from './PhoneSkeletons';
 
 type LineCheck = { mode: 'ok' } | { mode: 'flag'; qty: string; reason: DiscrepancyReason | null; notes: string };
 
@@ -35,11 +38,21 @@ export function ExpiryBadge({ iso }: { iso: string }) {
 
 export default function PickVerify() {
   const { id } = useParams();
-  const { data: order, isLoading } = useOrder(id);
+  // Live: the order's picking card, whose lines are the reserved batches to check
+  const orderQ = usePickOrder(id);
+  const { data: order } = orderQ;
+  const problem = readProblem(orderQ);
   const actor = useActor();
+  // Verifying is POST /inventory/orders/:id/verify's (inventory:pick_verify; the claim is checked by name on the server);
+  // a recheck is POST /orders/:id/recheck's. Anyone else who opens the pick sees it read-only.
+  const canVerify = actor.can(DESK_ACCESS.pickVerify);
+  const canRecheckOrder = actor.can(DESK_ACCESS.orderRecheck);
   const navigate = useNavigate();
   const [checks, setChecks] = useState<Record<string, LineCheck>>({});
   const [open, setOpen] = useState<string | null>(null);
+  const [scan, setScan] = useState('');
+  /** The code scanned for each line, sent with the pick so the service checks it against the item. */
+  const [scanned, setScanned] = useState<Record<string, string>>({});
 
   // D (offline mode): the pick and a recheck wait in the outbox without a connection.
   const waiting = useOutboxFor(id ? `order:${id}` : null);
@@ -55,7 +68,7 @@ export default function PickVerify() {
           const c = checks[l.id];
           return c?.mode === 'flag'
             ? { orderItemId: l.id, verifiedQty: Number(c.qty), isDiscrepancy: true, reason: c.reason ?? undefined, notes: c.notes }
-            : { orderItemId: l.id, verifiedQty: l.requestedQty, isDiscrepancy: false };
+            : { orderItemId: l.id, verifiedQty: l.requestedQty, isDiscrepancy: false, ...(scanned[l.id] ? { scannedBarcode: scanned[l.id] } : {}) };
         }),
         },
         actor.id,
@@ -65,8 +78,35 @@ export default function PickVerify() {
     ),
   );
 
-  if (isLoading) return null;
-  if (!order) return <p className="text-slate-500">Order not found.</p>;
+  if (!order) {
+    return (
+      <>
+        <MobileHeader
+          subtitle={
+            <Link to="/inventory/queue" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
+              <ArrowLeft className="h-3.5 w-3.5" /> Queue
+            </Link>
+          }
+          title="Pick order"
+        />
+        <MobileSheet wide>
+          {problem === 'loading' ? (
+            <PhoneSheetSkeleton lines={4} label="Loading the order to pick…" />
+          ) : problem === 'offline' || problem === 'failed' ? (
+            <PhoneReadProblem problem={problem} query={orderQ} what="the order to pick" />
+          ) : (
+            <EmptyState
+              icon={PackageCheck}
+              title="Order not found"
+              description="It may have been picked on another phone or cancelled by billing. Go back to the queue to see what is still waiting."
+              actionLabel="Back to queue"
+              onAction={() => navigate('/inventory/queue')}
+            />
+          )}
+        </MobileSheet>
+      </>
+    );
+  }
   const claimedByOther = !!order.pickerId && order.pickerId !== actor.id;
 
   if (waiting) {
@@ -75,8 +115,8 @@ export default function PickVerify() {
         <div className="card space-y-2 p-6 text-center">
           <p className="font-semibold">{order.orderNo} · {order.customer.name}</p>
           <SyncChip refKey={`order:${order.id}`} />
-          <p className="text-sm text-slate-500">Saved on this phone: “{waiting.label}”. It syncs when you're back online.</p>
-          <Link to="/inventory/queue" className="inline-block font-semibold text-brand-700">
+          <p className="text-sm text-slate-600">Saved on this phone: “{waiting.label}”. It syncs when you're back online.</p>
+          <Link to="/inventory/queue" className="inline-flex min-h-[48px] items-center font-semibold text-brand-700">
             Back to queue
           </Link>
         </div>
@@ -85,7 +125,7 @@ export default function PickVerify() {
   }
 
   if (order.status !== 'PENDING_INVENTORY' && order.status !== 'RECHECK') {
-    const canRecheck = order.status === 'VERIFIED' || order.status === 'LOADING' || order.status === 'LOAD_CHECKED';
+    const canRecheck = canRecheckOrder && (order.status === 'VERIFIED' || order.status === 'LOADING' || order.status === 'LOAD_CHECKED');
     return (
       <div className="mx-auto mt-10 max-w-md px-3">
         <div className="card p-6 text-center">
@@ -96,7 +136,8 @@ export default function PickVerify() {
               size="lg"
               variant="secondary"
               className="mt-4 w-full text-rose-700"
-              disabled={recheck.isPending}
+              busy={recheck.isPending}
+              busyLabel="Sending…"
               onClick={async () => {
                 const reason = await askNote({ title: `Recheck ${order.orderNo}?`, message: 'It goes back to the queue to pick again.', label: 'Why does it need a recheck?', confirmLabel: 'Request recheck', tone: 'warning' });
                 if (reason) recheck.mutate(reason, { onSuccess: () => toast.warning(`${order.orderNo} is back in the queue for a recheck.`), onQueued: () => navigate('/inventory/queue') });
@@ -106,7 +147,7 @@ export default function PickVerify() {
             </Button>
           )}
           <div className="mt-4">
-            <Link to="/inventory/queue" className="font-semibold text-brand-700">
+            <Link to="/inventory/queue" className="inline-flex min-h-[48px] items-center font-semibold text-brand-700">
               Back to queue
             </Link>
           </div>
@@ -127,6 +168,22 @@ export default function PickVerify() {
   const doneCount = lines.filter((l) => checks[l.id] && flagValid(l, checks[l.id])).length;
 
   const setCheck = (lineId: string, c: LineCheck) => setChecks((s) => ({ ...s, [lineId]: c }));
+
+  // A scanner types the code and presses Enter. The first line still to check whose carton code or SKU matches is
+  // checked as picked in full, and the code goes with it so the service checks it too.
+  const onScan = () => {
+    const code = scannable(scan);
+    setScan('');
+    if (!code) return;
+    const hit = lines.find((l) => !checks[l.id] && matchesScan(l, code));
+    if (!hit) {
+      toast.error(lines.some((l) => matchesScan(l, code)) ? 'That item is already checked on this order.' : 'No line on this order matches that code.');
+      return;
+    }
+    setCheck(hit.id, { mode: 'ok' });
+    setScanned((s) => ({ ...s, [hit.id]: code }));
+    toast.success(`${hit.item.name}: checked.`);
+  };
 
   const submit = () =>
     verify.mutate(undefined, {
@@ -158,10 +215,10 @@ export default function PickVerify() {
       />
       <MobileSheet wide>
       <div className="card mb-3 p-4">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
           <PriorityBadge priority={order.priority} />
           <Badge tone={order.deliveryRequired ? 'blue' : 'rose'}>{order.deliveryRequired ? 'Route delivery' : 'Counter pickup — customer waiting'}</Badge>
-          <span>Wanted by {new Date(order.wantedBy).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}</span>
+          <span>Wanted by {formatDate(order.wantedBy)}</span>
         </div>
         <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100">
           <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${(doneCount / lines.length) * 100}%` }} />
@@ -182,7 +239,7 @@ export default function PickVerify() {
       )}
       {kept.length > 0 && (
         <div className="mb-3 rounded-2xl bg-white p-4 text-sm text-slate-600 shadow-card">
-          <div className="font-semibold text-slate-800">Billing changed this order: pick {lines.length} line(s).</div>
+          <div className="font-semibold text-slate-800">Billing changed this order: pick {countOf(lines.length, 'line')}.</div>
           <ul className="mt-1 space-y-0.5 text-xs">
             {kept.map((l) => (
               <li key={l.id} className="flex items-center gap-1.5">
@@ -193,10 +250,42 @@ export default function PickVerify() {
         </div>
       )}
 
+      {!canVerify && <p className="mb-3 rounded-2xl bg-white p-4 text-sm text-slate-600 shadow-card">View only: the godown checks each line and completes the pick.</p>}
+
+      {lines.length > 0 && canVerify && (
+        <form
+          className="mb-3 flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onScan();
+          }}
+        >
+          <label htmlFor="pick-scan" className="sr-only">
+            Scan an item barcode or type its SKU
+          </label>
+          <div className="relative min-w-0 flex-1">
+            <ScanLine className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-600" aria-hidden />
+            <input
+              id="pick-scan"
+              className="input min-h-[48px] w-full pl-10 text-base text-slate-900 placeholder:text-slate-500"
+              placeholder="Scan barcode or type SKU"
+              autoComplete="off"
+              autoCapitalize="characters"
+              enterKeyHint="done"
+              value={scan}
+              onChange={(e) => setScan(e.target.value)}
+            />
+          </div>
+          <Button type="submit" size="xl" variant="secondary" disabled={!scan.trim()} offline="ok">
+            Check
+          </Button>
+        </form>
+      )}
+
       <ul className="space-y-3">
         {lines.map((l) => {
           const c = checks[l.id];
-          const expanded = open === l.id || (c?.mode === 'flag' && !flagValid(l, c)) || !c;
+          const expanded = canVerify && (open === l.id || (c?.mode === 'flag' && !flagValid(l, c)) || !c);
           const precision = l.item.uomPrecision;
           return (
             <li
@@ -208,10 +297,10 @@ export default function PickVerify() {
                 !c && 'border-slate-200',
               )}
             >
-              <button type="button" className="flex w-full items-start justify-between gap-3 p-4 text-left" onClick={() => setOpen(open === l.id ? null : l.id)}>
+              <button type="button" aria-expanded={open === l.id} className="flex w-full items-start justify-between gap-3 p-4 text-left" onClick={() => setOpen(open === l.id ? null : l.id)}>
                 <div className="min-w-0">
                   <h4 className="text-base font-bold text-slate-900">{l.item.name}</h4>
-                  <div className="text-xs text-slate-500">
+                  <div className="text-xs text-slate-600">
                     SKU: {l.item.sku} | Godown: {shortGodown(l.godown.name)}
                   </div>
                   {l.batch && (
@@ -235,7 +324,7 @@ export default function PickVerify() {
                       <AlertTriangle className="h-3 w-3" /> {c.qty || '?'} sound
                     </Badge>
                   )}
-                  {c && <ChevronDown className={cx('h-4 w-4 text-slate-400 transition-transform', expanded && 'rotate-180')} />}
+                  {c && <ChevronDown className={cx('h-4 w-4 text-slate-600 transition-transform', expanded && 'rotate-180')} />}
                 </div>
               </button>
 
@@ -270,12 +359,12 @@ export default function PickVerify() {
                     <div className="mt-3 space-y-3 rounded-lg bg-rose-50 p-3">
                       <label className="block">
                         <span className="label text-rose-700">Quantity actually found in good condition</span>
-                        <input
-                          type="number"
+                        <NumberInput
+                          large
                           inputMode="decimal"
                           min={0}
                           max={l.requestedQty}
-                          className="input-lg text-right text-lg font-bold"
+                          className="text-right text-lg font-bold"
                           value={c.qty}
                           onChange={(e) => setCheck(l.id, { ...c, qty: e.target.value })}
                           placeholder={`0 – ${l.requestedQty}`}
@@ -302,7 +391,7 @@ export default function PickVerify() {
                               />
                               <span>
                                 <span className="block font-semibold text-slate-800">{DISCREPANCY_LABELS[r.value]}</span>
-                                <span className="block text-xs text-slate-500">{r.effect}</span>
+                                <span className="block text-xs text-slate-600">{r.effect}</span>
                               </span>
                             </label>
                           ))}
@@ -328,21 +417,24 @@ export default function PickVerify() {
       </ul>
 
       </MobileSheet>
-      <div className="fixed inset-x-0 bottom-[60px] z-20 border-t border-slate-200/80 bg-white/90 p-3 backdrop-blur">
+      {canVerify && (
+      <div data-action-bar className="fixed inset-x-0 bottom-[calc(60px+env(safe-area-inset-bottom,0px))] z-20 border-t border-slate-200/80 bg-white/90 p-3 backdrop-blur">
         <div className="mx-auto max-w-3xl">
           {anyFlag ? (
-            <Button size="xl" variant="danger" className="w-full" disabled={!allDone || claimedByOther || verify.isPending} onClick={submit}>
+            <Button size="xl" variant="danger" className="w-full" disabled={!allDone || claimedByOther} busy={verify.isPending} busyLabel="Reporting…" onClick={submit}>
               <Send className="h-5 w-5" /> Report Discrepancy to Billing
             </Button>
           ) : (
-            <Button size="xl" variant="success" className="w-full" disabled={!allDone || claimedByOther || verify.isPending} onClick={submit}>
+            <Button size="xl" variant="success" className="w-full" disabled={!allDone || claimedByOther} busy={verify.isPending} busyLabel="Completing the pick…" onClick={submit}>
               <PackageCheck className="h-5 w-5" /> {order.onLoadingTruck ? `Complete Pick & Return to ${order.trip?.tripNumber}` : 'Complete Pick & Stage for Dispatch'}
             </Button>
           )}
-          {!allDone && <p className="mt-1 text-center text-xs text-slate-500">Confirm or flag every line to continue.</p>}
+          {!allDone && <p className="mt-1 text-center text-xs text-slate-600">Confirm or flag every line to continue.</p>}
           {claimedByOther && <p className="mt-1 text-center text-xs text-rose-600">{order.picker?.fullName.split(' (')[0]} has this pick; ask them to hand it over.</p>}
         </div>
       </div>
+      )}
     </div>
   );
 }
+

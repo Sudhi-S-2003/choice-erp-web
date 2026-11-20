@@ -1,21 +1,31 @@
 // F (point 12): a customer's e-mail address, edited by billing or the supervisor (customer ledger and
-// the "Customers without e-mail" list). Blank clears it; every change is in the activity log.
+// the "Customers without e-mail" list). Blank clears it; every change is in the activity log. Live, the outbox reads the
+// address fresh, so the next e-mail (or a skipped one queued again) goes to it.
 import { AtSign, PencilLine } from 'lucide-react';
 import { useState } from 'react';
 import { Button, Modal } from '../../components/ui';
-import { DEMO_ACCESS } from '../../data/demoAccess';
+import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
-import { api } from '../../services/api';
+import { useEmailActions } from '../../hooks/useEmailActions';
 import { toast } from '../../store/toast';
 
 export function CustomerEmailButton({ customerId, name, email }: { customerId: string; name: string; email: string | null }) {
   const actor = useActor();
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState(email ?? '');
-  const save = useAction(() => api.updateCustomerEmail(customerId, value, actor.id));
+  const actions = useEmailActions();
+  const save = useAction(() => actions.updateCustomerEmail(customerId, value, actor.id));
+  // The button and Enter save the same way, with the same message
+  const submit = () =>
+    save.mutate(undefined, {
+      onSuccess: (c) => {
+        toast.success(c.email ? `${name}: e-mail set to ${c.email}.` : `${name}: e-mail removed.`);
+        setOpen(false);
+      },
+    });
   // Whoever holds a role that manages customers, unless they are acting as the MD, who only views.
-  if (!actor.heldCan(DEMO_ACCESS.customerManage) || !actor.can(DEMO_ACCESS.notTheMd)) return null;
+  if (!actor.heldCan(DESK_ACCESS.customerManage) || !actor.can(DESK_ACCESS.notTheMd)) return null;
   return (
     <>
       <Button
@@ -40,17 +50,7 @@ export function CustomerEmailButton({ customerId, name, email }: { customerId: s
             <Button variant="secondary" offline="ok" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button
-              disabled={save.isPending}
-              onClick={() =>
-                save.mutate(undefined, {
-                  onSuccess: (c) => {
-                    toast.success(c.email ? `${name}: e-mail set to ${c.email}.` : `${name}: e-mail removed.`);
-                    setOpen(false);
-                  },
-                })
-              }
-            >
+            <Button busy={save.isPending} onClick={submit}>
               Save
             </Button>
           </>
@@ -64,7 +64,7 @@ export function CustomerEmailButton({ customerId, name, email }: { customerId: s
             value={value}
             autoFocus
             onChange={(e) => setValue(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && save.mutate(undefined, { onSuccess: () => setOpen(false) })}
+            onKeyDown={(e) => e.key === 'Enter' && !save.isPending && submit()}
             placeholder="accounts@customer.example"
           />
         </label>

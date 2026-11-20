@@ -2,13 +2,14 @@
 // adds, edits and deactivates them and decides which company each belongs to (an empty godown moves to the
 // sister company's book). The MD may view. Transfers between godowns stay within one company.
 import { ArrowRightLeft, Eye, Pencil, Plus, Power, Warehouse } from 'lucide-react';
-import { useState } from 'react';
-import { Badge, Button, Modal } from '../../components/ui';
-import { DEMO_ACCESS } from '../../data/demoAccess';
+import { useId, useState } from 'react';
+import { LoadFailed } from '../../components/messages';
+import { Badge, Button, Modal, Select, SkeletonTable } from '../../components/ui';
+import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useManageGodowns } from '../../hooks/useApi';
-import { api } from '../../services/api';
-import { TALLY_POSTING_LABEL, godownSchema } from '../../services/godowns';
+import { useAdminActions } from '../../hooks/useAdminActions';
+import { TALLY_POSTING_LABEL, godownSchema } from '../../domain/godowns';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import type { CompanyCode, Godown } from '../../types';
@@ -17,18 +18,21 @@ import { SettingsShell } from './SettingsPage';
 type Form = { name: string; code: string; address: string; pincode: string; tallyPosting: NonNullable<Godown['tallyPosting']> };
 const BLANK: Form = { name: '', code: 'GDN-', address: '', pincode: '', tallyPosting: 'MAIN_LOCATION' };
 const SISTER: Record<CompanyCode, CompanyCode> = { CTL: 'FS', FS: 'CTL' };
+const POSTING_OPTIONS = Object.entries(TALLY_POSTING_LABEL).map(([value, label]) => ({ value, label }));
 
 export default function Godowns() {
-  const { data } = useManageGodowns();
+  const admin = useAdminActions();
+  const { data, error, isLoading, refetch } = useManageGodowns();
   const actor = useActor();
-  const canEdit = actor.can(DEMO_ACCESS.godownsEdit);
+  const canEdit = actor.can(DESK_ACCESS.godownsEdit);
   const [editing, setEditing] = useState<{ id: string | null; form: Form } | null>(null);
   const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({});
+  const fieldId = useId();
 
   const godowns = data?.godowns ?? [];
-  const save = useAction(({ id, form }: { id: string | null; form: Form }) => (id ? api.updateGodown(id, form, actor.id) : api.createGodown(form, actor.id)));
-  const toggle = useAction(({ id, active }: { id: string; active: boolean }) => api.setGodownActive(id, active, actor.id));
-  const move = useAction(({ id, to }: { id: string; to: CompanyCode }) => api.moveGodown(id, to, actor.id));
+  const save = useAction(({ id, form }: { id: string | null; form: Form }) => (id ? admin.updateGodown(id, form, actor.id) : admin.createGodown(form, actor.id)));
+  const toggle = useAction(({ id, active }: { id: string; active: boolean }) => admin.setGodownActive(id, active, actor.id));
+  const move = useAction(({ id, to }: { id: string; to: CompanyCode }) => admin.moveGodown(id, to, actor.id));
 
   const submit = () => {
     if (!editing) return;
@@ -54,24 +58,34 @@ export default function Godowns() {
     move.mutate({ id: g.id, to }, { onSuccess: () => toast.success(`${g.name} moved to ${to}.`) });
   };
 
-  const field = (key: keyof Form, label: string, props: { mono?: boolean; hint?: string; wide?: boolean } = {}) =>
-    editing && (
+  const field = (key: keyof Form, label: string, props: { mono?: boolean; hint?: string; wide?: boolean } = {}) => {
+    if (!editing) return null;
+    const note = errors[key] ? <span className="mt-1 block text-xs text-rose-600">{errors[key]}</span> : props.hint && <span className="mt-1 block text-xs text-slate-500">{props.hint}</span>;
+    // The list is named by a label beside it, not round it: a click in the open list must not reach the field again
+    if (key === 'tallyPosting')
+      return (
+        <div className={props.wide ? 'sm:col-span-2' : ''}>
+          <label htmlFor={`${fieldId}-posting`} className="label">
+            {label}
+          </label>
+          <Select
+            id={`${fieldId}-posting`}
+            className="min-h-[40px]"
+            value={editing.form.tallyPosting}
+            onChange={(v) => setEditing({ ...editing, form: { ...editing.form, tallyPosting: v as Form['tallyPosting'] } })}
+            options={POSTING_OPTIONS}
+          />
+          {note}
+        </div>
+      );
+    return (
       <label className={props.wide ? 'sm:col-span-2' : ''}>
         <span className="label">{label}</span>
-        {key === 'tallyPosting' ? (
-          <select className="input min-h-[40px]" value={editing.form.tallyPosting} onChange={(e) => setEditing({ ...editing, form: { ...editing.form, tallyPosting: e.target.value as Form['tallyPosting'] } })}>
-            {Object.entries(TALLY_POSTING_LABEL).map(([v, l]) => (
-              <option key={v} value={v}>
-                {l}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input className={`input min-h-[40px] ${props.mono ? 'font-mono' : ''}`} value={editing.form[key]} onChange={(e) => setEditing({ ...editing, form: { ...editing.form, [key]: e.target.value } })} />
-        )}
-        {errors[key] ? <span className="mt-1 block text-xs text-rose-600">{errors[key]}</span> : props.hint && <span className="mt-1 block text-xs text-slate-500">{props.hint}</span>}
+        <input className={`input min-h-[40px] ${props.mono ? 'font-mono' : ''}`} value={editing.form[key]} onChange={(e) => setEditing({ ...editing, form: { ...editing.form, [key]: e.target.value } })} />
+        {note}
       </label>
     );
+  };
 
   return (
     <SettingsShell subtitle={`Godowns of ${data?.company.name ?? 'this company'}: where its stock sits and its e-Way Bills and challans dispatch from.`}>
@@ -90,6 +104,8 @@ export default function Godowns() {
           </Badge>
         )}
       </div>
+      {error && !data && <LoadFailed error={error} onRetry={refetch} what="the godowns" />}
+      {isLoading && <SkeletonTable columns={3} rows={3} widths={[2.4, 1, 1]} tableOnly label="Loading the godowns…" />}
       <ul className="space-y-3">
         {godowns.map((g) => (
           <li key={g.id} className={`card p-4 ${g.active ? 'tint-trip' : 'opacity-70'}`}>
@@ -118,11 +134,34 @@ export default function Godowns() {
                   <Button size="sm" variant="secondary" offline="pause" onClick={() => (setErrors({}), setEditing({ id: g.id, form: { name: g.name, code: g.code, address: g.address, pincode: g.pincode, tallyPosting: g.tallyPosting } }))}>
                     <Pencil className="h-3.5 w-3.5" /> Edit
                   </Button>
-                  <Button size="sm" variant="secondary" offline="pause" disabled={g.active && g.blockers.length > 0} title={g.blockers.join('; ') || undefined} onClick={() => toggle.mutate({ id: g.id, active: !g.active })}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    offline="pause"
+                    disabled={(g.active && g.blockers.length > 0)}
+                    busy={toggle.isPending && toggle.variables?.id === g.id}
+                    busyLabel={g.active ? 'Deactivating…' : 'Reactivating…'}
+                    tooltip={g.blockers.join('; ') || undefined}
+                    onClick={() =>
+                      toggle.mutate(
+                        { id: g.id, active: !g.active },
+                        { onSuccess: () => toast.success(g.active ? `${g.name} deactivated; its history stays in this book.` : `${g.name} is active again.`) },
+                      )
+                    }
+                  >
                     <Power className="h-3.5 w-3.5" /> {g.active ? 'Deactivate' : 'Reactivate'}
                   </Button>
                   {g.active && (
-                    <Button size="sm" variant="secondary" offline="pause" disabled={g.blockers.length > 0} title={g.blockers.join('; ') || undefined} onClick={() => void moveTo(g)}>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      offline="pause"
+                      disabled={g.blockers.length > 0}
+                      busy={move.isPending && move.variables?.id === g.id}
+                      busyLabel="Moving…"
+                      tooltip={g.blockers.join('; ') || undefined}
+                      onClick={() => void moveTo(g)}
+                    >
                       <ArrowRightLeft className="h-3.5 w-3.5" /> Move to {data && SISTER[data.company.code]}
                     </Button>
                   )}
@@ -142,7 +181,7 @@ export default function Godowns() {
             <Button variant="secondary" offline="ok" onClick={() => setEditing(null)}>
               Cancel
             </Button>
-            <Button disabled={save.isPending} onClick={submit}>
+            <Button busy={save.isPending} busyLabel="Saving…" onClick={submit}>
               Save godown
             </Button>
           </div>

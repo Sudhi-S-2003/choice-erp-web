@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# Choice ERP web app (real mode), for Kubernetes. Three stages, and only the last one ships:
+# Choice ERP web app, for Kubernetes. Three stages, and only the last one ships:
 #   build:   as the unprivileged `node` user, installs the locked dependencies and runs the lint, the tests, the type check
 #            and the build. An image exists only for code that passes them all.
 #   sws:     the official static-web-server image, pinned by version and digest, used only to take its binary.
@@ -10,23 +10,23 @@
 #
 # Where the API is differs per environment: the Deployment mounts its own config.json over /srv/web/config.json.
 
-FROM node:22-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 RUN chown node:node /app
 USER node
 ENV CI=true
 
-# Dependencies first, so a change in the code alone reuses this layer
+# Dependencies first, so a change in the code alone reuses this layer. No install scripts: npm 11 skips them unless
+# approved, and none is needed (esbuild's only re-checks the platform binary npm already installs; core-js's prints a
+# banner), so the build is the same on every machine.
 COPY --chown=node:node client/package.json client/package-lock.json ./
-RUN --mount=type=cache,target=/home/node/.npm,uid=1000,gid=1000 npm ci --no-audit --no-fund
+RUN --mount=type=cache,target=/home/node/.npm,uid=1000,gid=1000 npm ci --no-audit --no-fund --ignore-scripts
 
 COPY --chown=node:node client/ ./
-# build:real type-checks first. The demo's service worker is not part of real mode. Its sample scans (public/samples,
-# under 1 MB) stay: the desks run on practice data in the real app until Phase 2, and the scan desks use them.
+# build type-checks first, so an image exists only for code that passes lint, tests, types and the build.
 RUN npm run lint \
  && npm test \
- && npm run build:real \
- && rm -f dist-real/sw.js
+ && npm run build
 
 
 FROM joseluisq/static-web-server:2.44.1@sha256:94618e3d17802265a21926217e6f9e7832b311b6fbf5933684001739fafed06a AS sws
@@ -35,7 +35,7 @@ FROM joseluisq/static-web-server:2.44.1@sha256:94618e3d17802265a21926217e6f9e783
 FROM scratch AS runtime
 COPY --from=sws /static-web-server /static-web-server
 COPY sws.toml /etc/sws.toml
-COPY --from=build /app/dist-real /srv/web
+COPY --from=build /app/dist /srv/web
 
 # The essentials again, so the server starts right even if /etc/sws.toml cannot be read
 ENV SERVER_CONFIG_FILE=/etc/sws.toml \

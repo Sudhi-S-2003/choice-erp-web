@@ -1,11 +1,12 @@
-// Two modes, chosen when the app is built (VITE_APP_MODE, from `vite --mode real` and .env.real):
-// - demo (the default): the demo, unchanged, with its books in this browser;
-// - real: the real API, through the session's cookies.
-// Each loads only its own code.
+// The app's start: fonts and styles, then the real app (real/boot.tsx): the settings, the query cache, the session, and
+// the first render. Every screen reads and writes the live API through the session's cookies.
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import '@fontsource-variable/plus-jakarta-sans';
 import './index.css';
+import { installNumberWheelGuard } from './lib/numberWheel';
+import { bootReal } from './real/boot';
 
-if (import.meta.env.VITE_APP_MODE === 'real') void import('./real/boot').then((m) => m.bootReal());
-else void import('./demoBoot');
+// A wheel over a focused number field scrolls the page instead of changing the figure (lib/numberWheel.ts)
+installNumberWheelGuard();
+void bootReal();

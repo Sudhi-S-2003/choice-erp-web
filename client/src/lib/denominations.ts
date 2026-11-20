@@ -1,5 +1,4 @@
-// Notes and coins at the counter (Module H). Pure helpers shared by the counter service and the demo
-// history (which cannot import services without a cycle through the store).
+// Notes and coins at the counter (Module H). Pure helpers for the counter closing screen.
 import { round2 } from './calc';
 
 /** Notes and coins counted at the counter, ₹500 down to ₹1. */

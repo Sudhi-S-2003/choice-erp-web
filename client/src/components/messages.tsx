@@ -18,6 +18,23 @@ export function ErrorBox({ error, children }: { error?: Error | null; children?:
   );
 }
 
+/**
+ * A read that failed, in place of what it would have shown: never an empty list or a blank form that looks like real data.
+ * `what` names it ("the rules", "the waiting notes"); `onRetry` asks again (a query's refetch).
+ */
+export function LoadFailed({ error, onRetry, what }: { error?: Error | null; onRetry: () => unknown; what: string }) {
+  return (
+    <ErrorBox error={error}>
+      <span className="block">
+        Could not load {what}.{error?.message ? ` ${error.message}` : ''}
+      </span>
+      <button type="button" onClick={() => void onRetry()} className="mt-1.5 font-semibold text-rose-900 underline underline-offset-2 hover:text-rose-700 [@media(pointer:coarse)]:inline-flex [@media(pointer:coarse)]:min-h-[48px] [@media(pointer:coarse)]:items-center">
+        Try again
+      </button>
+    </ErrorBox>
+  );
+}
+
 export function Notice({ tone = 'info', children }: { tone?: 'info' | 'success'; children: ReactNode }) {
   const Icon = tone === 'success' ? CheckCircle2 : Info;
   return (

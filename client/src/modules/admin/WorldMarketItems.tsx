@@ -2,59 +2,100 @@
 // item in Tally: exact twins, normalised-name twins (flagged "check" until confirmed), links made by hand, WM-only
 // products, and products holding World Market stock with no WM- item yet (A5 creates WM-<name>). The supervisor
 // confirms a flagged link, unlinks a twin (it becomes a WM-only product) or links a WM-only product to a main one;
-// every change is audited. The MD may view.
+// every change is audited. The MD may view. Live: GET /inventory/items/world-market and its confirm, unlink and link.
+// The links page on the server with its own search, link and check filters; the counts are the whole book's.
 import { Check, Link2, Store, Unlink } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { Combobox, tokenMatch } from '../../components/Combobox';
-import { Badge, Button, Modal, Segmented, cx } from '../../components/ui';
-import { DEMO_ACCESS } from '../../data/demoAccess';
+import { useId, useMemo, useState } from 'react';
+import { LoadFailed } from '../../components/messages';
+import { moreMatches, SearchSelect, type SelectOption } from '../../components/SearchSelect';
+import { Badge, Button, EmptyState, Modal, Pagination, ResultsRegion, Segmented, SkeletonTable, cx } from '../../components/ui';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import type { WmLinkView } from '../../api/adminViews';
+import type { WmShow } from '../../api/settings';
+import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useItems, useWorldMarketLinks } from '../../hooks/useApi';
+import { useAdminActions } from '../../hooks/useAdminActions';
+import { useAction, useItemSearch } from '../../hooks/useApi';
+import { useDebouncedValue } from '../../hooks/useDebounce';
+import { useWorldMarketPage } from '../../hooks/useSupervisorPages';
 import { formatQty } from '../../lib/format';
-import { api } from '../../services/api';
-import type { ItemView } from '../../services/views';
-import { WM_LINK_LABEL, type WmLinkRow } from '../../services/worldMarket';
+import { WM_LINK_LABEL } from '../../domain/worldMarket';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import { SettingsShell } from './SettingsPage';
 
-type Show = 'CHECK' | 'ALL' | 'WM_ONLY' | 'NONE';
+type Show = WmShow;
 
 const LINK_TONE = { EXACT: 'emerald', NORMALISED: 'amber', MANUAL: 'indigo', WM_ONLY: 'violet', NONE: 'slate' } as const;
-const SHOW_MAX = 200;
+const PAGE_SIZES = [25, 50, 100] as const;
+/** The service takes an unlink reason of 3 to 200 characters. */
+const REASON_MIN = 3;
+const REASON_MAX = 200;
+
+/** The main product chosen for a WM-only item: kept by itself, whatever the next search finds. */
+interface Target {
+  id: string;
+  name: string;
+  sku: string;
+  primaryUom: string;
+  gstRate: number;
+}
 
 export default function WorldMarketItems() {
-  const { data } = useWorldMarketLinks();
-  const { data: items = [] } = useItems('');
   const actor = useActor();
-  const canEdit = actor.can(DEMO_ACCESS.worldMarketEdit);
+  const admin = useAdminActions();
+  const canEdit = actor.can(DESK_ACCESS.worldMarketEdit);
   const [show, setShow] = useState<Show>('ALL');
   const [q, setQ] = useState('');
-  const [linking, setLinking] = useState<WmLinkRow | null>(null);
-  const [target, setTarget] = useState<ItemView | null>(null);
-  const confirm = useAction((id: string) => api.confirmWmLink(id, actor.id));
-  const unlink = useAction(({ id, reason }: { id: string; reason: string }) => api.unlinkWm(id, reason, actor.id));
-  const link = useAction(({ id, targetId }: { id: string; targetId: string }) => api.linkWm(id, targetId, actor.id));
+  // One request when typing pauses, not one per key
+  const search = useDebouncedValue(q.trim());
+  const [page, setPage] = useState(1);
+  const [size, setSize] = useState<number>(PAGE_SIZES[0]);
+  const { data, error, isLoading, isFetching, refetch } = useWorldMarketPage({ page, limit: size, search, show });
+  const [linking, setLinking] = useState<WmLinkView | null>(null);
+  const [target, setTarget] = useState<Target | null>(null);
+  const [targetText, setTargetText] = useState('');
+  const fieldId = useId();
+  const confirm = useAction((id: string) => admin.confirmWmLink(id));
+  const unlink = useAction(({ id, reason }: { id: string; reason: string }) => admin.unlinkWm(id, reason));
+  const link = useAction(({ id, targetId }: { id: string; targetId: string }) => admin.linkWm(id, targetId));
 
-  const rows = useMemo(() => {
-    const all = data?.rows ?? [];
-    const k = q.trim().toLowerCase();
-    return all
-      .filter((r) => (show === 'ALL' ? true : show === 'CHECK' ? r.check : r.link === show))
-      .filter((r) => !k || `${r.item.name} ${r.mainTallyName ?? ''} ${r.wmTallyName} ${r.item.sku}`.toLowerCase().includes(k));
-  }, [data, show, q]);
-  // Main products a WM-only item can join: a Main Location item without a WM- twin (the service re-checks unit and GST).
-  const candidates = useMemo(() => items.filter((i) => i.wmLink !== 'WM_ONLY' && !i.wmTallyName && (!linking || i.id !== linking.item.id)), [items, linking]);
+  const rows = data?.rows ?? [];
+  // Main products a WM-only item can join: a Main Location item without a WM- twin (the service re-checks unit and GST),
+  // searched on the server as the supervisor types
+  const targetSearch = useItemSearch(targetText, !!linking);
+  const found = targetSearch.data?.rows;
+  const candidates = useMemo(() => (found ?? []).filter((i) => i.wmLink !== 'WM_ONLY' && !i.wmTallyName && (!linking || i.id !== linking.itemId)), [found, linking]);
+  const targetOptions = useMemo<SelectOption[]>(
+    () =>
+      candidates.map((i) => {
+        const fits = !!linking && i.primaryUom === linking.primaryUom && i.gstRate === linking.gstRate;
+        return { value: i.id, label: i.name, hint: `${i.sku} · ${i.primaryUom} · GST ${i.gstRate}%${fits ? '' : ' (unit or GST differs)'}` };
+      }),
+    [candidates, linking],
+  );
+  const pickTarget = (id: string) => {
+    const i = candidates.find((c) => c.id === id);
+    setTarget(i ? { id: i.id, name: i.name, sku: i.sku, primaryUom: i.primaryUom, gstRate: i.gstRate } : null);
+  };
+  // A new filter or search starts again at the first page
+  const refine =
+    <T,>(set: (v: T) => void) =>
+    (v: T) => {
+      set(v);
+      setPage(1);
+    };
 
-  const doUnlink = async (r: WmLinkRow) => {
+  const doUnlink = async (r: WmLinkView) => {
     const reason = await askNote({
-      title: `Unlink ${r.wmTallyName} from ${r.item.name}?`,
+      title: `Unlink ${r.wmTallyName} from ${r.name}?`,
       message: 'The WM- item becomes its own World Market-only product and takes the World Market stock with it. Only before that stock has been used.',
       label: 'Reason',
       confirmLabel: 'Unlink',
       tone: 'warning',
     });
-    if (reason) unlink.mutate({ id: r.item.id, reason }, { onSuccess: (p) => toast.success(`${p.name} is now a World Market-only product.`) });
+    if (reason && (reason.length < REASON_MIN || reason.length > REASON_MAX)) return toast.error(`Not unlinked: the reason takes ${REASON_MIN} to ${REASON_MAX} characters.`);
+    if (reason) unlink.mutate({ id: r.itemId, reason }, { onSuccess: (p) => toast.success(`${p.name} is now a World Market-only product.`) });
   };
 
   if (data && !data.applies) {
@@ -89,7 +130,7 @@ export default function WorldMarketItems() {
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <Segmented<Show>
           value={show}
-          onChange={setShow}
+          onChange={refine(setShow)}
           options={[
             { value: 'ALL', label: 'All' },
             { value: 'CHECK', label: `To check${c?.check ? ` (${c.check})` : ''}` },
@@ -97,60 +138,117 @@ export default function WorldMarketItems() {
             { value: 'NONE', label: 'No WM- item' },
           ]}
         />
-        <input className="input h-9 min-w-[12rem] flex-1 py-1 text-sm" placeholder="Filter by name, Tally name or SKU…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <SearchFilterBar className="min-w-[12rem] flex-1" search={{ value: q, onChange: refine(setQ), placeholder: 'Filter by name, Tally name or SKU…', label: 'Filter World Market items' }} keysName="World Market items" />
       </div>
-      {rows.length > SHOW_MAX && <p className="mb-2 text-xs text-slate-500">Showing {SHOW_MAX} of {rows.length}: type in the filter to narrow.</p>}
-      <ul className="space-y-2">
-        {rows.slice(0, SHOW_MAX).map((r) => (
-          <li key={r.item.id} className={cx('card p-4', r.check && 'ring-1 ring-amber-300')}>
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-900">
-                  <Store className="h-4 w-4 text-slate-400" /> {r.item.name}
-                  <Badge tone={LINK_TONE[r.link]}>{WM_LINK_LABEL[r.link]}</Badge>
-                  {r.check && <Badge tone="amber">Check</Badge>}
+      {/* Everything the list shows takes this place (its first load, a failed read, the links, nothing matching, the pages),
+          so a shorter answer never pulls the filter up while someone types */}
+      <ResultsRegion aria-busy={isFetching || undefined}>
+        {isLoading && <SkeletonTable columns={3} rows={6} widths={[2.6, 1, 1]} tableOnly label="Loading the World Market links…" />}
+        {error && !data && (
+          <div className="mb-4">
+            <LoadFailed error={error} onRetry={refetch} what="the World Market links" />
+          </div>
+        )}
+        <ul className="space-y-2">
+          {rows.map((r) => (
+            <li key={r.itemId} className={cx('card p-4', r.check && 'ring-1 ring-amber-300')}>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-900">
+                    <Store className="h-4 w-4 text-slate-400" /> {r.name}
+                    <Badge tone={LINK_TONE[r.link]}>{WM_LINK_LABEL[r.link]}</Badge>
+                    {r.check && <Badge tone="amber">Check</Badge>}
+                  </div>
+                  <div className="mt-1 grid gap-0.5 font-mono text-[11px] text-slate-500">
+                    <span>Main → {r.mainTallyName ?? '— (no Main Location item)'}</span>
+                    <span>World Market → {r.wmTallyName}{r.link === 'NONE' ? ' (A5 creates it)' : ''}</span>
+                  </div>
+                  {r.note && <div className="mt-1 text-xs text-amber-800">{r.note}</div>}
+                  <div className="mt-1 text-xs text-slate-500">
+                    {r.sku} · {r.primaryUom}{r.gstRate != null && ` · GST ${r.gstRate}%`} · stock Main {formatQty(r.stockMain, r.precision)} · World Market {formatQty(r.stockWm, r.precision)}
+                  </div>
                 </div>
-                <div className="mt-1 grid gap-0.5 font-mono text-[11px] text-slate-500">
-                  <span>Main → {r.mainTallyName ?? '— (no Main Location item)'}</span>
-                  <span>World Market → {r.wmTallyName}{r.link === 'NONE' ? ' (A5 creates it)' : ''}</span>
-                </div>
-                {r.note && <div className="mt-1 text-xs text-amber-800">{r.note}</div>}
-                <div className="mt-1 text-xs text-slate-500">
-                  {r.item.sku} · {r.item.primaryUom} · GST {r.item.gstRate}% · stock Main {formatQty(r.stockMain, r.item.uomPrecision)} · World Market {formatQty(r.stockWm, r.item.uomPrecision)}
-                </div>
+                {canEdit && (
+                  <div className="flex flex-wrap gap-2">
+                    {r.check && (
+                      <Button
+                        size="sm"
+                        variant="success"
+                       
+                        busy={confirm.isPending && confirm.variables === r.itemId}
+                        busyLabel="Confirming…"
+                        onClick={() => confirm.mutate(r.itemId, { onSuccess: () => toast.success(`${r.name}: link confirmed.`) })}
+                      >
+                        <Check className="h-3.5 w-3.5" /> Confirm
+                      </Button>
+                    )}
+                    {(r.link === 'EXACT' || r.link === 'NORMALISED' || r.link === 'MANUAL') && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        offline="pause"
+                       
+                        busy={unlink.isPending && unlink.variables?.id === r.itemId}
+                        busyLabel="Unlinking…"
+                        onClick={() => void doUnlink(r)}
+                      >
+                        <Unlink className="h-3.5 w-3.5" /> Unlink
+                      </Button>
+                    )}
+                    {r.link === 'WM_ONLY' && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        offline="pause"
+                        onClick={() => {
+                          setTarget(null);
+                          setTargetText('');
+                          setLinking(r);
+                        }}
+                      >
+                        <Link2 className="h-3.5 w-3.5" /> Link to a product
+                      </Button>
+                    )}
+                  </div>
+                )}
               </div>
-              {canEdit && (
-                <div className="flex flex-wrap gap-2">
-                  {r.check && (
-                    <Button size="sm" variant="success" disabled={confirm.isPending} onClick={() => confirm.mutate(r.item.id, { onSuccess: () => toast.success(`${r.item.name}: link confirmed.`) })}>
-                      <Check className="h-3.5 w-3.5" /> Confirm
-                    </Button>
-                  )}
-                  {(r.link === 'EXACT' || r.link === 'NORMALISED' || r.link === 'MANUAL') && (
-                    <Button size="sm" variant="secondary" offline="pause" onClick={() => void doUnlink(r)}>
-                      <Unlink className="h-3.5 w-3.5" /> Unlink
-                    </Button>
-                  )}
-                  {r.link === 'WM_ONLY' && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      offline="pause"
-                      onClick={() => {
-                        setTarget(null);
-                        setLinking(r);
-                      }}
-                    >
-                      <Link2 className="h-3.5 w-3.5" /> Link to a product
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
-      {data && rows.length === 0 && <p className="text-sm text-slate-500">Nothing to show.</p>}
+            </li>
+          ))}
+        </ul>
+        {data && rows.length === 0 && (
+          <EmptyState
+            icon={Store}
+            title={search || show !== 'ALL' ? 'No product matches this filter' : 'No World Market links to review'}
+            description={search || show !== 'ALL' ? 'Check the spelling, or show all the links.' : 'No product has a World Market stock item in Tally or World Market stock.'}
+            actionLabel={search || show !== 'ALL' ? 'Show all' : undefined}
+            onAction={
+              search || show !== 'ALL'
+                ? () => {
+                    setQ('');
+                    setShow('ALL');
+                    setPage(1);
+                  }
+                : undefined
+            }
+          />
+        )}
+        {data && data.matching > 0 && (
+          <Pagination
+            page={page}
+            pageSize={size}
+            total={data.matching}
+            onPageChange={setPage}
+            onPageSizeChange={(s) => {
+              setSize(s);
+              setPage(1);
+            }}
+            pageSizeOptions={PAGE_SIZES}
+            loading={isFetching}
+            noun="links"
+            className="mt-3"
+          />
+        )}
+      </ResultsRegion>
 
       <Modal
         open={!!linking}
@@ -163,11 +261,13 @@ export default function WorldMarketItems() {
               Cancel
             </Button>
             <Button
-              disabled={!target || link.isPending}
+              disabled={!target}
+              busy={link.isPending}
+              busyLabel="Linking…"
               onClick={() =>
                 linking &&
                 target &&
-                link.mutate({ id: linking.item.id, targetId: target.id }, { onSuccess: (p) => (setLinking(null), toast.success(`${linking.wmTallyName} is now ${p.name}'s World Market stock.`)) })
+                link.mutate({ id: linking.itemId, targetId: target.id }, { onSuccess: (p) => (setLinking(null), toast.success(`${linking.wmTallyName} is now ${p.name}'s World Market stock.`)) })
               }
             >
               <Link2 className="h-4 w-4" /> Link
@@ -178,25 +278,31 @@ export default function WorldMarketItems() {
         {linking && (
           <div className="space-y-3 text-sm">
             <p className="text-slate-600">
-              {linking.item.primaryUom} · GST {linking.item.gstRate}%: the main product must have the same unit and GST rate, and no WM- item of its own.
+              {linking.primaryUom}
+              {linking.gstRate != null && ` · GST ${linking.gstRate}%`}: the main product must have the same unit and GST rate, and no WM- item of its own.
             </p>
-            <Combobox<ItemView>
-              options={candidates}
-              value={target}
-              getKey={(i) => i.id}
-              getLabel={(i) => `${i.sku} — ${i.name}`}
-              filter={(i, query) => tokenMatch(query, i.sku, i.name, i.tallyName ?? '')}
-              onSelect={setTarget}
-              placeholder="Search the main product…"
-              renderOption={(i) => (
-                <div className="flex justify-between gap-2">
-                  <span className="font-medium text-slate-900">{i.name}</span>
-                  <span className={cx('text-xs', i.primaryUom === linking.item.primaryUom && i.gstRate === linking.item.gstRate ? 'text-emerald-700' : 'text-rose-600')}>
-                    {i.primaryUom} · {i.gstRate}%
-                  </span>
-                </div>
+            <div>
+              <label htmlFor={`${fieldId}-target`} className="label">
+                Main product
+              </label>
+              <SearchSelect
+                id={`${fieldId}-target`}
+                value={target?.id ?? ''}
+                onChange={pickTarget}
+                options={targetOptions}
+                onSearch={setTargetText}
+                loading={targetSearch.isFetching}
+                more={moreMatches(found?.length ?? 0, targetSearch.data?.total)}
+                selectedLabel={target ? `${target.sku} — ${target.name}` : undefined}
+                searchPlaceholder="Name, SKU, brand or code"
+                placeholder="Search the main product…"
+              />
+              {target && (target.primaryUom !== linking.primaryUom || target.gstRate !== linking.gstRate) && (
+                <p className="mt-1 text-xs text-rose-700">
+                  {target.name} is {target.primaryUom} at GST {target.gstRate}%: the service refuses a link whose unit or GST rate differs.
+                </p>
               )}
-            />
+            </div>
           </div>
         )}
       </Modal>

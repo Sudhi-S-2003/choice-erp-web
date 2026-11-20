@@ -1,35 +1,81 @@
 // E: supplier payments — cash (from the billing counter), bank or cheque, full or part, oldest-first or
 // to chosen bills, the way customer collections allocate. Each payment has a PAY voucher PDF.
+// Stage 8: the register pages on the server (GET /payables/payments, `search` on voucher, reference and supplier).
+// U14: a `?pay=` link reads that one payment (GET /payables/payments/:id, the 19 Nov 2026 update), never the whole register.
 import { Banknote, FileText, Wallet } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useKeys } from '../../keyboard/useKeys';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Button, EmptyState, Modal, PageHeader, Segmented, cx } from '../../components/ui';
-import { DEMO_ACCESS } from '../../data/demoAccess';
+import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
+import { LoadFailed, Notice } from '../../components/messages';
+import { Pagination } from '../../components/Pagination';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { SearchSelect } from '../../components/SearchSelect';
+import { Button, DateField, EmptyState, Modal, NumberInput, PageHeader, ResultsRegion, Segmented, cx, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
+import { VirtualList, blockSpacer, tableSpacer } from '../../components/VirtualList';
+import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useSupplierLedger, useSupplierPayments, useSuppliers } from '../../hooks/useApi';
+import { useAction, useSupplierPayment } from '../../hooks/useApi';
+import { usePaymentPage, useSettled } from '../../hooks/usePagedLists';
+import { usePageState } from '../../hooks/usePager';
+import { useSupplierLedgerPage, useSupplierSearch } from '../../hooks/usePurchaseLists';
 import { round2 } from '../../lib/calc';
 import { formatDate, formatDateTime, formatINR } from '../../lib/format';
 import { pdfFileName } from '../../lib/pdf';
-import { api } from '../../services/api';
-import { allocatePayment } from '../../services/collections';
-import { localDate } from '../../services/orders';
-import { PAY_MODE_LABEL, type PaymentView } from '../../services/payables';
+import { usePurchaseActions } from '../../hooks/usePurchaseActions';
+import { paymentReferenceProblem } from '../../api/procurement';
+import { allocatePayment } from '../../domain/collections';
+import { localDate } from '../../domain/orders';
+import { PAY_MODE_LABEL, type PaymentView } from '../../domain/payables';
+import { confirm } from '../../store/confirm';
 import { toast } from '../../store/toast';
+import { paymentConfirmation } from './purchaseRules';
 import type { SupplierPayMode } from '../../types';
 import { DownloadButton } from '../documents/Downloads';
 import { BillStatusBadge, PaymentVoucherSheet } from './shared';
 import { TallyChip } from '../../components/TallyChip';
 
-export const VoucherButton = ({ payment, size = 'sm' }: { payment: PaymentView; size?: 'sm' | 'md' }) => (
+const NO_PAYMENTS: PaymentView[] = [];
+
+/** The supplier's name, a link to their ledger for those who may read it. */
+function SupplierLink({ id, name, className }: { id: string; name: string; className?: string }) {
+  const actor = useActor();
+  return actor.can(DESK_ACCESS.supplierLedgerView) ? (
+    <Link to={`/purchase/suppliers/${id}`} className={cx(className, 'text-brand-700 hover:underline')}>
+      {name}
+    </Link>
+  ) : (
+    <span className={cx(className, 'text-slate-900')}>{name}</span>
+  );
+}
+
+export const VoucherButton =({ payment, size = 'sm' }: { payment: PaymentView; size?: 'sm' | 'md' }) => (
   <DownloadButton size={size} label="Voucher PDF" icon={<FileText className="h-3.5 w-3.5" />} fileName={pdfFileName(payment.voucherNo, 'payment-voucher')} build={() => [<PaymentVoucherSheet key="v" payment={payment} />]} />
 );
 
 export default function Payments() {
-  const { data: payments = [] } = useSupplierPayments();
+  const tableBox = useRef<HTMLDivElement>(null);
+  const cardBox = useRef<HTMLDivElement>(null);
   const [params, setParams] = useSearchParams();
   const [paying, setPaying] = useState(false);
+  const [search, setSearch] = useState('');
   const actor = useActor();
+  const canPay = actor.heldCan(DESK_ACCESS.supplierPay);
+  // F5 (Payment) on this screen opens "Pay a supplier", as in Tally; without the permission it does what it does elsewhere
+  useKeys('Supplier payments', [{ id: 'payment', run: () => (canPay ? setPaying(true) : false) }]);
+  // The search goes to the server once typing pauses; a new search opens on page 1
+  const settled = useSettled(search.trim());
+  const pages = usePageState(settled);
+  const { data, isLoading, isFetching, error, refetch } = usePaymentPage({ page: pages.page, limit: pages.pageSize, search: settled });
+  const payments = data?.rows ?? NO_PAYMENTS;
+  const refreshing = isFetching && !isLoading;
+  // ?pay=<id> (links from a bill and a supplier's ledger): highlighted on this page, else read on its own and shown above
+  // the list; one this book does not have says so
   const focus = params.get('pay');
+  const onPage = !!focus && payments.some((p) => p.id === focus);
+  const one = useSupplierPayment(focus && !onPage ? focus : null);
+  const linked = focus && !onPage ? (one.data ?? null) : null;
+  const linkMissing = !!focus && !onPage && one.data === null;
   return (
     <div className="space-y-4">
       <PageHeader
@@ -37,63 +83,151 @@ export default function Payments() {
         title="Supplier payments"
         subtitle="Cash comes out of the billing counter drawer and shows as an expense line in that day's counter closing."
         actions={
-          actor.heldCan(DEMO_ACCESS.supplierPay) && (
+          canPay && (
             <Button onClick={() => setPaying(true)}>
               <Wallet className="h-4 w-4" /> Pay a supplier
             </Button>
           )
         }
       />
-      {payments.length === 0 ? (
-        <EmptyState icon={<Banknote className="h-7 w-7" />} title="No payments yet" hint="Pay a supplier against their open bills." />
-      ) : (
-        <div className="card overflow-x-auto">
-          <table className="w-full min-w-[920px] text-sm">
-            <thead className="table-head tint-cash">
-              <tr>
-                <th className="px-4 py-3">Voucher</th>
-                <th className="px-3 py-3">Supplier</th>
-                <th className="px-3 py-3">Mode</th>
-                <th className="px-3 py-3">Against</th>
-                <th className="px-3 py-3 text-right">Amount</th>
-                <th className="px-3 py-3" />
-              </tr>
-            </thead>
-            <tbody>
-              {payments.map((p) => (
-                <tr key={p.id} className={cx('border-t border-slate-100', focus === p.id && 'bg-brand-50/60')}>
-                  <td className="px-4 py-3">
-                    <div className="font-mono text-[13px] font-semibold">{p.voucherNo}</div>
-                    <TallyChip kind="SUPPLIER_PAYMENT" docId={p.id} />
-                    <div className="text-xs text-slate-500">
-                      {formatDateTime(p.createdAt)} · {p.paidBy}
-                    </div>
-                  </td>
-                  <td className="px-3 py-3">
-                    <Link to={`/purchase/suppliers/${p.supplierId}`} className="font-medium text-brand-700 hover:underline">
-                      {p.supplier.name}
-                    </Link>
-                  </td>
-                  <td className="px-3 py-3 text-slate-600">
-                    {PAY_MODE_LABEL[p.mode]}
-                    {p.reference && <div className="font-mono text-xs text-slate-500">{p.reference}</div>}
-                  </td>
-                  <td className="px-3 py-3 text-xs text-slate-600">{p.allocations.map((a) => `${a.ref} (${a.supplierBillNo})`).join(', ')}</td>
-                  <td className="px-3 py-3 text-right font-semibold tabular-nums">{formatINR(p.amount)}</td>
-                  <td className="px-3 py-3 text-right">
-                    <VoucherButton payment={p} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <SearchFilterBar search={{ value: search, onChange: setSearch, placeholder: 'Voucher, reference or supplier', label: 'Search supplier payments' }} keysName="Supplier payments" />
+      {focus && !onPage && one.error && <LoadFailed error={one.error} onRetry={one.refetch} what="the linked payment" />}
+      {linkMissing && (
+        <div className="flex flex-wrap items-center gap-3">
+          <Notice>That payment is not in this book. It may belong to the other book: switch with F3 and open the link again.</Notice>
+          <button type="button" className="text-xs font-semibold text-brand-700" onClick={() => setParams({})}>
+            Clear the link
+          </button>
         </div>
       )}
-      {focus && (
-        <button type="button" className="text-xs font-semibold text-brand-700" onClick={() => setParams({})}>
-          Clear highlight
-        </button>
+      {linked && (
+        <div className="card p-4 ring-2 ring-brand-400" aria-label={`Payment ${linked.voucherNo}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-[13px] font-semibold">{linked.voucherNo}</span>
+            <span className="font-semibold tabular-nums">{formatINR(linked.amount)}</span>
+          </div>
+          <SupplierLink id={linked.supplierId} name={linked.supplier.name} className="mt-1 block font-medium" />
+          <div className="mt-0.5 text-xs text-slate-600">
+            {formatDateTime(linked.createdAt)} · {linked.paidBy} · {PAY_MODE_LABEL[linked.mode]}
+            {linked.reference ? ` ${linked.reference}` : ''}
+          </div>
+          <div className="mt-1 text-xs text-slate-600">{linked.allocations.map((a) => `${a.ref} (${a.supplierBillNo})`).join(', ')}</div>
+          <div className="mt-2 flex flex-wrap items-center gap-3">
+            <VoucherButton payment={linked} />
+            <button type="button" className="text-xs font-semibold text-brand-700" onClick={() => setParams({})}>
+              Clear highlight
+            </button>
+          </div>
+        </div>
       )}
+      {/* The results keep their place while the search changes: the search box never moves */}
+      <ResultsRegion aria-busy={refreshing || undefined}>
+        {error && !data ? (
+          <LoadFailed error={error} onRetry={refetch} what="the supplier payments" />
+        ) : isLoading ? (
+          <SkeletonTable columns={6} rows={8} widths={[1.6, 1.6, 1.2, 2, 1, 0.9]} label="Loading payments…" />
+        ) : payments.length === 0 ? (
+          settled ? (
+            <EmptyState
+              icon={Banknote}
+              title="No payments match the search"
+              description="Search looks at the voucher number, the bank or cheque reference and the supplier. Check the spelling, or clear the search."
+              actionLabel="Clear the search"
+              onAction={() => setSearch('')}
+            />
+          ) : (
+            <EmptyState
+              icon={Banknote}
+              title="No supplier payments yet"
+              description="Pay a supplier against their open bills: each payment gets a PAY voucher to download for the supplier."
+              {...(canPay ? { actionLabel: 'Pay a supplier', onAction: () => setPaying(true) } : {})}
+            />
+          )
+        ) : (
+          <div className="relative">
+            <PageLoadingIndicator active={refreshing} />
+            {error && <LoadFailed error={error} onRetry={refetch} what="the latest payments" />}
+            <div ref={cardBox} className="md:hidden">
+              <ul aria-label="Supplier payments">
+                <VirtualList rows={payments} scrollRef={cardBox} estimate={150} getKey={(p) => p.id} spacer={blockSpacer}>
+                  {(p, measure) => (
+                    <li {...measure} className="pb-2">
+                      <div className={cx('card p-4', focus === p.id && 'ring-2 ring-brand-400')}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-[13px] font-semibold">{p.voucherNo}</span>
+                          <span className="font-semibold tabular-nums">{formatINR(p.amount)}</span>
+                        </div>
+                        <SupplierLink id={p.supplierId} name={p.supplier.name} className="mt-1 block break-words font-medium" />
+                        <div className="mt-0.5 text-xs text-slate-600 [overflow-wrap:anywhere]">
+                          {formatDateTime(p.createdAt)} · {p.paidBy} · {PAY_MODE_LABEL[p.mode]}
+                          {p.reference ? ` ${p.reference}` : ''}
+                        </div>
+                        <div className="mt-1 text-xs text-slate-600 [overflow-wrap:anywhere]">{p.allocations.map((a) => `${a.ref} (${a.supplierBillNo})`).join(', ')}</div>
+                        <div className="mt-2">
+                          <VoucherButton payment={p} />
+                        </div>
+                      </div>
+                    </li>
+                  )}
+                </VirtualList>
+              </ul>
+            </div>
+            {/* Every column at every width: a narrow window scrolls the table sideways (with the cue) instead of hiding Against.
+                Fixed column widths: a search changes the rows, never where the columns are */}
+            <TableScroll label="Supplier payments" stickyFirst className="card hidden md:block" scrollRef={tableBox}>
+              <Table className="min-w-[940px]">
+                <THead tint="cash">
+                  <TH width="11rem">Voucher</TH>
+                  <TH>Supplier</TH>
+                  <TH width="9rem">Mode</TH>
+                  <TH width="13rem">Against</TH>
+                  <TH numeric width="8rem">
+                    Amount
+                  </TH>
+                  <TH width="9rem">
+                    <span className="sr-only">Voucher PDF</span>
+                  </TH>
+                </THead>
+                <TBody>
+                  <VirtualList rows={payments} scrollRef={tableBox} estimate={77} getKey={(p) => p.id} spacer={tableSpacer(6)}>
+                    {(p, measure) => (
+                      <TR {...measure} selected={focus === p.id}>
+                        <TD>
+                          <div className="whitespace-nowrap font-mono text-[13px] font-semibold">{p.voucherNo}</div>
+                          <TallyChip kind="SUPPLIER_PAYMENT" docId={p.id} />
+                          <div className="text-xs text-slate-600">
+                            <span className="whitespace-nowrap">{formatDateTime(p.createdAt)}</span> · <span className="break-words">{p.paidBy}</span>
+                          </div>
+                        </TD>
+                        <TD className="break-words">
+                          <SupplierLink id={p.supplierId} name={p.supplier.name} className="font-medium" />
+                        </TD>
+                        <TD className="text-slate-600">
+                          {PAY_MODE_LABEL[p.mode]}
+                          {p.reference && <div className="font-mono text-xs text-slate-600 [overflow-wrap:anywhere]">{p.reference}</div>}
+                        </TD>
+                        <TD className="text-xs text-slate-600 [overflow-wrap:anywhere]">{p.allocations.map((a) => `${a.ref} (${a.supplierBillNo})`).join(', ')}</TD>
+                        <TD numeric className="font-semibold">
+                          {formatINR(p.amount)}
+                        </TD>
+                        <TD align="right">
+                          <VoucherButton payment={p} />
+                        </TD>
+                      </TR>
+                    )}
+                  </VirtualList>
+                </TBody>
+              </Table>
+            </TableScroll>
+            <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="payments" loading={refreshing} />
+          </div>
+        )}
+        {focus && !linked && (
+          <button type="button" className="mt-4 text-xs font-semibold text-brand-700" onClick={() => setParams({})}>
+            Clear highlight
+          </button>
+        )}
+      </ResultsRegion>
       <PayModal open={paying} onClose={() => setPaying(false)} />
     </div>
   );
@@ -102,9 +236,19 @@ export default function Payments() {
 /** Pay a supplier (from the payments page, or from a supplier's ledger with `supplierId` fixed). */
 export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; onClose: () => void; supplierId?: string }) {
   const actor = useActor();
-  const { data: suppliers = [] } = useSuppliers();
   const [supplierId, setSupplierId] = useState(fixed ?? '');
-  const { data: ledger } = useSupplierLedger(supplierId || undefined);
+  const supplierField = useId();
+  const chequeDateField = useId();
+  // The supplier picker searches the server (name, code or GSTIN), one page of matches per pause in typing
+  const [supplierText, setSupplierText] = useState('');
+  const suppliers = useSupplierSearch(supplierText, open && !fixed);
+  const supplierOptions = useMemo(
+    () => suppliers.rows.map((s) => ({ value: s.id, label: `${s.code} · ${s.name} — ${formatINR(s.outstanding)} payable`, hint: [s.city, s.gstin].filter(Boolean).join(' · ') })),
+    [suppliers.rows],
+  );
+  // The supplier, its open bills and their ageing come with any page of its ledger: one entry asked for, not the whole ledger
+  const { data: page, error: ledgerError, refetch: refetchLedger } = useSupplierLedgerPage(supplierId || undefined, 1, 1);
+  const ledger = page?.supplier.id === supplierId ? page : undefined;
   const [mode, setMode] = useState<SupplierPayMode>('BANK');
   const [allocation, setAllocation] = useState<'OLDEST_FIRST' | 'SELECTED'>('OLDEST_FIRST');
   const [selected, setSelected] = useState<string[]>([]);
@@ -140,14 +284,35 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
       return { allocations: [], error: (e as Error).message };
     }
   }, [payable, amount, allocation, selected]);
+  const purchase = usePurchaseActions();
+  const [done, setDone] = useState<PaymentView | null>(null);
   const pay = useAction(() =>
-    api.paySupplier(
+    purchase.paySupplier(
       { supplierId, mode, amount, reference: f.reference, bankName: f.bankName, chequeDate: mode === 'CHEQUE' ? f.chequeDate : undefined, allocation, billIds: allocation === 'SELECTED' ? selected : [], note: f.note },
       actor.id,
     ),
   );
-  const { data: payments = [] } = useSupplierPayments();
-  const doneView = doneId ? payments.find((p) => p.id === doneId) ?? null : null;
+  // The service's own rule: a bank transfer needs its UTR, a cheque its 6-digit number
+  const referenceProblem = paymentReferenceProblem(mode, f.reference);
+  const payNow = async () => {
+    // A payment has no reversal route: say exactly what is paid, to whom and how, before it is sent
+    const words = paymentConfirmation({ amount, supplierName: ledger?.supplier.name ?? 'the supplier', mode, reference: f.reference, billCount: preview.allocations.length });
+    if (!(await confirm({ ...words, tone: 'warning' }))) return;
+    pay.mutate(undefined, {
+      onSuccess: (p) => {
+        toast.success(`${p.voucherNo}: ${formatINR(p.amount)} paid${p.fromCounter ? ' from the counter' : ''}.`);
+        setDone(p as PaymentView);
+        setDoneId(p.id);
+      },
+    });
+  };
+  // The saved voucher for the print view: the payment the service answered, with the supplier's address from its ledger
+  // (already on screen), so nothing more is read
+  const doneView = useMemo(() => {
+    if (!doneId || done?.id !== doneId) return null;
+    const s = ledger?.supplier;
+    return s && s.id === done.supplierId ? { ...done, supplier: { ...done.supplier, gstin: s.gstin || done.supplier.gstin, stateCode: s.stateCode, address: s.address, city: s.city, phone: s.phone, email: s.email, paymentTermsDays: s.paymentTermsDays } } : done;
+  }, [doneId, done, ledger]);
 
   return (
     <Modal
@@ -168,15 +333,11 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
               Close
             </Button>
             <Button
-              disabled={!supplierId || amount <= 0 || !!preview.error || pay.isPending}
-              onClick={() =>
-                pay.mutate(undefined, {
-                  onSuccess: (p) => {
-                    toast.success(`${p.voucherNo}: ${formatINR(p.amount)} paid${p.fromCounter ? ' from the counter' : ''}.`);
-                    setDoneId(p.id);
-                  },
-                })
-              }
+              disabled={!supplierId || !ledger || amount <= 0 || !!preview.error || !!referenceProblem}
+              tooltip={referenceProblem ?? undefined}
+              busy={pay.isPending}
+              busyLabel="Paying…"
+              onClick={() => void payNow()}
             >
               <Wallet className="h-4 w-4" /> Pay {amount > 0 ? formatINR(amount) : ''}
             </Button>
@@ -189,7 +350,7 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
           {doneView.allocations.map((a) => (
             <li key={a.billId} className="flex justify-between border-t border-slate-100 py-1.5">
               <span className="font-mono">
-                {a.ref} <span className="font-sans text-xs text-slate-500">({a.supplierBillNo})</span>
+                {a.ref} <span className="font-sans text-xs text-slate-600">({a.supplierBillNo})</span>
               </span>
               <span className="tabular-nums">{formatINR(a.amount)}</span>
             </li>
@@ -198,18 +359,30 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
       ) : (
         <div className="space-y-4">
           {!fixed && (
-            <label className="block">
-              <span className="label">Supplier</span>
-              <select className="input" value={supplierId} onChange={(e) => (setSupplierId(e.target.value), setSelected([]))}>
-                <option value="">Choose a supplier…</option>
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.code} · {s.name} — {formatINR(s.outstanding)} payable
-                  </option>
-                ))}
-              </select>
-            </label>
+            // A <div> with label-for, not a wrapping <label>: a click in the open list would reach the label and reopen it
+            <div>
+              <label htmlFor={supplierField} className="label">
+                Supplier
+              </label>
+              <SearchSelect
+                id={supplierField}
+                placeholder="Choose a supplier…"
+                value={supplierId}
+                selectedLabel={ledger ? `${ledger.supplier.code} · ${ledger.supplier.name}` : undefined}
+                onSearch={setSupplierText}
+                loading={suppliers.loading}
+                more={suppliers.total > suppliers.rows.length ? `Showing ${suppliers.rows.length} of ${suppliers.total.toLocaleString('en-IN')}: type to narrow` : undefined}
+                onChange={(v) => {
+                  if (v === supplierId) return; // the same supplier again keeps the ticked bills
+                  setSupplierId(v);
+                  setSelected([]);
+                }}
+                options={supplierOptions}
+              />
+              {suppliers.error && <span className="mt-1 block text-xs text-rose-700">Could not search the suppliers. {suppliers.error.message}</span>}
+            </div>
           )}
+          {supplierId && !ledger && (ledgerError ? <LoadFailed error={ledgerError} onRetry={refetchLedger} what="the supplier's open bills" /> : <p className="text-sm text-slate-600">Reading the supplier's open bills…</p>)}
           {ledger && (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -225,40 +398,44 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
                   Payable <b className="tabular-nums">{formatINR(ledger.supplier.outstanding)}</b>
                 </span>
               </div>
-              <table className="w-full text-sm tabular-nums">
-                <thead className="text-left text-[11px] uppercase tracking-wider text-slate-500">
-                  <tr>
-                    {allocation === 'SELECTED' && <th className="w-8" />}
-                    <th className="py-2">Bill</th>
-                    <th>Due</th>
-                    <th className="text-right">Pending</th>
-                    <th className="text-right">This payment</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {payable.map((b) => {
-                    const a = preview.allocations.find((x) => x.billId === b.id);
-                    return (
-                      <tr key={b.id} className="border-t border-slate-100">
-                        {allocation === 'SELECTED' && (
-                          <td>
-                            <input type="checkbox" checked={selected.includes(b.id)} onChange={(e) => setSelected((xs) => (e.target.checked ? [...xs, b.id] : xs.filter((x) => x !== b.id)))} aria-label={`Pay ${b.billRef}`} />
-                          </td>
-                        )}
-                        <td className="py-1.5">
-                          <span className="font-mono text-xs font-semibold">{b.billRef}</span> <span className="text-xs text-slate-500">{b.supplierBillNo}</span>
-                        </td>
-                        <td className={cx(b.overdueDays > 0 && 'text-rose-700')}>
-                          {formatDate(b.dueDate)}
-                          {b.overdueDays > 0 && <span className="text-xs"> · {b.overdueDays}d late</span>}
-                        </td>
-                        <td className="text-right">{formatINR(b.pending)}</td>
-                        <td className="text-right font-semibold text-emerald-700">{a ? formatINR(a.amount) : ''}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <TableScroll label="Bills to pay">
+                <Table density="compact" className="min-w-[480px] tabular-nums">
+                  <THead>
+                    {allocation === 'SELECTED' && (
+                      <TH className="w-8" />
+                    )}
+                    <TH>Bill</TH>
+                    <TH>Due</TH>
+                    <TH numeric>Pending</TH>
+                    <TH numeric>This payment</TH>
+                  </THead>
+                  <TBody>
+                    {payable.map((b) => {
+                      const a = preview.allocations.find((x) => x.billId === b.id);
+                      return (
+                        <TR key={b.id}>
+                          {allocation === 'SELECTED' && (
+                            <TD>
+                              <input type="checkbox" checked={selected.includes(b.id)} onChange={(e) => setSelected((xs) => (e.target.checked ? [...xs, b.id] : xs.filter((x) => x !== b.id)))} aria-label={`Pay ${b.billRef}`} />
+                            </TD>
+                          )}
+                          <TD>
+                            <span className="font-mono text-xs font-semibold">{b.billRef}</span> <span className="text-xs text-slate-600">{b.supplierBillNo}</span>
+                          </TD>
+                          <TD className={cx(b.overdueDays > 0 && 'text-rose-700')}>
+                            {formatDate(b.dueDate)}
+                            {b.overdueDays > 0 && <span className="text-xs"> · {b.overdueDays}d late</span>}
+                          </TD>
+                          <TD numeric>{formatINR(b.pending)}</TD>
+                          <TD numeric className="font-semibold text-emerald-700">
+                            {a ? formatINR(a.amount) : ''}
+                          </TD>
+                        </TR>
+                      );
+                    })}
+                  </TBody>
+                </Table>
+              </TableScroll>
               {held.length > 0 && (
                 <p className="text-xs text-amber-700">
                   {held.map((b) => b.billRef).join(', ')}: differences wait for the supervisor — <BillStatusBadge status="AWAITING_ACCEPTANCE" /> — so they cannot be paid yet.
@@ -267,7 +444,21 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
               <div className="grid gap-3 sm:grid-cols-3">
                 <label>
                   <span className="label">Amount</span>
-                  <input type="number" min={0} step="0.01" className="input text-right font-semibold" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} placeholder={allocation === 'SELECTED' ? String(selectedDue) : ''} />
+                  <NumberInput
+                    min={0}
+                    step="0.01"
+                    className="text-right font-semibold"
+                    value={f.amount}
+                    onChange={(e) => setF({ ...f, amount: e.target.value })}
+                    placeholder={allocation === 'SELECTED' ? String(selectedDue) : ''}
+                    aria-describedby={allocation === 'SELECTED' ? 'pay-amount-hint' : undefined}
+                  />
+                  {/* The greyed figure is what an empty box pays: said in words, as a placeholder alone is easy to miss */}
+                  {allocation === 'SELECTED' && (
+                    <span id="pay-amount-hint" className="mt-1 block text-xs text-slate-600">
+                      {selectedDue > 0 ? `Leave it empty to pay the ticked bills in full (${formatINR(selectedDue)}).` : 'Tick the bills to pay.'}
+                    </span>
+                  )}
                 </label>
                 <div className="sm:col-span-2">
                   <span className="label">Mode</span>
@@ -284,7 +475,8 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
                 {mode === 'BANK' && (
                   <label className="sm:col-span-2">
                     <span className="label">UTR / bank reference</span>
-                    <input className="input" value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} placeholder="NEFT/SIB/88231" />
+                    <input className="input" required aria-invalid={!!referenceProblem} value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} placeholder="NEFT/SIB/88231" />
+                    {referenceProblem && <span className="mt-1 block text-xs text-slate-600">Needed for a bank transfer: the UTR or the bank's reference.</span>}
                   </label>
                 )}
                 {mode === 'CHEQUE' && (
@@ -297,10 +489,12 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
                       <span className="label">Drawn on</span>
                       <input className="input" value={f.bankName} onChange={(e) => setF({ ...f, bankName: e.target.value })} placeholder="South Indian Bank" />
                     </label>
-                    <label>
-                      <span className="label">Cheque date</span>
-                      <input type="date" className="input" value={f.chequeDate} onChange={(e) => setF({ ...f, chequeDate: e.target.value })} />
-                    </label>
+                    <div>
+                      <label htmlFor={chequeDateField} className="label">
+                        Cheque date
+                      </label>
+                      <DateField id={chequeDateField} value={f.chequeDate} onChange={(chequeDate) => setF({ ...f, chequeDate })} />
+                    </div>
                   </>
                 )}
                 {mode === 'CASH' && <p className="sm:col-span-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">Paid from the billing counter drawer: today's counter closing shows it as an expense line with this voucher, so expected cash goes down by the same amount.</p>}

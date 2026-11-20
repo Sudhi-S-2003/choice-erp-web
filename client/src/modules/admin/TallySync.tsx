@@ -1,18 +1,46 @@
 // A5: Rules & settings → Tally sync. The supervisor runs it, the MD views it read-only; everyone else sees only the chip.
-// SIMULATED: nothing is sent to Tally. The screen follows sync design §11: health, queue, needs a person, differences, the nightly
-// check, search, and each job as plain debit and credit lines plus the exact XML.
-import { AlertTriangle, CheckCircle2, ChevronDown, Download, FlaskConical, Pause, Play, Search, SkipForward } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
-import { Badge, Button, EmptyState, Modal, SectionTitle, Stat, cx, type Tone } from '../../components/ui';
-import { DEMO_ACCESS } from '../../data/demoAccess';
+// tally-sync-service keeps the queue and the agent on the Tally PC sends it; paired in SIMULATED mode nothing reaches
+// a real Tally (the banner says so). The screen follows sync design §11: health, queue, needs a person, differences, the
+// nightly check, search, and each job as plain debit and credit lines plus the exact XML.
+import { AlertTriangle, CheckCircle2, ChevronDown, Download, FlaskConical, Loader2, Pause, Play, SkipForward } from 'lucide-react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
+import type { NightlyRunView, TallyDifferenceView, TallyJobRowView } from '../../api/tallyViews';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
+import { LoadFailed } from '../../components/messages';
+import {
+  Badge,
+  Button,
+  DateField,
+  Disclosure,
+  EmptyState,
+  Modal,
+  SectionTitle,
+  SkeletonForm,
+  SkeletonMetricGrid,
+  SkeletonTable,
+  Stat,
+  Table,
+  TableScroll,
+  TBody,
+  TD,
+  TH,
+  THead,
+  TR,
+  confirm,
+  cx,
+  type Tone,
+} from '../../components/ui';
+import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useTallyConsole, useTallyJob, useTallySearch, useTallySister } from '../../hooks/useApi';
-import { formatDateTime, formatINR } from '../../lib/format';
-import { api } from '../../services/api';
-import type { TallyDifferenceView, TallyFault, TallyJobRow } from '../../services/tally/console';
+import { useDebouncedValue } from '../../hooks/useDebounce';
+import { useTallyActions } from '../../hooks/useTallyActions';
+import { formatDate, formatDateTime, formatINR } from '../../lib/format';
+import { scrollIntoViewSmart } from '../../lib/scroll';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
-import type { NightlyRun, TallyDirectKind, TallyJobState } from '../../types';
+import type { TallyJobState } from '../../types';
 import { SettingsShell } from './SettingsPage';
 
 const STATE_TONE: Record<TallyJobState, Tone> = { QUEUED: 'blue', HELD: 'slate', SENDING: 'indigo', SYNCED: 'emerald', VERIFIED: 'teal', FAILED: 'rose', DLQ: 'rose', DRIFT: 'amber', SUPERSEDED: 'slate', RESOLVED: 'slate' };
@@ -20,10 +48,13 @@ const STATE_ORDER: { key: TallyJobState; label: string }[] = [
   { key: 'QUEUED', label: 'Queued' }, { key: 'HELD', label: 'Held' }, { key: 'SENDING', label: 'Sending' }, { key: 'SYNCED', label: 'In Tally' }, { key: 'VERIFIED', label: 'Verified' }, { key: 'FAILED', label: 'Failed' }, { key: 'DLQ', label: 'Needs a person' }, { key: 'DRIFT', label: 'Differs' }, { key: 'SUPERSEDED', label: 'Replaced' }, { key: 'RESOLVED', label: 'Resolved' },
 ];
 
-const DIRECT_KINDS: { key: TallyDirectKind; label: string }[] = [
-  { key: 'SALE', label: 'A sale' }, { key: 'RECEIPT', label: 'A receipt' }, { key: 'SUPPLIER_PAYMENT', label: 'A supplier payment' }, { key: 'SUPPLIER_BILL', label: 'A supplier bill' }, { key: 'CREDIT_NOTE', label: 'A credit note' }, { key: 'PETTY_CASH', label: 'A petty cash payment' }, { key: 'CASH_TO_MD', label: 'Cash to the MD' }, { key: 'CONTRA', label: 'A Contra' }, { key: 'STOCK_JOURNAL', label: 'A Stock Journal' },
-  { key: 'SALE_UNKNOWN_PARTY', label: 'A sale to a party the app does not know' }, { key: 'SALE_UNKNOWN_ITEM', label: 'A sale of an item the app does not know' }, { key: 'SALE_NO_STOCK', label: 'A sale for more stock than is available' },
-];
+/** The words of a section that opens and closes (settled differences, earlier runs, the latest in Tally). */
+const SUMMARY = 'text-sm font-semibold text-slate-600';
+/** A date field's label above it. */
+const DATE_LABEL = 'block text-xs font-semibold text-slate-500';
+
+/** The sync start as the business day it falls on in India (YYYY-MM-DD), for the date field; '' when not set. */
+const startDay = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) : '');
 
 const age = (ms: number | null) => {
   if (ms == null) return '—';
@@ -33,13 +64,6 @@ const age = (ms: number | null) => {
   return m < 90 ? `${m} min` : `${Math.round(m / 60)} h`;
 };
 
-function download(fileName: string, xml: string) {
-  const url = URL.createObjectURL(new Blob([xml], { type: 'application/xml;charset=utf-8' }));
-  const a = Object.assign(document.createElement('a'), { href: url, download: fileName });
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
 const Dot = ({ ok, label, warn }: { ok: boolean; label: string; warn?: boolean }) => (
   <span className="flex items-center gap-1.5 text-sm">
     <span className={cx('h-2.5 w-2.5 rounded-full', ok ? 'bg-emerald-500' : warn ? 'bg-amber-500' : 'bg-rose-500')} aria-hidden />
@@ -48,44 +72,48 @@ const Dot = ({ ok, label, warn }: { ok: boolean; label: string; warn?: boolean }
 );
 
 const Plain = ({ rows }: { rows: { label: string; detail: string | null; debit: number | null; credit: number | null }[] }) => (
-  <div className="overflow-x-auto">
-    <table className="w-full text-sm">
-      <thead>
-        <tr className="text-left text-xs uppercase tracking-wide text-slate-400">
-          <th className="py-1 pr-2 font-semibold">Line</th>
-          <th className="py-1 pr-2 text-right font-semibold">Debit</th>
-          <th className="py-1 text-right font-semibold">Credit</th>
-        </tr>
-      </thead>
-      <tbody className="divide-y divide-slate-100">
+  <TableScroll label="Tally entries">
+    <Table density="compact">
+      <THead>
+        <TH>Line</TH>
+        <TH numeric>Debit</TH>
+        <TH numeric>Credit</TH>
+      </THead>
+      <TBody>
         {rows.map((r, i) => (
-          <tr key={i}>
-            <td className="py-1.5 pr-2">
+          <TR key={i} hover={false}>
+            <TD>
               <div className="break-words font-medium text-slate-800">{r.label}</div>
-              {r.detail && <div className="text-xs text-slate-500">{r.detail}</div>}
-            </td>
-            <td className="py-1.5 pr-2 text-right font-mono text-[13px]">{r.debit != null ? formatINR(r.debit) : ''}</td>
-            <td className="py-1.5 text-right font-mono text-[13px]">{r.credit != null ? formatINR(r.credit) : ''}</td>
-          </tr>
+              {r.detail && <div className="break-words text-xs text-slate-500">{r.detail}</div>}
+            </TD>
+            <TD numeric className="font-mono text-[13px]">
+              {r.debit != null ? formatINR(r.debit) : ''}
+            </TD>
+            <TD numeric className="font-mono text-[13px]">
+              {r.credit != null ? formatINR(r.credit) : ''}
+            </TD>
+          </TR>
         ))}
-      </tbody>
-    </table>
-  </div>
+      </TBody>
+    </Table>
+  </TableScroll>
 );
 
 function JobDrawer({ id, actorId, onClose }: { id: string; actorId: string; onClose: () => void }) {
-  const { data: job } = useTallyJob(id, actorId);
+  const { data: job, error, refetch } = useTallyJob(id, actorId);
+  const tally = useTallyActions();
   const [showXml, setShowXml] = useState(false);
   return (
     <Modal open title={job ? `${job.docNo} · ${job.kindLabel}` : 'Tally job'} onClose={onClose} size="lg">
+      {!job && (error ? <LoadFailed error={error} onRetry={refetch} what="this Tally job" /> : <SkeletonForm fields={4} />)}
       {job && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <Badge tone={STATE_TONE[job.state]}>{job.stateLabel}</Badge>
             <Badge>{job.action === 'CREATE' ? 'Create' : job.action === 'ALTER' ? 'Alteration' : 'Cancel'}</Badge>
-            {job.voucherType && <span className="text-slate-500">{job.voucherType}</span>}
-            <span className="text-slate-500">{job.docDate}</span>
-            {job.tallyIds && <span className="font-mono text-xs text-slate-500">Tally id {job.tallyIds.masterId}</span>}
+            {job.voucherType && <span className="text-slate-600">{job.voucherType}</span>}
+            {job.docDate && <span className="text-slate-600">{formatDate(job.docDate)}</span>}
+            {job.tallyId != null && <span className="font-mono text-xs text-slate-600">Tally id {job.tallyId}</span>}
           </div>
           {job.heldReason && <p className="rounded-lg bg-slate-50 p-2 text-sm text-slate-600">{job.heldReason}</p>}
           {job.errorText && <p className="rounded-lg bg-rose-50 p-2 text-sm text-rose-700">{job.errorText}</p>}
@@ -122,7 +150,7 @@ function JobDrawer({ id, actorId, onClose }: { id: string; actorId: string; onCl
                 <Button size="sm" variant="secondary" onClick={() => setShowXml((v) => !v)}>
                   <ChevronDown className={cx('h-4 w-4 transition-transform', showXml && 'rotate-180')} /> {showXml ? 'Hide' : 'Show'} the exact XML
                 </Button>
-                <Button size="sm" variant="secondary" onClick={() => void api.tallyXml({ jobId: job.id }, actorId).then((r) => download(r.filename, r.xml)).catch((e: Error) => toast.error(e.message))}>
+                <Button size="sm" variant="secondary" offline="pause" onClick={() => void tally.saveJobXml(job.id, actorId).catch((e: Error) => toast.error(e.message))}>
                   <Download className="h-4 w-4" /> Download XML
                 </Button>
               </div>
@@ -136,16 +164,17 @@ function JobDrawer({ id, actorId, onClose }: { id: string; actorId: string; onCl
   );
 }
 
-function JobTable({ rows, onOpen, empty }: { rows: TallyJobRow[]; onOpen: (id: string) => void; empty: string }) {
+function JobTable({ rows, onOpen, empty }: { rows: TallyJobRowView[]; onOpen: (id: string) => void; empty: string }) {
   if (!rows.length) return <p className="text-sm text-slate-500">{empty}</p>;
   return (
     <ul className="divide-y divide-slate-100">
       {rows.map((j) => (
         <li key={j.id}>
           <button type="button" className="flex w-full flex-wrap items-center gap-2 py-2 text-left hover:bg-slate-50" onClick={() => onOpen(j.id)}>
-            <span className="min-w-[8.5rem] font-mono text-[13px] font-semibold text-slate-900">{j.docNo}</span>
+            <span className="min-w-[8.5rem] whitespace-nowrap font-mono text-[13px] font-semibold text-slate-900">{j.docNo}</span>
             <span className="text-xs text-slate-500">{j.kindLabel}{j.action !== 'CREATE' ? ` · ${j.action === 'ALTER' ? 'alteration' : 'cancel'}` : ''}</span>
-            {j.party && <span className="hidden min-w-0 flex-1 truncate text-xs text-slate-500 sm:block">{j.party}</span>}
+            {/* The whole party name at every width: it wraps onto its own line when the row is narrow */}
+            {j.party && <span className="min-w-0 flex-1 basis-40 break-words text-xs text-slate-500">{j.party}</span>}
             <Badge tone={STATE_TONE[j.state]} className="ml-auto">{j.stateLabel}</Badge>
             {j.heldReason && <span className="w-full text-xs text-slate-500">{j.heldReason}</span>}
           </button>
@@ -156,21 +185,34 @@ function JobTable({ rows, onOpen, empty }: { rows: TallyJobRow[]; onOpen: (id: s
 }
 
 function DifferenceCard({ d, canRun, actorId }: { d: TallyDifferenceView; canRun: boolean; actorId: string }) {
-  const resend = useAction(() => api.tallyResend(d.id, actorId));
-  const accept = useAction((note: string) => api.tallyAccept(d.id, note, actorId));
-  const bring = useAction(() => api.tallyBringIn(d.id, actorId));
-  const resolve = useAction((note: string) => api.tallyResolveDifference(d.id, note, actorId));
-  const remove = useAction((note: string) => api.tallyRemoveDirect(d.id, note, actorId));
-  const open = d.state === 'OPEN';
+  const tally = useTallyActions();
+  const resend = useAction(() => tally.resend(d.id, actorId));
+  const accept = useAction((note: string) => tally.accept(d.id, note, actorId));
+  const bring = useAction(() => tally.bringIn(d.id, actorId));
+  const resolve = useAction((note: string) => tally.resolveDifference(d.id, note, actorId));
+  const remove = useAction((note: string) => tally.removed(d.id, note, actorId));
+  const open = d.open;
+  // One decision at a time on a difference; the one on its way spins
+  const deciding = resend.isPending || accept.isPending || bring.isPending || resolve.isPending || remove.isPending;
+  const ref = d.docNo ?? d.number ?? 'The Tally entry';
   return (
     <li className="rounded-xl border border-slate-200 p-3">
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone={open ? 'amber' : 'slate'}>{d.kindLabel}</Badge>
         <span className="font-mono text-[13px] font-semibold">{d.docNo ?? d.number ?? 'No number in Tally'}</span>
-        <span className="text-xs text-slate-500">{d.voucherType} · {d.date}{d.party ? ` · ${d.party}` : ''}</span>
+        <span className="text-xs text-slate-600">
+          {[d.voucherType, d.date && formatDate(d.date), d.party].filter(Boolean).join(' · ')}
+        </span>
+        {d.state === 'BRINGING_IN' && <Badge tone="amber" className="ml-auto">Bringing in, part done</Badge>}
         {!open && <Badge tone="emerald" className="ml-auto">{d.state === 'RESENT' ? 'Re-sent' : d.state === 'ACCEPTED' ? 'Accepted' : d.state === 'BROUGHT_IN' ? 'Brought in' : 'Resolved'}</Badge>}
       </div>
       {d.editNote && <p className="mt-1 text-sm text-slate-600">{d.editNote}</p>}
+      {d.bringIn && (d.bringIn.done.length > 0 || d.bringIn.failedStep) && (
+        <p className="mt-1 text-xs text-slate-600">
+          {d.bringIn.done.length > 0 && `Done: ${d.bringIn.done.join(', ')}. `}
+          {d.bringIn.failedStep && `Stopped at: ${d.bringIn.failedStep}.`}
+        </p>
+      )}
       <div className={cx('mt-3 grid grid-cols-1 gap-4', d.appLines ? 'md:grid-cols-2' : '')}>
         {d.appLines && (
           <div className="min-w-0">
@@ -179,7 +221,10 @@ function DifferenceCard({ d, canRun, actorId }: { d: TallyDifferenceView; canRun
           </div>
         )}
         <div className="min-w-0">
-          <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Tally version{d.state === 'OPEN' ? '' : ' when found'} · {formatINR(d.tallyTotal)}</div>
+          <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Tally version{open ? '' : ' when found'}
+            {d.tallyTotal != null && ` · ${formatINR(d.tallyTotal)}`}
+          </div>
           <Plain rows={d.tallyLines} />
         </div>
       </div>
@@ -189,7 +234,7 @@ function DifferenceCard({ d, canRun, actorId }: { d: TallyDifferenceView; canRun
       {open && canRun && (
         <div className="mt-3 flex flex-wrap gap-2">
           {d.kind !== 'DIRECT' && (
-            <Button size="sm" disabled={resend.isPending} onClick={() => resend.mutate(undefined, { onSuccess: () => toast.success('The app’s version is back in the queue.') })}>
+            <Button size="sm" disabled={deciding} busy={resend.isPending} busyLabel="Re-sending…" onClick={() => resend.mutate(undefined, { onSuccess: () => toast.success(`${ref}: the app’s version is back in the queue for Tally.`) })}>
               Re-send the app’s version
             </Button>
           )}
@@ -197,10 +242,12 @@ function DifferenceCard({ d, canRun, actorId }: { d: TallyDifferenceView; canRun
             <Button
               size="sm"
               variant="secondary"
-              disabled={accept.isPending}
+              disabled={deciding}
+              busy={accept.isPending}
+              busyLabel="Accepting…"
               onClick={async () => {
                 const note = await askNote({ title: 'Accept Tally’s version?', message: 'The difference and your note are recorded against the document. The document itself does not change.', label: 'Why is Tally’s version accepted?', confirmLabel: 'Accept' });
-                if (note) accept.mutate(note, { onSuccess: () => toast.success('Accepted: recorded against the document.') });
+                if (note) accept.mutate(note, { onSuccess: () => toast.success(`${ref}: Tally’s version accepted and recorded against the document.`) });
               }}
             >
               Accept Tally’s, with a note
@@ -209,23 +256,27 @@ function DifferenceCard({ d, canRun, actorId }: { d: TallyDifferenceView; canRun
           {d.kind === 'DIRECT' && (
             <Button
               size="sm"
-              disabled={bring.isPending}
+              disabled={deciding}
+              busy={bring.isPending}
+              busyLabel="Bringing in…"
               onClick={() =>
                 bring.mutate(undefined, {
-                  onSuccess: (r) => (r.brought ? toast.success(`${r.docNo} is in the app, marked as already in Tally.`) : toast.warning(r.reason)),
+                  onSuccess: (r) => (r.brought ? toast.success(`${r.docNo ?? 'The entry'} is in the app, marked as already in Tally.`) : toast.warning(r.reason ?? 'It could not be brought in.')),
                 })
               }
             >
-              Bring into the app
+              {d.state === 'BRINGING_IN' ? 'Finish bringing it in' : 'Bring into the app'}
             </Button>
           )}
           <Button
             size="sm"
             variant="secondary"
-            disabled={resolve.isPending}
+            disabled={deciding}
+            busy={resolve.isPending}
+            busyLabel="Resolving…"
             onClick={async () => {
               const note = await askNote({ title: 'Resolve with a note?', message: d.kind === 'DIRECT' ? 'The entry stays in Tally and out of the app.' : 'Nothing changes on either side; the note is kept.', label: 'What was decided?', confirmLabel: 'Resolve' });
-              if (note) resolve.mutate(note, { onSuccess: () => toast.success('Resolved with a note.') });
+              if (note) resolve.mutate(note, { onSuccess: () => toast.success(`${ref}: resolved with your note.`) });
             }}
           >
             Resolve with a note
@@ -234,10 +285,17 @@ function DifferenceCard({ d, canRun, actorId }: { d: TallyDifferenceView; canRun
             <Button
               size="sm"
               variant="secondary"
-              disabled={remove.isPending}
+              disabled={deciding}
+              busy={remove.isPending}
+              busyLabel="Saving…"
               onClick={async () => {
-                const note = await askNote({ title: 'Removed in Tally?', message: 'Use this when accounts deletes the entry in Tally (simulated).', label: 'Who removed it, and why?', confirmLabel: 'Removed' });
-                if (note) remove.mutate(note, { onSuccess: () => toast.success('Removed from the simulated Tally.') });
+                const note = await askNote({
+                  title: 'Removed in Tally?',
+                  message: 'Use this once accounts has deleted the entry in Tally. It is only recorded here: nothing is deleted in Tally from the app.',
+                  label: 'Who removed it, and why?',
+                  confirmLabel: 'Removed',
+                });
+                if (note) remove.mutate(note, { onSuccess: () => toast.success(`${ref} recorded as removed in Tally.`) });
               }}
             >
               It was removed in Tally
@@ -249,69 +307,119 @@ function DifferenceCard({ d, canRun, actorId }: { d: TallyDifferenceView; canRun
   );
 }
 
-function NightlyResult({ run }: { run: NightlyRun }) {
+function NightlyResult({ run }: { run: NightlyRunView }) {
+  if (run.state === 'WAITING_FOR_TALLY')
+    return (
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 p-3 text-sm text-slate-700" role="status">
+        <Loader2 className="h-4 w-4 animate-spin" /> Started {formatDateTime(run.at)}: waiting for Tally’s export from the agent. The result shows here when it arrives.
+      </div>
+    );
+  if (run.state === 'FAILED')
+    return (
+      <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3 text-sm">
+        <Badge tone="rose">Did not run</Badge> <span className="text-slate-600">{formatDateTime(run.at)}</span>
+        <p className="mt-1 text-rose-800">{run.failedReason ?? 'The nightly check could not finish.'}</p>
+      </div>
+    );
+  const c = run.compared;
   return (
     <div className="rounded-xl border border-slate-200 p-3">
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Badge tone={run.clean ? 'emerald' : 'amber'}>{run.clean ? 'Clean' : 'Differences found'}</Badge>
         <span className="text-slate-600">{formatDateTime(run.at)}</span>
-        <span className="text-xs text-slate-500">
-          Compared {run.compared.voucherBuckets} type-and-date totals, {run.compared.customers} customers, {run.compared.suppliers} suppliers, {run.compared.items} stock items. {run.verified} verified.
+        <span className="text-xs text-slate-600">
+          Compared {c.voucherBuckets ?? 0} type-and-date totals, {c.customers ?? 0} customers, {c.suppliers ?? 0} suppliers, {c.items ?? 0} stock items. {run.verified} verified.
         </span>
       </div>
       {run.vouchers.length > 0 && (
-        <div className="mt-3 overflow-x-auto">
+        <div className="mt-3">
           <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Vouchers per type and date</div>
-          <table className="w-full min-w-[560px] text-sm">
-            <thead><tr className="text-left text-xs text-slate-400"><th className="py-1 pr-2">Type</th><th className="pr-2">Date</th><th className="pr-2 text-right">App</th><th className="pr-2 text-right">Tally</th><th>Likely cause</th></tr></thead>
-            <tbody className="divide-y divide-slate-100">
-              {run.vouchers.map((r, i) => (
-                <tr key={i}>
-                  <td className="py-1.5 pr-2">{r.voucherType}</td>
-                  <td className="pr-2 font-mono text-xs">{r.date}</td>
-                  <td className="pr-2 text-right font-mono text-xs">{r.appCount} · {formatINR(r.appTotal)}</td>
-                  <td className="pr-2 text-right font-mono text-xs">{r.tallyCount} · {formatINR(r.tallyTotal)}</td>
-                  <td className="text-xs text-slate-600">{r.cause}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <TableScroll label="Vouchers per type and date">
+            <Table density="compact" className="min-w-[640px]">
+              <THead>
+                <TH>Type</TH>
+                <TH>Date</TH>
+                <TH numeric>App</TH>
+                <TH numeric>Tally</TH>
+                <TH>Likely cause</TH>
+              </THead>
+              <TBody>
+                {run.vouchers.map((r, i) => (
+                  <TR key={i} hover={false}>
+                    <TD className="break-words">{r.voucherType}</TD>
+                    <TD nowrap className="text-xs">
+                      {formatDate(r.date)}
+                    </TD>
+                    <TD numeric className="font-mono text-xs">
+                      {r.appCount} · {formatINR(r.appTotal)}
+                    </TD>
+                    <TD numeric className="font-mono text-xs">
+                      {r.tallyCount} · {formatINR(r.tallyTotal)}
+                    </TD>
+                    <TD className="min-w-[14rem] break-words text-xs text-slate-600">{r.cause}</TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+          </TableScroll>
         </div>
       )}
       {run.parties.length > 0 && (
-        <div className="mt-3 overflow-x-auto">
+        <div className="mt-3">
           <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Customer and supplier balances</div>
-          <table className="w-full min-w-[560px] text-sm">
-            <thead><tr className="text-left text-xs text-slate-400"><th className="py-1 pr-2">Party</th><th className="pr-2 text-right">App</th><th className="pr-2 text-right">Tally</th><th>Likely cause</th></tr></thead>
-            <tbody className="divide-y divide-slate-100">
-              {run.parties.map((r, i) => (
-                <tr key={i}>
-                  <td className="py-1.5 pr-2">{r.name}</td>
-                  <td className="pr-2 text-right font-mono text-xs">{formatINR(r.app)}</td>
-                  <td className="pr-2 text-right font-mono text-xs">{formatINR(r.tally)}</td>
-                  <td className="text-xs text-slate-600">{r.cause}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <TableScroll label="Customer and supplier balances">
+            <Table density="compact" className="min-w-[640px]">
+              <THead>
+                <TH>Party</TH>
+                <TH numeric>App</TH>
+                <TH numeric>Tally</TH>
+                <TH>Likely cause</TH>
+              </THead>
+              <TBody>
+                {run.parties.map((r, i) => (
+                  <TR key={i} hover={false}>
+                    <TD className="min-w-[12rem] break-words">{r.name}</TD>
+                    <TD numeric className="font-mono text-xs">
+                      {formatINR(r.app)}
+                    </TD>
+                    <TD numeric className="font-mono text-xs">
+                      {formatINR(r.tally)}
+                    </TD>
+                    <TD className="min-w-[14rem] break-words text-xs text-slate-600">{r.cause}</TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+          </TableScroll>
         </div>
       )}
       {run.items.length > 0 && (
-        <div className="mt-3 overflow-x-auto">
+        <div className="mt-3">
           <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Item quantities (World Market as WM- items)</div>
-          <table className="w-full min-w-[560px] text-sm">
-            <thead><tr className="text-left text-xs text-slate-400"><th className="py-1 pr-2">Stock item</th><th className="pr-2 text-right">App</th><th className="pr-2 text-right">Tally</th><th>Likely cause</th></tr></thead>
-            <tbody className="divide-y divide-slate-100">
-              {run.items.map((r, i) => (
-                <tr key={i}>
-                  <td className="py-1.5 pr-2">{r.stockItem}</td>
-                  <td className="pr-2 text-right font-mono text-xs">{r.app} {r.unit}</td>
-                  <td className="pr-2 text-right font-mono text-xs">{r.tally} {r.unit}</td>
-                  <td className="text-xs text-slate-600">{r.cause}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <TableScroll label="Item quantities">
+            <Table density="compact" className="min-w-[640px]">
+              <THead>
+                <TH>Stock item</TH>
+                <TH numeric>App</TH>
+                <TH numeric>Tally</TH>
+                <TH>Likely cause</TH>
+              </THead>
+              <TBody>
+                {run.items.map((r, i) => (
+                  <TR key={i} hover={false}>
+                    <TD className="min-w-[12rem] break-words">{r.stockItem}</TD>
+                    <TD numeric className="font-mono text-xs">
+                      {r.app} {r.unit}
+                    </TD>
+                    <TD numeric className="font-mono text-xs">
+                      {r.tally} {r.unit}
+                    </TD>
+                    <TD className="min-w-[14rem] break-words text-xs text-slate-600">{r.cause}</TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+          </TableScroll>
         </div>
       )}
       {!run.vouchers.length && !run.parties.length && !run.items.length && <p className="mt-2 text-sm text-slate-600">No differences in counts, totals, balances or quantities.</p>}
@@ -326,7 +434,7 @@ function NightlyResult({ run }: { run: NightlyRun }) {
         </div>
       )}
       {!run.clean && (run.vouchers.length > 0 || run.parties.length > 0 || run.items.length > 0) && (
-        <button type="button" className="mt-2 min-h-[32px] text-sm font-semibold text-brand-700 hover:underline" onClick={() => document.getElementById('differences')?.scrollIntoView({ behavior: 'smooth' })}>
+        <button type="button" className="mt-2 min-h-[32px] text-sm font-semibold text-brand-700 hover:underline" onClick={() => scrollIntoViewSmart(document.getElementById('differences'))}>
           Go to Differences with Tally to settle them
         </button>
       )}
@@ -343,60 +451,89 @@ const Panel = ({ title, action, children, id }: { title: ReactNode; action?: Rea
 
 export default function TallySync() {
   const actor = useActor();
-  const canRun = actor.can(DEMO_ACCESS.tallyRun);
+  const canRun = actor.can(DESK_ACCESS.tallyRun);
   const { data, error } = useTallyConsole(actor.id);
   const { data: sister } = useTallySister(actor.id);
   const [openJob, setOpenJob] = useState<string | null>(null);
   const [q, setQ] = useState('');
-  const { data: found } = useTallySearch(q, actor.id);
-  const [direct, setDirect] = useState<TallyDirectKind>('SALE');
+  // The queue is searched once typing pauses, not on every key
+  const term = useDebouncedValue(q.trim());
+  const { data: found, isFetching: searching } = useTallySearch(term, actor.id);
   const [range, setRange] = useState({ from: '', to: '' });
-  const [target, setTarget] = useState('');
   const [start, setStart] = useState('');
+  const fieldId = useId();
 
-  const pause = useAction((paused: boolean) => api.tallyPause(paused, actor.id));
-  const next = useAction(() => api.tallySendNext(actor.id));
-  const fault = useAction(({ f, on }: { f: TallyFault; on: boolean }) => api.tallyFault(f, on, actor.id));
-  const enter = useAction((kind: TallyDirectKind) => api.tallyEnterDirect(kind, actor.id));
-  const edit = useAction((id: string | null) => api.tallyEditVoucher(id, actor.id));
-  const del = useAction((id: string | null) => api.tallyDeleteVoucher(id, actor.id));
-  const retry = useAction((id: string) => api.tallyRetry(id, actor.id));
-  const fix = useAction(({ id, name }: { id: string; name: string }) => api.tallyFix(id, name, actor.id));
-  const resolveJob = useAction(({ id, note }: { id: string; note: string }) => api.tallyResolveJob(id, note, actor.id));
-  const nightly = useAction(() => api.tallyNightly(actor.id));
-  const syncStart = useAction((date: string) => api.tallySetSyncStart(date, actor.id));
-  const tender = useAction(({ mode, bankId }: { mode: 'UPI' | 'BANK' | 'CARD' | 'CHEQUE'; bankId: string | null }) => api.tallySetTenderBank(mode, bankId, actor.id));
+  const tally = useTallyActions();
+  const pause = useAction((paused: boolean) => tally.pause(paused, actor.id));
+  const next = useAction(() => tally.sendNext(actor.id));
+  const retry = useAction((id: string) => tally.retry(id, actor.id));
+  const fix = useAction(({ id, name }: { id: string; name: string }) => tally.fix(id, name, actor.id));
+  const resolveJob = useAction(({ id, note }: { id: string; note: string }) => tally.resolveJob(id, note, actor.id));
+  const nightly = useAction(() => tally.nightly(actor.id));
+  const syncStart = useAction((date: string) => tally.setSyncStart(date, actor.id));
+  // Moving the start earlier queues every document since the new date for Tally: said and confirmed first
+  const saveStart = async (current: string) => {
+    if (!start) return;
+    if (current && start < current) {
+      const ok = await confirm({
+        title: `Move the sync start back to ${formatDate(start)}?`,
+        message: `Every document created from ${formatDate(start)} up to ${formatDate(current)} that is not in Tally yet is queued and sent to Tally. Moving the date forward again later does not take back what was sent.`,
+        confirmLabel: 'Move the start back',
+        tone: 'warning',
+      });
+      if (!ok) return;
+    }
+    syncStart.mutate(start, { onSuccess: () => toast.success('Sync start date saved: documents from that day on are queued for Tally.') });
+  };
+  const tender = useAction(({ mode, bankId }: { mode: 'UPI' | 'BANK' | 'CARD' | 'CHEQUE'; bankId: string | null }) => tally.setTenderBank(mode, bankId, actor.id));
+  const xmlRange = useAction(() => tally.saveRangeXml(range.from, range.to, actor.id));
 
-  const openDiffs = useMemo(() => data?.differences.filter((d) => d.state === 'OPEN') ?? [], [data]);
-  const settledDiffs = useMemo(() => data?.differences.filter((d) => d.state !== 'OPEN') ?? [], [data]);
+  const openDiffs = useMemo(() => data?.differences.filter((d) => d.open) ?? [], [data]);
+  const settledDiffs = useMemo(() => data?.differences.filter((d) => !d.open) ?? [], [data]);
+  // The bank picker's list, shared by every way of being paid: "Not set" first, then the active banks
+  const bankOptions = useMemo<SelectOption[]>(
+    () => [{ value: '', label: 'Not set (waits for a person)' }, ...(data?.banks ?? []).filter((b) => b.active).map((b) => ({ value: b.id, label: b.name }))],
+    [data],
+  );
 
-  if (error) return <SettingsShell wide subtitle="The Tally queue."><EmptyState icon={<AlertTriangle className="h-5 w-5" />} title="Only the supervisor and the MD see the Tally sync." /></SettingsShell>;
-  if (!data) return <SettingsShell wide subtitle="The Tally queue."><div className="h-40" /></SettingsShell>;
+  if (error && !data)
+    return (
+      <SettingsShell wide subtitle="The Tally queue.">
+        <EmptyState icon={<AlertTriangle className="h-5 w-5" />} title={actor.can(DESK_ACCESS.tallyView) ? 'The Tally sync could not be read' : 'Only the supervisor and the MD see the Tally sync.'} hint={error.message} />
+      </SettingsShell>
+    );
+  if (!data)
+    return (
+      <SettingsShell wide subtitle="The Tally queue.">
+        <div className="space-y-5">
+          <SkeletonMetricGrid />
+          <SkeletonTable columns={6} rows={8} widths={[1.4, 2, 1.2, 1, 1, 1.2]} tableOnly label="Opening the Tally sync…" />
+        </div>
+      </SettingsShell>
+    );
 
   const h = data.health;
-  const FaultButton = ({ f, on, label, offLabel }: { f: TallyFault; on: boolean; label: string; offLabel: string }) => (
-    <Button size="sm" variant={on ? 'primary' : 'secondary'} disabled={!canRun || fault.isPending} onClick={() => fault.mutate({ f, on: !on })}>
-      {on ? offLabel : label}
-    </Button>
-  );
 
   return (
     <SettingsShell wide subtitle={`The queue from this company's documents to its Tally (${data.tallyCompany}).`}>
       <div className="space-y-5">
-        <div className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm font-semibold text-amber-900 ring-1 ring-inset ring-amber-200" role="note">
-          <FlaskConical className="mt-0.5 h-4 w-4 shrink-0" /> {data.banner}
-        </div>
-        {!canRun && <p className="text-sm text-slate-500">You are viewing this read-only. The supervisor runs the sync.</p>}
+        {data.banner && (
+          <div className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm font-semibold text-amber-900 ring-1 ring-inset ring-amber-200" role="note">
+            <FlaskConical className="mt-0.5 h-4 w-4 shrink-0" /> {data.banner}
+          </div>
+        )}
+        {!canRun && <p className="text-sm text-slate-600">You are viewing this read-only. The supervisor runs the sync.</p>}
 
         <Panel title="Health">
           <div className="flex flex-wrap gap-x-5 gap-y-2">
             <Badge tone="violet">{data.company}</Badge>
-            <Dot ok={h.connector} label="Connector (simulated)" />
+            <Dot ok={h.agent} label={h.agentLabel} />
             <Dot ok={h.reachable} label="Tally reachable" />
             <Dot ok={h.companyOpen} label="Company open" />
             <Dot ok={!h.paused && !h.backup} warn label={h.backup ? 'Backup window' : h.paused ? 'Paused' : 'Running'} />
           </div>
-          <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-500">
+          <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-600">
+            {h.lastHelloAt && <span>Agent last seen: {formatDateTime(h.lastHelloAt)}</span>}
             <span>Last send: {h.lastSendAt ? formatDateTime(h.lastSendAt) : 'none yet'}</span>
             <span>Last read: {h.lastReadAt ? formatDateTime(h.lastReadAt) : 'none yet'}</span>
             {h.locked && <span className="text-amber-700">Tally’s books are locked up to {h.locked}</span>}
@@ -414,10 +551,16 @@ export default function TallySync() {
           action={
             canRun && (
               <span className="flex flex-wrap gap-2">
-                <Button size="sm" variant="secondary" disabled={pause.isPending} onClick={() => pause.mutate(!h.paused)}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  busy={pause.isPending}
+                  busyLabel={h.paused ? 'Resuming…' : 'Pausing…'}
+                  onClick={() => pause.mutate(!h.paused, { onSuccess: () => toast.success(h.paused ? 'Tally sync resumed.' : 'Tally sync paused: nothing goes to Tally until you resume it.') })}
+                >
                   {h.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />} {h.paused ? 'Resume' : 'Pause'}
                 </Button>
-                <Button size="sm" disabled={next.isPending} onClick={() => next.mutate(undefined, { onSuccess: (r) => toast.info(r.text) })}>
+                <Button size="sm" busy={next.isPending} busyLabel="Sending…" onClick={() => next.mutate(undefined, { onSuccess: (r) => toast.info(r.text) })}>
                   <SkipForward className="h-4 w-4" /> Send next
                 </Button>
               </span>
@@ -428,7 +571,7 @@ export default function TallySync() {
             <Stat label="Not yet in Tally" value={data.lanes.MASTER + data.lanes.VOUCHER} sub={`${data.lanes.MASTER} masters, ${data.lanes.VOUCHER} vouchers`} />
             <Stat label="Oldest waiting" value={age(data.oldestAgeMs)} />
             <Stat label="Average delay" value={age(data.averageDelayMs)} sub="save to In Tally" />
-            <Stat label="Held by Tally" value={`${data.tallyVouchers} sent`} sub={`${data.tallyDirect} entered there`} />
+            <Stat label="In Tally" value={`${data.inTally.sent} sent`} sub={data.inTally.direct != null ? `${data.inTally.direct} entered there` : 'synced and verified'} />
           </div>
           <div className="mt-3 flex flex-wrap gap-1.5">
             {STATE_ORDER.map((s) => (
@@ -437,7 +580,8 @@ export default function TallySync() {
               </Badge>
             ))}
           </div>
-          <div className="mt-3 max-h-80 overflow-y-auto">
+          {/* No box of its own: the page is the one scroller */}
+          <div className="mt-3">
             <JobTable rows={data.queue} onOpen={setOpenJob} empty="The queue is empty: every document that should be in Tally has been sent." />
           </div>
         </Panel>
@@ -458,12 +602,22 @@ export default function TallySync() {
                   {j.howToFix && <p className="text-sm text-slate-600">{j.howToFix}</p>}
                   {canRun && (
                     <div className="mt-2 flex flex-wrap gap-2">
-                      <Button size="sm" disabled={retry.isPending} onClick={() => retry.mutate(j.id, { onSuccess: () => toast.success(`${j.docNo} is back in the queue.`) })}>Retry</Button>
+                      <Button
+                        size="sm"
+                       
+                        busy={retry.isPending && retry.variables === j.id}
+                        busyLabel="Retrying…"
+                        onClick={() => retry.mutate(j.id, { onSuccess: () => toast.success(`${j.docNo} is back in the queue.`) })}
+                      >
+                        Retry
+                      </Button>
                       {j.problem && (
                         <Button
                           size="sm"
                           variant="secondary"
-                          disabled={fix.isPending}
+                         
+                          busy={fix.isPending && fix.variables?.id === j.id}
+                          busyLabel="Fixing…"
                           onClick={async () => {
                             const name = await askNote({ title: 'Fix mapping and retry', message: j.problem!.kind === 'TENDER' ? `Which bank do ${j.problem!.name} payments go to? Banks: ${data.banks.map((b) => b.name).join(', ')}.` : `What does Tally call "${j.problem!.name}"?`, label: j.problem!.kind === 'TENDER' ? 'Bank' : 'Name in Tally', initial: j.problem!.kind === 'RENAMED' ? `${j.problem!.name} (RENAMED)` : '', confirmLabel: 'Fix and retry' });
                             if (name) fix.mutate({ id: j.id, name }, { onSuccess: (r) => toast.success(`Fixed: ${r.freed.join(', ')} back in the queue.`) });
@@ -475,10 +629,12 @@ export default function TallySync() {
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={resolveJob.isPending}
+                       
+                        busy={resolveJob.isPending && resolveJob.variables?.id === j.id}
+                        busyLabel="Resolving…"
                         onClick={async () => {
                           const note = await askNote({ title: `Resolve ${j.docNo} with a note?`, message: 'This job will not go to Tally. A later document in its series can then go.', label: 'What was decided?', confirmLabel: 'Resolve' });
-                          if (note) resolveJob.mutate({ id: j.id, note }, { onSuccess: () => toast.success('Resolved with a note.') });
+                          if (note) resolveJob.mutate({ id: j.id, note }, { onSuccess: () => toast.success(`${j.docNo} resolved with your note; it will not go to Tally.`) });
                         }}
                       >
                         Resolve with a note
@@ -497,19 +653,36 @@ export default function TallySync() {
             {openDiffs.map((d) => <DifferenceCard key={d.id} d={d} canRun={canRun} actorId={actor.id} />)}
           </ul>
           {settledDiffs.length > 0 && (
-            <details className="mt-3">
-              <summary className="cursor-pointer text-sm font-semibold text-slate-600">Settled · {settledDiffs.length}</summary>
-              <ul className="mt-2 space-y-3">
+            <Disclosure className="mt-3" summary={`Settled · ${settledDiffs.length}`} summaryClassName={SUMMARY} panelClassName="pt-2">
+              <ul className="space-y-3">
                 {settledDiffs.map((d) => <DifferenceCard key={d.id} d={d} canRun={canRun} actorId={actor.id} />)}
               </ul>
-            </details>
+            </Disclosure>
           )}
         </Panel>
 
         <Panel
           title="Nightly check"
           action={canRun && (
-            <Button size="sm" disabled={nightly.isPending} onClick={() => nightly.mutate(undefined, { onSuccess: (r) => (r.clean ? toast.success(`Nightly check clean: ${r.verified} verified.`) : toast.warning('Nightly check found differences: see below.')) })}>
+            <Button
+              size="sm"
+              offline="pause"
+              disabled={data.nightly[0]?.state === 'WAITING_FOR_TALLY'}
+              busy={nightly.isPending}
+              busyLabel="Starting…"
+              onClick={() =>
+                nightly.mutate(undefined, {
+                  onSuccess: (r) =>
+                    r.state === 'WAITING_FOR_TALLY'
+                      ? toast.info('Nightly check started: waiting for Tally’s export from the agent.')
+                      : r.state === 'FAILED'
+                        ? toast.warning('The nightly check could not start: no agent is connected.')
+                        : r.clean
+                          ? toast.success(`Nightly check clean: ${r.verified ?? 0} verified.`)
+                          : toast.warning('Nightly check found differences: see below.'),
+                })
+              }
+            >
               <CheckCircle2 className="h-4 w-4" /> Run nightly check
             </Button>
           )}
@@ -520,75 +693,42 @@ export default function TallySync() {
             <>
               <NightlyResult run={data.nightly[0]} />
               {data.nightly.length > 1 && (
-                <details className="mt-3">
-                  <summary className="cursor-pointer text-sm font-semibold text-slate-600">Earlier runs · {data.nightly.length - 1}</summary>
-                  <div className="mt-2 space-y-3">{data.nightly.slice(1).map((r) => <NightlyResult key={r.id} run={r} />)}</div>
-                </details>
+                <Disclosure className="mt-3" summary={`Earlier runs · ${data.nightly.length - 1}`} summaryClassName={SUMMARY} panelClassName="pt-2">
+                  <div className="space-y-3">{data.nightly.slice(1).map((r) => <NightlyResult key={r.id} run={r} />)}</div>
+                </Disclosure>
               )}
             </>
           )}
         </Panel>
 
         <Panel title="Search">
-          <label className="relative block">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-            <input className="input pl-9" placeholder="Document number, party or ERP reference" aria-label="Search the Tally queue" value={q} onChange={(e) => setQ(e.target.value)} />
-          </label>
-          {q.trim() && <div className="mt-2"><JobTable rows={found ?? []} onOpen={setOpenJob} empty="Nothing matches." /></div>}
+          <SearchFilterBar search={{ value: q, onChange: setQ, placeholder: 'Document number, party or ERP reference', label: 'Search the Tally queue' }} keysName="Tally sync" />
+          {term && <div className="mt-2" aria-busy={searching || undefined}><JobTable rows={found ?? []} onOpen={setOpenJob} empty={found ? 'Nothing matches.' : 'Searching…'} /></div>}
           {!q.trim() && data.recent.length > 0 && (
-            <details className="mt-3">
-              <summary className="cursor-pointer text-sm font-semibold text-slate-600">Latest in Tally · {data.recent.length}</summary>
-              <div className="mt-2"><JobTable rows={data.recent} onOpen={setOpenJob} empty="" /></div>
-            </details>
+            <Disclosure className="mt-3" summary={`Latest in Tally · ${data.recent.length}`} summaryClassName={SUMMARY} panelClassName="pt-2">
+              <JobTable rows={data.recent} onOpen={setOpenJob} empty="" />
+            </Disclosure>
           )}
           <div className="mt-4 flex flex-wrap items-end gap-2 border-t border-slate-100 pt-3">
-            <label className="text-xs font-semibold text-slate-500">From<input type="date" className="input mt-1" value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></label>
-            <label className="text-xs font-semibold text-slate-500">To<input type="date" className="input mt-1" value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></label>
-            <Button size="sm" variant="secondary" onClick={() => void api.tallyXml(range, actor.id).then((r) => { download(r.filename, r.xml); toast.success(`${r.count} vouchers downloaded.`); }).catch((e: Error) => toast.error(e.message))}>
+            {/* Each date is named by a label beside it, not round it: a click in its calendar must not reach the field again */}
+            <div>
+              <label htmlFor={`${fieldId}-from`} className={DATE_LABEL}>
+                From
+              </label>
+              <DateField id={`${fieldId}-from`} className="mt-1" value={range.from} onChange={(from) => setRange({ ...range, from })} />
+            </div>
+            <div>
+              <label htmlFor={`${fieldId}-to`} className={DATE_LABEL}>
+                To
+              </label>
+              <DateField id={`${fieldId}-to`} className="mt-1" value={range.to} onChange={(to) => setRange({ ...range, to })} />
+            </div>
+            <Button size="sm" variant="secondary" offline="pause" disabled={!range.from || !range.to} busy={xmlRange.isPending} busyLabel="Preparing the XML…" onClick={() => xmlRange.mutate(undefined, { onSuccess: (r) => toast.success(r.count != null ? `${r.count} vouchers downloaded.` : `${r.fileName} downloaded.`) })}>
               <Download className="h-4 w-4" /> Download XML for these dates
             </Button>
           </div>
           <p className="mt-2 text-xs text-slate-500">{data.xmlHonesty}</p>
         </Panel>
-
-        {canRun && (
-          <Panel title="Make a problem happen (simulated Tally)">
-            <p className="mb-3 text-sm text-slate-600">Each button changes only the stand-in in this browser. Pause first if you want to follow one step at a time with Send next.</p>
-            <div className="space-y-3">
-              <div className="flex flex-wrap gap-2">
-                <FaultButton f="CLOSED" on={h.reachable === false} label="Tally closed" offLabel="Open Tally again" />
-                <FaultButton f="COMPANY_CLOSED" on={h.reachable && !h.companyOpen} label="Company not open" offLabel="Open the company" />
-                <FaultButton f="BACKUP" on={h.backup} label="Backup window" offLabel="End the backup" />
-                <FaultButton f="LOCKED" on={!!h.locked} label="Lock the date" offLabel="Open the period" />
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <FaultButton f="RENAME_LEDGER" on={data.armed.renameNextLedger} label="Unknown ledger (next voucher)" offLabel="Take back: unknown ledger" />
-                <FaultButton f="DUPLICATE" on={data.armed.duplicateNext} label="Duplicate number (next invoice or note)" offLabel="Take back: duplicate" />
-                <FaultButton f="LOSE_REPLY" on={data.armed.loseNextReply} label="Lose the next reply" offLabel="Take back: lost reply" />
-              </div>
-              <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-                <select className="input max-w-full sm:w-auto" aria-label="Which voucher to enter directly in Tally" value={direct} onChange={(e) => setDirect(e.target.value as TallyDirectKind)}>
-                  {DIRECT_KINDS.map((k) => <option key={k.key} value={k.key}>{k.label}</option>)}
-                </select>
-                <Button size="sm" variant="secondary" disabled={enter.isPending} onClick={() => enter.mutate(direct, { onSuccess: (r) => toast.info(`${r.voucherType} ${r.number ?? ''} entered directly in Tally. The next read finds it.`) })}>
-                  Enter it directly in Tally
-                </Button>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <select className="input max-w-full sm:w-auto" aria-label="Which voucher to change in Tally" value={target} onChange={(e) => setTarget(e.target.value)}>
-                  <option value="">The latest voucher sent</option>
-                  {data.editable.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
-                </select>
-                <Button size="sm" variant="secondary" disabled={edit.isPending} onClick={() => edit.mutate(target || null, { onSuccess: (r) => toast.info(`${r.number}: ${r.note}. The next read finds it.`) })}>
-                  Edit it directly in Tally
-                </Button>
-                <Button size="sm" variant="secondary" disabled={del.isPending} onClick={() => del.mutate(target || null, { onSuccess: (r) => toast.info(`${r.number} deleted in Tally. The nightly check finds it.`) })}>
-                  Delete it in Tally
-                </Button>
-              </div>
-            </div>
-          </Panel>
-        )}
 
         <Panel title="Names in Tally">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -596,15 +736,15 @@ export default function TallySync() {
               <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Voucher types</div>
               <dl className="space-y-1 text-sm">
                 {Object.entries({ 'Institutional invoice': data.mapping.voucherTypes.salesInstitutional, 'Retail invoice': data.mapping.voucherTypes.salesRetail, 'Lulu invoice': data.mapping.voucherTypes.salesLulu, 'Credit note': data.mapping.voucherTypes.creditNote, 'Supplier bill': data.mapping.voucherTypes.purchase, Receipt: data.mapping.voucherTypes.receipt, Payment: data.mapping.voucherTypes.payment, Contra: data.mapping.voucherTypes.contra, 'Stock journal': data.mapping.voucherTypes.stockJournal }).map(([k, v]) => (
-                  <div key={k} className="flex justify-between gap-3"><dt className="text-slate-500">{k}</dt><dd className="text-right font-mono text-xs text-slate-800">{v}</dd></div>
+                  <div key={k} className="flex justify-between gap-3"><dt className="text-slate-500">{k}</dt><dd className="break-all text-right font-mono text-xs text-slate-800">{v ?? "—"}</dd></div>
                 ))}
               </dl>
             </div>
             <div>
               <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">System ledgers</div>
               <dl className="space-y-1 text-sm">
-                {Object.entries({ Sales: data.mapping.ledgers.sales, 'Local purchase': data.mapping.ledgers.purchaseLocal, 'Interstate purchase': data.mapping.ledgers.purchaseInterstate, CGST: data.mapping.ledgers.cgst, SGST: data.mapping.ledgers.sgst, IGST: data.mapping.ledgers.igst, 'Round-off': data.mapping.ledgers.roundOff, Discount: data.systemLedgers.discount, Freight: data.systemLedgers.freight, 'Office cash': data.systemLedgers.officeCash, 'Cash to MD': data.systemLedgers.mdCash }).map(([k, v]) => (
-                  <div key={k} className="flex justify-between gap-3"><dt className="text-slate-500">{k}</dt><dd className="text-right font-mono text-xs text-slate-800">{v}</dd></div>
+                {Object.entries({ Sales: data.mapping.ledgers.sales, 'Local purchase': data.mapping.ledgers.purchaseLocal, 'Interstate purchase': data.mapping.ledgers.purchaseInterstate, CGST: data.mapping.ledgers.cgst, SGST: data.mapping.ledgers.sgst, IGST: data.mapping.ledgers.igst, 'Round-off': data.mapping.ledgers.roundOff, Discount: data.systemLedgers?.discount, Freight: data.systemLedgers?.freight, 'Office cash': data.systemLedgers?.officeCash, 'Cash to MD': data.systemLedgers?.mdCash }).map(([k, v]) => (
+                  <div key={k} className="flex justify-between gap-3"><dt className="text-slate-500">{k}</dt><dd className="break-all text-right font-mono text-xs text-slate-800">{v ?? "—"}</dd></div>
                 ))}
               </dl>
             </div>
@@ -613,25 +753,49 @@ export default function TallySync() {
             <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Which bank each way of being paid goes to</div>
             <div className="grid gap-2 sm:grid-cols-2">
               {(['UPI', 'BANK', 'CARD', 'CHEQUE'] as const).map((mode) => (
-                <label key={mode} className="flex items-center justify-between gap-2 text-sm">
+                // A <div>, not a <label>, round the searchable field: a click in its open list must not reach the field again
+                <div key={mode} className="flex items-center justify-between gap-2 text-sm" aria-busy={(tender.isPending && tender.variables?.mode === mode) || undefined}>
                   <span className="text-slate-600">{mode === 'BANK' ? 'Bank transfer' : mode === 'CARD' ? 'Card' : mode === 'CHEQUE' ? 'Cheque' : 'UPI'}</span>
-                  <select className="input w-52 max-w-full" aria-label={`Bank for ${mode}`} disabled={!canRun || tender.isPending} value={data.mapping.tenderBanks[mode] ?? ''} onChange={(e) => tender.mutate({ mode, bankId: e.target.value || null })}>
-                    <option value="">Not set (waits for a person)</option>
-                    {data.banks.filter((b) => b.active).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                  </select>
-                </label>
+                  <SearchSelect
+                    className="w-52 max-w-full"
+                    ariaLabel={`Bank for ${mode}`}
+                    disabled={!canRun}
+                    busy={tender.isPending}
+                    value={data.mapping.tenderBanks[mode] ?? ''}
+                    options={bankOptions}
+                    onChange={(v) => {
+                      const bankId = v || null;
+                      const way = mode === 'BANK' ? 'Bank transfers' : mode === 'CARD' ? 'Card payments' : mode === 'CHEQUE' ? 'Cheques' : 'UPI payments';
+                      tender.mutate(
+                        { mode, bankId },
+                        { onSuccess: () => toast.success(bankId ? `${way} now go to ${data.banks.find((b) => b.id === bankId)?.name ?? 'that bank'} in Tally.` : `${way} have no bank now; they wait for a person.`) },
+                      );
+                    }}
+                  />
+                </div>
               ))}
             </div>
           </div>
           <div className="mt-4 flex flex-wrap items-end gap-2 border-t border-slate-100 pt-3">
-            <label className="text-xs font-semibold text-slate-500">
-              Sync start date
-              <input type="date" className="input mt-1" disabled={!canRun} value={start || new Date(data.syncStart).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })} onChange={(e) => setStart(e.target.value)} />
-            </label>
-            {canRun && (
-              <Button size="sm" variant="secondary" disabled={!start || syncStart.isPending} onClick={() => syncStart.mutate(start, { onSuccess: () => toast.success('Sync start date saved.') })}>Save</Button>
+            {canRun ? (
+              <>
+                <div>
+                  <label htmlFor={`${fieldId}-start`} className={DATE_LABEL}>
+                    Sync start date
+                  </label>
+                  <DateField id={`${fieldId}-start`} className="mt-1" value={start || startDay(data.syncStart)} onChange={setStart} />
+                </div>
+                <Button size="sm" variant="secondary" disabled={!start || start === startDay(data.syncStart)} busy={syncStart.isPending} busyLabel="Saving…" onClick={() => void saveStart(startDay(data.syncStart))}>
+                  Save
+                </Button>
+              </>
+            ) : (
+              <div className="text-xs font-semibold text-slate-500">
+                Sync start date
+                <div className="mt-1 text-sm font-medium text-slate-800">{data.syncStart ? formatDate(startDay(data.syncStart)) : 'Not set'}</div>
+              </div>
             )}
-            <p className="w-full text-xs text-slate-500">Only documents created on or after this date are queued, so demo history and imported opening balances are not. Moving it earlier queues the documents since then.</p>
+            <p className="w-full text-xs text-slate-500">Only documents created on or after this date are queued, so older history and imported opening balances are not. Moving it earlier queues the documents since then.</p>
           </div>
         </Panel>
       </div>

@@ -1,31 +1,45 @@
 // A4: credit notes. Billing raises one for goods returned, a price correction or an on-account credit; the note is issued at once
 // up to the limit, above it (and for a cash refund) it waits for the supervisor. Goods go to the godown's phone queue for inspection;
 // the customer's credit does not wait for that. Goods flagged as not received are acknowledged here.
-// URL: /billing/credit-notes?note=<id> opens a note; /billing/credit-notes/new?order=<id> or ?customer=<id> starts one.
+// URL: /billing/credit-notes?note=<id> opens a note; /billing/credit-notes/new?order=<id>&invoice=<no> or ?customer=<id> starts one.
 import { AlertTriangle, ArrowLeft, CheckCircle2, FileMinus2, FileText, Package, Plus, ShieldAlert, Trash2, Undo2 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from '../../hooks/useDebounce';
+import { useKeys } from '../../keyboard/useKeys';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Combobox, tokenMatch } from '../../components/Combobox';
-import { Badge, Button, EmptyState, Modal, PageHeader, SectionTitle, Segmented, cx, type Tone } from '../../components/ui';
-import { DEMO_ACCESS, DEMO_BY_NAME } from '../../data/demoAccess';
+import { Badge, Button, EmptyState, Modal, NumberInput, PageHeader, ResultsRegion, SectionTitle, Segmented, Select, Table, TBody, TD, TH, THead, TR, cx, lookOf, type StatusLook, type Tone, Tooltip } from '../../components/ui';
+import { TableScroll } from '../../components/TableScroll';
+import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useCreditNotePreview, useCreditNotes, useCreditableInvoices, useCustomers, useInvoiceForCredit, useItems, useSettings } from '../../hooks/useApi';
+import { useAdminActions } from '../../hooks/useAdminActions';
+import { useBillingActions } from '../../hooks/useBillingActions';
+import { useAction, useCreditNote, useCreditNotePreview, useCreditableInvoices, useCustomer, useCustomerPicker, useInvoiceForCredit, useItemPicker, useSettings } from '../../hooks/useApi';
+import { LoadFailed, Notice } from '../../components/messages';
+import { useCreditNotePage, type CreditNoteStatusFilter } from '../../hooks/usePagedLists';
+import { usePageState } from '../../hooks/usePager';
+import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
+import { Pagination } from '../../components/Pagination';
 import { pdfFileName } from '../../lib/pdf';
-import { formatDateTime, formatINR, formatQty } from '../../lib/format';
-import { api } from '../../services/api';
-import { CREDIT_NOTE_KIND_LABEL, CREDIT_NOTE_REASONS, CREDIT_NOTE_REASON_LABEL, type CreditNoteView } from '../../services/creditNotes';
-import type { CustomerView, ItemView } from '../../services/views';
+import { countOf, formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { CREDIT_NOTE_KIND_LABEL, CREDIT_NOTE_REASONS, CREDIT_NOTE_REASON_LABEL, type CreditNoteView } from '../../domain/creditNotes';
+import type { CustomerView, ItemView } from '../../domain/views';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import type { CreditNoteKind, CreditNoteReason, CreditNoteStatus } from '../../types';
 import { CreditNoteSheet } from '../documents/CreditNoteSheet';
 import { DownloadButton } from '../documents/Downloads';
 import { TallyChip } from '../../components/TallyChip';
+import { CREDIT_NOTE_COLUMNS } from './columns';
 
-const STATUS: Record<CreditNoteStatus, { label: string; tone: Tone }> = {
+const REASON_OPTIONS = CREDIT_NOTE_REASONS.map((r) => ({ value: r, label: CREDIT_NOTE_REASON_LABEL[r] }));
+
+const STATUS: Record<CreditNoteStatus, StatusLook> = {
   AWAITING_APPROVAL: { label: 'Awaiting approval', tone: 'amber' },
   ISSUED: { label: 'Issued', tone: 'emerald' },
   REJECTED: { label: 'Rejected', tone: 'rose' },
+  // Issued, then reversed by the supervisor: it keeps its number, and its credit comes off the customer's account
+  REVERSED: { label: 'Reversed', tone: 'slate' },
 };
 const GOODS: Record<CreditNoteView['goodsStage'], { label: string; tone: Tone } | null> = {
   NONE: null,
@@ -35,7 +49,15 @@ const GOODS: Record<CreditNoteView['goodsStage'], { label: string; tone: Tone } 
   NOT_RECEIVED: { label: 'Goods: not all received', tone: 'rose' },
 };
 
-export const CreditNoteStatusBadge = ({ status }: { status: CreditNoteStatus }) => <Badge tone={STATUS[status].tone}>{STATUS[status].label}</Badge>;
+/** How many goods-not-received notes the register's panel lists (the supervisor's approvals page through them all). */
+const FLAGS_SHOWN = 10;
+const NO_CUSTOMERS: CustomerView[] = [];
+const NO_ITEMS: ItemView[] = [];
+
+export const CreditNoteStatusBadge = ({ status }: { status: CreditNoteStatus }) => {
+  const { label, tone } = lookOf(STATUS, status);
+  return <Badge tone={tone}>{label}</Badge>;
+};
 
 /** What the note credits and where the credit went, shared with the supervisor's approvals. */
 export function CreditNoteLines({ note: n }: { note: CreditNoteView }) {
@@ -58,24 +80,31 @@ export function CreditNoteLines({ note: n }: { note: CreditNoteView }) {
 
 function CreditNoteModal({ note: n, onClose }: { note: CreditNoteView | null; onClose: () => void }) {
   const actor = useActor();
-  const setOff = useAction(({ id }: { id: string }) => api.setOffCredit(id, {}, actor.id));
-  const ack = useAction(({ id, note }: { id: string; note: string }) => api.acknowledgeReturnFlag(id, note, actor.id));
-  const canSetOff = actor.can(DEMO_ACCESS.creditNoteSetOff);
-  const canAck = actor.can(DEMO_ACCESS.returnFlagAck);
+  const billing = useBillingActions();
+  // POST /inventory/returns/:id/acknowledge (customer:return_flag_ack): the id is the return inspection's, not the note's
+  const admin = useAdminActions();
+  const setOff = useAction(({ id }: { id: string }) => billing.setOffCredit(id, {}, actor.id));
+  const ack = useAction(({ id, note }: { id: string; note: string }) => admin.acknowledgeReturnFlag(id, note, actor.id));
+  const canSetOff = actor.can(DESK_ACCESS.creditNoteSetOff);
+  const canAck = actor.can(DESK_ACCESS.returnFlagAck);
   if (!n) return null;
   const i = n.inspection;
   return (
     <Modal
       open
       onClose={onClose}
+      // Opened by raising the note (its form has left the screen): back on the note's row in the list
+      returnFocus={() => document.querySelector<HTMLElement>(`tr[data-note-id="${n.id}"]`)}
       size="lg"
       title={<span className="flex flex-wrap items-center gap-2">{n.cnNo ?? `${n.kindLabel}, not issued`}<TallyChip kind="CREDIT_NOTE" docId={n.id} /></span>}
       footer={
         <>
           {n.onAccount > 0 && canSetOff && (
-            <Button variant="secondary" disabled={setOff.isPending || !n.customerHasOpenBills} title={n.customerHasOpenBills ? undefined : 'This customer has no open bills to set it against'} onClick={() => setOff.mutate({ id: n.id }, { onSuccess: (r) => toast.success(`${r.cnNo}: credit set against open bills; ${formatINR(r.onAccount)} left on account.`) })}>
-              Set {formatINR(n.onAccount)} against bills
-            </Button>
+            <Tooltip content={n.customerHasOpenBills ? null : 'This customer has no open bills to set it against'} focusable={!n.customerHasOpenBills}>
+              <Button variant="secondary" disabled={!n.customerHasOpenBills} busy={setOff.isPending} busyLabel="Setting off…" onClick={() => setOff.mutate({ id: n.id }, { onSuccess: (r) => toast.success(`${r.cnNo}: credit set against open bills; ${formatINR(r.onAccount)} left on account.`) })}>
+                Set {formatINR(n.onAccount)} against bills
+              </Button>
+            </Tooltip>
           )}
           {n.cnNo && <DownloadButton label="Download PDF" size="md" icon={<FileText className="h-4 w-4" />} build={() => [<CreditNoteSheet key={n.id} note={n} />]} fileName={pdfFileName('credit-note', n.cnNo)} />}
         </>
@@ -111,15 +140,18 @@ function CreditNoteModal({ note: n, onClose }: { note: CreditNoteView | null; on
                   Not received acknowledged: “{i.flagAckNote}”
                 </p>
               ) : (
-                canAck && (
+                canAck &&
+                i.id && (
                   <Button
                     size="sm"
                     variant="secondary"
                     className="mt-2"
-                    disabled={ack.isPending}
+                    offline="pause"
+                    busy={ack.isPending}
+                    busyLabel="Saving…"
                     onClick={async () => {
                       const note = await askNote({ title: `Goods not received on ${n.cnNo}`, message: 'The credit stands. Note what you did about the goods.', label: 'What was done?', confirmLabel: 'Acknowledge', tone: 'warning' });
-                      if (note) ack.mutate({ id: i.id, note }, { onSuccess: () => toast.success('Acknowledged.') });
+                      if (note) ack.mutate({ id: i.id, note }, { onSuccess: () => toast.success(`${n.cnNo}: goods not received acknowledged.`) });
                     }}
                   >
                     <ShieldAlert className="h-4 w-4" /> Acknowledge goods not received
@@ -139,15 +171,46 @@ function CreditNoteModal({ note: n, onClose }: { note: CreditNoteView | null; on
 }
 
 export default function CreditNotes() {
-  const { data: notes = [] } = useCreditNotes();
+  // The register pages on the server, one status at a time; the chips count with one-row reads of the same route. Since
+  // the 19 Nov 2026 update (B14) the credited figure is the server's summary of the issued notes, and the "credited but not
+  // received" panel is the server's flag=OPEN list. An older service gives neither: the figure is left out and the panel
+  // says it comes with the update, rather than showing the newest 100 notes' sums.
   const actor = useActor();
   const navigate = useNavigate();
+  // The credit note key on this screen starts a new note (for whoever raises them), as in Tally
+  useKeys('Credit notes', [
+    {
+      id: 'creditNote',
+      run: () => {
+        if (!actor.canByName(DESK_BY_NAME.creditNoteRaise)) return false;
+        navigate('/billing/credit-notes/new');
+      },
+    },
+  ]);
   const [params, setParams] = useSearchParams();
   const [filter, setFilter] = useState<'ALL' | CreditNoteStatus>('ALL');
-  const shown = filter === 'ALL' ? notes : notes.filter((n) => n.status === filter);
-  const open = notes.find((n) => n.id === params.get('note')) ?? null;
-  const flags = notes.filter((n) => n.inspection && n.inspection.notReceivedQty > 0 && !n.inspection.flagAckAt);
-  const issued = notes.filter((n) => n.status === 'ISSUED');
+  const status = filter === 'ALL' ? null : (filter as CreditNoteStatusFilter);
+  const pages = usePageState(filter);
+  const paged = useCreditNotePage({ page: pages.page, limit: pages.pageSize, status });
+  const pagedFailed = !paged.data && paged.error ? paged.error : null;
+  const allCount = useCreditNotePage({ page: 1, limit: 1 }).data?.total;
+  const awaitingCount = useCreditNotePage({ page: 1, limit: 1, status: 'AWAITING_APPROVAL' }).data?.total;
+  const issuedPage = useCreditNotePage({ page: 1, limit: 1, status: 'ISSUED' }).data;
+  const issuedCount = issuedPage?.total;
+  // What the issued notes come to (the 19 Nov 2026 update's summary); null from an older service
+  const credited = issuedPage?.summary ?? null;
+  const shown = paged.data?.rows ?? [];
+  const refreshing = paged.isFetching && !paged.isLoading;
+  const noteId = params.get('note');
+  const listed = shown.find((n) => n.id === noteId);
+  // A note linked from elsewhere (the ledger, a scan) that is not on this page: read it on its own
+  const { data: single } = useCreditNote(noteId && !listed ? noteId : undefined);
+  const open = listed ?? (single as CreditNoteView | undefined) ?? null;
+  // Goods credited but neither received nor acknowledged (flag=OPEN), the newest FLAGS_SHOWN with the server's count
+  const flagged = useCreditNotePage({ page: 1, limit: FLAGS_SHOWN, flag: 'OPEN' }).data;
+  const flags = flagged?.rows ?? [];
+  const flagsTotal = flagged?.total ?? 0;
+  const tally = (v: number | undefined) => (v === undefined ? '…' : v.toLocaleString('en-IN'));
   return (
     <div className="space-y-5">
       <PageHeader
@@ -155,16 +218,20 @@ export default function CreditNotes() {
         title="Credit notes"
         subtitle="Goods returned, price corrections and on-account credits. The credit goes on the customer's account straight away; returned stock moves only when the godown signs off."
         actions={
-          actor.canByName(DEMO_BY_NAME.creditNoteRaise) && (
+          actor.canByName(DESK_BY_NAME.creditNoteRaise) && (
             <Button onClick={() => navigate('/billing/credit-notes/new')}>
               <Plus className="h-4 w-4" /> New credit note
             </Button>
           )
         }
       />
-      {flags.length > 0 && (
+      {flagged?.unsupported && <Notice>Goods credited but not received will list here once the receivables service is updated.</Notice>}
+      {flagsTotal > 0 && (
         <section className="card tint-alert p-4">
-          <SectionTitle>Goods credited but not received · {flags.length}</SectionTitle>
+          <SectionTitle>
+            Goods credited but not received · {flagsTotal.toLocaleString('en-IN')}
+            {flagsTotal > flags.length && <span className="ml-1 text-xs font-normal text-slate-500">the newest {flags.length} shown; the supervisor's approvals list them all</span>}
+          </SectionTitle>
           <ul className="space-y-1 text-sm">
             {flags.map((n) => (
               <li key={n.id} className="flex flex-wrap items-center gap-2">
@@ -185,59 +252,89 @@ export default function CreditNotes() {
           value={filter}
           onChange={setFilter}
           options={[
-            { value: 'ALL', label: `All · ${notes.length}` },
-            { value: 'AWAITING_APPROVAL', label: `Awaiting · ${notes.filter((n) => n.status === 'AWAITING_APPROVAL').length}` },
-            { value: 'ISSUED', label: `Issued · ${issued.length}` },
+            { value: 'ALL', label: `All · ${tally(allCount)}` },
+            { value: 'AWAITING_APPROVAL', label: `Awaiting · ${tally(awaitingCount)}` },
+            { value: 'ISSUED', label: `Issued · ${tally(issuedCount)}` },
             { value: 'REJECTED', label: 'Rejected' },
+            { value: 'REVERSED', label: 'Reversed' },
           ]}
         />
-        <span className="text-sm text-slate-500">Credited so far {formatINR(issued.reduce((s, n) => s + n.total, 0))}</span>
+        {credited && (
+          <span className="text-sm text-slate-500">
+            Credited so far {formatINR(credited.total)} on {countOf(credited.count, 'issued note')}
+          </span>
+        )}
       </div>
-      {shown.length === 0 ? (
-        <EmptyState icon={<FileMinus2 className="h-7 w-7" />} title="No credit notes here" hint="Open an invoice in Orders, or start one with New credit note." />
+      {/* The results keep their place under the status filter, whatever it brings */}
+      <ResultsRegion aria-busy={refreshing || undefined}>
+      {pagedFailed ? (
+        <LoadFailed error={pagedFailed} onRetry={paged.refetch} what="the credit notes" />
+      ) : paged.isLoading ? (
+        <SkeletonTable columns={8} rows={8} widths={[1.4, 1.3, 2, 1.6, 1.4, 1, 1, 1.4]} label="Loading credit notes…" />
+      ) : shown.length === 0 ? (
+        <EmptyState
+          icon={FileMinus2}
+          title={filter === 'ALL' ? 'No credit notes yet' : 'No credit notes with this status'}
+          description={filter === 'ALL' ? 'Open an invoice in Orders, or start one with New credit note.' : 'Pick another status above to see the rest.'}
+          {...(filter !== 'ALL' ? { actionLabel: 'Show all credit notes', onAction: () => setFilter('ALL') } : {})}
+        />
       ) : (
-        <div className="card overflow-x-auto">
-          <table className="w-full min-w-[820px] text-sm tabular-nums">
-            <thead className="table-head tint-cash">
-              <tr>
-                <th className="px-3 py-2">Credit note</th>
-                <th className="px-3 py-2">Date</th>
-                <th className="px-3 py-2">Customer</th>
-                <th className="px-3 py-2">Kind · against</th>
-                <th className="px-3 py-2">Reason</th>
-                <th className="px-3 py-2 text-right">Total</th>
-                <th className="px-3 py-2 text-right">On account</th>
-                <th className="px-3 py-2">Status</th>
-              </tr>
-            </thead>
-            <tbody>
+        <div className="relative">
+        <PageLoadingIndicator active={refreshing} />
+        <TableScroll label="Credit notes" stickyFirst floatingHeader className="card">
+          {/* The columns keep their widths whatever the status filter or the page brings; the customer takes the rest */}
+          <Table className={cx(CREDIT_NOTE_COLUMNS.min, 'tabular-nums')}>
+            <THead tint="cash">
+              <TH width={CREDIT_NOTE_COLUMNS.widths.note}>Credit note</TH>
+              <TH width={CREDIT_NOTE_COLUMNS.widths.date}>Date</TH>
+              <TH>Customer</TH>
+              <TH width={CREDIT_NOTE_COLUMNS.widths.kind}>Kind · against</TH>
+              <TH width={CREDIT_NOTE_COLUMNS.widths.reason}>Reason</TH>
+              <TH numeric width={CREDIT_NOTE_COLUMNS.widths.total}>
+                Total
+              </TH>
+              <TH numeric width={CREDIT_NOTE_COLUMNS.widths.onAccount}>
+                On account
+              </TH>
+              <TH width={CREDIT_NOTE_COLUMNS.widths.status}>Status</TH>
+            </THead>
+            <TBody>
               {shown.map((n) => (
-                <tr key={n.id} onClick={() => setParams({ note: n.id })} className="cursor-pointer border-t border-slate-100 hover:bg-brand-50/40">
-                  <td className="whitespace-nowrap px-3 py-2 font-mono text-xs font-semibold">
+                <TR key={n.id} data-note-id={n.id} onOpen={() => setParams({ note: n.id })}>
+                  <TD nowrap className="font-mono text-xs font-semibold">
                     {n.cnNo ?? 'Not issued'}
-                    <div><TallyChip kind="CREDIT_NOTE" docId={n.id} /></div>
-                  </td>
-                  <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{formatDateTime(n.issuedAt ?? n.createdAt)}</td>
-                  <td className="min-w-[11rem] px-3 py-2">{n.customer.name}</td>
-                  <td className="px-3 py-2 text-xs">
+                    <div>
+                      <TallyChip kind="CREDIT_NOTE" docId={n.id} />
+                    </div>
+                  </TD>
+                  <TD nowrap className="text-xs text-slate-500">
+                    {formatDateTime(n.issuedAt ?? n.createdAt)}
+                  </TD>
+                  <TD className="break-words">{n.customer.name}</TD>
+                  <TD className="text-xs">
                     {n.kindLabel}
-                    {n.invoiceNo && <span className="ml-1 font-mono text-slate-500">{n.invoiceNo}</span>}
-                  </td>
-                  <td className="px-3 py-2 text-xs text-slate-600">{n.reasonLabel}</td>
-                  <td className="px-3 py-2 text-right font-semibold">{formatINR(n.total)}</td>
-                  <td className="px-3 py-2 text-right">{n.onAccount > 0 ? formatINR(n.onAccount) : n.cashRefunded > 0 ? <span className="text-xs text-slate-500">cash refund</span> : ''}</td>
-                  <td className="px-3 py-2">
+                    {n.invoiceNo && <span className="ml-1 whitespace-nowrap font-mono text-slate-500">{n.invoiceNo}</span>}
+                  </TD>
+                  <TD className="text-xs text-slate-600">{n.reasonLabel}</TD>
+                  <TD numeric className="font-semibold">
+                    {formatINR(n.total)}
+                  </TD>
+                  <TD numeric>{n.onAccount > 0 ? formatINR(n.onAccount) : n.cashRefunded > 0 ? <span className="text-xs text-slate-500">cash refund</span> : ''}</TD>
+                  <TD>
                     <div className="flex flex-wrap gap-1">
                       <CreditNoteStatusBadge status={n.status} />
                       {GOODS[n.goodsStage] && <Badge tone={GOODS[n.goodsStage]!.tone}>{GOODS[n.goodsStage]!.label}</Badge>}
                     </div>
-                  </td>
-                </tr>
+                  </TD>
+                </TR>
               ))}
-            </tbody>
-          </table>
+            </TBody>
+          </Table>
+        </TableScroll>
+        <Pagination page={pages.page} pageSize={pages.pageSize} total={paged.data?.total ?? 0} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="credit notes" loading={refreshing} />
         </div>
       )}
+      </ResultsRegion>
       <CreditNoteModal note={open} onClose={() => setParams({})} />
     </div>
   );
@@ -260,25 +357,55 @@ const num = (s: string) => {
 
 export function NewCreditNote() {
   const actor = useActor();
+  const billing = useBillingActions();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const { data: settings } = useSettings();
   const [kind, setKind] = useState<CreditNoteKind>(params.get('customer') ? 'ON_ACCOUNT' : 'GOODS_RETURN');
   const [orderId, setOrderId] = useState<string | null>(params.get('order'));
+  // The chosen invoice's number: the invoice is read back by it, so one older than the latest page still loads
+  const [invoiceNo, setInvoiceNo] = useState<string | null>(params.get('invoice'));
   const [search, setSearch] = useState('');
+  const searched = useDebouncedValue(search, SEARCH_DEBOUNCE_MS);
+  const [active, setActive] = useState(0);
+  const listId = useId();
+  const linesRef = useRef<HTMLElement>(null);
   const [customerId, setCustomerId] = useState<string | null>(params.get('customer'));
   const [entered, setEntered] = useState<Record<string, string>>({});
   const [account, setAccount] = useState<AccountLine[]>([{ key: 1, itemId: null, goods: false, qty: '', rate: '', value: '' }]);
   const [reason, setReason] = useState<CreditNoteReason | ''>('');
   const [note, setNote] = useState('');
   const [refund, setRefund] = useState(false);
-  const { data: invoices = [] } = useCreditableInvoices(search);
-  const { data: invoice } = useInvoiceForCredit(kind === 'ON_ACCOUNT' ? null : orderId);
-  const { data: customers = [] } = useCustomers('');
-  const { data: items = [] } = useItems('');
-  const customer = customers.find((c) => c.id === customerId) ?? null;
+  const { data: invoices = [] } = useCreditableInvoices(searched);
+  const { data: loaded } = useInvoiceForCredit(kind === 'ON_ACCOUNT' ? null : orderId, invoiceNo);
+  // The row picked from the list stands in while the invoice loads, so the list does not flash back
+  const invoice = loaded ?? (orderId && kind !== 'ON_ACCOUNT' ? invoices.find((o) => o.id === orderId) : undefined);
+  // Customers and items searched on the server as they are typed; the chosen ones are kept (a customer read by id when the
+  // page opens on one)
+  const [customerText, setCustomerText] = useState('');
+  const { data: customerMatches } = useCustomerPicker(useDebouncedValue(customerText, SEARCH_DEBOUNCE_MS), kind === 'ON_ACCOUNT');
+  const [pickedCustomer, setPickedCustomer] = useState<CustomerView | null>(null);
+  const { data: customerById } = useCustomer(customerId && pickedCustomer?.id !== customerId ? customerId : null);
+  const customer = (pickedCustomer?.id === customerId ? pickedCustomer : null) ?? customerById ?? null;
+  const [itemText, setItemText] = useState('');
+  const { data: itemMatches } = useItemPicker(useDebouncedValue(itemText, SEARCH_DEBOUNCE_MS), { showDormant: true }, kind === 'ON_ACCOUNT');
+  const [pickedItems, setPickedItems] = useState<ReadonlyMap<string, ItemView>>(new Map());
+  // Raising a credit note is billing's own duty, held by name (the service refuses the supervisor's wildcard)
+  const canRaise = actor.canByName(DESK_BY_NAME.creditNoteRaise);
 
   useEffect(() => setEntered({}), [orderId, kind]);
+  // A new search starts at the top of the list
+  useEffect(() => setActive(0), [searched]);
+  // An invoice chosen (by Enter, a click or the link that opened this): the first line to fill takes focus, as Tally moves
+  // on to the next field
+  const invoiceId = invoice?.id;
+  useEffect(() => {
+    if (invoiceId) linesRef.current?.querySelector<HTMLElement>('input:not([disabled])')?.focus();
+  }, [invoiceId, kind]);
+  const pick = (o: { id: string; invoiceNo: string | null }) => {
+    setInvoiceNo(o.invoiceNo);
+    setOrderId(o.id);
+  };
   useEffect(() => {
     if (!invoice?.isCashSale || kind === 'ON_ACCOUNT') setRefund(false);
   }, [invoice, kind]);
@@ -302,7 +429,7 @@ export function NewCreditNote() {
   }, [kind, reason, note, refund, account, customerId, invoice, entered]);
 
   const { data: preview, error: previewError } = useCreditNotePreview(input);
-  const raise = useAction(() => api.raiseCreditNote(input, actor.id));
+  const raise = useAction(() => billing.raiseCreditNote(input, actor.id));
   const previewOk = !!input && !previewError && !!preview;
   const canSubmit = previewOk && !raise.isPending && (reason !== 'OTHER' || !!note.trim());
 
@@ -348,13 +475,17 @@ export function NewCreditNote() {
           <div>
             <span className="label">Customer</span>
             <Combobox<CustomerView>
-              options={customers}
+              options={customerMatches?.rows ?? NO_CUSTOMERS}
               value={customer}
               getKey={(c) => c.id}
               getLabel={(c) => c.name}
-              filter={(c, q) => tokenMatch(q, c.name, c.code)}
-              onSelect={(c) => setCustomerId(c.id)}
-              placeholder="Search customer…"
+              filter={(c, q) => tokenMatch(q, c.name, c.code, c.phone, c.gstin)}
+              onQueryChange={setCustomerText}
+              onSelect={(c) => {
+                setPickedCustomer(c);
+                setCustomerId(c.id);
+              }}
+              placeholder="Search customer name, code, phone or GSTIN…"
               renderOption={(c) => (
                 <div className="flex justify-between gap-2">
                   <span className="font-medium">{c.name}</span>
@@ -369,29 +500,80 @@ export function NewCreditNote() {
               <b className="font-mono">{invoice.invoiceNo}</b> · {invoice.customer.name} · {formatINR(invoice.grandTotal)}
               <span className="ml-1 text-xs text-slate-500">{invoice.openOnBill > 0 ? `${formatINR(invoice.openOnBill)} open on the bill` : 'nothing open on the bill: the credit goes on account'}</span>
             </span>
-            <button type="button" className="text-xs font-semibold text-brand-700" onClick={() => setOrderId(null)}>
+            <button
+              type="button"
+              className="min-h-[44px] rounded-lg px-2 text-xs font-semibold text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+              onClick={() => {
+                setOrderId(null);
+                setInvoiceNo(null);
+              }}
+            >
               Change invoice
             </button>
           </div>
         ) : (
           <div>
-            <span className="label">Invoice</span>
-            <input className="input" placeholder="Search invoice number or customer…" value={search} onChange={(e) => setSearch(e.target.value)} />
-            <ul className="mt-2 max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl ring-1 ring-slate-200">
-              {invoices.length === 0 && <li className="px-3 py-3 text-sm text-slate-400">No delivered invoice or counter sale matches.</li>}
-              {invoices.map((o) => (
-                <li key={o.id}>
-                  <button type="button" onClick={() => setOrderId(o.id)} className="flex min-h-[44px] w-full flex-wrap items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-brand-50/40">
-                    <span>
-                      <b className="font-mono">{o.invoiceNo}</b> · {o.customer.name}
-                    </span>
-                    <span className="text-xs tabular-nums text-slate-500">
-                      {formatDateTime(o.invoicedAt)} · {formatINR(o.grandTotal)}
-                    </span>
-                  </button>
+            <label className="label" htmlFor={`${listId}-search`}>
+              Invoice
+            </label>
+            {/* A combobox, as the Go To list: type to narrow, Up and Down to move, Enter to choose. Focus stays in the field. */}
+            <input
+              id={`${listId}-search`}
+              className="input"
+              role="combobox"
+              aria-expanded="true"
+              aria-controls={`${listId}-list`}
+              aria-autocomplete="list"
+              aria-activedescendant={invoices[active] ? `${listId}-${active}` : undefined}
+              autoFocus
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Search invoice number or customer…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                const move = (to: number) => {
+                  setActive(to);
+                  document.getElementById(`${listId}-${to}`)?.scrollIntoView({ block: 'nearest' });
+                };
+                if (e.key === 'ArrowDown') move(Math.min(active + 1, invoices.length - 1));
+                else if (e.key === 'ArrowUp') move(Math.max(active - 1, 0));
+                // Not while the list still shows the search before the last keystroke: Enter would choose from it
+                else if (e.key === 'Enter') {
+                  if (search === searched && invoices[active]) pick(invoices[active]);
+                } else return;
+                e.preventDefault();
+              }}
+            />
+            {/* The always-open list of this combobox (up to 50 invoices), so it keeps a short scroll of its own as
+                SearchSelect's list does: the reason and the total below stay in reach rather than 50 rows down */}
+            <ul id={`${listId}-list`} role="listbox" aria-label="Invoices to credit" className="mt-2 max-h-72 divide-y divide-slate-100 overflow-y-auto overscroll-contain rounded-xl ring-1 ring-slate-200">
+              {invoices.length === 0 && (
+                <li role="presentation" className="px-3 py-3 text-sm text-slate-400">
+                  No delivered invoice or counter sale matches.
+                </li>
+              )}
+              {invoices.map((o, i) => (
+                <li
+                  key={o.id}
+                  id={`${listId}-${i}`}
+                  role="option"
+                  aria-selected={i === active}
+                  onMouseEnter={() => setActive(i)}
+                  onMouseDown={(e) => e.preventDefault()} // focus stays in the search field
+                  onClick={() => pick(o)}
+                  className={cx('flex min-h-[44px] cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm', i === active ? 'bg-brand-50 text-brand-900' : 'hover:bg-brand-50/40')}
+                >
+                  <span>
+                    <b className="font-mono">{o.invoiceNo}</b> · {o.customer.name}
+                  </span>
+                  <span className="text-xs tabular-nums text-slate-500">
+                    {formatDateTime(o.invoicedAt)} · {formatINR(o.grandTotal)}
+                  </span>
                 </li>
               ))}
             </ul>
+            <p className="mt-1 text-xs text-slate-500">Up and Down move through the list, Enter chooses.</p>
           </div>
         )}
       </section>
@@ -403,48 +585,50 @@ export function NewCreditNote() {
       )}
 
       {kind !== 'ON_ACCOUNT' && invoice && (
-        <section className="card overflow-x-auto p-5">
+        <section ref={linesRef} className="card p-5">
           <SectionTitle>{kind === 'GOODS_RETURN' ? 'Quantity returned' : 'Value to credit (before GST)'}</SectionTitle>
-          <table className="w-full min-w-[640px] text-sm tabular-nums">
-            <thead className="text-left text-[11px] uppercase tracking-wider text-slate-500">
-              <tr>
-                <th className="py-2">Item</th>
-                <th className="text-right">Invoiced</th>
-                <th className="text-right">Rate</th>
-                <th className="text-right">GST</th>
-                <th className="text-right">{kind === 'GOODS_RETURN' ? 'Left to return' : 'Value left'}</th>
-                <th className="w-32 text-right">{kind === 'GOODS_RETURN' ? 'Returned' : '₹ taxable'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {invoice.lines.map((l) => {
-                const left = kind === 'GOODS_RETURN' ? l.qtyLeft : l.valueLeft;
-                return (
-                  <tr key={l.id} className="border-t border-slate-100">
-                    <td className="min-w-[12rem] py-2 pr-3">{l.name}</td>
-                    <td className="text-right">
-                      {formatQty(l.qty, l.precision)} {l.uom}
-                    </td>
-                    <td className="text-right">{formatINR(l.rate)}</td>
-                    <td className="text-right">{l.gstRate}%</td>
-                    <td className="text-right">{kind === 'GOODS_RETURN' ? `${formatQty(l.qtyLeft, l.precision)} ${l.uom}` : formatINR(l.valueLeft)}</td>
-                    <td className="py-1 pl-2">
-                      <input
-                        type="number"
-                        min={0}
-                        step={kind === 'GOODS_RETURN' ? 10 ** -l.precision : 0.01}
-                        disabled={left <= 0}
-                        aria-label={`${l.name}: ${kind === 'GOODS_RETURN' ? 'quantity returned' : 'value to credit'}`}
-                        className={cx('input text-right', Number(entered[l.id] ?? 0) > left && 'border-rose-400')}
-                        value={entered[l.id] ?? ''}
-                        onChange={(e) => setEntered((x) => ({ ...x, [l.id]: e.target.value }))}
-                      />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          {/* The invoice's lines with a box to fill on each: compact rows, scrolling sideways in a narrow window */}
+          <TableScroll label={kind === 'GOODS_RETURN' ? 'Quantity returned' : 'Value to credit'}>
+            <Table density="compact" className="min-w-[640px] tabular-nums">
+              <THead>
+                <TH>Item</TH>
+                <TH numeric>Invoiced</TH>
+                <TH numeric>Rate</TH>
+                <TH numeric>GST</TH>
+                <TH numeric>{kind === 'GOODS_RETURN' ? 'Left to return' : 'Value left'}</TH>
+                <TH numeric className="w-32">
+                  {kind === 'GOODS_RETURN' ? 'Returned' : '₹ taxable'}
+                </TH>
+              </THead>
+              <TBody>
+                {invoice.lines.map((l) => {
+                  const left = kind === 'GOODS_RETURN' ? l.qtyLeft : l.valueLeft;
+                  return (
+                    <TR key={l.id} hover={false}>
+                      <TD className="min-w-[12rem]">{l.name}</TD>
+                      <TD numeric>
+                        {formatQty(l.qty, l.precision)} {l.uom}
+                      </TD>
+                      <TD numeric>{formatINR(l.rate)}</TD>
+                      <TD numeric>{l.gstRate}%</TD>
+                      <TD numeric>{kind === 'GOODS_RETURN' ? `${formatQty(l.qtyLeft, l.precision)} ${l.uom}` : formatINR(l.valueLeft)}</TD>
+                      <TD>
+                        <NumberInput
+                          min={0}
+                          step={kind === 'GOODS_RETURN' ? 10 ** -l.precision : 0.01}
+                          disabled={left <= 0}
+                          aria-label={`${l.name}: ${kind === 'GOODS_RETURN' ? 'quantity returned' : 'value to credit'}`}
+                          className={cx('text-right', Number(entered[l.id] ?? 0) > left && 'border-rose-400')}
+                          value={entered[l.id] ?? ''}
+                          onChange={(e) => setEntered((x) => ({ ...x, [l.id]: e.target.value }))}
+                        />
+                      </TD>
+                    </TR>
+                  );
+                })}
+              </TBody>
+            </Table>
+          </TableScroll>
           {invoice.discountAmount > 0 && <p className="mt-2 text-xs text-slate-500">This invoice has a {formatINR(invoice.discountAmount)} discount after tax: a return gives back only its share of it.</p>}
         </section>
       )}
@@ -462,18 +646,22 @@ export function NewCreditNote() {
           </SectionTitle>
           <p className="-mt-1 text-xs text-slate-500">Tally lists an item on every line, even a value-only one. Tick goods only when stock is coming back: the godown then inspects it.</p>
           {account.map((l) => {
-            const item = items.find((i) => i.id === l.itemId) ?? null;
+            const item = (l.itemId && pickedItems.get(l.itemId)) || null;
             return (
               <div key={l.key} className="grid gap-2 rounded-xl p-3 ring-1 ring-slate-200 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
                 <div>
                   <span className="label">Item</span>
                   <Combobox<ItemView>
-                    options={items}
+                    options={itemMatches?.rows ?? NO_ITEMS}
                     value={item}
                     getKey={(i) => i.id}
                     getLabel={(i) => i.name}
-                    filter={(i, q) => tokenMatch(q, i.name, i.sku, i.shortCode ?? '')}
-                    onSelect={(i) => setLine(l.key, { itemId: i.id })}
+                    filter={(i, q) => tokenMatch(q, i.name, i.sku, i.shortCode ?? '', i.brand ?? '', i.hsnCode)}
+                    onQueryChange={setItemText}
+                    onSelect={(i) => {
+                      setPickedItems((m) => new Map(m).set(i.id, i));
+                      setLine(l.key, { itemId: i.id });
+                    }}
                     placeholder="Search item…"
                     renderOption={(i) => (
                       <div className="flex justify-between gap-2">
@@ -491,17 +679,17 @@ export function NewCreditNote() {
                     <>
                       <label className="block w-24">
                         <span className="label">Qty</span>
-                        <input type="number" min={0} className="input text-right" value={l.qty} onChange={(e) => setLine(l.key, { qty: e.target.value })} />
+                        <NumberInput min={0} className="text-right" value={l.qty} onChange={(e) => setLine(l.key, { qty: e.target.value })} />
                       </label>
                       <label className="block w-28">
                         <span className="label">Rate ₹</span>
-                        <input type="number" min={0} className="input text-right" value={l.rate} onChange={(e) => setLine(l.key, { rate: e.target.value })} />
+                        <NumberInput min={0} className="text-right" value={l.rate} onChange={(e) => setLine(l.key, { rate: e.target.value })} />
                       </label>
                     </>
                   ) : (
                     <label className="block w-36">
                       <span className="label">₹ taxable</span>
-                      <input type="number" min={0} className="input text-right" value={l.value} onChange={(e) => setLine(l.key, { value: e.target.value })} />
+                      <NumberInput min={0} className="text-right" value={l.value} onChange={(e) => setLine(l.key, { value: e.target.value })} />
                     </label>
                   )}
                   {account.length > 1 && (
@@ -518,17 +706,13 @@ export function NewCreditNote() {
 
       <section className="card grid gap-5 p-5 lg:grid-cols-2">
         <div className="space-y-3">
-          <label className="block">
-            <span className="label">Reason *</span>
-            <select className="input" value={reason} onChange={(e) => setReason(e.target.value as CreditNoteReason)}>
-              <option value="">Choose a reason…</option>
-              {CREDIT_NOTE_REASONS.map((r) => (
-                <option key={r} value={r}>
-                  {CREDIT_NOTE_REASON_LABEL[r]}
-                </option>
-              ))}
-            </select>
-          </label>
+          {/* A <div> with label-for, not a wrapping <label>: a click in the open list would reach the label and reopen it */}
+          <div>
+            <label htmlFor={`${listId}-reason`} className="label">
+              Reason *
+            </label>
+            <Select id={`${listId}-reason`} value={reason} placeholder="Choose a reason…" onChange={(v) => setReason(v as CreditNoteReason)} options={REASON_OPTIONS} />
+          </div>
           <label className="block">
             <span className="label">Note {reason === 'OTHER' && <span className="text-rose-600">* required</span>}</span>
             <textarea className="input" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. 2 cartons came back with the driver" />
@@ -587,9 +771,13 @@ export function NewCreditNote() {
           ) : (
             <p className="rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-500">Enter the lines and a reason to see the total.</p>
           )}
-          <Button className="w-full" disabled={!canSubmit} onClick={submit}>
-            <Undo2 className="h-4 w-4" /> {preview?.approvalReasons.length ? 'Send to the supervisor' : 'Issue credit note'}
-          </Button>
+          {canRaise ? (
+            <Button className="w-full" disabled={!canSubmit} busy={raise.isPending} busyLabel="Raising the credit note…" onClick={submit}>
+              <Undo2 className="h-4 w-4" /> {preview?.approvalReasons.length ? 'Send to the supervisor' : 'Issue credit note'}
+            </Button>
+          ) : (
+            <Notice>Raising a credit note is the billing desk's own duty: only people who hold it themselves can issue one. You can see the total here.</Notice>
+          )}
         </div>
       </section>
     </div>

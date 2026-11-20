@@ -1,43 +1,30 @@
-// F (point 13): Scan & identify, one screen for both desks — billing scans customer orders, purchase
-// scans supplier bills. Upload a photo / PDF (or use the camera on a phone) or pick a built-in sample;
-// the reader's "Reading…" step returns the fields, the scan is recorded, and the review screen opens.
-// Nothing else is saved until someone confirms the review.
-import { Camera, FileImage, FileScan, FileText, Loader2, ScanLine, Upload } from 'lucide-react';
+// F (point 13): Scan & identify, one screen for both desks: billing scans customer orders, purchase scans supplier bills.
+// Upload a photo or PDF (or use the camera on a phone). document-scan-service reads it by itself within seconds and the
+// review screen waits for the reading; nothing else is saved until someone confirms the review.
+import { AlertTriangle, Camera, ChevronRight, FileImage, FileScan, FileText, Loader2, Upload } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Badge, Button, EmptyState, PageHeader, Segmented, cx, type Tone } from '../../components/ui';
-import { SCAN_SAMPLES, type ScanSample } from '../../data/scanSamples';
+import type { ScanRowView, ScanState } from '../../api/scanViews';
+import { Badge, Button, EmptyState, PageHeader, PageLoadingIndicator, Pagination, ResultsRegion, Segmented, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
+import { VirtualList, blockSpacer, tableSpacer } from '../../components/VirtualList';
+import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useScans } from '../../hooks/useApi';
-import { formatDateTime } from '../../lib/format';
-import { prepareScanFile } from '../../lib/scanFile';
-import { api } from '../../services/api';
-import { documentReader } from '../../services/reader';
-import { SCAN_DESK, SCAN_STATUS_LABEL, type ScanRow } from '../../services/scan';
+import { useOpenScanCount, useScans, type ScanFilter } from '../../hooks/useApi';
+import { usePageState } from '../../hooks/usePager';
+import { useScanActions } from '../../hooks/useScanActions';
+import { countOf, formatDateTime } from '../../lib/format';
+import { SCAN_DESK, SCAN_STATUS_LABEL } from '../../domain/scan';
 import { useWritesPaused } from '../../store/network';
 import { toast } from '../../store/toast';
-import type { ScanKind, ScanStatus } from '../../types';
+import type { ScanKind } from '../../types';
 
-export const SCAN_STATUS_TONE: Record<ScanStatus, Tone> = { READ: 'blue', NEEDS_REVIEW: 'amber', CONVERTED: 'emerald', DISCARDED: 'slate' };
-export const ScanStatusBadge = ({ status }: { status: ScanStatus }) => (
+export const SCAN_STATE_LABEL: Record<ScanState, string> = { ...SCAN_STATUS_LABEL, READING: 'Being read', UNREADABLE: 'Could not be read' };
+export const SCAN_STATUS_TONE: Record<ScanState, Tone> = { READ: 'blue', NEEDS_REVIEW: 'amber', CONVERTED: 'emerald', DISCARDED: 'slate', READING: 'violet', UNREADABLE: 'rose' };
+export const ScanStatusBadge = ({ status }: { status: ScanState }) => (
   <Badge tone={SCAN_STATUS_TONE[status]} dot>
-    {SCAN_STATUS_LABEL[status]}
+    {SCAN_STATE_LABEL[status]}
   </Badge>
 );
-
-/** Reading is the simulated step in this build; every screen that shows a reading says so. */
-export function SimulatedBanner({ className }: { className?: string }) {
-  if (!documentReader.simulated) return null;
-  return (
-    <div className={cx('flex items-start gap-2 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-sm text-violet-900', className)}>
-      <ScanLine className="mt-0.5 h-4 w-4 shrink-0" />
-      <span>
-        <b>Reading is simulated in this build.</b> The built-in samples return what is written on them; any other file gets a made-up reading from our own masters. Matching, review and
-        everything saved after it are real.
-      </span>
-    </div>
-  );
-}
 
 const DESK = {
   CUSTOMER_ORDER: {
@@ -54,7 +41,7 @@ const DESK = {
   },
 } as const;
 
-const FILTERS: { value: ScanStatus | 'OPEN' | 'ALL'; label: string }[] = [
+const FILTERS: { value: ScanFilter; label: string }[] = [
   { value: 'OPEN', label: 'To confirm' },
   { value: 'CONVERTED', label: 'Converted' },
   { value: 'DISCARDED', label: 'Discarded' },
@@ -66,49 +53,53 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
   const actor = useActor();
   const navigate = useNavigate();
   const paused = useWritesPaused();
-  const { data: scans = [] } = useScans(kind);
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]['value']>('OPEN');
+  const scanActions = useScanActions();
+  const [filter, setFilter] = useState<ScanFilter>('OPEN');
+  // Numbered pages from the server (a new filter goes back to page 1); the list polls while a row is being read
+  const pages = usePageState(filter);
+  const { data, isLoading, isFetching, error } = useScans(kind, filter, pages.page, pages.pageSize);
+  const refreshing = isFetching && !isLoading && !(data?.rows ?? []).some((r) => r.status === 'READING');
+  const { data: open = 0 } = useOpenScanCount(kind);
   const [reading, setReading] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
-  const samples = SCAN_SAMPLES.filter((s) => s.kind === kind);
-  const shown = scans.filter((s) => (filter === 'ALL' ? true : filter === 'OPEN' ? s.status === 'READ' || s.status === 'NEEDS_REVIEW' : s.status === filter));
-  const open = scans.filter((s) => s.status === 'READ' || s.status === 'NEEDS_REVIEW').length;
-  const canScan = actor.heldCan(SCAN_DESK[kind]);
+  const rows = data?.rows ?? [];
+  // Uploading needs the upload route (POST /documents) and the kind's own permission, which the service checks per kind
+  // (business.constants.ts UPLOAD_PERMISSIONS: a customer order order:create, a supplier bill purchase:bill_match_3way)
+  const canScan = actor.can(DESK_ACCESS.scanUpload) && actor.can(SCAN_DESK[kind]);
 
-  async function scan(input: { file: File | null; sample: ScanSample | null }) {
-    const name = input.sample?.fileName ?? input.file!.name;
-    setReading(name);
+  async function scanFile(file: File) {
+    setReading(file.name);
     try {
-      const prepared = input.sample ? { url: input.sample.url, mimeType: 'image/png' as const } : await prepareScanFile(input.file!);
-      const extraction = await documentReader.read({ kind, file: input.file, sampleId: input.sample?.id ?? null, fileName: name, size: input.file?.size ?? 0 });
-      const row = await api.registerScan({ file: { name, mimeType: prepared.mimeType, url: prepared.url, sampleId: input.sample?.id ?? null }, extraction }, actor.id);
-      toast.info(`${row.scanNo} read: ${row.lines} line(s). Check it and confirm.`);
-      navigate(`${desk.base}/${row.id}`);
+      const r = await scanActions.upload(kind, file, actor.id);
+      if (r.duplicate) toast.info(`This file was scanned before, as ${r.scanNo}: opening it.`);
+      else if (r.lines != null) toast.info(`${r.scanNo} read: ${countOf(r.lines, 'line')}. Check it and confirm.`);
+      else toast.info(`${r.scanNo} uploaded: it is being read now.`);
+      navigate(`${desk.base}/${r.id}`);
     } catch (e) {
-      toast.error((e as Error).message);
+      toast.error(e, { prefix: 'Not uploaded' });
     } finally {
       setReading(null);
     }
   }
 
   const onFile = (f: File | undefined) => {
-    if (f) void scan({ file: f, sample: null });
+    if (f) void scanFile(f);
     if (fileRef.current) fileRef.current.value = '';
     if (cameraRef.current) cameraRef.current.value = '';
   };
+  const choose = (f: ScanFilter) => setFilter(f);
 
   return (
     <div className="space-y-5">
       <PageHeader eyebrow={desk.eyebrow} title={desk.title} subtitle={desk.subtitle} />
-      <SimulatedBanner />
 
       {canScan && (
         <section className="card p-5">
-          <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
+          <div className="grid gap-4">
             <div className="flex flex-col gap-2">
               <span className="label">Your document</span>
-              <Button size="lg" disabled={!!reading || paused} onClick={() => fileRef.current?.click()}>
+              <Button size="lg" disabled={paused} busy={!!reading} busyLabel="Uploading…" onClick={() => fileRef.current?.click()}>
                 <Upload className="h-5 w-5" /> Upload photo or PDF
               </Button>
               <Button size="lg" variant="secondary" offline="pause" disabled={!!reading} onClick={() => cameraRef.current?.click()} className="sm:hidden">
@@ -116,35 +107,14 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
               </Button>
               <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
               <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
-              <p className="text-xs text-slate-500">JPEG, PNG or WebP photos (downscaled to keep), or a PDF up to 1.5 MB.</p>
-            </div>
-            <div>
-              <span className="label">Or try a sample document</span>
-              <div className="grid gap-3 sm:grid-cols-2">
-                {samples.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    disabled={!!reading || paused}
-                    onClick={() => void scan({ file: null, sample: s })}
-                    className="group flex min-h-[48px] items-center gap-3 rounded-xl border border-slate-200 bg-white p-2.5 text-left transition hover:border-brand-300 hover:bg-brand-50/40 disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    <img src={s.url} alt="" className="h-16 w-14 shrink-0 rounded-md border border-slate-200 object-cover object-top" />
-                    <span className="min-w-0">
-                      <span className="block text-sm font-semibold text-slate-900 group-hover:text-brand-700">{s.title}</span>
-                      <span className="mt-0.5 block text-xs text-slate-500">{s.hint}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
+              <p className="text-xs text-slate-600">JPEG, PNG or WebP photos, or a PDF with text in it, up to 15 MB. Printed bills read best; keep the page flat and well lit.</p>
             </div>
           </div>
           {reading && (
             <div className="mt-4 flex items-center gap-3 rounded-xl bg-brand-50 px-4 py-3 text-sm text-brand-800" role="status">
               <Loader2 className="h-5 w-5 animate-spin" />
               <span>
-                <b>Reading…</b> {reading}
-                {documentReader.simulated && <span className="text-brand-700/80"> (simulated reading)</span>}
+                <b>Uploading…</b> {reading}
               </span>
             </div>
           )}
@@ -154,77 +124,144 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
       <section>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-title-sm font-semibold text-slate-900">
-            Scanned documents{open > 0 && <span className="ml-2 text-sm font-normal text-slate-500">{open} to confirm</span>}
+            Scanned documents{open > 0 && <span className="ml-2 text-sm font-normal text-slate-600">{open} to confirm</span>}
           </h2>
-          <Segmented value={filter} onChange={setFilter} options={FILTERS} />
+          <Segmented value={filter} onChange={choose} options={FILTERS} />
         </div>
-        {shown.length === 0 ? (
-          <EmptyState icon={<FileScan className="h-7 w-7" />} title={filter === 'OPEN' ? 'Nothing waiting to be confirmed' : 'No scanned documents here'} hint="Upload a document or try a sample above." />
-        ) : (
-          <ScanTable rows={shown} base={desk.base} />
-        )}
+        {/* The list keeps its place while the filter changes: a shorter answer never pulls the page up */}
+        <ResultsRegion aria-busy={refreshing || undefined}>
+          {error ? (
+            <p className="card flex items-center gap-2 p-4 text-sm text-rose-700" role="alert">
+              <AlertTriangle className="h-4 w-4 shrink-0" /> {error.message}
+            </p>
+          ) : isLoading ? (
+            <SkeletonTable columns={7} rows={6} widths={[1.6, 2, 1.2, 1, 1, 1.2, 1]} label="Loading the scanned documents…" />
+          ) : rows.length === 0 ? (
+            <EmptyState
+              icon={FileScan}
+              title={filter === 'OPEN' ? 'Nothing waiting to be confirmed' : 'No scanned documents here'}
+              description={canScan ? 'Upload a photo or PDF above; it is read in a few seconds and waits here to be checked.' : 'Documents scanned by the desk appear here.'}
+              {...(filter !== 'ALL' ? { actionLabel: 'Show all scans', onAction: () => choose('ALL') } : {})}
+            />
+          ) : (
+            // A page turn brings the list's top back into view (the page bar); the page scrolls, not a box
+            <div className="relative">
+              <PageLoadingIndicator active={refreshing} />
+              <ScanRows rows={rows} base={desk.base} />
+              <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="scans" loading={refreshing} />
+            </div>
+          )}
+        </ResultsRegion>
       </section>
     </div>
   );
 }
 
-function ScanTable({ rows, base }: { rows: ScanRow[]; base: string }) {
+const fileIcon = (r: ScanRowView) => (r.mimeType === 'application/pdf' || r.fileName.toLowerCase().endsWith('.pdf') ? <FileText className="mt-px h-3.5 w-3.5 shrink-0" /> : <FileImage className="mt-px h-3.5 w-3.5 shrink-0" />);
+const createdLink = (r: ScanRowView) => (r.created ? (r.created.kind === 'ORDER' ? `/billing/orders?open=${r.created.id}` : `/purchase/bills?bill=${r.created.id}`) : null);
+const createdLabel = (r: ScanRowView) => r.created?.no ?? (r.created?.kind === 'ORDER' ? 'Draft order' : 'Supplier bill');
+const fromLine = (r: ScanRowView) => [r.lines != null && `${countOf(r.lines, 'line')}`, r.docNo].filter(Boolean).join(' · ');
+
+function ScanRows({ rows, base }: { rows: ScanRowView[]; base: string }) {
   const navigate = useNavigate();
+  // The boxes the rows sit in: no height of their own, so the page scrolls and the rows in view follow the window
+  const cardBox = useRef<HTMLDivElement>(null);
+  const tableBox = useRef<HTMLDivElement>(null);
   return (
-    <div className="card overflow-x-auto">
-      <table className="w-full min-w-[860px] text-sm">
-        <thead className="table-head tint-order">
-          <tr>
-            <th className="px-4 py-3">Scan</th>
-            <th className="px-3 py-3">From</th>
-            <th className="px-3 py-3">Status</th>
-            <th className="px-3 py-3">Created</th>
-            <th className="px-3 py-3">Scanned</th>
-            <th className="px-3 py-3">Confirmed</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.id} onClick={() => navigate(`${base}/${r.id}`)} className="cursor-pointer border-t border-slate-100 hover:bg-brand-50/40">
-              <td className="px-4 py-3">
-                <div className="font-mono text-xs font-semibold text-slate-900">{r.scanNo}</div>
-                <div className="flex items-center gap-1 text-xs text-slate-500">
-                  {r.fileName.endsWith('.pdf') ? <FileText className="h-3.5 w-3.5" /> : <FileImage className="h-3.5 w-3.5" />}
-                  <span className="max-w-[200px] truncate">{r.fileName}</span>
-                  {r.sample && <Badge tone="violet">sample</Badge>}
-                </div>
-              </td>
-              <td className="px-3 py-3">
-                <div className="font-medium text-slate-900">{r.partyName ?? '—'}</div>
-                <div className="text-xs text-slate-500">
-                  {r.lines} line(s){r.docNo ? ` · ${r.docNo}` : ''}
-                </div>
-              </td>
-              <td className="px-3 py-3">
-                <ScanStatusBadge status={r.status} />
-                {r.discardReason && <div className="mt-0.5 max-w-[200px] truncate text-xs text-slate-500">{r.discardReason}</div>}
-              </td>
-              <td className="px-3 py-3" onClick={(e) => e.stopPropagation()}>
-                {r.created ? (
-                  <Link to={r.created.kind === 'ORDER' ? `/billing/orders?open=${r.created.id}` : `/purchase/bills?bill=${r.created.id}`} className="font-mono text-xs font-semibold text-brand-700 hover:underline">
-                    {r.created.no}
-                  </Link>
-                ) : (
-                  <span className="text-slate-300">—</span>
-                )}
-              </td>
-              <td className="px-3 py-3 text-xs text-slate-600">
-                {r.scannedBy}
-                <div className="text-slate-400">{formatDateTime(r.scannedAt)}</div>
-              </td>
-              <td className="px-3 py-3 text-xs text-slate-600">
-                {r.confirmedBy ?? r.discardedBy ?? '—'}
-                {r.confirmedAt && <div className="text-slate-400">{formatDateTime(r.confirmedAt)}</div>}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <div ref={cardBox} className="md:hidden">
+        <ul aria-label="Scanned documents">
+          <VirtualList rows={rows} scrollRef={cardBox} estimate={128} getKey={(r) => r.id} spacer={blockSpacer}>
+            {(r, measure) => (
+              <li {...measure} className="pb-2">
+                <button type="button" onClick={() => navigate(`${base}/${r.id}`)} className="card block min-h-[48px] w-full cursor-pointer p-4 text-left hover:bg-brand-50/40">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="whitespace-nowrap font-mono text-xs font-semibold text-slate-900">{r.scanNo}</div>
+                      <div className={cx('font-medium text-slate-900', r.partyName ? 'break-words' : '[overflow-wrap:anywhere]')}>{r.partyName ?? r.fileName}</div>
+                    </div>
+                    <ScanStatusBadge status={r.status} />
+                  </div>
+                  {/* The file name too when the party heads the card: the whole of it, broken anywhere (no spaces in a file name) */}
+                  {r.partyName && <div className="mt-1 text-xs text-slate-600 [overflow-wrap:anywhere]">{r.fileName}</div>}
+                  {fromLine(r) && <div className="mt-1 break-words text-xs text-slate-600">{fromLine(r)}</div>}
+                  {(r.discardReason || r.readError) && <div className="mt-1 break-words text-xs text-slate-600">{r.discardReason ?? r.readError}</div>}
+                  {createdLink(r) && <div className="mt-1 text-xs text-slate-600">Created <span className="whitespace-nowrap font-mono font-semibold text-slate-800">{createdLabel(r)}</span></div>}
+                  <div className="mt-1 text-xs text-slate-500">
+                    {r.scannedBy ? `${r.scannedBy}, ` : ''}
+                    {formatDateTime(r.scannedAt)}
+                  </div>
+                </button>
+              </li>
+            )}
+          </VirtualList>
+        </ul>
+      </div>
+      {/* Every column at every width: a narrow window scrolls the table sideways (with the cue) instead of hiding Scanned and Confirmed */}
+      {/* The header floats under the top bar on a long list; the widths keep every column in its place whatever the
+          filter brings (Scan and From share the rest) */}
+      <TableScroll label="Scanned documents" stickyFirst className="card hidden md:block" scrollRef={tableBox}>
+        <Table className="min-w-[1000px]">
+          <THead tint="order">
+            <TH>Scan</TH>
+            <TH>From</TH>
+            <TH width="10.5rem">Status</TH>
+            <TH width="8.5rem">Created</TH>
+            <TH width="9.5rem">Scanned</TH>
+            <TH width="9.5rem">Confirmed</TH>
+            <TH width="3rem">
+              <span className="sr-only">Open</span>
+            </TH>
+          </THead>
+          <TBody>
+            <VirtualList rows={rows} scrollRef={tableBox} estimate={66} getKey={(r) => r.id} spacer={tableSpacer(7)}>
+              {(r, measure) => {
+                const link = createdLink(r);
+                return (
+                  <TR {...measure} onOpen={() => navigate(`${base}/${r.id}`)} className="align-top">
+                    <TD>
+                      <div className="whitespace-nowrap font-mono text-xs font-semibold text-slate-900">{r.scanNo}</div>
+                      <div className="flex flex-wrap items-start gap-1 text-xs text-slate-600">
+                        {fileIcon(r)}
+                        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{r.fileName}</span>
+                        {r.sample && <Badge tone="violet">sample</Badge>}
+                      </div>
+                    </TD>
+                    <TD>
+                      <div className="break-words font-medium text-slate-900">{r.partyName ?? '—'}</div>
+                      {fromLine(r) && <div className="break-words text-xs text-slate-600">{fromLine(r)}</div>}
+                    </TD>
+                    <TD>
+                      <ScanStatusBadge status={r.status} />
+                      {(r.discardReason || r.readError) && <div className="mt-0.5 break-words text-xs text-slate-600">{r.discardReason ?? r.readError}</div>}
+                    </TD>
+                    <TD nowrap onClick={(e) => e.stopPropagation()}>
+                      {link ? (
+                        <Link to={link} className="font-mono text-xs font-semibold text-brand-700 hover:underline">
+                          {createdLabel(r)}
+                        </Link>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </TD>
+                    <TD className="text-xs text-slate-600">
+                      <div className="break-words">{r.scannedBy}</div>
+                      <div className="whitespace-nowrap text-slate-500">{formatDateTime(r.scannedAt)}</div>
+                    </TD>
+                    <TD className="text-xs text-slate-600">
+                      <div className="break-words">{r.confirmedBy ?? r.discardedBy ?? '—'}</div>
+                      {r.confirmedAt && <div className="whitespace-nowrap text-slate-500">{formatDateTime(r.confirmedAt)}</div>}
+                    </TD>
+                    <TD className="text-slate-600">
+                      <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                    </TD>
+                  </TR>
+                );
+              }}
+            </VirtualList>
+          </TBody>
+        </Table>
+      </TableScroll>
+    </>
   );
 }

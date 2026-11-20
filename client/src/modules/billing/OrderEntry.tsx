@@ -1,30 +1,51 @@
 // Screen B.1: High-Speed Order Intake & Line Items (prd-requirements.md §2, frontend-ui-spec.md §4.1)
-import { AlertTriangle, Banknote, BadgePercent, Copy, Flame, Globe2, Save, Send, Split, Trash2, X } from 'lucide-react';
+import { useKeys } from '../../keyboard/useKeys';
+import { AlertTriangle, Banknote, BadgePercent, Flame, Globe2, Minus, Plus, Save, Send, Split, Trash2, X } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Combobox, tokenMatch } from '../../components/Combobox';
-import { DormantBadge, ItemFilters } from '../../components/ItemFilters';
-import { Badge, Button, CodeChip, CreditStageBadge, Modal, Segmented, StatusBadge, cx } from '../../components/ui';
+import { DormantBadge } from '../../components/ItemFilters';
+import { Badge, Button, CodeChip, CreditStageBadge, DateField, Modal, NumberInput, Segmented, Select, StatusBadge, cx, Table, TableScroll, TBody, TD, TH, THead, Tooltip, TR } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useCustomerPrices, useCustomers, useGodowns, useItems, useNumbering, useOrder, useOrders, usePricePreview, useSettings } from '../../hooks/useApi';
+import { invoiceSeries } from '../../api/billingViews';
+import type { OrderWarning } from '../../api/orders';
+import { useSession as useAuthSession } from '../../auth/session';
+import type { CompanyCode } from '../../types';
+import { DESK_ACCESS } from '../../auth/deskAccess';
+import { useAction, useCreditCheck, useCustomer, useCustomerPicker, useCustomerPrices, useGodowns, useItemPicker, useItemViews, useNumbering, useOrder, usePricePreview, useSettings } from '../../hooks/useApi';
+import { useDebouncedValue } from '../../hooks/useDebounce';
+import { SM_UP, useMediaQuery } from '../../hooks/useMediaQuery';
+import { stepQuantity } from '../../lib/quantity';
+import { useBillingActions } from '../../hooks/useBillingActions';
 import { lineAmounts, orderTotals, round2, round3 } from '../../lib/calc';
-import { formatDate, formatDateTime, formatINR, formatLedger, formatQty, formatSigned } from '../../lib/format';
-import { shortGodown } from '../../lib/godown';
+import { countOf, formatDate, formatDateTime, formatINR, formatLedger, formatQty, formatSigned } from '../../lib/format';
+import { mainGodownOf, shortGodown, usableGodowns } from '../../lib/godown';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
-import { api } from '../../services/api';
-import { CHANNEL_LABEL, CHANNEL_SERIES, CHANNELS, channelPriceLevel } from '../../services/channels';
-import { assessCredit } from '../../services/credit';
-import { filterItems, type ItemFilter } from '../../services/itemMaster';
-import { rankItems } from '../../services/lookups';
-import type { CreditCheck } from '../../services/orders';
-import { DISCOUNT_REASONS, DISCOUNT_REASON_LABEL, LEVEL_LABEL, RATE_REASONS, RATE_REASON_LABEL, limitText, type LineCheck, type PriceCheckInput } from '../../services/pricing';
-import type { CustomerView, ItemView, OrderView } from '../../services/views';
+import { CHANNEL_LABEL, CHANNEL_SERIES, CHANNELS, channelPriceLevel } from '../../domain/channels';
+import { rankItems } from '../../domain/lookups';
+import type { CreditCheck } from '../../domain/orders';
+import { DISCOUNT_REASONS, DISCOUNT_REASON_LABEL, LEVEL_LABEL, RATE_REASONS, RATE_REASON_LABEL, limitText, type LineCheck, type PriceCheckInput } from '../../domain/pricing';
+import type { CustomerView, ItemView, OrderView } from '../../domain/views';
 import { useDraftOrder, type DraftLine } from '../../store/draftOrder';
 import { toast } from '../../store/toast';
 import type { Channel, DiscountReason, PaymentMode, PriceLevel, RateReason } from '../../types';
-import { CreditPanel, InvoiceModal, NearExpiryChip, PaymentModal, StockGlance, TotalsBlock, type CounterPayment } from './shared';
+import { DocumentTotals } from '../../components/DocumentTotals';
+import { CreditPanel, InvoiceModal, NearExpiryChip, PaymentModal, StockGlance, totalsOf, type CounterPayment } from './shared';
 
 const PRICE_LEVELS: PriceLevel[] = ['INSTITUTIONAL', 'Cash & Carry', 'Retail', 'Lulu', 'MRP'];
+const PRICE_LEVEL_OPTIONS = PRICE_LEVELS.map((p) => ({ value: p, label: p }));
+const RATE_REASON_OPTIONS = RATE_REASONS.map((r) => ({ value: r, label: RATE_REASON_LABEL[r] }));
+const DISCOUNT_REASON_OPTIONS = DISCOUNT_REASONS.map((r) => ({ value: r, label: DISCOUNT_REASON_LABEL[r] }));
+const NO_CUSTOMERS: CustomerView[] = [];
+const NO_ITEMS: ItemView[] = [];
+
+/** The server's matches for the text: an exact 3-letter code first (rankItems), and those it matched on the brand kept too. */
+const rankMatches = (options: ItemView[], q: string) => {
+  if (!q.trim()) return options;
+  const ranked = rankItems(options, q);
+  const seen = new Set(ranked.map((i) => i.id));
+  return [...ranked, ...options.filter((i) => !seen.has(i.id) && tokenMatch(q, i.name, i.sku, i.hsnCode, i.shortCode, i.brand))];
+};
 const DAY_MS = 24 * 60 * 60 * 1000;
 const isoDay = (offset = 0) => new Date(Date.now() + offset * DAY_MS).toLocaleDateString('en-CA');
 
@@ -40,12 +61,16 @@ interface ComputedLine extends DraftLine {
 export default function OrderEntry() {
   const draft = useDraftOrder();
   const actor = useActor();
+  // Stage 2: orders, price checks, credit and counter sales on the live API
+  const billing = useBillingActions();
+  const company = useAuthSession((s) => s.activeCompany);
   const navigate = useNavigate();
-  const { data: customers = [] } = useCustomers('');
-  const { data: items = [] } = useItems('');
   const { data: godowns = [] } = useGodowns();
+  // The pickers offer active godowns only, plus any the draft already holds (U16)
+  const pickable = usableGodowns(godowns, [draft.godownId, ...draft.lines.map((l) => l.godownId)]);
   const { data: settings } = useSettings();
-  const { data: recentOrders = [] } = useOrders();
+  // The lines as a grid from 640 px, as cards below it
+  const wide = useMediaQuery(SM_UP);
   const customerRef = useRef<HTMLInputElement>(null);
   const refs = useRef<Record<string, HTMLInputElement | null>>({});
   const [focusNext, setFocusNext] = useState<string | null>(null);
@@ -54,9 +79,18 @@ export default function OrderEntry() {
   const [result, setResult] = useState<(OrderView & { creditCheck: CreditCheck | null }) | null>(null);
   const [invoice, setInvoice] = useState<OrderView | null>(null);
   const { data: numbering = [] } = useNumbering();
-  // A2: brand / category filters and "Show dormant" for the product search (dormant items hidden by default).
-  const [itemFilter, setItemFilter] = useState<ItemFilter>({});
-  const searchable = useMemo(() => filterItems(items, { ...itemFilter, showDormant: !!itemFilter.showDormant }), [items, itemFilter]);
+  // Customers and products are searched on the server as they are typed (one page of matches per pause), never the whole
+  // directory. The search covers name, SKU, brand, HSN and the 3-letter code; dormant items stay out unless asked for.
+  const [customerText, setCustomerText] = useState('');
+  const { data: customerMatches } = useCustomerPicker(useDebouncedValue(customerText));
+  const [pickedCustomer, setPickedCustomer] = useState<CustomerView | null>(null);
+  const [showDormant, setShowDormant] = useState(false);
+  const [itemText, setItemText] = useState('');
+  const { data: itemMatches } = useItemPicker(useDebouncedValue(itemText), { showDormant });
+  const searchable = itemMatches?.rows ?? NO_ITEMS;
+  // The items the lines hold: the picker's copy at once, then each read by id with its live stock and next expiry
+  const [pickedItems, setPickedItems] = useState<ReadonlyMap<string, ItemView>>(new Map());
+  const lineItems = useItemViews(draft.lines.map((l) => l.itemId ?? ''));
   // C1: editing a submitted order (anything before release) instead of a new order or a draft.
   const editing = !!draft.orderId && !!draft.editStatus && draft.editStatus !== 'DRAFT';
   const { data: editedOrder } = useOrder(editing ? draft.orderId! : undefined);
@@ -68,12 +102,15 @@ export default function OrderEntry() {
     return m;
   }, [editedOrder]);
 
-  const customer = customers.find((c) => c.id === draft.customerId) ?? null;
+  // The chosen customer read by id (a draft kept from before opens on it too), the picker's copy until that lands
+  const { data: customerById } = useCustomer(draft.customerId || null);
+  const customer = customerById ?? (pickedCustomer && pickedCustomer.id === draft.customerId ? pickedCustomer : null);
   // A2: the channel picks the invoice series; billing may bill one order on another channel, with a reason.
   const channel: Channel | null = draft.channel ?? customer?.channel ?? null;
   const channelChanged = !!customer && !!channel && channel !== customer.channel;
-  const seriesPrefixOf = (ch: Channel) => numbering.find((r) => r.key === CHANNEL_SERIES[ch])?.prefix ?? '';
-  const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
+  // Live, billing may not read the numbering series (the supervisor's): the book and channel name the prefix
+  const seriesPrefixOf = (ch: Channel) => numbering.find((r) => r.key === CHANNEL_SERIES[ch])?.prefix ?? (company ? invoiceSeries(company as CompanyCode, ch) : '');
+  const itemById = useMemo(() => new Map([...pickedItems, ...lineItems.items]), [pickedItems, lineItems.items]);
   const interState = !!customer && !!settings && customer.stateCode !== settings.companyStateCode;
   const wantedBy = draft.wantedBy || isoDay(draft.deliveryRequired ? 1 : 0);
 
@@ -118,34 +155,34 @@ export default function OrderEntry() {
         : null,
     [customer, validLines, draft.priceLevel, discount, draft.discountReason, draft.discountNote],
   );
-  const { data: priceCheck } = usePricePreview(previewInput, actor.id, actor.role);
+  const { data: priceCheck } = usePricePreview(previewInput, actor.id);
   const lineCheck = (key: string): LineCheck | undefined => priceCheck?.lines.find((x) => x.lineId === key);
   const pricesReady = !previewInput || (!!priceCheck && priceCheck.missing.length === 0);
   // An edit already approved for these prices is not held again (the service checks the approval exactly).
   const priceHold = !!previewInput && !!priceCheck?.needsApproval && !(editing && editedOrder?.priceApproval);
-  const credit = customer && settings ? assessCredit(customer, customer.standing.bills, settings, totals.grandTotal, draft.paymentMode) : null;
+  // The receivables service's own check with this order added
+  const { data: liveCredit } = useCreditCheck(customer?.id, totals.grandTotal, draft.paymentMode === 'CREDIT');
+  const credit = liveCredit ?? null;
   const coveredByOverride = !!editedOrder?.creditOverrideApproved && editedOrder.creditApprovedAmount != null && totals.grandTotal <= editedOrder.creditApprovedAmount;
   const creditRechecked = !editing || !editedOrder || totals.grandTotal > editedOrder.grandTotal || editedOrder.status === 'CREDIT_HOLD' || editedOrder.status === 'DISCREPANCY_FLAGGED';
   const willHold = !!credit && credit.applies && credit.stage === 'BLOCK' && validLines.length > 0 && creditRechecked && !coveredByOverride;
   const canSubmit = !!customer && validLines.length > 0 && !stockBlocked && (!channelChanged || draft.channelReason.trim().length >= 3) && pricesReady;
 
-  // Blueprint Module B: duplicate warning for the same customer & items inside 24 hours.
-  const duplicate = useMemo(() => {
-    if (!customer || validLines.length === 0) return null;
-    const ids = [...new Set(validLines.map((l) => l.itemId))].sort().join(',');
-    return (
-      recentOrders.find(
-        (o) =>
-          o.id !== draft.orderId &&
-          o.customerId === customer.id &&
-          o.status !== 'CANCELLED' &&
-          Date.now() - new Date(o.createdAt).getTime() < DAY_MS &&
-          [...new Set(o.items.map((l) => l.itemId))].sort().join(',') === ids,
-      ) ?? null
-    );
-  }, [customer, validLines, recentOrders, draft.orderId]);
+  // A likely duplicate (the same customer and items lately) is the order service's own check: its POSSIBLE_DUPLICATE
+  // warning comes back with the saved order (onSubmit below)
+
+  // A1: a draft whose godown is not this book's (a fresh one, or one started in the other book) starts from the main
+  // godown once the godowns have loaded; lines with an item keep theirs
+  useEffect(() => {
+    const d = useDraftOrder.getState();
+    if (godowns.length === 0 || godowns.some((g) => g.id === d.godownId)) return;
+    const main = mainGodownOf(godowns);
+    d.set({ godownId: main, lines: d.lines.map((l) => (l.itemId ? l : { ...l, godownId: main })) });
+  }, [godowns, draft.godownId]);
 
   // ---- focus management for Enter-to-advance ------------------------------------------
+  // After every render on purpose: the field to focus may only mount a render later; it clears itself once focused
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!focusNext) return;
     const el = refs.current[focusNext];
@@ -171,9 +208,19 @@ export default function OrderEntry() {
     });
 
   const selectCustomer = async (c: CustomerView) => {
+    setPickedCustomer(c);
     const delivery = c.customerType !== 'WALKIN';
     const level = channelPriceLevel(c, c.channel);
-    const own = new Map((await api.customerPrices(c.id)).map((p) => [p.itemId, p.unitPrice]));
+    // The customer's own prices (pricing:view): without them, or if they cannot be read, the level's prices apply and the
+    // customer is still chosen
+    let own = new Map<string, number>();
+    if (actor.can(DESK_ACCESS.customerPricesView)) {
+      try {
+        own = new Map((await billing.customerPrices(c.id)).map((p) => [p.itemId, p.unitPrice]));
+      } catch (e) {
+        toast.warning(`Could not read ${c.name}'s own prices, so the ${LEVEL_LABEL[level]} prices apply.${e instanceof Error ? ` ${e.message}` : ''}`);
+      }
+    }
     draft.set({
       customerId: c.id,
       channel: null,
@@ -263,9 +310,9 @@ export default function OrderEntry() {
     return { discountAmount: discount, discountReason: discount > 0 ? draft.discountReason : null, discountNote: discount > 0 ? draft.discountNote.trim() || undefined : undefined };
   }
 
-  const submit = useAction((submitToInventory: boolean) => api.createOrder(payload(submitToInventory), actor.id));
+  const submit = useAction((submitToInventory: boolean) => billing.createOrder(payload(submitToInventory), actor.id));
   const saveEdit = useAction(() =>
-    api.adjustOrder(
+    billing.adjustOrder(
       draft.orderId!,
       {
         resubmitToInventory: true,
@@ -290,15 +337,20 @@ export default function OrderEntry() {
       },
     });
   };
-  const counterSale = useAction((p: CounterPayment) => api.counterSale(payload(false), p, actor.id));
+  const counterSale = useAction((p: CounterPayment) => billing.counterSale(payload(false), p, actor.id));
 
   const onSubmit = () => {
     if (!canSubmit || submit.isPending) return;
     submit.mutate(true, {
       onSuccess: (o) => {
         setResult(o);
+        toast.success(`Order ${o.orderNo} created.`, { key: 'order-created' });
         setRequestNote('');
         draft.reset();
+        // Live: the order service spots a likely duplicate (same customer and items lately); it never blocks the save
+        for (const w of (o as { warnings?: OrderWarning[] }).warnings ?? []) {
+          if (w.code === 'POSSIBLE_DUPLICATE') toast.warning(`Possible duplicate of ${w.orderNo} (${w.status.replace(/_/g, ' ').toLowerCase()}, raised ${formatDateTime(w.at)}).`);
+        }
       },
     });
   };
@@ -311,28 +363,132 @@ export default function OrderEntry() {
       },
     });
 
-  // ---- global shortcuts: F2/Ctrl+K customer, F4/Ctrl+Enter submit --------------------
+  // ---- this screen's keys: F2/Ctrl+K customer, F4/Ctrl+Enter submit (keyboard/keys.ts orderCustomer, orderSubmit) ----
+  // Through the key engine, so they win over the shell's F4 (Contra) and Ctrl+K (Go To) here, and an open dialog (the
+  // payment dialog) blocks them. A raw window listener lost F4 to the shell, which opened Office cash instead.
   const submitRef = useRef(onSubmit);
   submitRef.current = editing ? onSaveEdit : onSubmit;
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'F2' || (e.ctrlKey && e.key.toLowerCase() === 'k')) {
-        e.preventDefault();
-        customerRef.current?.focus();
-      } else if (e.key === 'F4' || (e.ctrlKey && e.key === 'Enter')) {
-        e.preventDefault();
-        submitRef.current();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  useKeys('New order', [
+    { id: 'orderCustomer', run: () => customerRef.current?.focus() },
+    { id: 'orderSubmit', run: () => submitRef.current() },
+  ]);
+
+  // ---- one line's fields, shared by the grid row (from 640 px) and the phone card: same refs, same handlers ----------
+  const itemPicker = (l: ComputedLine) => (
+    <Combobox<ItemView>
+      ref={(el) => {
+        refs.current[`${l.key}:item`] = el;
+      }}
+      options={searchable}
+      value={l.item}
+      getKey={(i) => i.id}
+      getLabel={(i) => `${i.shortCode ? `${i.shortCode} · ` : ''}${i.sku} — ${i.name}`}
+      filter={(i, q) => tokenMatch(q, i.sku, i.name, i.shortCode)}
+      search={rankMatches}
+      onQueryChange={setItemText}
+      onSelect={(i) => {
+        setPickedItems((m) => new Map(m).set(i.id, i));
+        draft.updateLine(l.key, { itemId: i.id, unitPrice: priceFor(i, draft.priceLevel), rateReason: null, rateNote: '' });
+        setFocusNext(`${l.key}:qty`);
+      }}
+      onEnterClosed={() => l.item && setFocusNext(`${l.key}:qty`)}
+      placeholder="3-letter code, SKU or description…"
+      ariaLabel="Item"
+      renderOption={(i) => (
+        <div className="space-y-1">
+          <div className="flex justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-semibold text-slate-900">
+              <CodeChip code={i.shortCode} /> {i.name} {i.dormant && <DormantBadge />}
+            </span>
+            <span className="font-mono text-xs text-slate-400">{i.sku}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StockGlance stock={i.stock} uom={i.primaryUom} precision={i.uomPrecision} />
+            <NearExpiryChip iso={i.nextExpiry} />
+          </div>
+        </div>
+      )}
+    />
+  );
+  /** Under the item: its near expiry, and the split offer when the godown cannot supply the quantity. */
+  const lineAlerts = (l: ComputedLine) => (
+    <>
+      {l.item && <div className="mt-1">{<NearExpiryChip iso={l.item.nextExpiry} />}</div>}
+      {l.overBy > 0 && l.item && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-amber-800">
+          <AlertTriangle className="h-3.5 w-3.5" />
+          Requested {formatQty(l.qty, l.item.uomPrecision)} exceeds {shortGodown(godowns.find((g) => g.id === l.godownId)?.name ?? '')} stock by{' '}
+          {formatQty(l.overBy, l.item.uomPrecision)}.
+          <Button size="sm" variant="warning" offline="ok" onClick={() => splitLine(l)}>
+            <Split className="h-3 w-3" /> Split across godowns
+          </Button>
+        </div>
+      )}
+    </>
+  );
+  const godownPicker = (l: ComputedLine, idx: number) => (
+    <Select ariaLabel={`Godown, line ${idx + 1}`} value={l.godownId} onChange={(godownId) => draft.updateLine(l.key, { godownId })} options={pickable.map((g) => ({ value: g.id, label: shortGodown(g.name) }))} />
+  );
+  const qtyInput = (l: ComputedLine, idx: number, className?: string) => (
+    <NumberInput
+      ref={(el) => {
+        refs.current[`${l.key}:qty`] = el;
+      }}
+      aria-label={`Quantity, line ${idx + 1}`}
+      min={0}
+      step={l.item ? 10 ** -l.item.uomPrecision : 1}
+      className={cx('text-right tabular-nums', l.overBy > 0 && 'border-amber-400', className)}
+      value={l.quantity}
+      onChange={(e) => draft.updateLine(l.key, { quantity: e.target.value })}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          setFocusNext(`${l.key}:rate`);
+        }
+      }}
+      disabled={!l.item}
+    />
+  );
+  const rateInput = (l: ComputedLine, idx: number, className?: string) => (
+    <NumberInput
+      ref={(el) => {
+        refs.current[`${l.key}:rate`] = el;
+      }}
+      aria-label={`Rate, line ${idx + 1}`}
+      min={0}
+      step="0.01"
+      className={cx('text-right tabular-nums', className)}
+      value={l.unitPrice}
+      onChange={(e) => draft.updateLine(l.key, { unitPrice: e.target.value })}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          advanceFromRate(l.key);
+        }
+      }}
+      disabled={!l.item}
+    />
+  );
+  /** A3: the reason for a rate other than the price that applies, when the server's check asks for one. */
+  const rateNoteOf = (l: ComputedLine) => {
+    const c = lineCheck(l.key);
+    if (!l.item || !c || (!c.needsReason && !c.belowCost && !c.belowMinMargin)) return null;
+    return (
+      <RateNote
+        check={c}
+        reason={l.rateReason ?? null}
+        note={l.rateNote ?? ''}
+        onReason={(rateReason) => draft.updateLine(l.key, { rateReason })}
+        onNote={(rateNote) => draft.updateLine(l.key, { rateNote })}
+      />
+    );
+  };
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <div className="mb-1 text-xs font-semibold uppercase tracking-wider text-brand-600">Billing · B.1</div>
+          <div className="mb-1 text-xs font-semibold uppercase tracking-wider text-brand-600">Billing</div>
           <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
             {editing ? (
               <>
@@ -374,19 +530,21 @@ export default function OrderEntry() {
             <Combobox<CustomerView>
               ref={customerRef}
               autoFocus={!draft.customerId}
-              options={customers}
+              options={customerMatches?.rows ?? NO_CUSTOMERS}
               value={customer}
               getKey={(c) => c.id}
               getLabel={(c) => c.name}
               filter={(c, q) => tokenMatch(q, c.name, c.phone, c.gstin, c.area, c.code)}
-              onSelect={selectCustomer}
+              onQueryChange={setCustomerText}
+              onSelect={(c) => void selectCustomer(c)}
               placeholder="Search name, phone, GSTIN or area…"
+              ariaLabel="Customer"
               inputClassName="h-11 text-base"
               renderOption={(c) => (
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="truncate font-semibold text-slate-900">{c.name}</div>
-                    <div className="text-xs text-slate-500">
+                    <div className="break-words font-semibold text-slate-900">{c.name}</div>
+                    <div className="break-words text-xs text-slate-500">
                       {c.area} · {c.phone} {c.gstin ? `· ${c.gstin}` : ''}
                     </div>
                   </div>
@@ -409,8 +567,8 @@ export default function OrderEntry() {
                 ) : (
                   <Badge tone="slate">POS {placeOfSupplyLabel(customer.stateCode)} · CGST + SGST</Badge>
                 )}
-                <span className="truncate">
-                  {customer.address} · {customer.phone}
+                <span className="min-w-0 break-words">
+                  {customer.address} · <span className="whitespace-nowrap">{customer.phone}</span>
                 </span>
               </div>
             )}
@@ -446,14 +604,13 @@ export default function OrderEntry() {
           )}
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <label>
-              <span className="label">Price level</span>
-              <select className="input" value={draft.priceLevel} onChange={(e) => changePriceLevel(e.target.value as PriceLevel)}>
-                {PRICE_LEVELS.map((p) => (
-                  <option key={p}>{p}</option>
-                ))}
-              </select>
-            </label>
+            {/* A <div> with label-for, not a wrapping <label>: a click in the open list would reach the label and reopen it */}
+            <div>
+              <label htmlFor="order-price-level" className="label">
+                Price level
+              </label>
+              <Select id="order-price-level" value={draft.priceLevel} onChange={(v) => changePriceLevel(v as PriceLevel)} options={PRICE_LEVEL_OPTIONS} />
+            </div>
             <fieldset disabled={editing} className={cx('contents', editing && '[&>div]:opacity-60')}>
             <div>
               <span className="label">Payment terms</span>
@@ -480,7 +637,7 @@ export default function OrderEntry() {
             </div>
             <div>
               <span className="label">Source godown</span>
-              <Segmented<string> value={draft.godownId} onChange={changeGodown} options={godowns.map((g) => ({ value: g.id, label: shortGodown(g.name) }))} />
+              <Segmented<string> value={draft.godownId} onChange={changeGodown} options={pickable.map((g) => ({ value: g.id, label: shortGodown(g.name) }))} />
             </div>
             <div>
               <span className="label">Priority</span>
@@ -500,10 +657,14 @@ export default function OrderEntry() {
                 ]}
               />
             </div>
-            <label>
-              <span className="label">Wanted by</span>
-              <input type="date" className="input" min={isoDay(0)} value={wantedBy} onChange={(e) => draft.set({ wantedBy: e.target.value })} />
-            </label>
+            {/* Named by label-for: a wrapping <label> would read the field's hint and calendar button into its name */}
+            <div>
+              <label htmlFor="order-wanted-by" className="label">
+                Wanted by
+              </label>
+              {/* Off with the fieldset while editing a submitted order, and greyed as a disabled field is */}
+              <DateField id="order-wanted-by" min={isoDay(0)} value={wantedBy} onChange={(v) => draft.set({ wantedBy: v })} disabled={editing} />
+            </div>
             </fieldset>
           </div>
         </section>
@@ -524,164 +685,173 @@ export default function OrderEntry() {
       <section className="card overflow-visible">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
           <h2 className="text-sm font-semibold">Line items</h2>
-          <ItemFilters items={items} value={itemFilter} onChange={setItemFilter} dormantToggle className="ml-auto" />
-          <span className="text-xs text-slate-500">{validLines.length} line(s)</span>
+          <label className="ml-auto flex items-center gap-1.5 text-xs text-slate-600 [@media(pointer:coarse)]:min-h-[48px]">
+            <input type="checkbox" className="h-4 w-4 rounded border-slate-300" checked={showDormant} onChange={(e) => setShowDormant(e.target.checked)} />
+            Show dormant items
+          </label>
+          <span className="text-xs text-slate-500">{countOf(validLines.length, 'line')}</span>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[980px] text-sm">
-            <thead className="table-head">
-              <tr>
-                <th className="w-10 px-4 py-2.5">#</th>
-                <th className="px-2 py-2.5">Product / SKU</th>
-                <th className="w-32 px-2 py-2.5">Godown</th>
-                <th className="px-2 py-2.5">Available</th>
-                <th className="w-24 px-2 py-2.5 text-right">Qty</th>
-                <th className="w-14 px-2 py-2.5">UOM</th>
-                <th className="w-28 px-2 py-2.5 text-right">Rate</th>
-                <th className="w-16 px-2 py-2.5 text-center">GST</th>
-                <th className="w-32 px-2 py-2.5 text-right">Amount</th>
-                <th className="w-10 px-2 py-2.5" />
-              </tr>
-            </thead>
-            <tbody>
-              {lines.map((l, idx) => (
-                <Fragment key={l.key}>
-                <tr className={cx('border-t border-slate-100 align-top', l.overBy > 0 && 'bg-amber-50/60')}>
-                  <td className="px-4 py-3 text-slate-400">{idx + 1}</td>
-                  <td className="px-2 py-2">
-                    <Combobox<ItemView>
-                      ref={(el) => {
-                        refs.current[`${l.key}:item`] = el;
-                      }}
-                      options={searchable}
-                      value={l.item}
-                      getKey={(i) => i.id}
-                      getLabel={(i) => `${i.shortCode ? `${i.shortCode} · ` : ''}${i.sku} — ${i.name}`}
-                      filter={(i, q) => tokenMatch(q, i.sku, i.name, i.shortCode)}
-                      search={rankItems}
-                      onSelect={(i) => {
-                        draft.updateLine(l.key, { itemId: i.id, unitPrice: priceFor(i, draft.priceLevel), rateReason: null, rateNote: '' });
-                        setFocusNext(`${l.key}:qty`);
-                      }}
-                      onEnterClosed={() => l.item && setFocusNext(`${l.key}:qty`)}
-                      placeholder="3-letter code, SKU or description…"
-                      renderOption={(i) => (
-                        <div className="space-y-1">
-                          <div className="flex justify-between gap-2">
-                            <span className="flex items-center gap-1.5 font-semibold text-slate-900">
-                              <CodeChip code={i.shortCode} /> {i.name} {i.dormant && <DormantBadge />}
-                            </span>
-                            <span className="font-mono text-xs text-slate-400">{i.sku}</span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <StockGlance stock={i.stock} uom={i.primaryUom} precision={i.uomPrecision} />
-                            <NearExpiryChip iso={i.nextExpiry} />
-                          </div>
-                        </div>
-                      )}
-                    />
-                    {l.item && <div className="mt-1">{<NearExpiryChip iso={l.item.nextExpiry} />}</div>}
-                    {l.overBy > 0 && l.item && (
-                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-amber-800">
-                        <AlertTriangle className="h-3.5 w-3.5" />
-                        Requested {formatQty(l.qty, l.item.uomPrecision)} exceeds {shortGodown(godowns.find((g) => g.id === l.godownId)?.name ?? '')} stock by{' '}
-                        {formatQty(l.overBy, l.item.uomPrecision)}.
-                        <Button size="sm" variant="warning" offline="ok" onClick={() => splitLine(l)}>
-                          <Split className="h-3 w-3" /> Split across godowns
-                        </Button>
+        {wide ? (
+        <TableScroll label="Line items">
+          {/* An entry grid: compact rows; the field cells keep the table's padding, and the text cells beside them sit a
+              little lower so their text lines up with the text in the fields. The columns keep their own widths. */}
+          <Table density="compact" className="min-w-[980px]">
+            <THead>
+              <TH className="w-10">#</TH>
+              <TH>Product / SKU</TH>
+              <TH className="w-32">Godown</TH>
+              <TH>Available</TH>
+              <TH numeric className="w-24">
+                Qty
+              </TH>
+              <TH className="w-14">UOM</TH>
+              <TH numeric className="w-28">
+                Rate
+              </TH>
+              <TH align="center" className="w-16">
+                GST
+              </TH>
+              <TH numeric className="w-32">
+                Amount
+              </TH>
+              <TH className="w-10" />
+            </THead>
+            <TBody>
+              {lines.map((l, idx) => {
+                const rateNote = rateNoteOf(l);
+                return (
+                  <Fragment key={l.key}>
+                    <TR hover={false} className={cx('align-top', l.overBy > 0 && 'bg-amber-50/60')}>
+                      <TD flush className="py-3 pl-3 pr-2 text-slate-400">
+                        {idx + 1}
+                      </TD>
+                      <TD>
+                        {itemPicker(l)}
+                        {lineAlerts(l)}
+                      </TD>
+                      <TD>{godownPicker(l, idx)}</TD>
+                      <TD flush className="px-2 py-2.5">
+                        {l.item ? <StockGlance stock={l.item.stock} uom={l.item.primaryUom} precision={l.item.uomPrecision} highlight={l.godownId} /> : <span className="text-slate-300">—</span>}
+                      </TD>
+                      <TD>{qtyInput(l, idx)}</TD>
+                      <TD flush className="px-2 py-3 text-slate-500">
+                        {l.item?.primaryUom ?? ''}
+                      </TD>
+                      <TD>
+                        {rateInput(l, idx)}
+                        {l.item && customer && <PriceSourceChip check={lineCheck(l.key)} level={draft.priceLevel} />}
+                      </TD>
+                      <TD flush align="center" className="px-2 py-3">
+                        {l.item && <Badge tone={interState ? 'violet' : 'slate'}>{l.item.gstRate}%</Badge>}
+                      </TD>
+                      <TD flush numeric className="px-2 py-3 font-semibold">
+                        {l.amounts ? formatINR(l.amounts.lineTotal) : ''}
+                        {l.amounts && <div className="text-[11px] font-normal text-slate-400">{formatINR(l.amounts.taxableAmount)} + tax</div>}
+                      </TD>
+                      <TD>
+                        <button type="button" onClick={() => draft.removeLine(l.key)} className="inline-flex items-center justify-center rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11" aria-label="Remove line">
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </TD>
+                    </TR>
+                    {rateNote && (
+                      // Part of the line above it: no dividing line between them
+                      <TR hover={false} joined className="bg-slate-50/70">
+                        <TD />
+                        <TD colSpan={9} flush className="px-2 pb-2.5">
+                          {rateNote}
+                        </TD>
+                      </TR>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </TBody>
+          </Table>
+        </TableScroll>
+        ) : (
+          // Below 640 px: each line is a card with the same fields and handlers as the grid row (one is mounted, never both,
+          // so Enter-to-advance always finds the field on screen). Steppers and Remove are 48 px.
+          <ol className="space-y-3 p-3" aria-label="Line items">
+            {lines.map((l, idx) => {
+              const rateNote = rateNoteOf(l);
+              return (
+                <li key={l.key} className={cx('rounded-xl border p-3', l.overBy > 0 ? 'border-amber-300 bg-amber-50/60' : 'border-slate-200')}>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-label-sm font-semibold uppercase tracking-wider text-slate-500">Line {idx + 1}</span>
+                    {l.item && (
+                      <Badge tone={interState ? 'violet' : 'slate'}>
+                        GST {l.item.gstRate}%{interState ? ' · IGST' : ''}
+                      </Badge>
+                    )}
+                  </div>
+                  {itemPicker(l)}
+                  {lineAlerts(l)}
+                  <div className="mt-3 space-y-3">
+                    {/* A <div>, not a wrapping <label>: the picker carries its own name, and a click in its open list must
+                        not reach a label and reopen it */}
+                    <div>
+                      <span className="label">Godown</span>
+                      {godownPicker(l, idx)}
+                    </div>
+                    {l.item && (
+                      <div>
+                        <span className="label">Available</span>
+                        <StockGlance stock={l.item.stock} uom={l.item.primaryUom} precision={l.item.uomPrecision} highlight={l.godownId} />
                       </div>
                     )}
-                  </td>
-                  <td className="px-2 py-2">
-                    <select className="input" value={l.godownId} onChange={(e) => draft.updateLine(l.key, { godownId: e.target.value })}>
-                      {godowns.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {shortGodown(g.name)}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td className="px-2 py-2.5">
-                    {l.item ? <StockGlance stock={l.item.stock} uom={l.item.primaryUom} precision={l.item.uomPrecision} highlight={l.godownId} /> : <span className="text-slate-300">—</span>}
-                  </td>
-                  <td className="px-2 py-2">
-                    <input
-                      ref={(el) => {
-                        refs.current[`${l.key}:qty`] = el;
-                      }}
-                      type="number"
-                      min={0}
-                      step={l.item ? 10 ** -l.item.uomPrecision : 1}
-                      className={cx('input text-right tabular-nums', l.overBy > 0 && 'border-amber-400')}
-                      value={l.quantity}
-                      onChange={(e) => draft.updateLine(l.key, { quantity: e.target.value })}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          setFocusNext(`${l.key}:rate`);
-                        }
-                      }}
-                      disabled={!l.item}
-                    />
-                  </td>
-                  <td className="px-2 py-3 text-slate-500">{l.item?.primaryUom ?? ''}</td>
-                  <td className="px-2 py-2">
-                    <input
-                      ref={(el) => {
-                        refs.current[`${l.key}:rate`] = el;
-                      }}
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      className="input text-right tabular-nums"
-                      value={l.unitPrice}
-                      onChange={(e) => draft.updateLine(l.key, { unitPrice: e.target.value })}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          advanceFromRate(l.key);
-                        }
-                      }}
-                      disabled={!l.item}
-                    />
-                    {l.item && customer && <PriceSourceChip check={lineCheck(l.key)} level={draft.priceLevel} />}
-                  </td>
-                  <td className="px-2 py-3 text-center">{l.item && <Badge tone={interState ? 'violet' : 'slate'}>{l.item.gstRate}%</Badge>}</td>
-                  <td className="px-2 py-3 text-right font-semibold tabular-nums">
-                    {l.amounts ? formatINR(l.amounts.lineTotal) : ''}
-                    {l.amounts && <div className="text-[11px] font-normal text-slate-400">{formatINR(l.amounts.taxableAmount)} + tax</div>}
-                  </td>
-                  <td className="px-2 py-2">
-                    <button type="button" onClick={() => draft.removeLine(l.key)} className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Remove line">
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </td>
-                </tr>
-                {(() => {
-                  const c = lineCheck(l.key);
-                  if (!l.item || !c || (!c.needsReason && !c.belowCost && !c.belowMinMargin)) return null;
-                  return (
-                    <tr className="bg-slate-50/70">
-                      <td />
-                      <td colSpan={9} className="px-2 pb-2.5">
-                        <RateNote
-                          check={c}
-                          reason={l.rateReason ?? null}
-                          note={l.rateNote ?? ''}
-                          onReason={(rateReason) => draft.updateLine(l.key, { rateReason })}
-                          onNote={(rateNote) => draft.updateLine(l.key, { rateNote })}
-                        />
-                      </td>
-                    </tr>
-                  );
-                })()}
-              </Fragment>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                    <div>
+                      <span className="label">Quantity{l.item ? ` (${l.item.primaryUom})` : ''}</span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={!l.item}
+                          onClick={() => draft.updateLine(l.key, { quantity: stepQuantity(l.quantity, -1) })}
+                          className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:text-slate-300"
+                          aria-label={`One less, line ${idx + 1}`}
+                        >
+                          <Minus className="h-5 w-5" />
+                        </button>
+                        {qtyInput(l, idx, 'h-12 min-w-0 flex-1')}
+                        <button
+                          type="button"
+                          disabled={!l.item}
+                          onClick={() => draft.updateLine(l.key, { quantity: stepQuantity(l.quantity, 1) })}
+                          className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:text-slate-300"
+                          aria-label={`One more, line ${idx + 1}`}
+                        >
+                          <Plus className="h-5 w-5" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 items-start gap-3">
+                      <div className="min-w-0">
+                        <span className="label">Rate</span>
+                        {rateInput(l, idx, 'h-12')}
+                        {l.item && customer && <PriceSourceChip check={lineCheck(l.key)} level={draft.priceLevel} />}
+                      </div>
+                      <div className="min-w-0 text-right">
+                        <span className="label">Amount</span>
+                        <div className="flex min-h-[48px] flex-col justify-center tabular-nums">
+                          <span className="whitespace-nowrap font-semibold text-slate-900">{l.amounts ? formatINR(l.amounts.lineTotal) : '—'}</span>
+                          {l.amounts && <span className="whitespace-nowrap text-[11px] text-slate-500">{formatINR(l.amounts.taxableAmount)} + tax</span>}
+                        </div>
+                      </div>
+                    </div>
+                    {rateNote && <div className="rounded-lg bg-slate-50 p-2">{rateNote}</div>}
+                    <div className="flex justify-end">
+                      <Button variant="ghost" size="md" offline="ok" onClick={() => draft.removeLine(l.key)} aria-label={`Remove line ${idx + 1}`} className="h-12 text-rose-600 hover:bg-rose-50 hover:text-rose-700">
+                        <Trash2 className="h-4 w-4" /> Remove
+                      </Button>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
         <div className="border-t border-slate-100 px-4 py-2">
-          <Button variant="ghost" size="sm" onClick={() => setFocusNext(`${draft.addLine()}:item`)}>
+          <Button variant="ghost" size={wide ? 'sm' : 'md'} onClick={() => setFocusNext(`${draft.addLine()}:item`)} className={wide ? undefined : 'h-12 w-full'}>
             + Add line item
           </Button>
         </div>
@@ -690,11 +860,6 @@ export default function OrderEntry() {
       {/* ---------- Footer ---------- */}
       <section className="card flex flex-wrap items-start justify-between gap-6 p-5">
         <div className="max-w-xl flex-1 space-y-3">
-          {duplicate && (
-            <Alert tone="amber" icon={<Copy className="h-4 w-4" />}>
-              <b>Possible duplicate.</b> {duplicate.orderNo} for the same customer and items was raised {formatDateTime(duplicate.createdAt)} ({duplicate.status.replace(/_/g, ' ').toLowerCase()}).
-            </Alert>
-          )}
           {willHold && customer && credit && (
             <Alert tone="rose" icon={<AlertTriangle className="h-4 w-4" />}>
               <b>Credit blocked — this order will go on Credit Hold.</b> {credit.reasons.filter((r) => !r.includes('%')).join(' · ')}. Stock is still reserved while the supervisor decides.
@@ -751,13 +916,13 @@ export default function OrderEntry() {
               onChange={(patch) => draft.set(patch)}
             />
           )}
-          <TotalsBlock order={totals} interState={interState} ledgers={settings ? { freight: settings.freightLedger, discount: settings.discountLedger } : undefined} />
+          <DocumentTotals {...totalsOf(totals, interState, settings ? { freight: settings.freightLedger, discount: settings.discountLedger } : undefined)} />
           {editing ? (
             <div className="flex flex-wrap justify-end gap-2">
               <Button variant="ghost" onClick={draft.reset}>
                 Discard changes
               </Button>
-              <Button onClick={onSaveEdit} disabled={!canSubmit || saveEdit.isPending}>
+              <Button onClick={onSaveEdit} disabled={!canSubmit} busy={saveEdit.isPending} busyLabel="Saving…">
                 <Save className="h-4 w-4" /> Save changes <span className="kbd ml-1 border-brand-400 bg-brand-500 text-brand-50">F4</span>
               </Button>
             </div>
@@ -766,13 +931,18 @@ export default function OrderEntry() {
             <Button variant="ghost" onClick={draft.reset}>
               Clear
             </Button>
-            <Button variant="secondary" offline="pause" onClick={onSaveDraft} disabled={!customer || validLines.length === 0 || submit.isPending}>
+            <Button variant="secondary" offline="pause" onClick={onSaveDraft} disabled={!customer || validLines.length === 0} busy={submit.isPending && submit.variables === false} busyLabel="Saving draft…">
               <Save className="h-4 w-4" /> Save draft
             </Button>
-            <Button variant="success" onClick={() => setPayOpen(true)} disabled={!canSubmit || priceHold} title={priceHold ? 'Needs the supervisor’s price approval: submit as a counter pickup' : undefined}>
-              <Banknote className="h-4 w-4" /> Instant counter sale
-            </Button>
-            <Button onClick={onSubmit} disabled={!canSubmit || submit.isPending}>
+            {/* POST /orders/counter-sale (order:counter_sale): shown only to those it lets through */}
+            {actor.can(DESK_ACCESS.counterSale) && (
+              <Tooltip content={priceHold ? 'Needs the supervisor’s price approval: submit as a counter pickup' : null} focusable={priceHold}>
+                <Button variant="success" onClick={() => setPayOpen(true)} disabled={!canSubmit || priceHold}>
+                  <Banknote className="h-4 w-4" /> Instant counter sale
+                </Button>
+              </Tooltip>
+            )}
+            <Button onClick={onSubmit} disabled={!canSubmit} busy={submit.isPending && submit.variables === true} busyLabel="Submitting…">
               <Send className="h-4 w-4" /> Submit to inventory <span className="kbd ml-1 border-brand-400 bg-brand-500 text-brand-50">F4</span>
             </Button>
           </div>
@@ -793,6 +963,7 @@ export default function OrderEntry() {
               setPayOpen(false);
               setInvoice(o);
               draft.reset();
+              toast.success(`${o.invoiceNo ?? o.orderNo}: counter sale paid; the invoice is ready to print.`);
               if (o.changeDue > 0) toast.info(`Return change: ${formatINR(o.changeDue)}`);
             },
           })
@@ -828,7 +999,7 @@ export default function OrderEntry() {
               <StatusBadge status={result.status} />
             </div>
             <div className="text-slate-600">
-              {result.customer.name} · {formatINR(result.grandTotal)} · {result.items.length} line(s)
+              {result.customer.name} · {formatINR(result.grandTotal)} · {countOf(result.items.length, 'line')}
               {result.roundOff !== 0 && <span className="text-slate-400"> (round-off {formatSigned(result.roundOff)})</span>}
             </div>
             {result.status === 'PRICE_HOLD' ? (
@@ -861,12 +1032,10 @@ function PriceSourceChip({ check, level }: { check: LineCheck | undefined; level
         ? `${LEVEL_LABEL[level]} ${formatINR(check.listPrice!)}`
         : 'No list price';
   return (
-    <div
-      className={cx('mt-1 truncate text-right text-[11px]', check.source === 'CUSTOMER' ? 'text-indigo-700' : check.source === 'NONE' ? 'text-amber-700' : 'text-slate-400')}
-      title={check.source === 'CUSTOMER' && check.customer?.sampleCount ? `The customer's most frequent sampled rate: ${check.customer.sampleCount} invoice line(s), last on ${check.customer.lastDate}` : undefined}
-    >
-      {text}
-    </div>
+    // The whole label shows, wrapped in the narrow rate column; the tooltip (hover, focus or a tap) adds where a customer rate came from
+    <Tooltip content={check.source === 'CUSTOMER' && check.customer?.sampleCount ? `${text}. The customer's most frequent sampled rate: ${countOf(check.customer.sampleCount, 'invoice line')}, last on ${check.customer.lastDate}` : text} focusable block className="mt-1">
+      <span className={cx('block break-words text-right text-[11px] leading-snug', check.source === 'CUSTOMER' ? 'text-indigo-700' : check.source === 'NONE' ? 'text-amber-700' : 'text-slate-400')}>{text}</span>
+    </Tooltip>
   );
 }
 
@@ -887,19 +1056,14 @@ function RateNote({ check: c, reason, note, onReason, onNote }: { check: LineChe
       {c.cost != null && <span className="text-slate-500">cost {formatINR(c.cost)} · margin {c.marginPct ?? '—'}%</span>}
       {c.needsReason && (
         <>
-          <select
-            aria-label="Reason for the rate"
-            className={cx('input h-8 w-auto py-0 text-xs', missing && !reason && 'border-amber-400')}
+          <Select
+            ariaLabel="Reason for the rate"
+            className={cx('h-8 w-auto py-0 text-xs', missing && !reason && 'border-amber-400')}
             value={reason ?? ''}
-            onChange={(e) => onReason((e.target.value || null) as RateReason | null)}
-          >
-            <option value="">Reason for this rate…</option>
-            {RATE_REASONS.map((r) => (
-              <option key={r} value={r}>
-                {RATE_REASON_LABEL[r]}
-              </option>
-            ))}
-          </select>
+            placeholder="Reason for this rate…"
+            onChange={(v) => onReason((v || null) as RateReason | null)}
+            options={RATE_REASON_OPTIONS}
+          />
           <input
             aria-label="Note on the rate"
             className={cx('input h-8 min-w-[12rem] flex-1 py-0 text-xs', reason === 'OTHER' && note.trim().length < 3 && 'border-amber-400')}
@@ -931,31 +1095,25 @@ function DiscountBox({
       <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
         <BadgePercent className="h-3.5 w-3.5" /> Discount after tax <span className="font-normal text-slate-400">· {ledger}</span>
       </div>
-      <input
-        type="number"
+      <NumberInput
         min={0}
         step="0.01"
         aria-label="Discount amount"
-        className={cx('input h-9 text-right tabular-nums', check?.over && 'border-rose-400')}
+        className={cx('h-9 text-right tabular-nums', check?.over && 'border-rose-400')}
         placeholder="0.00"
         value={amount}
         onChange={(e) => onChange({ discountAmount: e.target.value })}
       />
       {value > 0 && (
         <>
-          <select
-            aria-label="Reason for the discount"
-            className={cx('input h-8 py-0 text-xs', check?.reasonMissing && !reason && 'border-amber-400')}
+          <Select
+            ariaLabel="Reason for the discount"
+            className={cx('h-8 py-0 text-xs', check?.reasonMissing && !reason && 'border-amber-400')}
             value={reason ?? ''}
-            onChange={(e) => onChange({ discountReason: (e.target.value || null) as DiscountReason | null })}
-          >
-            <option value="">Reason for the discount…</option>
-            {DISCOUNT_REASONS.map((r) => (
-              <option key={r} value={r}>
-                {DISCOUNT_REASON_LABEL[r]}
-              </option>
-            ))}
-          </select>
+            placeholder="Reason for the discount…"
+            onChange={(v) => onChange({ discountReason: (v || null) as DiscountReason | null })}
+            options={DISCOUNT_REASON_OPTIONS}
+          />
           <input
             aria-label="Note on the discount"
             className={cx('input h-8 py-0 text-xs', reason === 'OTHER' && note.trim().length < 3 && 'border-amber-400')}

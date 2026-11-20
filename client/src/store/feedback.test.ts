@@ -32,7 +32,7 @@ describe('toast', () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it('keeps the demo calls working and closes each after its time', () => {
+  it('keeps the plain calls working and closes each after its time', () => {
     toast.success('Saved.');
     expect(useToasts.getState().toasts).toHaveLength(1);
     vi.advanceTimersByTime(TOAST_MS.success + 1);

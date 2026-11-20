@@ -8,11 +8,14 @@ import { KeyList } from '../../real/HelpOverlay';
 
 const GROUP_INTRO: Record<KeyGroup, string> = {
   Everywhere: 'Work on every screen.',
-  Vouchers: "TallyPrime's voucher keys. Each opens its screen for people with access to it, once that screen is on the live system (Phase 2).",
-  Lists: 'In the staff, roles and device lists: Tab to the list first.',
-  Forms: 'In any form or dialog with a save.',
+  'Moving around': 'The whole app works without a mouse: these reach every button, field, row and menu. Mouse and touch work as usual.',
+  Dates: 'In a date box and its calendar. Every date reads like 22 Nov 2026, whatever the computer is set to.',
+  Vouchers: "TallyPrime's voucher keys. Each opens its screen for people with access to it.",
+  Lists: 'In lists and tables: Tab to a row first.',
+  Forms: 'In the forms named below. Every form saves by Tab to its save button and Enter.',
   Dialogs: 'In any dialog.',
   Menus: 'In the account menu, the role switch and row action menus.',
+  Screens: 'Keys one screen answers.',
   Messages: 'The messages that appear at the bottom right after an action.',
 };
 
@@ -22,7 +25,8 @@ export function ShortcutsPage() {
     [],
   );
   return (
-    <>
+    // .print-page: the browser's print shows this screen (index.css hides everything not marked for print)
+    <div className="print-page">
       <PageHeader
         title="Keyboard shortcuts"
         subtitle="Every key the app answers. Where TallyPrime has the same key, it means the same here."
@@ -32,19 +36,21 @@ export function ShortcutsPage() {
           </Button>
         }
       />
-      <div className="grid gap-5 lg:grid-cols-2 print:block">
+      {/* Two columns of cards that flow down, each card as tall as its keys: a grid made a short card as tall as its
+          neighbour, leaving blank space. Reading and Tab order run down the first column, then the second. */}
+      <div className="gap-5 lg:columns-2 print:columns-1">
         {groups.map(({ group, ids }) => (
-          <section key={group} className="card p-5 print:mb-4 print:break-inside-avoid print:shadow-none">
+          <section key={group} className="card mb-5 break-inside-avoid p-5 print:mb-4 print:shadow-none">
             <h2 className="text-title-sm font-semibold text-slate-900">{group}</h2>
             <p className="mb-2 text-xs text-slate-500">{GROUP_INTRO[group]}</p>
             <KeyList ids={ids} />
           </section>
         ))}
       </div>
-      <p className="mt-5 text-xs text-slate-500">
+      <p className="text-xs text-slate-500">
         Not used, because the browser or Windows keeps them: Ctrl+N, Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+1 to Ctrl+9, Alt+F4, F11, F12, and Ctrl+R (reload). In a text field, Ctrl+A saves the form, as in Tally:
         select text with Shift+Home or Shift+End.
       </p>
-    </>
+    </div>
   );
 }

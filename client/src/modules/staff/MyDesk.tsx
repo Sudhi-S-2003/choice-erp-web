@@ -3,48 +3,84 @@
 // billing receives it (point 10). Renders nothing when there is nothing to do.
 import { ArrowRightLeft, Check, HandCoins, Truck, X } from 'lucide-react';
 import { useState } from 'react';
+import type { DutyHandover } from '../../api/staff';
+import { DESK_ACCESS } from '../../auth/deskAccess';
 import { Badge, Button, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useMyCash, useMyHandovers } from '../../hooks/useApi';
-import { formatDateTime, formatINR } from '../../lib/format';
-import { api } from '../../services/api';
-import type { HandoverView } from '../../services/duties';
+import { useCrewActions } from '../../hooks/useCrewActions';
+import { countOf, formatDateTime, formatINR, shortName } from '../../lib/format';
 import { toast } from '../../store/toast';
 import { HandoverRow } from '../billing/CounterClosing';
 
-function IncomingHandover({ req }: { req: HandoverView }) {
+/** Finger-sized on the phone desks. */
+const TOUCH = '[@media(pointer:coarse)]:h-12';
+
+function IncomingHandover({ req }: { req: DutyHandover }) {
   const actor = useActor();
+  const crew = useCrewActions();
   const [declining, setDeclining] = useState(false);
   const [note, setNote] = useState('');
-  const accept = useAction(() => api.acceptHandover(req.id, actor.id));
-  const decline = useAction(() => api.declineHandover(req.id, note, actor.id));
+  const accept = useAction(() => crew.acceptHandover(req.id));
+  const decline = useAction(() => crew.declineHandover(req.id, note));
+  const duty = req.label.toLowerCase();
+  // Accepting and declining take the handover permission on the role the person acts as
+  const mayAnswer = actor.can(DESK_ACCESS.handoverAnswer);
   return (
     <li className={cx('rounded-xl border p-3 text-sm', req.tripId ? 'tint-trip' : 'tint-order')}>
       <div className="flex flex-wrap items-center gap-2">
         <ArrowRightLeft className="h-4 w-4 shrink-0 text-amber-700" />
         <span className="min-w-0 flex-1">
-          <b>{req.from}</b> asks you to take over the <b>{req.label.toLowerCase()}</b> of <span className="font-mono text-xs font-semibold">{req.doc}</span>
+          <b>{req.from}</b> asks you to take over the <b>{duty}</b> of <span className="font-mono text-xs font-semibold">{req.doc}</span>
           <span className="block text-xs text-slate-600">
             “{req.reason}” · {formatDateTime(req.requestedAt)}
           </span>
         </span>
       </div>
-      {declining ? (
+      {!mayAnswer ? (
+        <p className="mt-2 text-xs text-slate-600">The role you are acting as cannot take handovers: switch role to accept or decline.</p>
+      ) : declining ? (
         <div className="mt-2 flex flex-wrap gap-2">
-          <input className="input min-w-0 flex-1" placeholder="Why not? (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
-          <Button size="sm" variant="secondary" onClick={() => setDeclining(false)}>
+          <input className="input min-w-0 flex-1" maxLength={500} placeholder="Why not? (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+          <Button size="sm" variant="secondary" className={TOUCH} onClick={() => setDeclining(false)}>
             Back
           </Button>
-          <Button size="sm" variant="danger" disabled={decline.isPending} onClick={() => decline.mutate(undefined, { onSuccess: () => toast.info(`Declined; ${req.from} stays responsible for ${req.doc}.`) })}>
+          <Button
+            size="sm"
+            variant="danger"
+            className={TOUCH}
+            busy={decline.isPending}
+            busyLabel="Declining…"
+            onClick={() =>
+              decline.mutate(undefined, {
+                onSuccess: () => {
+                  toast.success(`Declined the ${duty} of ${req.doc}; ${req.from} stays responsible.`);
+                },
+              })
+            }
+          >
             Decline
           </Button>
         </div>
       ) : (
         <div className="mt-2 flex flex-wrap gap-2">
-          <Button size="sm" variant="success" className="min-h-[40px]" disabled={accept.isPending} onClick={() => accept.mutate(undefined, { onSuccess: () => toast.success(`${req.doc}: you are now responsible.`) })}>
+          <Button
+            size="sm"
+            variant="success"
+            className={TOUCH}
+            busy={accept.isPending}
+            busyLabel="Accepting…"
+            onClick={() =>
+              accept.mutate(undefined, {
+                onSuccess: () => {
+                  toast.success(`${req.doc}: you are now responsible for the ${duty}.`);
+                },
+              })
+            }
+          >
             <Check className="h-3.5 w-3.5" /> Accept
           </Button>
-          <Button size="sm" variant="secondary" className="min-h-[40px]" onClick={() => setDeclining(true)}>
+          <Button size="sm" variant="secondary" className={TOUCH} onClick={() => setDeclining(true)}>
             <X className="h-3.5 w-3.5" /> Decline
           </Button>
         </div>
@@ -99,7 +135,7 @@ export function MyDesk({ className }: { className?: string }) {
       )}
       {onRoad.map((t) => (
         <p key={t.id} className="card tint-trip flex items-center gap-2 p-3 text-xs text-teal-800">
-          <Truck className="h-4 w-4 shrink-0" /> You collect {t.tripNumber}'s cash: {t.driver.fullName.split(' (')[0]} is on the road with {formatINR(t.cashCollected)} so far.
+          <Truck className="h-4 w-4 shrink-0" /> You collect {t.tripNumber}'s cash: {shortName(t.driver.fullName)} is on the road with {formatINR(t.cashCollected)} so far.
         </p>
       ))}
       {holding.length > 0 && (
@@ -111,8 +147,9 @@ export function MyDesk({ className }: { className?: string }) {
           <ul className="mt-1 text-xs">
             {holding.map((h) => (
               <li key={h.id}>
-                {h.trip.tripNumber} · from {h.driver.fullName.split(' (')[0]} · {formatINR(h.amount)}
-                {h.trip.cheques.length > 0 && ` + ${h.trip.cheques.length} cheque(s)`}
+                {h.trip.tripNumber}
+                {h.driver && ` · from ${shortName(h.driver.fullName)}`} · {formatINR(h.amount)}
+                {(h.trip?.cheques.length ?? 0) > 0 && ` + ${countOf(h.trip?.cheques.length ?? 0, 'cheque')}`}
               </li>
             ))}
           </ul>

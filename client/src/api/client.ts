@@ -43,12 +43,42 @@ export function configureClient(next: Partial<ClientHooks>) {
 }
 
 export function request<T = unknown>(path: string, opts: RequestOptions<T> = {}): Promise<T> {
-  return send(path, opts, false);
+  return send(path, opts);
 }
 
-async function send<T>(path: string, opts: RequestOptions<T>, retried: boolean): Promise<T> {
+/** A multipart upload (a scanned document): the browser sets the boundary, the answer is the usual JSON envelope. */
+export function upload<T = unknown>(path: string, form: FormData, opts: Omit<RequestOptions<T>, 'body' | 'method'> = {}): Promise<T> {
+  return send(path, { ...opts, form });
+}
+
+/** A file from the API (a CSV export, a scanned original): the bytes as they came (a CSV keeps its BOM) and the server's name for it. */
+export async function download(path: string, opts: Pick<RequestOptions<unknown>, 'query' | 'signal' | 'company'> = {}): Promise<{ blob: Blob; fileName: string | null; headers: Headers }> {
+  const res = await exchange(path, { ...opts, accept: '*/*' }, false);
+  try {
+    return { blob: await res.blob(), fileName: fileNameOf(res.headers.get('Content-Disposition')), headers: res.headers };
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') throw new ApiError({ status: 0, code: 'ABORTED', message: 'Cancelled.' });
+    // The connection dropped part-way: a cut-off file is never handed on as if it were whole
+    throw new ApiError({ status: 0, code: 'NETWORK', message: UNREACHABLE_MESSAGE });
+  }
+}
+
+async function send<T>(path: string, opts: Exchange & { schema?: ZodType<T> }): Promise<T> {
+  const res = await exchange(path, opts, false);
+  const data = unwrap(await readBody(res));
+  return opts.schema ? check(opts.schema, data, path, res) : (data as T);
+}
+
+interface Exchange extends Omit<RequestOptions<unknown>, 'schema'> {
+  /** A multipart body, sent as it is. */
+  form?: FormData;
+  accept?: string;
+}
+
+/** One call, refreshed and retried once after an expired session; answers the successful response unread, else throws. */
+async function exchange(path: string, opts: Exchange, retried: boolean): Promise<Response> {
   const hasBody = opts.body !== undefined;
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers: Record<string, string> = { Accept: opts.accept ?? 'application/json' };
   if (hasBody) headers['Content-Type'] = 'application/json';
   const company = opts.company === undefined ? (isPublicAuthPath(path) ? null : hooks.activeCompany()) : opts.company;
   if (company) headers['X-Company-Id'] = company;
@@ -56,9 +86,9 @@ async function send<T>(path: string, opts: RequestOptions<T>, retried: boolean):
   let res: Response;
   try {
     res = await fetch(buildUrl(path, opts.query), {
-      method: opts.method ?? (hasBody ? 'POST' : 'GET'),
+      method: opts.method ?? (hasBody || opts.form ? 'POST' : 'GET'),
       headers,
-      body: hasBody ? JSON.stringify(opts.body) : undefined,
+      body: opts.form ?? (hasBody ? JSON.stringify(opts.body) : undefined),
       credentials: 'include',
       cache: 'no-store',
       signal: opts.signal,
@@ -68,17 +98,13 @@ async function send<T>(path: string, opts: RequestOptions<T>, retried: boolean):
     throw new ApiError({ status: 0, code: 'NETWORK', message: UNREACHABLE_MESSAGE });
   }
 
-  const body = await readBody(res);
-  if (res.ok) {
-    const data = unwrap(body);
-    return opts.schema ? check(opts.schema, data, path, res) : (data as T);
-  }
+  if (res.ok) return res;
 
-  const error = errorFromResponse(res.status, body, res.headers);
+  const error = errorFromResponse(res.status, await readBody(res), res.headers);
   switch (decide(res.status, error.code, path, retried || opts.noRefresh === true)) {
     case 'refresh-then-retry': {
       const outcome = await hooks.refresh();
-      if (outcome === 'ok') return send(path, opts, true);
+      if (outcome === 'ok') return exchange(path, opts, true);
       if (outcome === 'offline') throw new ApiError({ status: 0, code: 'NETWORK', message: UNREACHABLE_MESSAGE, requestId: error.requestId });
       hooks.sessionEnded();
       throw error;
@@ -89,6 +115,21 @@ async function send<T>(path: string, opts: RequestOptions<T>, retried: boolean):
     default:
       throw error;
   }
+}
+
+/** `attachment; filename="a.csv"; filename*=UTF-8''a%20b.csv` → the UTF-8 name when given, else the plain one. */
+export function fileNameOf(disposition: string | null): string | null {
+  if (!disposition) return null;
+  const star = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition);
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim());
+    } catch {
+      // fall through to the plain name
+    }
+  }
+  const plain = /filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;]+)/i.exec(disposition);
+  return (plain?.[1] ?? plain?.[2])?.trim() || null;
 }
 
 export function buildUrl(path: string, query?: Query): string {

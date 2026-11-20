@@ -30,11 +30,14 @@ interface Props {
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 
-/** Every word typed must start a word of the label or its keywords: "ro pe" finds "Roles and permissions". */
-export function matches(item: Pick<PickItem, 'label' | 'keywords' | 'group'>, query: string): boolean {
+/**
+ * Every word typed must start a word of the label, the hint, the keywords or the group: "ro pe" finds "Roles and
+ * permissions", and a book's code (its hint) finds the book, so "ctl" finds Choice Trade Links.
+ */
+export function matches(item: Pick<PickItem, 'label' | 'hint' | 'keywords' | 'group'>, query: string): boolean {
   const words = norm(query).split(' ').filter(Boolean);
   if (!words.length) return true;
-  const hay = norm(`${item.label} ${item.keywords ?? ''} ${item.group ?? ''}`).split(/[\s/,()-]+/);
+  const hay = norm(`${item.label} ${item.hint ?? ''} ${item.keywords ?? ''} ${item.group ?? ''}`).split(/[\s/,()-]+/);
   return words.every((w) => hay.some((h) => h.startsWith(w)));
 }
 
@@ -47,9 +50,9 @@ function OpenPicker({ title, placeholder = 'Type to find', items, onClose, footn
   const id = useId();
   const [query, setQuery] = useState('');
   const shown = useMemo(() => items.filter((i) => matches(i, query)), [items, query]);
-  // The first row is highlighted (for the book list that is the other book, so F3 then Enter switches); a new search
-  // starts at the top again
-  const [active, setActive] = useState(0);
+  // The first row that is not the current one is highlighted (for the book list, the other book, so F3 then Enter switches);
+  // a new search starts at the top again
+  const [active, setActive] = useState(() => Math.max(0, items.findIndex((i) => !i.current)));
   const list = useRef<HTMLUListElement>(null);
   const onQuery = (value: string) => {
     setQuery(value);
@@ -94,7 +97,7 @@ function OpenPicker({ title, placeholder = 'Type to find', items, onClose, footn
           e.preventDefault();
         }}
       />
-      <ul ref={list} id={`${id}-list`} role="listbox" aria-label={title} className="mt-3 max-h-[50vh] overflow-y-auto">
+      <ul ref={list} id={`${id}-list`} role="listbox" aria-label={title} className="mt-3 max-h-[50vh] supports-[height:100dvh]:max-h-[50dvh] overflow-y-auto">
         {shown.length === 0 && <li className="px-3 py-6 text-center text-sm text-slate-500">Nothing matches "{query}". Try another word.</li>}
         {shown.map((item, i) => (
           <li

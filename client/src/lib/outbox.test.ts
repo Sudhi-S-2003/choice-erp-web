@@ -1,14 +1,6 @@
 // D (offline mode): the phone apps' outbox — order, persistence, failed items kept with their error,
-// Retry / Discard, and no item replayed twice. The last test replays real service calls.
+// Retry / Discard, and no item replayed twice.
 import { beforeEach, describe, expect, it } from 'vitest';
-import { buildSeed } from '../data/seed';
-import { getDb, isOffline, resetDb, setOffline, transact } from '../services/db';
-import * as dispatch from '../services/dispatch';
-import * as inventory from '../services/inventory';
-import * as orders from '../services/orders';
-import * as overrides from '../services/overrides';
-import { loadAndRelease } from '../services/testkit';
-import type { Database } from '../types';
 import { createOutbox, type KeyValueStore, type NewOutboxItem, type OutboxItem } from './outbox';
 
 function memoryStorage(): KeyValueStore & { data: Map<string, string> } {
@@ -136,65 +128,5 @@ describe('D: the outbox', () => {
     online = true;
     expect(await box.replay()).toMatchObject({ synced: 0, remaining: 0 });
     expect(ran).toEqual([]);
-  });
-});
-
-describe('D: offline writes and a replay against the services', () => {
-  const POD = 'data:image/jpeg;base64,AAAA';
-  const db = () => getDb() as Database;
-  beforeEach(() => {
-    setOffline(false);
-    resetDb(buildSeed());
-  });
-
-  it('refuses writes while offline (nothing half-saved), then replays in order; a stop changed meanwhile fails visibly', async () => {
-    const o = (customerId: string) => {
-      const x = orders.createOrder({ customerId, priceLevel: 'Cash & Carry', deliveryRequired: true, paymentMode: 'CASH', submitToInventory: true, items: [{ itemId: 'item-fort-sun', godownId: 'gdn-chk', quantity: 1, unitPrice: 180 }] }, 'usr-anjali');
-      inventory.verifyOrder(x.id, { verificationResults: orders.getOrder(x.id).items.map((l) => ({ orderItemId: l.id, verifiedQty: l.requestedQty, isDiscrepancy: false })) }, 'usr-manoj');
-      return x.id;
-    };
-    const a = o('cust-003');
-    const b = o('cust-005');
-    const t = loadAndRelease({ vehicleId: 'veh-bolero', driverId: 'usr-suresh', routeName: 'R', stops: [{ orderId: a, priority: 1 }, { orderId: b, priority: 2 }] }, 'usr-anjali');
-    const ops: Record<string, (...args: never[]) => unknown> = { startTrip: dispatch.startTrip, deliverOrder: dispatch.deliverOrder, completeTrip: dispatch.completeTrip };
-    const storage = memoryStorage();
-    const box = createOutbox({
-      storage,
-      key: 'obx',
-      canRun: () => !isOffline(),
-      run: async (i) => {
-        (ops[i.op] as (...args: unknown[]) => unknown)(...i.args);
-        // Meanwhile, on the supervisor's desk: stop 2 is taken back to the depot once the trip is on the road.
-        if (i.op === 'startTrip') overrides.removeStop(b, { reason: 'Customer cancelled the delivery' }, 'usr-arun');
-      },
-    });
-
-    setOffline(true);
-    const before = JSON.stringify(db());
-    expect(() => transact((d) => void (d.settings.changeFloat = 1))).toThrow(/offline/);
-    expect(() => dispatch.startTrip(t.tripId, { startOdometer: 31410, takenFromYardId: 'yard-1' }, 'usr-suresh')).toThrow(/offline/);
-    expect(JSON.stringify(db())).toBe(before);
-    // The driver works on: start, deliver both stops, close — all queued.
-    box.enqueue({ op: 'startTrip', args: [t.tripId, { startOdometer: 31410, takenFromYardId: 'yard-1' }, 'usr-suresh'], label: 'Start', refs: [], role: 'DRIVER' });
-    for (const id of [a, b]) {
-      const due = orders.getOrder(id).grandTotal;
-      box.enqueue({ op: 'deliverOrder', args: [id, { podPhotoUrl: POD, receiverName: 'Owner', collection: [{ mode: 'CASH', amount: due }] }, 'usr-suresh'], label: `Deliver ${id}`, refs: [`order:${id}`], role: 'DRIVER' });
-    }
-    box.enqueue({ op: 'completeTrip', args: [t.tripId, { endOdometer: 31440, parkedAtYardId: 'yard-2' }, 'usr-suresh'], label: 'Close', refs: [], role: 'DRIVER' });
-    expect(await box.replay()).toMatchObject({ synced: 0, remaining: 4 });
-
-    // Back online: the start and stop 1 sync; stop 2 changed meanwhile, so its delivery fails visibly.
-    setOffline(false);
-    const r = await box.replay();
-    expect(r.synced).toBe(2);
-    expect(r.failed).toMatchObject({ label: `Deliver ${b}`, error: expect.stringMatching(/no longer on your trip: the supervisor returned it to the depot/) });
-    expect(orders.getOrder(a).status).toBe('DELIVERED');
-    expect(orders.getOrder(b).status).toBe('RETURNED_TO_DEPOT');
-    expect(box.items().map((i) => i.op)).toEqual(['deliverOrder', 'completeTrip']); // the close waits behind it
-    // Discard the failed delivery: the close goes through; the vehicle is parked at Yard 2.
-    expect(await box.discard(box.items()[0].id)).toEqual({ synced: 1, failed: null, remaining: 0 });
-    expect(dispatch.getTrip(t.tripId).status).toBe('TRIP_CLOSED');
-    expect(db().vehicles.find((v) => v.id === 'veh-bolero')!.currentYardId).toBe('yard-2');
-    expect(db().receipts.filter((x) => x.orderId === a)).toHaveLength(1); // delivered once
   });
 });

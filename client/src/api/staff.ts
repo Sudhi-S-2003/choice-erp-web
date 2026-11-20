@@ -3,6 +3,8 @@
 // The schemas name only what the screens read; anything else in an answer is dropped.
 import { z } from 'zod';
 import { request, type Query } from './client';
+import { ENDPOINTS, pathOf } from './endpoints';
+import { refusesParam } from './errors';
 
 const RoleRef = z.object({ id: z.string(), code: z.string(), name: z.string() });
 const PersonRef = z.object({ id: z.string(), name: z.string() }).nullish();
@@ -111,20 +113,20 @@ export interface NewStaff {
 }
 
 export const staffApi = {
-  list: (query: StaffListQuery, signal?: AbortSignal) => request('/staff/users', { query, signal, schema: StaffPageSchema }),
-  get: (id: string, signal?: AbortSignal) => request(`/staff/users/${encodeURIComponent(id)}`, { signal, schema: AccountSchema }),
-  create: (body: NewStaff) => request('/staff/users', { body, schema: CreatedSchema }),
+  list: (query: StaffListQuery, signal?: AbortSignal) => request(ENDPOINTS.staff.users, { query, signal, schema: StaffPageSchema }),
+  get: (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.staff.user, { id }), { signal, schema: AccountSchema }),
+  create: (body: NewStaff) => request(ENDPOINTS.staff.users, { body, schema: CreatedSchema }),
   /** An empty phone clears it here (unlike create). */
   update: (id: string, body: { fullName?: string; email?: string; phone?: string }) =>
-    request(`/staff/users/${encodeURIComponent(id)}`, { method: 'PATCH', body, schema: AccountSchema }),
-  disable: (id: string, reason: string) => request(`/staff/users/${encodeURIComponent(id)}/disable`, { body: { reason }, schema: DisabledSchema }),
-  enable: (id: string) => request(`/staff/users/${encodeURIComponent(id)}/enable`, { method: 'POST', schema: AccountSchema }),
+    request(pathOf(ENDPOINTS.staff.user, { id }), { method: 'PATCH', body, schema: AccountSchema }),
+  disable: (id: string, reason: string) => request(pathOf(ENDPOINTS.staff.userDisable, { id }), { body: { reason }, schema: DisabledSchema }),
+  enable: (id: string) => request(pathOf(ENDPOINTS.staff.userEnable, { id }), { method: 'POST', schema: AccountSchema }),
   resetPassword: (id: string, method: 'TEMPORARY_PASSWORD' | 'EMAIL_CODE') =>
-    request(`/staff/users/${encodeURIComponent(id)}/reset-password`, { body: { method }, schema: ResetSchema }),
+    request(pathOf(ENDPOINTS.staff.userResetPassword, { id }), { body: { method }, schema: ResetSchema }),
   setRoles: (id: string, roles: string[], primaryRole?: string) =>
-    request(`/staff/users/${encodeURIComponent(id)}/roles`, { method: 'PUT', body: { roles, primaryRole }, schema: RolesSetSchema }),
+    request(pathOf(ENDPOINTS.staff.userRoles, { id }), { method: 'PUT', body: { roles, primaryRole }, schema: RolesSetSchema }),
   setCompanies: (id: string, companies: string[]) =>
-    request(`/staff/users/${encodeURIComponent(id)}/companies`, { method: 'PUT', body: { companies }, schema: CompaniesSetSchema }),
+    request(pathOf(ENDPOINTS.staff.userCompanies, { id }), { method: 'PUT', body: { companies }, schema: CompaniesSetSchema }),
 };
 
 // ---------------------------------------------------------------- roles and the permission catalogue
@@ -147,7 +149,6 @@ export type Role = z.infer<typeof RoleSchema>;
 const RoleDetailSchema = RoleSchema.extend({
   assignedUsers: z.array(z.object({ id: z.string(), username: z.string(), fullName: z.string() })).optional(),
 });
-export type RoleDetail = z.infer<typeof RoleDetailSchema>;
 
 const RolePageSchema = z.object({ items: z.array(RoleSchema), pagination: PaginationSchema });
 
@@ -178,7 +179,7 @@ const RoleCreatedSchema = RoleSchema.omit({ userCount: true, parentRoleId: true 
 
 export const rolesApi = {
   list: (query: { search?: string; isCustom?: boolean; page?: number; limit?: number }, signal?: AbortSignal) =>
-    request('/admin/roles', { query, signal, schema: RolePageSchema }),
+    request(ENDPOINTS.admin.roles, { query, signal, schema: RolePageSchema }),
   /** Every role, for pickers (the API pages by 100 at most). */
   async all(signal?: AbortSignal): Promise<Role[]> {
     const out: Role[] = [];
@@ -189,17 +190,17 @@ export const rolesApi = {
     }
     return out;
   },
-  get: (id: string, signal?: AbortSignal) => request(`/admin/roles/${encodeURIComponent(id)}`, { signal, schema: RoleDetailSchema }),
-  create: (body: { name: string; code?: string; description?: string; permissionCodes: string[] }) => request('/admin/roles', { body, schema: RoleCreatedSchema }),
+  get: (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.admin.role, { id }), { signal, schema: RoleDetailSchema }),
+  create: (body: { name: string; code?: string; description?: string; permissionCodes: string[] }) => request(ENDPOINTS.admin.roles, { body, schema: RoleCreatedSchema }),
   /** Replaces the role's whole permission list. There is no route to rename, deactivate or delete a role. */
   setPermissions: (id: string, permissionCodes: string[]) =>
-    request(`/admin/roles/${encodeURIComponent(id)}`, { method: 'PUT', body: { permissionCodes }, schema: RoleSavedSchema }),
+    request(pathOf(ENDPOINTS.admin.role, { id }), { method: 'PUT', body: { permissionCodes }, schema: RoleSavedSchema }),
   /** The whole catalogue, with what the caller may grant and, for a role, what it holds now. */
   async catalogue(roleId: string | undefined, signal?: AbortSignal): Promise<CataloguePage> {
     let first: z.infer<typeof CataloguePageSchema> | null = null;
     const items: CatalogueItem[] = [];
     for (let page = 1; page <= 20; page++) {
-      const res = await request('/admin/permissions', { query: { roleId, page, limit: MAX_PAGE_SIZE }, signal, schema: CataloguePageSchema });
+      const res = await request(ENDPOINTS.admin.permissions, { query: { roleId, page, limit: MAX_PAGE_SIZE }, signal, schema: CataloguePageSchema });
       first ??= res;
       items.push(...res.items);
       if (!res.pagination.hasNextPage) break;
@@ -227,13 +228,222 @@ export type SessionRow = z.infer<typeof SessionSchema>;
 
 const SessionPageSchema = z.object({ items: z.array(SessionSchema), pagination: PaginationSchema.partial().optional(), nextCursor: z.string().nullish() });
 const OkSchema = z.object({ message: z.string().optional() }).passthrough();
+/** POST /auth/sessions/revoke-others: the 19 Nov 2026 update adds how many devices it signed out and says so ("Signed out 2 other devices."). */
+const RevokedOthersSchema = z.object({ message: z.string().optional(), revokedCount: z.number().optional() }).passthrough();
+export type RevokedOthers = z.infer<typeof RevokedOthersSchema>;
+
+/**
+ * Sessions an older service still calls ACTIVE after their sign-in period ran out (it cannot use them any more). Release
+ * the 19 Nov 2026 update reads those as EXPIRED itself and filters by status on the server; this is only the fallback for an older one.
+ */
+export function stillSignedIn(rows: readonly SessionRow[], now: number): SessionRow[] {
+  return rows.filter((s) => s.status === 'ACTIVE' && (s.isCurrentSession || !s.refreshTokenExpiresAt || Date.parse(s.refreshTokenExpiresAt) > now));
+}
+
+/** The devices signed in now, and how many there are in all (`total`, the server's count when it gave one). */
+export interface ActiveSessions {
+  items: SessionRow[];
+  total: number;
+}
+
+/** The revoke-others success message: the server's own sentence when it gave one, else the plain words. */
+export const revokedOthersMessage = (r: RevokedOthers) => r.message?.trim() || 'Every other device is signed out.';
 
 export const accountApi = {
-  /** Every session of the person, whatever its state: the screen keeps the active ones. */
-  sessions: (signal?: AbortSignal) => request('/auth/sessions', { query: { limit: MAX_PAGE_SIZE }, signal, schema: SessionPageSchema, company: null }),
-  revokeSession: (id: string) => request(`/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE', schema: OkSchema, company: null }),
-  revokeOthers: () => request('/auth/sessions/revoke-others', { method: 'POST', schema: OkSchema, company: null }),
+  /** Every session of the person, whatever its state. */
+  sessions: (signal?: AbortSignal) => request(ENDPOINTS.auth.sessions, { query: { limit: MAX_PAGE_SIZE }, signal, schema: SessionPageSchema, company: null }),
+  /**
+   * The devices signed in now: GET /auth/sessions?status=ACTIVE (the 19 Nov 2026 update: a session past its sign-in period reads
+   * EXPIRED and is left out by the server, which counts the rest). An older service refuses `status` (400): then every
+   * session is read and the ones still signed in are kept here, as before.
+   */
+  async activeSessions(signal?: AbortSignal): Promise<ActiveSessions> {
+    try {
+      const r = await request(ENDPOINTS.auth.sessions, { query: { status: 'ACTIVE', limit: MAX_PAGE_SIZE }, signal, schema: SessionPageSchema, company: null });
+      return { items: r.items, total: r.pagination?.totalItems ?? r.items.length };
+    } catch (e) {
+      if (!refusesParam(e, 'status')) throw e;
+    }
+    const all = await accountApi.sessions(signal);
+    const items = stillSignedIn(all.items, Date.now());
+    return { items, total: items.length };
+  },
+  revokeSession: (id: string) => request(pathOf(ENDPOINTS.auth.session, { id }), { method: 'DELETE', schema: OkSchema, company: null }),
+  revokeOthers: () => request(ENDPOINTS.auth.revokeOtherSessions, { method: 'POST', schema: RevokedOthersSchema, company: null }),
   /** Ends every session of the person, this one too (the cookies are cleared): they sign in again. */
   changePassword: (currentPassword: string, newPassword: string) =>
-    request('/auth/change-password', { body: { currentPassword, newPassword }, schema: OkSchema, company: null, noRefresh: true }),
+    request(ENDPOINTS.auth.changePassword, { body: { currentPassword, newPassword }, schema: OkSchema, company: null, noRefresh: true }),
+};
+
+// ---------------------------------------------------------------- the crew: names, duties, handovers and the crew board
+// Read from auth-staff-service on 17 Nov 2026: staff.service.ts listUsers (eligibleFor), duty.service.ts (claimDuty, toView,
+// listHandovers, listMyHandovers), crew-board.service.ts (board), and the staging traces of 12 Nov.
+
+const DUTY_KINDS = ['ORDER_BILLING', 'PICK', 'LOAD_CHECK', 'TRIP'] as const;
+export type DutyKindCode = (typeof DUTY_KINDS)[number];
+
+/**
+ * A request to move a duty. The service adds what the screens show: the document's number, both people's short names
+ * and the duty's label. The decision fields are kept for a handover history view.
+ */
+const DutyHandoverSchema = z.object({
+  id: z.string(),
+  kind: z.enum(DUTY_KINDS),
+  orderId: z.string().nullable(),
+  tripId: z.string().nullable(),
+  fromUserId: z.string(),
+  toUserId: z.string(),
+  reason: z.string(),
+  status: z.enum(['PENDING', 'ACCEPTED', 'DECLINED', 'FORCED']),
+  requestedAt: z.string(),
+  decidedBy: z.string().nullable(),
+  decidedAt: z.string().nullable(),
+  decisionNote: z.string().nullable(),
+  doc: z.string(),
+  from: z.string(),
+  to: z.string(),
+  label: z.string(),
+});
+export type DutyHandover = z.infer<typeof DutyHandoverSchema>;
+
+const MyHandoverSchema = DutyHandoverSchema.extend({ direction: z.enum(['INCOMING', 'OUTGOING']) });
+export type MyHandover = z.infer<typeof MyHandoverSchema>;
+
+export interface HandoverQuery extends Query {
+  /** Pending only, or one other status. GET /staff/handovers/my reads pending when left out. */
+  status?: DutyHandover['status'];
+  kind?: DutyKindCode;
+  orderId?: string;
+  tripId?: string;
+  limit?: number;
+}
+
+export interface HandoverBody {
+  kind: DutyKindCode;
+  /** The order, for a billing duty or a pick. */
+  orderId?: string;
+  /** The trip, for a load check or a driver. */
+  tripId?: string;
+  toUserId: string;
+  /** Up to 500 characters. */
+  reason: string;
+}
+
+const ClaimSchema = z.object({ kind: z.enum(['PICK', 'LOAD_CHECK']), id: z.string(), holder: z.string() });
+
+const CREW_STAGES = ['WAITING_PICK', 'RECHECK', 'STAGING', 'LOADING', 'LOAD_CHECKED', 'RELEASED', 'ON_ROAD', 'DELIVERED'] as const;
+export type CrewStageKey = (typeof CREW_STAGES)[number];
+const nameText = z.string().nullish();
+
+const CrewOrderSchema = z.object({
+  id: z.string(),
+  orderNo: z.string(),
+  invoiceNo: nameText,
+  stage: z.enum(CREW_STAGES),
+  customer: z.string(),
+  area: z.string(),
+  phone: z.string(),
+  itemCount: z.number(),
+  lines: z.array(
+    z.object({
+      id: z.string(),
+      code: nameText,
+      name: z.string(),
+      qty: z.number(),
+      /** Only when the pick changed it. */
+      orderedQty: z.number().nullable(),
+      uom: z.string(),
+      precision: z.number(),
+      godown: z.string(),
+    }),
+  ),
+  urgent: z.boolean(),
+  /** Null when the order names no date (staging, 12 Nov). */
+  wantedBy: nameText,
+  counterPickup: z.boolean(),
+  picker: nameText,
+  trip: z.object({ tripNumber: z.string(), stop: z.number().nullish(), vehicle: z.string(), driver: z.string() }).nullish(),
+});
+export type CrewOrderView = z.infer<typeof CrewOrderSchema>;
+
+const CrewTripSchema = z.object({
+  id: z.string(),
+  tripNumber: z.string(),
+  stage: z.enum(CREW_STAGES),
+  route: nameText,
+  vehicle: z.string(),
+  driver: z.string(),
+  driverPhone: z.string(),
+  stops: z.number(),
+  delivered: z.number(),
+  load: z.array(z.object({ itemId: z.string(), code: nameText, name: z.string(), qty: z.number(), uom: z.string(), precision: z.number(), orders: z.number() })),
+});
+export type CrewTripView = z.infer<typeof CrewTripSchema>;
+
+/** Today's orders and trips by stage. It carries who, where and what, never money. */
+const CrewBoardSchema = z.object({
+  date: z.string(),
+  stages: z.array(z.object({ key: z.enum(CREW_STAGES), label: z.string(), orders: z.array(CrewOrderSchema), trips: z.array(CrewTripSchema) })),
+});
+export type CrewBoardView = z.infer<typeof CrewBoardSchema>;
+
+/**
+ * The people of one `holds` read per code, each once, in name order: someone holding any of the codes may do the work.
+ * null when any read was refused by an older service (crewApi.holding), so the picker falls back as a whole.
+ */
+export function mergeHolders(lists: readonly (StaffRow[] | null)[]): StaffRow[] | null {
+  if (lists.some((l) => l === null)) return null;
+  const byId = new Map<string, StaffRow>();
+  for (const l of lists) for (const r of l ?? []) if (!byId.has(r.id)) byId.set(r.id, r);
+  return [...byId.values()].sort((a, b) => a.fullName.localeCompare(b.fullName));
+}
+
+/** Every page of a staff list (the API pages by 100 at most). */
+async function allStaff(query: Query, signal?: AbortSignal): Promise<StaffRow[]> {
+  const out: StaffRow[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const res = await request(ENDPOINTS.staff.users, { query: { ...query, page, limit: MAX_PAGE_SIZE, sortBy: 'name', sortOrder: 'asc' }, signal, schema: StaffPageSchema });
+    out.push(...res.items);
+    if (!res.pagination.hasNextPage) break;
+  }
+  return out;
+}
+
+const decision = (note?: string) => (note?.trim() ? { note: note.trim() } : {});
+
+export const crewApi = {
+  /** Everyone on the staff, active first, then those no longer active (their names stay on old documents). */
+  async everyone(signal?: AbortSignal): Promise<StaffRow[]> {
+    // Both asked at once (they were one after the other, a round trip apart); the order stays active first
+    const [active, gone] = await Promise.all([allStaff({ isActive: true }, signal), allStaff({ isActive: false }, signal)]);
+    return [...active, ...gone];
+  },
+  /** Who may take a duty over: active, in this book, holding the duty's permission by name; never the caller. */
+  receivers: (kind: DutyKindCode, signal?: AbortSignal) => allStaff({ eligibleFor: kind }, signal),
+  /**
+   * Who may be given work checked by name (GET /staff/users?holds=, the 19 Nov 2026 update): active people of this book whose roles
+   * grant `code` itself (the wildcard does not count). null when the service is older and does not know `holds` yet.
+   */
+  async holding(code: string, signal?: AbortSignal): Promise<StaffRow[] | null> {
+    try {
+      return await allStaff({ isActive: true, holds: code }, signal);
+    } catch (e) {
+      if (refusesParam(e, 'holds')) return null;
+      throw e;
+    }
+  },
+  /** This book's handovers, newest first (one page). */
+  handovers: (query: HandoverQuery, signal?: AbortSignal) => request(ENDPOINTS.staff.handovers, { query, signal, schema: z.object({ items: z.array(DutyHandoverSchema) }) }),
+  /** The caller's handovers, pending unless a status is asked for, each INCOMING or OUTGOING. */
+  myHandovers: (query: HandoverQuery, signal?: AbortSignal) => request(ENDPOINTS.staff.myHandovers, { query, signal, schema: z.object({ items: z.array(MyHandoverSchema) }) }),
+  /** Ask a colleague to take a duty over; the caller stays responsible until they accept. */
+  createHandover: (body: HandoverBody) => request(ENDPOINTS.staff.handovers, { body, schema: DutyHandoverSchema }),
+  /** Only the named receiver; the duty moves on its document's own service. */
+  acceptHandover: (id: string) => request(pathOf(ENDPOINTS.staff.handoverAccept, { id }), { method: 'POST', schema: DutyHandoverSchema }),
+  declineHandover: (id: string, note?: string) => request(pathOf(ENDPOINTS.staff.handoverDecline, { id }), { body: decision(note), schema: DutyHandoverSchema }),
+  /** staff:handover_force: apply a waiting handover without the receiver. */
+  forceHandover: (id: string, note?: string) => request(pathOf(ENDPOINTS.staff.handoverForce, { id }), { body: decision(note), schema: DutyHandoverSchema }),
+  /** A pick (the order's id) or a load check (the trip's id); the acting role must list the duty's permission itself. */
+  claim: (kind: 'PICK' | 'LOAD_CHECK', id: string) => request(ENDPOINTS.staff.dutyClaim, { body: { kind, id }, schema: ClaimSchema }),
+  crewBoard: (signal?: AbortSignal) => request(ENDPOINTS.staff.crewBoard, { signal, schema: CrewBoardSchema }),
 };

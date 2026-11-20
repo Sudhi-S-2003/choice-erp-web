@@ -1,49 +1,51 @@
 // A1: Rules & settings → Opening balances (supervisor, per company). Download the sample, put your rows in, upload it:
-// every row is checked and previewed with totals, then posted as OPENING entries (audited). Opening stock
-// replaces the real-data estimate. Re-importing replaces a kind's earlier entries, with a confirmation, until
-// go-live is marked.
+// every row is checked and previewed with totals, then posted as OPENING entries (audited). Each kind goes to the service
+// that owns it (api/opening.ts); the status and the go-live are one call for all of them. Re-importing replaces a kind's
+// earlier entries, with a confirmation, until go-live is marked.
 import { CheckCircle2, Download, FileUp, Lock, Rocket, Upload, XCircle } from 'lucide-react';
-import { useRef, useState } from 'react';
-import { Badge, Button, Segmented, cx } from '../../components/ui';
-import { DEMO_ACCESS } from '../../data/demoAccess';
-import { useActor } from '../../hooks/useActor';
+import { useState } from 'react';
+import { LoadFailed } from '../../components/messages';
+import { Badge, Button, FileButton, Segmented, Table, TableScroll, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
+import type { ApiOpeningPreview, OpeningKind } from '../../api/opening';
+import { DESK_ACCESS } from '../../auth/deskAccess';
+import { useAdminActions } from '../../hooks/useAdminActions';
 import { useAction, useOpeningStatus } from '../../hooks/useApi';
-import { downloadCsv } from '../../lib/csv';
-import { formatDateTime, formatINR } from '../../lib/format';
-import { api } from '../../services/api';
-import { OPENING_KIND_LABEL, type OpeningPreview } from '../../services/opening';
+import { countOf, formatDateTime, formatINR } from '../../lib/format';
+import { OPENING_KIND_LABEL } from '../../domain/opening';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
-import type { OpeningKind } from '../../types';
 import { AdminOnly, SettingsShell } from './SettingsPage';
 
 const KINDS: OpeningKind[] = ['STOCK', 'CUSTOMER_BILLS', 'SUPPLIER_BILLS', 'CASH_BANK'];
 const HINT: Record<OpeningKind, string> = {
-  STOCK: 'item (SKU or Tally name), godown (code or name), qty, rate; batch and expiry (YYYY-MM-DD) optional. Replaces the estimated stock.',
+  STOCK: 'item (SKU or Tally name), godown (code or name), qty, rate; batch and expiry (YYYY-MM-DD) optional.',
   CUSTOMER_BILLS: 'customer (code or Tally ledger name), bill_ref, bill_date, due_date (blank = bill date + credit days), amount — one row per open bill.',
   SUPPLIER_BILLS: "supplier (code or Tally ledger name), bill_no (the supplier's), bill_date, due_date (blank = + payment terms), amount.",
   CASH_BANK: 'account (the Tally ledger), kind CASH or BANK, amount (negative for an overdraft).',
 };
-const FILE_NAME: Record<OpeningKind, string> = { STOCK: 'opening-stock', CUSTOMER_BILLS: 'opening-customer-bills', SUPPLIER_BILLS: 'opening-supplier-bills', CASH_BANK: 'opening-cash-bank' };
+
+/** A figure the person may not see (stock is valued at cost): a dash, not a zero. */
+const money = (n: number | null | undefined) => (n == null ? '—' : formatINR(n));
 
 export default function OpeningBalances() {
   return (
-    <AdminOnly need={DEMO_ACCESS.openingBalances}>
+    <AdminOnly need={DESK_ACCESS.openingBalances}>
       <OpeningScreen />
     </AdminOnly>
   );
 }
 
 function OpeningScreen() {
-  const { data: status } = useOpeningStatus();
-  const actor = useActor();
+  const { data: status, error, refetch } = useOpeningStatus();
+  const admin = useAdminActions();
   const [kind, setKind] = useState<OpeningKind>('STOCK');
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
-  const [preview, setPreview] = useState<OpeningPreview | null>(null);
-  const input = useRef<HTMLInputElement>(null);
+  const [preview, setPreview] = useState<ApiOpeningPreview | null>(null);
 
-  const post = useAction(({ replace }: { replace: boolean }) => api.postOpening(kind, file!.text, replace, actor.id));
-  const goLive = useAction(() => api.markGoLive(actor.id));
+  const sample = useAction((k: OpeningKind) => admin.downloadOpeningSample(k));
+  const check = useAction(({ k, text }: { k: OpeningKind; text: string }) => admin.previewOpening(k, text));
+  const post = useAction(({ replace }: { replace: boolean }) => admin.postOpening(kind, file!.text, preview?.importId ?? null, replace));
+  const goLive = useAction(() => admin.markGoLive());
 
   const pickKind = (k: OpeningKind) => {
     setKind(k);
@@ -51,23 +53,18 @@ function OpeningScreen() {
     setPreview(null);
   };
 
-  const sample = async () => {
-    const name = `${FILE_NAME[kind]}-sample.csv`;
-    downloadCsv(name, await api.openingSample(kind));
-    toast.success(`${name} downloaded.`);
-  };
-
   const load = async (f: File | undefined) => {
-    if (!f) return;
+    if (!f) {
+      // The file was removed: nothing left to check or post
+      setFile(null);
+      setPreview(null);
+      return;
+    }
     const text = await f.text();
     setFile({ name: f.name, text });
-    try {
-      setPreview(await api.previewOpening(kind, text));
-    } catch (e) {
-      setPreview(null);
-      toast.error(e instanceof Error ? e.message : String(e));
-    }
-    if (input.current) input.current.value = '';
+    setPreview(null);
+    // Checked against this book's masters now; nothing is posted until the button below
+    check.mutate({ k: kind, text }, { onSuccess: setPreview });
   };
 
   const submit = async () => {
@@ -76,7 +73,7 @@ function OpeningScreen() {
     if (preview.replaces) {
       const typed = await askNote({
         title: `Replace the earlier ${OPENING_KIND_LABEL[kind].toLowerCase()}?`,
-        message: `${preview.replaces} earlier opening entr${preview.replaces === 1 ? 'y is' : 'ies are'} replaced by this file${kind === 'STOCK' ? ' (estimated stock included)' : ''}. Allowed until go-live.`,
+        message: `${preview.replaces} earlier opening entr${preview.replaces === 1 ? 'y is' : 'ies are'} replaced by this file. Allowed until go-live.`,
         label: 'Type REPLACE to confirm',
         confirmLabel: 'Replace and post',
         tone: 'warning',
@@ -89,7 +86,7 @@ function OpeningScreen() {
       { replace },
       {
         onSuccess: (p) => {
-          toast.success(`${OPENING_KIND_LABEL[kind]}: ${p.valid} row(s) posted as OPENING entries.`);
+          toast.success(`${OPENING_KIND_LABEL[kind]}: ${countOf(p.posted, 'row')} posted as OPENING entries.`);
           setFile(null);
           setPreview(null);
         },
@@ -100,7 +97,7 @@ function OpeningScreen() {
   const markLive = async () => {
     const typed = await askNote({
       title: 'Mark go-live?',
-      message: `Opening balances are locked for good: no more imports in this company.${status?.stockEstimated ? ' Stock is still the ESTIMATE — import opening stock first.' : ''}`,
+      message: 'Opening balances are locked for good: no more imports in this company, for any kind.',
       label: 'Type GO LIVE to confirm',
       confirmLabel: 'Mark go-live',
       tone: 'danger',
@@ -111,32 +108,37 @@ function OpeningScreen() {
   };
 
   const locked = !!status?.goLiveAt;
+  // A go-live that did not finish leaves some kinds locked: those take no more files
+  const kindLocked = !!status?.goLive.find((g) => g.kind === kind)?.goLiveAt;
   const blocked = preview?.blocked ?? null;
+  const rowCount = preview?.pagination.totalItems ?? 0;
 
   return (
     <SettingsShell subtitle="Opening stock, customer and supplier bills, cash and bank — imported from CSV at go-live.">
-      {status?.stockEstimated && (
-        <div className="mb-4 flex gap-2.5 rounded-xl bg-amber-50 p-3 text-xs text-amber-900 ring-1 ring-inset ring-amber-200">
-          <Badge tone="amber">Estimated opening stock</Badge>
-          <span>
-            Stock in this book is an <b>interim estimate</b> ({status.estimatedBatches} item(s), about 10 days of sampled sales). Import the opening stock to replace it. Balances
-            are zero until imported.
-          </span>
+      {error && !status && (
+        <div className="mb-4">
+          <LoadFailed error={error} onRetry={refetch} what="the opening balances" />
         </div>
       )}
       {locked && (
         <div className="mb-4 flex items-center gap-2.5 rounded-xl bg-slate-50 p-3 text-xs text-slate-700 ring-1 ring-inset ring-slate-200">
-          <Lock className="h-4 w-4" /> Go-live marked {formatDateTime(status!.goLiveAt!)} by {status!.goLiveBy}: opening balances are locked.
+          <Lock className="h-4 w-4 shrink-0" /> Go-live marked {formatDateTime(status!.goLiveAt!)}
+          {status!.goLiveBy ? ` by ${status!.goLiveBy}` : ''}: opening balances are locked.
         </div>
       )}
 
       <section className="card mb-4 p-4">
-        <div className="grid gap-2 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {KINDS.map((k) => (
             <div key={k} className="rounded-xl bg-slate-50 p-3 ring-1 ring-inset ring-slate-200">
               <div className="text-label-sm font-semibold uppercase tracking-wider text-slate-500">{OPENING_KIND_LABEL[k]}</div>
               <div className="mt-1 text-sm font-semibold text-slate-900">{status?.counts[k].entries ?? 0} entries</div>
-              <div className="text-xs text-slate-600 tabular-nums">{formatINR(status?.counts[k].total ?? 0)}</div>
+              <div className="text-xs text-slate-600 tabular-nums">{status ? money(status.counts[k].total) : '—'}</div>
+              {!locked && status?.goLive.find((g) => g.kind === k)?.goLiveAt && (
+                <Badge tone="slate" className="mt-1">
+                  <Lock className="h-3 w-3" /> Locked
+                </Badge>
+              )}
             </div>
           ))}
         </div>
@@ -150,16 +152,32 @@ function OpeningScreen() {
           <b>Columns:</b> {HINT[kind]}
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button variant="secondary" offline="ok" onClick={() => void sample()}>
+          <Button
+            variant="secondary"
+            offline="pause"
+            busy={sample.isPending}
+            busyLabel="Downloading…"
+            onClick={() => sample.mutate(kind, { onSuccess: (r) => toast.success(`${r.fileName} downloaded.`) })}
+          >
             <Download className="h-4 w-4" /> Download sample CSV
           </Button>
-          <Button variant="secondary" offline="ok" disabled={locked} onClick={() => input.current?.click()}>
-            <FileUp className="h-4 w-4" /> Upload CSV
-          </Button>
-          <input ref={input} type="file" accept=".csv,text/csv" className="hidden" aria-label="Opening balances CSV" onChange={(e) => void load(e.target.files?.[0])} />
-          {file && <span className="self-center text-xs text-slate-500">{file.name}</span>}
+          <FileButton
+            label="Upload CSV"
+            icon={<FileUp className="h-4 w-4" aria-hidden />}
+            accept=".csv,text/csv"
+            offline="pause"
+            disabled={locked || kindLocked}
+            busy={check.isPending}
+            busyLabel="Checking…"
+            fileName={file?.name ?? null}
+            onFiles={([f]) => void load(f)}
+          />
         </div>
-        <p className="mt-2 text-xs text-slate-500">The sample uses this book's own names, with example quantities and amounts. Replace its rows with your figures before uploading.</p>
+        <p className="mt-2 text-xs text-slate-500">
+          {kindLocked && !locked
+            ? `${OPENING_KIND_LABEL[kind]} are locked: mark go-live again below to lock the rest.`
+            : "The sample uses this book's own names, with example quantities and amounts. Replace its rows with your figures before uploading."}
+        </p>
 
         {preview && (
           <div className="mt-4">
@@ -178,38 +196,41 @@ function OpeningScreen() {
               {preview.replaces > 0 && <Badge tone="amber">Replaces {preview.replaces} earlier entr{preview.replaces === 1 ? 'y' : 'ies'}</Badge>}
             </div>
             {blocked && <p className="mb-2 rounded-lg bg-rose-50 p-2 text-xs text-rose-700 ring-1 ring-inset ring-rose-200">{blocked}</p>}
-            <div className="max-h-[420px] overflow-auto rounded-xl ring-1 ring-slate-200">
-              <table className="w-full min-w-[560px] text-xs">
-                <thead className="table-head sticky top-0">
-                  <tr>
-                    <th className="px-2 py-1.5">Line</th>
-                    {preview.columns.map((c) => (
-                      <th key={c} className="px-2 py-1.5">
-                        {c}
-                      </th>
-                    ))}
-                    <th className="px-2 py-1.5 text-right">Value</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {preview.rows.map((r) => (
-                    <tr key={r.line} className={cx(!r.ok && 'bg-rose-50')}>
-                      <td className="px-2 py-1 text-slate-500">{r.line}</td>
-                      {r.cells.map((c, i) => (
-                        <td key={i} className="px-2 py-1">
-                          {c}
-                        </td>
-                      ))}
-                      <td className="px-2 py-1 text-right tabular-nums">{r.ok ? formatINR(r.amount) : <span className="font-medium text-rose-700">{r.error}</span>}</td>
-                    </tr>
+            {rowCount > preview.items.length && (
+              <p className="mb-2 text-xs text-slate-500">
+                Showing {preview.items.length} of {rowCount} rows{preview.invalid > 0 ? ', refused rows first' : ''}.
+              </p>
+            )}
+            {/* No box of its own (the page is the one scroller): a long file's header row floats under the top bar instead */}
+            <TableScroll label="Rows in the file" className="rounded-xl ring-1 ring-slate-200" floatingHeader>
+              <Table density="compact" className="min-w-[560px]">
+                <THead>
+                  <TH>Line</TH>
+                  {preview.columns.map((c) => (
+                    <TH key={c}>{c}</TH>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                  <TH numeric>Value</TH>
+                </THead>
+                <TBody className="text-xs">
+                  {preview.items.map((r) => (
+                    <TR key={r.line} hover={false} className={cx(!r.ok && 'bg-rose-50')}>
+                      <TD className="text-slate-500">{r.line}</TD>
+                      {r.cells.map((c, i) => (
+                        <TD key={i}>{c}</TD>
+                      ))}
+                      {/* A refused row's reason wraps; an amount stays on one line */}
+                      <TD align="right" className="tabular-nums">
+                        {r.ok ? <span className="whitespace-nowrap">{formatINR(r.amount)}</span> : <span className="font-medium text-rose-700">{r.error}</span>}
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            </TableScroll>
             <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
               {preview.invalid > 0 && <span className="text-xs text-rose-700">Fix the refused rows and upload the file again.</span>}
-              <Button disabled={!!blocked || preview.invalid > 0 || post.isPending} onClick={() => void submit()}>
-                <Upload className="h-4 w-4" /> Post {preview.valid} row(s) as opening
+              <Button disabled={!!blocked || preview.invalid > 0 || preview.valid === 0} busy={post.isPending} busyLabel="Posting…" onClick={() => void submit()}>
+                <Upload className="h-4 w-4" /> Post {countOf(preview.valid, 'row')} as opening
               </Button>
             </div>
           </div>
@@ -221,15 +242,14 @@ function OpeningScreen() {
           <h3 className="text-sm font-semibold text-slate-900">Cash and bank at opening</h3>
           <ul className="mt-2 divide-y divide-slate-100 text-sm">
             {status.cashBank.map((c) => (
-              <li key={c.account} className="flex justify-between py-1.5">
-                <span>
+              <li key={`${c.account}-${c.kind}`} className="flex justify-between gap-3 py-1.5">
+                <span className="min-w-0 break-words">
                   {c.account} <span className="text-xs text-slate-500">· {c.kind}</span>
                 </span>
                 <span className="tabular-nums">{formatINR(c.amount)}</span>
               </li>
             ))}
           </ul>
-          <p className="mt-2 text-[11px] text-slate-500">Held for the cash book and bank reconciliation of Phase 2.</p>
         </section>
       )}
 
@@ -240,10 +260,10 @@ function OpeningScreen() {
             {status.imports.map((i) => (
               <li key={i.id} className="flex flex-wrap justify-between gap-2 py-1.5">
                 <span>
-                  <b className="text-slate-800">{i.label}</b> · {i.rows} row(s){i.replaced ? ' · replaced earlier entries' : ''}
+                  <b className="text-slate-800">{i.label}</b> · {countOf(i.rows, 'row')}{i.replaced ? ' · replaced earlier entries' : ''}
                 </span>
                 <span>
-                  {formatINR(i.total)} · {formatDateTime(i.at)} · {i.byName}
+                  {money(i.total)} · {formatDateTime(i.at)} · {i.byName}
                 </span>
               </li>
             ))}
@@ -251,9 +271,9 @@ function OpeningScreen() {
         </section>
       )}
 
-      {!locked && (
+      {status && !locked && (
         <div className="mt-4 flex justify-end">
-          <Button variant="danger" onClick={() => void markLive()} disabled={goLive.isPending}>
+          <Button variant="danger" offline="pause" onClick={() => void markLive()} busy={goLive.isPending} busyLabel="Locking…">
             <Rocket className="h-4 w-4" /> Mark go-live (lock opening balances)
           </Button>
         </div>

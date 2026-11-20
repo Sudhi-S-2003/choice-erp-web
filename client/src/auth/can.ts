@@ -1,7 +1,6 @@
-// Permission checks, pure functions with no React and no session, so the demo can reuse them without pulling real mode's
-// session into its bundle (the hooks are in ./useAccess.ts). Never a role name: roles are labels (a custom role holds
-// whatever permissions it was given). The supervisor's role holds the wildcard `*`, which the backend's guards treat as
-// every permission (some services also accept `*.*`), so this does too.
+// Permission checks, pure functions with no React and no session (the hooks are in ./useAccess.ts). Never a role name:
+// roles are labels (a custom role holds whatever permissions it was given). The supervisor's role holds the wildcard `*`,
+// which the backend's guards treat as every permission (some services also accept `*.*`), so this does too.
 import type { Permission } from './permissions.generated';
 
 export function can(held: ReadonlySet<string>, code: Permission): boolean {

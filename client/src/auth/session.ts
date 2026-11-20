@@ -95,13 +95,17 @@ export function describeDevice(): { deviceName: string; deviceType: DeviceType }
 
 let renewTimer: ReturnType<typeof setTimeout> | null = null;
 let onBookChange: () => void = () => undefined;
+// Set by wireSession: a renewal the server refused ends the session here at once, not at the next call that 401s
+let onSessionEnded: () => void = () => undefined;
+/** Renew now; a refused renewal signs this tab out. */
+const renewNow = () => void refreshSession().then((outcome) => outcome === 'ended' && onSessionEnded());
 
 function scheduleRenewal(expiresAt: string | null) {
   if (renewTimer) clearTimeout(renewTimer);
   renewTimer = null;
   if (!expiresAt) return;
   const wait = new Date(expiresAt).getTime() - Date.now() - RENEW_BEFORE_MS;
-  renewTimer = setTimeout(() => void refreshSession(), Math.max(wait, 0));
+  renewTimer = setTimeout(renewNow, Math.max(wait, 0));
 }
 
 /** This tab forgets the session. The cookies are the server's to end (sign-out does). */
@@ -171,7 +175,15 @@ export const useSession = create<SessionState>((set, get) => ({
     if (!me || code === me.actingRole || !me.roles.some((r) => r.code === code)) return;
     const switched = await authApi.actingRole(code);
     rememberExpiry(new Date(Date.now() + switched.expiresIn * 1000).toISOString());
-    apply(await authApi.me());
+    try {
+      apply(await authApi.me());
+    } catch (e) {
+      // The cookies already carry the new role: never keep the old role's permissions on screen. Start over from /auth/me.
+      await get().start();
+      onBookChange();
+      broadcast({ type: 'changed' });
+      throw e;
+    }
     onBookChange(); // every cached answer was read with the old role's permissions
     broadcast({ type: 'changed' });
   },
@@ -200,22 +212,33 @@ export const useSession = create<SessionState>((set, get) => ({
 export function wireSession(bookChanged: () => void) {
   onBookChange = bookChanged;
   const get = useSession.getState;
+  onSessionEnded = () => {
+    if (get().status !== 'signed-in') return;
+    local.set(REMEMBER_KEY, null);
+    forget('ended');
+    broadcast({ type: 'signed-out', reason: 'ended' });
+  };
 
   configureClient({
     activeCompany: () => get().activeCompany,
     refresh: refreshSession,
-    sessionEnded: () => {
-      if (get().status !== 'signed-in') return;
-      local.set(REMEMBER_KEY, null);
-      forget('ended');
-      broadcast({ type: 'signed-out', reason: 'ended' });
-    },
+    sessionEnded: () => onSessionEnded(),
     companyRejected: () => {
       const { me } = get();
       if (!me) return;
       local.set(companyKey(me.id), null);
-      useSession.setState({ activeCompany: chooseCompany(me, null) });
-      bookChanged();
+      // The token no longer lists that book: read the account again (/auth/me sends no book) before choosing, so a book
+      // taken away is not offered again and a one-book person is not put back on it
+      authApi.me().then(
+        (fresh) => {
+          apply(fresh);
+          bookChanged();
+        },
+        () => {
+          useSession.setState({ activeCompany: chooseCompany(me, null) });
+          bookChanged();
+        },
+      );
     },
   });
 
@@ -247,7 +270,7 @@ export function wireSession(bookChanged: () => void) {
     document.addEventListener('visibilitychange', () => {
       const { status, accessExpiresAt } = get();
       if (document.visibilityState !== 'visible' || status !== 'signed-in' || !accessExpiresAt) return;
-      if (new Date(accessExpiresAt).getTime() - Date.now() < RENEW_BEFORE_MS) void refreshSession();
+      if (new Date(accessExpiresAt).getTime() - Date.now() < RENEW_BEFORE_MS) renewNow();
     });
   }
 }

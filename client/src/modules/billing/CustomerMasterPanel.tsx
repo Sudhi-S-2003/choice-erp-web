@@ -1,40 +1,55 @@
 // A2: the customer's channel (invoice series and default price level) and collection owner, on the customer ledger.
 // Billing or the supervisor changes the default channel (with a reason); the supervisor changes the owner (with a
 // reason). Both are audited; an owner change is a Tally group change that A5's sync applies later.
+import { useQueryClient } from '@tanstack/react-query';
 import { Hash, UserRound } from 'lucide-react';
 import { useState } from 'react';
+import { SearchSelect } from '../../components/SearchSelect';
 import { Badge, Button, Modal, Segmented } from '../../components/ui';
-import { DEMO_ACCESS } from '../../data/demoAccess';
+import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useOwners } from '../../hooks/useApi';
-import { api } from '../../services/api';
-import { CHANNEL_LABEL, CHANNEL_SOURCE_LABEL, CHANNELS } from '../../services/channels';
-import { ownerLabel, UNASSIGNED, UNASSIGNED_GROUP } from '../../services/owners';
-import type { CustomerView } from '../../services/views';
-import { toast } from '../../store/toast';
+import { LIVE, useOwners } from '../../hooks/useApi';
+import { useAppMutation } from '../../hooks/useAppMutation';
+import { CHANNEL_LABEL, CHANNEL_SOURCE_LABEL, CHANNELS } from '../../domain/channels';
+import { ownerLabel, UNASSIGNED, UNASSIGNED_GROUP } from '../../domain/owners';
+import type { CustomerView } from '../../domain/views';
 import type { Channel } from '../../types';
+
+const loadLive = () => import('../../api/billingLive');
 
 export function CustomerMasterPanel({ customer: c }: { customer: CustomerView }) {
   const actor = useActor();
   const { data: ownerData } = useOwners();
   const owners = ownerData?.owners ?? [];
-  const canChannel = actor.can(DEMO_ACCESS.customerManage);
-  const canOwner = actor.can(DEMO_ACCESS.ownerAssign);
+  const canChannel = actor.can(DESK_ACCESS.customerManage);
+  const canOwner = actor.can(DESK_ACCESS.ownerAssign);
   const [edit, setEdit] = useState<'channel' | 'owner' | null>(null);
   const [channel, setChannel] = useState<Channel>(c.channel);
   const [owner, setOwner] = useState(c.ownerId ?? UNASSIGNED);
   const [reason, setReason] = useState('');
-  const saveChannel = useAction(() => api.setCustomerChannel(c.id, channel, reason, actor.id));
-  const saveOwner = useAction(() => api.assignOwner([c.id], owner === UNASSIGNED ? null : owner, reason, actor.id));
+  const qc = useQueryClient();
+  // A saved change closes the dialog and refreshes every live read (the ledger, the directory, the owners' totals)
+  const saved = () => {
+    setEdit(null);
+    void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE });
+  };
+  // PUT /customers/:id/channel (customer:manage), with a reason: the answer names the new series
+  const saveChannel = useAppMutation(async () => (await loadLive()).setCustomerChannel(c.id, channel, reason), {
+    success: (r) => `${r.name} is now ${CHANNEL_LABEL[channel]} (${r.seriesPrefix}- series).`,
+    failure: 'Channel not changed',
+    onSuccess: saved,
+  });
+  // PUT /customers/owner (customer:owner_assign) with this one customer
+  const saveOwner = useAppMutation(async () => (await loadLive()).assignCustomerOwner([c.id], owner === UNASSIGNED ? null : owner, reason), {
+    success: (r) => `${c.name}: owner ${ownerLabel(r.owner)}.`,
+    failure: 'Owner not changed',
+    onSuccess: saved,
+  });
   const open = (what: 'channel' | 'owner') => {
     setChannel(c.channel);
     setOwner(c.ownerId ?? UNASSIGNED);
     setReason('');
     setEdit(what);
-  };
-  const done = (msg: string) => {
-    toast.success(msg);
-    setEdit(null);
   };
 
   return (
@@ -75,7 +90,7 @@ export function CustomerMasterPanel({ customer: c }: { customer: CustomerView })
               Tally group: <span className="font-mono">{c.tallyGroup ?? UNASSIGNED_GROUP}</span>
               {c.tallyGroupPending && (
                 <>
-                  {' '}→ <span className="font-mono">{c.tallyGroupPending}</span> <Badge tone="amber">at the next Tally sync (A5)</Badge>
+                  {' '}→ <span className="font-mono">{c.tallyGroupPending}</span> <Badge tone="amber">at the next Tally sync</Badge>
                 </>
               )}
             </p>
@@ -93,7 +108,7 @@ export function CustomerMasterPanel({ customer: c }: { customer: CustomerView })
             <Button variant="ghost" onClick={() => setEdit(null)}>
               Cancel
             </Button>
-            <Button disabled={channel === c.channel || reason.trim().length < 3 || saveChannel.isPending} onClick={() => saveChannel.mutate(undefined, { onSuccess: () => done(`${c.name} is now ${CHANNEL_LABEL[channel]}.`) })}>
+            <Button disabled={channel === c.channel || reason.trim().length < 3} busy={saveChannel.isPending} busyLabel="Saving…" onClick={() => saveChannel.mutate()}>
               Save channel
             </Button>
           </>
@@ -117,8 +132,10 @@ export function CustomerMasterPanel({ customer: c }: { customer: CustomerView })
               Cancel
             </Button>
             <Button
-              disabled={owner === (c.ownerId ?? UNASSIGNED) || reason.trim().length < 3 || saveOwner.isPending}
-              onClick={() => saveOwner.mutate(undefined, { onSuccess: () => done(`${c.name}: owner ${ownerLabel(owners.find((o) => o.id === owner))}.`) })}
+              disabled={owner === (c.ownerId ?? UNASSIGNED) || reason.trim().length < 3}
+              busy={saveOwner.isPending}
+              busyLabel="Saving…"
+              onClick={() => saveOwner.mutate()}
             >
               Save owner
             </Button>
@@ -126,16 +143,15 @@ export function CustomerMasterPanel({ customer: c }: { customer: CustomerView })
         }
       >
         <div className="space-y-3 text-sm">
-          <select aria-label="Owner" className="input" value={owner} onChange={(e) => setOwner(e.target.value)}>
-            {owners.map((o) => (
-              <option key={o.id} value={o.id}>
-                {ownerLabel(o)}
-              </option>
-            ))}
-            <option value={UNASSIGNED}>Unassigned</option>
-          </select>
+          <SearchSelect
+            ariaLabel="Owner"
+            value={owner}
+            onChange={setOwner}
+            // Each with the Tally group the ledger moves to
+            options={[...owners.map((o) => ({ value: o.id, label: ownerLabel(o), hint: o.tallyGroup })), { value: UNASSIGNED, label: 'Unassigned', hint: UNASSIGNED_GROUP }]}
+          />
           <input className="input" placeholder="Reason (audited)" value={reason} onChange={(e) => setReason(e.target.value)} />
-          <p className="text-xs text-slate-500">This moves the ledger to another Tally group: it is recorded now and synced to Tally in A5.</p>
+          <p className="text-xs text-slate-500">This moves the ledger to another Tally group: it is recorded now and reaches Tally at the next sync.</p>
         </div>
       </Modal>
     </section>

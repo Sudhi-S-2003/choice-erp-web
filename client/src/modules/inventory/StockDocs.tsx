@@ -4,20 +4,25 @@
 import { Eraser, PackageCheck, Scale, Send } from 'lucide-react';
 import { useState } from 'react';
 import { Combobox, tokenMatch } from '../../components/Combobox';
-import { Badge, Button, cx, type Tone } from '../../components/ui';
+import { Badge, Button, EmptyState, NumberInput, Pagination, cx, type Tone } from '../../components/ui';
+import { PageLoadingIndicator } from '../../components/LoadingStates';
+import { DESK_BY_NAME } from '../../auth/deskAccess';
+import { usePageState } from '../../hooks/usePager';
 import { useActor } from '../../hooks/useActor';
-import { useGodowns, useItems, useStockDocs } from '../../hooks/useApi';
+import { useGodowns, useItems } from '../../hooks/useApi';
+import { useGodownStockDocPage } from '../../hooks/useGodownPages';
 import { round3 } from '../../lib/calc';
 import { formatDateTime, formatExpiry, formatQty } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
-import { REASONS_FOR, STOCK_DOC_REASON_LABEL } from '../../services/stockDocs';
-import type { ItemView } from '../../services/views';
+import { REASONS_FOR, STOCK_DOC_REASON_LABEL } from '../../domain/stockDocs';
+import type { ItemView } from '../../domain/views';
 import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import type { StockDocKind, StockDocReason, StockDocStatus } from '../../types';
 import { SyncChip } from '../../components/Offline';
 import { TallyChip } from '../../components/TallyChip';
+import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 
 const STATUS_TONE: Record<StockDocStatus, Tone> = { AWAITING_APPROVAL: 'amber', POSTED: 'emerald', REJECTED: 'rose' };
 const HELP: Record<StockDocKind, string> = {
@@ -28,9 +33,15 @@ const HELP: Record<StockDocKind, string> = {
 
 export default function StockDocs() {
   const actor = useActor();
+  // Raising is the godown's own act, held by name (stock-docs.service.ts raise): the supervisor's `*` and the MD see the list only
+  const canRaise = actor.heldByName(DESK_BY_NAME.stockDocRaise);
   const { data: godowns = [] } = useGodowns();
   const { data: items = [] } = useItems('');
-  const { data: docs = [] } = useStockDocs(actor.id, actor.role);
+  // The documents, newest first, a page at a time from the server (10 a page), with the server's count of every one
+  const docPage = usePageState('', 10);
+  const docsQ = useGodownStockDocPage({ page: docPage.page, limit: docPage.pageSize, actorId: actor.id });
+  const docs = docsQ.data?.rows ?? [];
+  const docsProblem = readProblem(docsQ);
   const [kind, setKind] = useState<StockDocKind>('WRITE_OFF');
   const [itemId, setItemId] = useState<string | null>(null);
   const [batchId, setBatchId] = useState<string | null>(null);
@@ -46,7 +57,9 @@ export default function StockDocs() {
   const batch = batches.find((b) => b.id === batchId) ?? null;
   const q = Number(qty);
   const max = batch ? (fromQuarantine ? batch.qtyQuarantinedDamaged : direction < 0 ? round3(batch.qtyPhysical - batch.qtyReservedInProgress - batch.qtyQuarantinedDamaged) : Infinity) : 0;
-  const qtyError = qty !== '' && (q <= 0 || q > max) ? `Enter up to ${max === Infinity ? '' : formatQty(max, item?.uomPrecision ?? 0)}` : null;
+  // Adding stock has no upper limit: only a quantity above zero is asked for
+  const qtyError =
+    qty !== '' && (q <= 0 || q > max) ? (max === Infinity ? 'Enter a quantity above zero' : `Enter more than zero and up to ${formatQty(max, item?.uomPrecision ?? 0)}`) : null;
   const queuedDocs = useOutbox((s) => s.items).filter((i) => i.op === 'raiseStockDoc');
 
   const reset = () => {
@@ -69,7 +82,7 @@ export default function StockDocs() {
       [`batch:${batchId}`],
     ),
   );
-  const ready = !!batch && q > 0 && !qtyError && !!reason && (reason !== 'OTHER' || !!note.trim()) && !raise.isPending;
+  const ready = !!batch && q > 0 && !qtyError && !!reason && (reason !== 'OTHER' || !!note.trim());
 
   return (
     <>
@@ -82,6 +95,7 @@ export default function StockDocs() {
               <SyncChip refKey={i.refs[0]} op="raiseStockDoc" />
             </div>
           ))}
+          {canRaise && (
           <section className="card space-y-4 p-5">
             <div className="grid grid-cols-3 gap-2">
               {(
@@ -91,18 +105,18 @@ export default function StockDocs() {
                   ['ADJUSTMENT', 'Adjust'],
                 ] as const
               ).map(([value, label]) => (
-                <button key={value} type="button" onClick={() => change(value)} className={cx('min-h-[48px] rounded-lg border text-sm font-semibold', kind === value ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600')}>
+                <button key={value} type="button" aria-pressed={kind === value} onClick={() => change(value)} className={cx('min-h-[48px] rounded-lg border text-sm font-semibold', kind === value ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600')}>
                   {label}
                 </button>
               ))}
             </div>
-            <p className="text-sm text-slate-500">{HELP[kind]}</p>
+            <p className="text-sm text-slate-600">{HELP[kind]}</p>
 
             {fromQuarantine ? (
               <div>
                 <span className="label">Quarantined stock</span>
                 {quarantined.length === 0 ? (
-                  <p className="text-sm text-slate-400">Nothing is in quarantine.</p>
+                  <p className="text-sm text-slate-600">Nothing is in quarantine.</p>
                 ) : (
                   <div className="space-y-2">
                     {quarantined.map(({ item: i, batch: b }) => (
@@ -118,8 +132,8 @@ export default function StockDocs() {
                           }}
                         />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-semibold">{i.name}</span>
-                          <span className="block text-xs text-slate-500">
+                          <span className="block break-words text-sm font-semibold leading-snug">{i.name}</span>
+                          <span className="block text-xs text-slate-600">
                             {b.batchNumber} · {shortGodown(godowns.find((g) => g.id === b.godownId)?.name ?? '')} · <b className="text-rose-700">{formatQty(b.qtyQuarantinedDamaged, i.uomPrecision)} {i.primaryUom} quarantined</b>
                           </span>
                         </span>
@@ -147,7 +161,7 @@ export default function StockDocs() {
                     renderOption={(i) => (
                       <div className="flex justify-between gap-2">
                         <span className="font-medium">{i.name}</span>
-                        <span className="font-mono text-xs text-slate-400">{i.sku}</span>
+                        <span className="font-mono text-xs text-slate-600">{i.sku}</span>
                       </div>
                     )}
                   />
@@ -161,10 +175,10 @@ export default function StockDocs() {
                           <input type="radio" className="h-4 w-4" name="batch" checked={batchId === b.id} onChange={() => setBatchId(b.id)} />
                           <span className="min-w-0 flex-1 text-sm">
                             <span className="font-mono font-semibold">{b.batchNumber}</span>
-                            <span className="ml-2 text-xs text-slate-500">
+                            <span className="ml-2 text-xs text-slate-600">
                               {shortGodown(godowns.find((g) => g.id === b.godownId)?.name ?? '')} · Exp {formatExpiry(b.expiryDate)}
                             </span>
-                            <span className="block text-xs tabular-nums text-slate-500">
+                            <span className="block text-xs tabular-nums text-slate-600">
                               Physical {formatQty(b.qtyPhysical, item.uomPrecision)} · Reserved {formatQty(b.qtyReservedInProgress, item.uomPrecision)} · Quarantined {formatQty(b.qtyQuarantinedDamaged, item.uomPrecision)}
                             </span>
                           </span>
@@ -175,7 +189,7 @@ export default function StockDocs() {
                 )}
                 <div className="grid grid-cols-2 gap-2">
                   {([[-1, 'Take off'], [1, 'Add']] as const).map(([d, label]) => (
-                    <button key={d} type="button" onClick={() => setDirection(d)} className={cx('min-h-[48px] rounded-lg border text-sm font-semibold', direction === d ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600')}>
+                    <button key={d} type="button" aria-pressed={direction === d} onClick={() => setDirection(d)} className={cx('min-h-[48px] rounded-lg border text-sm font-semibold', direction === d ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600')}>
                       {label}
                     </button>
                   ))}
@@ -187,14 +201,14 @@ export default function StockDocs() {
               <>
                 <label className="block">
                   <span className="label">Quantity ({item?.primaryUom})</span>
-                  <input type="number" inputMode="decimal" min={0} step={10 ** -(item?.uomPrecision ?? 0)} className={cx('input-lg text-right text-lg font-bold', qtyError && 'border-rose-400')} value={qty} onChange={(e) => setQty(e.target.value)} />
+                  <NumberInput large inputMode="decimal" min={0} step={10 ** -(item?.uomPrecision ?? 0)} className={cx('text-right text-lg font-bold', qtyError && 'border-rose-400')} value={qty} onChange={(e) => setQty(e.target.value)} />
                   {qtyError && <span className="text-xs text-rose-600">{qtyError}</span>}
                 </label>
                 <div>
                   <span className="label">Reason</span>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {REASONS_FOR[kind].map((r) => (
-                      <button key={r} type="button" onClick={() => setReason(r)} className={cx('min-h-[48px] rounded-lg border px-3 text-left text-sm font-semibold', reason === r ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600')}>
+                      <button key={r} type="button" aria-pressed={reason === r} onClick={() => setReason(r)} className={cx('min-h-[48px] rounded-lg border px-3 text-left text-sm font-semibold', reason === r ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600')}>
                         {STOCK_DOC_REASON_LABEL[r]}
                       </button>
                     ))}
@@ -208,6 +222,8 @@ export default function StockDocs() {
                   size="xl"
                   className="w-full"
                   disabled={!ready}
+                  busy={raise.isPending}
+                  busyLabel="Sending…"
                   onClick={() =>
                     raise.mutate(undefined, {
                       onQueued: reset,
@@ -223,14 +239,23 @@ export default function StockDocs() {
               </>
             )}
           </section>
+          )}
 
           <section>
-            <h2 className="mb-2 px-1 text-sm font-semibold text-slate-900">Latest documents</h2>
-            {docs.length === 0 ? (
-              <p className="text-sm text-slate-400">No stock documents yet.</p>
+            <h2 className="mb-2 px-1 text-sm font-semibold text-slate-900">
+              Latest documents{docsQ.data && docsQ.data.total > 0 && <span className="font-normal text-slate-600"> · {docsQ.data.total.toLocaleString('en-IN')}</span>}
+            </h2>
+            {docsProblem === 'loading' ? (
+              <PhoneCardsSkeleton cards={2} label="Loading stock documents…" />
+            ) : docsProblem === 'offline' || docsProblem === 'failed' ? (
+              <PhoneReadProblem problem={docsProblem} query={docsQ} what="the stock documents" />
+            ) : docs.length === 0 ? (
+              <EmptyState icon={Eraser} title="No stock documents yet" description="Adjustments, write-offs and releases raised here show in this list, with those that picking shortages and approved counts make." />
             ) : (
+              <div className="relative">
+              <PageLoadingIndicator active={docsQ.isFetching && !docsQ.isLoading} />
               <ul className="space-y-2">
-                {docs.slice(0, 20).map((d) => (
+                {docs.map((d) => (
                   <li key={d.id} className="card px-4 py-3 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold">
@@ -242,13 +267,23 @@ export default function StockDocs() {
                     <div className="mt-0.5 text-slate-700">
                       {d.lines.map((l) => `${l.itemName} ${d.kind === 'ADJUSTMENT' && l.qty > 0 ? '+' : ''}${formatQty(l.qty, l.precision)} ${l.uom}`).join(' · ')}
                     </div>
-                    <div className="text-xs text-slate-500">
+                    <div className="text-xs text-slate-600">
                       {d.kindLabel} · {d.reasonLabel} · {d.sourceLabel} · {formatDateTime(d.createdAt)}
                     </div>
                     {d.decisionNote && <div className="text-xs italic text-slate-600">“{d.decisionNote}”</div>}
                   </li>
                 ))}
               </ul>
+              <Pagination
+                page={docPage.page}
+                pageSize={docPage.pageSize}
+                total={docsQ.data?.total ?? 0}
+                onPageChange={docPage.setPage}
+                onPageSizeChange={docPage.setPageSize}
+                loading={docsQ.isFetching && !docsQ.isLoading}
+                noun="stock documents"
+              />
+              </div>
             )}
           </section>
         </div>

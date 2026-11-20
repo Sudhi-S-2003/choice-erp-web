@@ -1,70 +1,79 @@
-// The seven desks' routes, each under its own layout, shared by the demo (App.tsx) and the real app (real/DeskFrame.tsx), so
-// both open the same screens in the same layouts. Moved here unchanged from App.tsx (12 Nov 2026).
-import { useEffect } from 'react';
+// The seven desks' routes, each under its own layout, mounted by real/Desks.tsx.
+import { lazy, useEffect } from 'react';
 import { Navigate, Route, useLocation } from 'react-router-dom';
 import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout, PurchaseLayout, SecurityLayout } from '../layouts/Layouts';
-import CashLists from '../modules/admin/CashLists';
-import CashStockApprovals from '../modules/admin/CashStockApprovals';
-import CreditOverrides from '../modules/admin/CreditOverrides';
-import CompanyMaster from '../modules/admin/CompanyMaster';
-import Godowns from '../modules/admin/Godowns';
-import OpeningBalances from '../modules/admin/OpeningBalances';
-import WorldMarketItems from '../modules/admin/WorldMarketItems';
-import CollectionOwners from '../modules/admin/CollectionOwners';
-import StaffRoles from '../modules/admin/StaffRoles';
-import DocumentNumbering from '../modules/admin/DocumentNumbering';
-import FleetBoard from '../modules/admin/FleetBoard';
-import PurchaseApprovals from '../modules/admin/PurchaseApprovals';
-import StockTake from '../modules/admin/StockTake';
-import SettingsPage from '../modules/admin/SettingsPage';
-import PriceLists from '../modules/admin/PriceLists';
-import PriceApprovals from '../modules/admin/PriceApprovals';
-import TallySync from '../modules/admin/TallySync';
-import CounterClosing from '../modules/billing/CounterClosing';
-import CreditNotes, { NewCreditNote } from '../modules/billing/CreditNotes';
-import OfficeCash from '../modules/billing/OfficeCash';
-import CustomerLedger from '../modules/billing/CustomerLedger';
-import Customers from '../modules/billing/Customers';
-import Overview from '../modules/billing/Overview';
-import Receipts from '../modules/billing/Receipts';
-import DiscrepancyQueue from '../modules/billing/DiscrepancyQueue';
-import DispatchBoard from '../modules/billing/DispatchBoard';
-import OrderEntry from '../modules/billing/OrderEntry';
-import OrderList from '../modules/billing/OrderList';
-import ProductCodes from '../modules/billing/ProductCodes';
-import CrewBoard from '../modules/staff/CrewBoard';
-import RunSheet from '../modules/driver/RunSheet';
-import StopDelivery from '../modules/driver/StopDelivery';
-import TripEnd from '../modules/driver/TripEnd';
-import Alerts from '../modules/inventory/Alerts';
-import Counts, { CountSheetPage } from '../modules/inventory/Counts';
-import InspectGrn from '../modules/inventory/InspectGrn';
-import Inspections from '../modules/inventory/Inspections';
-import Bills from '../modules/purchase/Bills';
-import Incoming from '../modules/purchase/Incoming';
-import Payments from '../modules/purchase/Payments';
-import PoPage from '../modules/purchase/PoPage';
-import PurchaseOrders from '../modules/purchase/PurchaseOrders';
-import Receiving from '../modules/purchase/Receiving';
-import SupplierLedger from '../modules/purchase/SupplierLedger';
-import Suppliers from '../modules/purchase/Suppliers';
-import DamageLogger from '../modules/inventory/DamageLogger';
-import EmailAdmin from '../modules/email/EmailAdmin';
-import Outbox from '../modules/email/Outbox';
-import NewProducts from '../modules/scan/NewProducts';
-import ScanDesk from '../modules/scan/ScanDesk';
-import ScanReviewPage from '../modules/scan/ScanReview';
-import Transfers from '../modules/inventory/Transfers';
-import ActivityLog from '../modules/management/ActivityLog';
-import Dashboard from '../modules/management/Dashboard';
-import Reports from '../modules/management/Reports';
-import PickingQueue from '../modules/inventory/PickingQueue';
-import PickVerify from '../modules/inventory/PickVerify';
-import LoadCheck from '../modules/security/LoadCheck';
-import LoadingTrips from '../modules/security/LoadingTrips';
-import Returns, { InspectReturn } from '../modules/inventory/Returns';
-import StockDocs from '../modules/inventory/StockDocs';
-import StockView from '../modules/inventory/StockView';
+import { scrollIntoViewSmart } from '../lib/scroll';
+
+// Every screen loads the first time it opens, so a desk downloads only the screens it uses (a driver on a phone does not
+// fetch the billing and supervisor screens). layouts/Layouts.tsx wraps each screen in ScreenBoundary, which shows a
+// skeleton while one loads and the error panel if it cannot be downloaded.
+const CashLists = lazy(() => import('../modules/admin/CashLists'));
+const CashStockApprovals = lazy(() => import('../modules/admin/CashStockApprovals'));
+const CreditOverrides = lazy(() => import('../modules/admin/CreditOverrides'));
+const CompanyMaster = lazy(() => import('../modules/admin/CompanyMaster'));
+const Godowns = lazy(() => import('../modules/admin/Godowns'));
+const OpeningBalances = lazy(() => import('../modules/admin/OpeningBalances'));
+const WorldMarketItems = lazy(() => import('../modules/admin/WorldMarketItems'));
+const CollectionOwners = lazy(() => import('../modules/admin/CollectionOwners'));
+const DocumentNumbering = lazy(() => import('../modules/admin/DocumentNumbering'));
+const FleetBoard = lazy(() => import('../modules/admin/FleetBoard'));
+const VehiclePage = lazy(() => import('../modules/admin/VehiclePage'));
+const Vehicles = lazy(() => import('../modules/admin/Vehicles'));
+const PurchaseApprovals = lazy(() => import('../modules/admin/PurchaseApprovals'));
+const StockTake = lazy(() => import('../modules/admin/StockTake'));
+const SettingsPage = lazy(() => import('../modules/admin/SettingsPage'));
+const PriceLists = lazy(() => import('../modules/admin/PriceLists'));
+const PriceApprovals = lazy(() => import('../modules/admin/PriceApprovals'));
+const TallySync = lazy(() => import('../modules/admin/TallySync'));
+const CounterClosing = lazy(() => import('../modules/billing/CounterClosing'));
+const CreditNotes = lazy(() => import('../modules/billing/CreditNotes'));
+const NewCreditNote = lazy(() => import('../modules/billing/CreditNotes').then((m) => ({ default: m.NewCreditNote })));
+const OfficeCash = lazy(() => import('../modules/billing/OfficeCash'));
+const CustomerLedger = lazy(() => import('../modules/billing/CustomerLedger'));
+const Customers = lazy(() => import('../modules/billing/Customers'));
+const Overview = lazy(() => import('../modules/billing/Overview'));
+const Receipts = lazy(() => import('../modules/billing/Receipts'));
+const DiscrepancyQueue = lazy(() => import('../modules/billing/DiscrepancyQueue'));
+const DispatchBoard = lazy(() => import('../modules/billing/DispatchBoard'));
+const OrderEntry = lazy(() => import('../modules/billing/OrderEntry'));
+const OrderList = lazy(() => import('../modules/billing/OrderList'));
+const ProductCodes = lazy(() => import('../modules/billing/ProductCodes'));
+const CrewBoard = lazy(() => import('../modules/staff/CrewBoard'));
+const RunSheet = lazy(() => import('../modules/driver/RunSheet'));
+const StopDelivery = lazy(() => import('../modules/driver/StopDelivery'));
+const TripEnd = lazy(() => import('../modules/driver/TripEnd'));
+const Alerts = lazy(() => import('../modules/inventory/Alerts'));
+const Counts = lazy(() => import('../modules/inventory/Counts'));
+const CountSheetPage = lazy(() => import('../modules/inventory/Counts').then((m) => ({ default: m.CountSheetPage })));
+const InspectGrn = lazy(() => import('../modules/inventory/InspectGrn'));
+const Inspections = lazy(() => import('../modules/inventory/Inspections'));
+const Bills = lazy(() => import('../modules/purchase/Bills'));
+const Incoming = lazy(() => import('../modules/purchase/Incoming'));
+const Payments = lazy(() => import('../modules/purchase/Payments'));
+const PoPage = lazy(() => import('../modules/purchase/PoPage'));
+const PurchaseOrders = lazy(() => import('../modules/purchase/PurchaseOrders'));
+const Receiving = lazy(() => import('../modules/purchase/Receiving'));
+const SupplierLedger = lazy(() => import('../modules/purchase/SupplierLedger'));
+const Suppliers = lazy(() => import('../modules/purchase/Suppliers'));
+const Items = lazy(() => import('../modules/purchase/Items'));
+const DamageLogger = lazy(() => import('../modules/inventory/DamageLogger'));
+const EmailAdmin = lazy(() => import('../modules/email/EmailAdmin'));
+const Outbox = lazy(() => import('../modules/email/Outbox'));
+const NewProducts = lazy(() => import('../modules/scan/NewProducts'));
+const ScanDesk = lazy(() => import('../modules/scan/ScanDesk'));
+const ScanReviewPage = lazy(() => import('../modules/scan/ScanReview'));
+const Transfers = lazy(() => import('../modules/inventory/Transfers'));
+const ActivityLog = lazy(() => import('../modules/management/ActivityLog'));
+const Dashboard = lazy(() => import('../modules/management/Dashboard'));
+const Reports = lazy(() => import('../modules/management/Reports'));
+const PickingQueue = lazy(() => import('../modules/inventory/PickingQueue'));
+const PickVerify = lazy(() => import('../modules/inventory/PickVerify'));
+const LoadCheck = lazy(() => import('../modules/security/LoadCheck'));
+const LoadingTrips = lazy(() => import('../modules/security/LoadingTrips'));
+const Returns = lazy(() => import('../modules/inventory/Returns'));
+const InspectReturn = lazy(() => import('../modules/inventory/Returns').then((m) => ({ default: m.InspectReturn })));
+const StockDocs = lazy(() => import('../modules/inventory/StockDocs'));
+const StockView = lazy(() => import('../modules/inventory/StockView'));
 
 /** Drill-downs jump between long pages: start each new screen at the top (or at its #anchor). */
 export function useScrollReset() {
@@ -74,17 +83,16 @@ export function useScrollReset() {
       window.scrollTo(0, 0);
       return;
     }
-    const t = setTimeout(() => document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: 'smooth' }), 100); // after the data renders
+    const t = setTimeout(() => scrollIntoViewSmart(document.getElementById(hash.slice(1))), 100); // after the data renders
     return () => clearTimeout(t);
   }, [pathname, hash]);
 }
 
 /**
- * The desks' routes, to put inside a <Routes>. `realStaff`: the real app has its own Staff and Roles screens at
- * /admin/staff and /admin/roles, so the demo's staff screen is left out there (the supervisor's "Staff & roles" link then
- * opens the real one).
+ * The desks' routes, to put inside a <Routes>. Staff and roles are main screens (/admin/staff, /admin/roles in
+ * real/RealApp.tsx), which outrank these, as does its /admin index.
  */
-export function deskRoutes({ realStaff = false }: { realStaff?: boolean } = {}) {
+export function deskRoutes() {
   return (
     <>
       <Route element={<BillingLayout />}>
@@ -122,6 +130,7 @@ export function deskRoutes({ realStaff = false }: { realStaff?: boolean } = {}) 
         <Route path="/purchase/incoming" element={<Incoming />} />
         <Route path="/purchase/bills" element={<Bills />} />
         <Route path="/purchase/payments" element={<Payments />} />
+        <Route path="/purchase/items" element={<Items />} />
         <Route path="/purchase/suppliers" element={<Suppliers />} />
         <Route path="/purchase/suppliers/:id" element={<SupplierLedger />} />
         <Route path="/purchase/reports" element={<Reports />} />
@@ -169,7 +178,6 @@ export function deskRoutes({ realStaff = false }: { realStaff?: boolean } = {}) 
       <Route element={<AdminLayout />}>
         <Route path="/admin" element={<Navigate to="/admin/overrides" replace />} />
         <Route path="/admin/overrides" element={<CreditOverrides />} />
-        {!realStaff && <Route path="/admin/staff" element={<StaffRoles />} />}
         <Route path="/admin/purchase-approvals" element={<PurchaseApprovals />} />
         <Route path="/admin/stocktake" element={<StockTake />} />
         <Route path="/admin/cash-stock-approvals" element={<CashStockApprovals />} />
@@ -187,6 +195,8 @@ export function deskRoutes({ realStaff = false }: { realStaff?: boolean } = {}) 
         <Route path="/admin/settings/owners" element={<CollectionOwners />} />
         <Route path="/admin/activity" element={<ActivityLog />} />
         <Route path="/admin/fleet" element={<FleetBoard />} />
+        <Route path="/admin/vehicles" element={<Vehicles />} />
+        <Route path="/admin/vehicles/:id" element={<VehiclePage />} />
         <Route path="/admin/email" element={<EmailAdmin />} />
         <Route path="/admin/email/:tab" element={<EmailAdmin />} />
       </Route>

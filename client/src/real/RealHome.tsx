@@ -1,9 +1,10 @@
 // The overview: who is signed in, as what, in which book, the screens they can open, and their desks (each in its own
-// layout, on practice data until Phase 2 connects it). A person whose first desk is live starts on that desk instead.
+// layout). A person with a home desk (auth/desks.ts `homeFor`) starts on that desk instead.
 import { useMemo, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useSession } from '../auth/session';
-import { practiceDesksFor } from './practiceDesks';
+import { desksFor } from '../auth/desks';
+import { useDeskEntry } from '../layouts/deskNav';
 import { PageHeader } from '../components/ui';
 import { formatDateTime } from '../lib/format';
 import { companyName } from './companies';
@@ -14,7 +15,8 @@ export function RealHome() {
   const permissions = useSession((s) => s.permissions);
   const activeCompany = useSession((s) => s.activeCompany);
   const accessExpiresAt = useSession((s) => s.accessExpiresAt);
-  const desks = useMemo(() => practiceDesksFor(permissions), [permissions]);
+  const desks = useMemo(() => desksFor(permissions), [permissions]);
+  const entryOf = useDeskEntry();
   const screens = useMemo(() => screensFor(permissions).filter((s) => s.key !== 'home'), [permissions]);
   if (!me) return null;
   const acting = me.roles.find((r) => r.code === me.actingRole)?.name ?? me.actingRole;
@@ -32,7 +34,7 @@ export function RealHome() {
         <Row label="Open now">
           <span className="flex flex-wrap gap-x-4 gap-y-1">
             {screens.map((s) => (
-              <Link key={s.key} to={s.route} className="font-medium text-brand-700 hover:underline">
+              <Link key={s.key} to={s.route} className="inline-flex items-center font-medium text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[48px]">
                 {s.label}
               </Link>
             ))}
@@ -42,12 +44,12 @@ export function RealHome() {
           <Row label="Your desks">
             <span className="flex flex-wrap gap-x-4 gap-y-1">
               {desks.map((d) => (
-                <Link key={d.key} to={d.entry} className="font-medium text-brand-700 hover:underline">
+                <Link key={d.key} to={entryOf(d)} className="inline-flex items-center font-medium text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[48px]">
                   {d.label}
                 </Link>
               ))}
             </span>
-            <span className="mt-1 block text-xs text-slate-500">Each opens in its own layout, on practice data until it is connected to the company's books (Phase 2).</span>
+            <span className="mt-1 block text-xs text-slate-500">Each opens in its own layout.</span>
           </Row>
         )}
         <Row label="Access renews">{accessExpiresAt ? `Before ${formatDateTime(accessExpiresAt)}, on its own` : 'When needed, on its own'}</Row>

@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MonitorSmartphone } from 'lucide-react';
 import { useCallback, useMemo, useState, type FormEvent } from 'react';
-import { accountApi, type SessionRow } from '../../api/staff';
+import { accountApi, revokedOthersMessage, type SessionRow } from '../../api/staff';
 import { useSession } from '../../auth/session';
 import { KeyTable, type Column } from '../../components/KeyTable';
 import { Button, EmptyState, ErrorBox, Notice, PageHeader, SectionTitle } from '../../components/ui';
@@ -19,6 +19,7 @@ import { staffWords, withStaffWords } from '../admin/words';
 import { isApiError, type ApiError } from '../../api/errors';
 
 const rowKey = (s: SessionRow) => s.id;
+const NO_SESSIONS: SessionRow[] = [];
 
 /** "Chrome on Windows", or what the server kept when the browser's own name was not stored. */
 const deviceLabel = (s: SessionRow) => s.deviceName || s.browser || 'A device';
@@ -26,9 +27,11 @@ const deviceLabel = (s: SessionRow) => s.deviceName || s.browser || 'A device';
 export function AccountPage() {
   const me = useSession((s) => s.me);
   const queryClient = useQueryClient();
-  const sessions = useQuery({ queryKey: ['account', 'sessions'], queryFn: ({ signal }) => accountApi.sessions(signal) });
-  const active = useMemo(() => (sessions.data?.items ?? []).filter((s) => s.status === 'ACTIVE'), [sessions.data]);
-  const others = active.filter((s) => !s.isCurrentSession).length;
+  // Signed in now, from the server (the 19 Nov 2026 update: GET /auth/sessions?status=ACTIVE, a session past its sign-in period
+  // reads EXPIRED and is left out, and the server counts the rest); an older service's list is narrowed in api/staff.ts
+  const sessions = useQuery({ queryKey: ['account', 'sessions'], queryFn: ({ signal }) => accountApi.activeSessions(signal) });
+  const active = sessions.data?.items ?? NO_SESSIONS;
+  const others = Math.max(0, (sessions.data?.total ?? 0) - (active.some((s) => s.isCurrentSession) ? 1 : 0));
 
   const revokeOne = useMutation({
     mutationFn: (id: string) => accountApi.revokeSession(id),
@@ -40,8 +43,9 @@ export function AccountPage() {
   });
   const revokeOthers = useMutation({
     mutationFn: () => accountApi.revokeOthers(),
-    onSuccess: () => {
-      toast.success('Every other device is signed out.');
+    onSuccess: (r) => {
+      // The server's own sentence: "Signed out 2 other devices." or "No other device was signed in."
+      toast.success(revokedOthersMessage(r));
       void queryClient.invalidateQueries({ queryKey: ['account', 'sessions'] });
     },
     onError: (e) => toast.error(e),
@@ -80,15 +84,15 @@ export function AccountPage() {
         key: 'device',
         header: 'Device',
         cell: (s) => (
-          <span>
+          <span className="block break-words md:min-w-[12rem]">
             <span className="font-medium text-slate-900">{deviceLabel(s)}</span>
-            {s.isCurrentSession && <span className="ml-2 text-xs font-semibold text-emerald-700">This device</span>}
+            {s.isCurrentSession && <span className="ml-2 whitespace-nowrap text-xs font-semibold text-emerald-700">This device</span>}
           </span>
         ),
       },
-      { key: 'since', header: 'Signed in', cell: (s) => formatDateTime(s.loginAt) },
-      { key: 'ip', header: 'Address', cell: (s) => <span className="font-mono text-xs">{s.ipAddress ?? '—'}</span>, className: 'hidden md:table-cell' },
-      { key: 'until', header: 'Stays signed in until', cell: (s) => (s.refreshTokenExpiresAt ? formatDateTime(s.refreshTokenExpiresAt) : '—'), className: 'hidden lg:table-cell' },
+      { key: 'since', header: 'Signed in', className: 'whitespace-nowrap', cell: (s) => formatDateTime(s.loginAt) },
+      { key: 'ip', header: 'Address', cell: (s) => <span className="font-mono text-xs [overflow-wrap:anywhere]">{s.ipAddress ?? '—'}</span> },
+      { key: 'until', header: 'Stays signed in until', className: 'whitespace-nowrap', cell: (s) => (s.refreshTokenExpiresAt ? formatDateTime(s.refreshTokenExpiresAt) : '—') },
     ],
     [],
   );

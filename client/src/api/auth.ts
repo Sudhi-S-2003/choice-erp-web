@@ -3,6 +3,7 @@
 // so they are dropped before anything else sees the answer.
 import { z } from 'zod';
 import { request } from './client';
+import { ENDPOINTS } from './endpoints';
 
 const RoleRef = z.object({ id: z.string(), code: z.string(), name: z.string() });
 
@@ -56,18 +57,18 @@ export interface LoginInput {
 }
 
 export const authApi = {
-  login: (input: LoginInput) => request('/auth/login', { body: input, schema: LoginSchema }),
-  me: (signal?: AbortSignal) => request('/auth/me', { schema: MeSchema, signal, company: null }),
+  login: (input: LoginInput) => request(ENDPOINTS.auth.login, { body: input, schema: LoginSchema }),
+  me: (signal?: AbortSignal) => request(ENDPOINTS.auth.me, { schema: MeSchema, signal, company: null }),
   /** `/auth/me` with no refresh after a 401: whether the cookies this browser holds right now still work. */
-  meNoRefresh: () => request('/auth/me', { schema: MeSchema, company: null, noRefresh: true }),
+  meNoRefresh: () => request(ENDPOINTS.auth.me, { schema: MeSchema, company: null, noRefresh: true }),
   /** The refresh token goes as its cookie; the body stays empty. */
-  refresh: () => request('/auth/refresh', { body: {}, schema: RenewSchema }),
-  rememberMe: () => request('/auth/reauthenticate-remember-me', { body: {}, schema: RenewSchema }),
-  logout: () => request('/auth/logout', { method: 'POST', schema: MessageSchema, company: null }),
-  actingRole: (role: string) => request('/auth/acting-role', { body: { role }, schema: ActingRoleSchema, company: null }),
+  refresh: () => request(ENDPOINTS.auth.refresh, { body: {}, schema: RenewSchema }),
+  rememberMe: () => request(ENDPOINTS.auth.rememberMe, { body: {}, schema: RenewSchema }),
+  logout: () => request(ENDPOINTS.auth.logout, { method: 'POST', schema: MessageSchema, company: null }),
+  actingRole: (role: string) => request(ENDPOINTS.auth.actingRole, { body: { role }, schema: ActingRoleSchema, company: null }),
   changeTemporaryPassword: (input: { username: string; temporaryPassword: string; newPassword: string }) =>
-    request('/auth/change-temporary-password', { body: input, schema: MessageSchema }),
-  forgotPassword: (identifier: string) => request('/auth/forgot-password', { body: { identifier }, schema: MessageSchema }),
+    request(ENDPOINTS.auth.changeTemporaryPassword, { body: input, schema: MessageSchema }),
+  forgotPassword: (identifier: string) => request(ENDPOINTS.auth.forgotPassword, { body: { identifier }, schema: MessageSchema }),
   resetPassword: (input: { identifier: string; code: string; newPassword: string }) =>
-    request('/auth/reset-password', { body: input, schema: MessageSchema }),
+    request(ENDPOINTS.auth.resetPassword, { body: input, schema: MessageSchema }),
 };

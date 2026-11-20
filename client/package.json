@@ -4,14 +4,11 @@
   "version": "0.1.0",
   "type": "module",
   "engines": {
-    "node": ">=22.13"
+    "node": ">=26"
   },
   "scripts": {
     "dev": "vite",
-    "dev:real": "vite --mode real",
-    "build": "tsc -b && vite build && node scripts/check-dist.mjs",
-    "build:real": "tsc -b && vite build --mode real --outDir dist-real",
-    "build:real-data": "python -I scripts/build-real-data.py \"../essential docs\" src/data/real",
+    "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc -b",
@@ -24,6 +21,7 @@
     "@fontsource-variable/jetbrains-mono": "^5.1.1",
     "@fontsource-variable/plus-jakarta-sans": "^5.1.1",
     "@tanstack/react-query": "5.62.0",
+    "@tanstack/react-virtual": "3.13.12",
     "html2canvas": "1.4.1",
     "jspdf": "2.5.2",
     "lucide-react": "0.460.0",

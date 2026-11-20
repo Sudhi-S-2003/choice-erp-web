@@ -2,17 +2,19 @@
 import { AlertTriangle, Ban, CheckCircle2, Plus, Replace, Send, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Combobox, tokenMatch } from '../../components/Combobox';
-import { shortName } from '../../components/RoleSwitcherBar';
-import { Badge, Button, CodeChip, EmptyState, PageHeader, PriorityBadge, cx } from '../../components/ui';
+import { shortName } from '../../lib/format';
+import { Badge, Button, CodeChip, EmptyState, NumberInput, PageHeader, PriorityBadge, SkeletonTable, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useCustomers, useGodowns, useItems, useOrders, useSettings } from '../../hooks/useApi';
+import { DESK_ACCESS } from '../../auth/deskAccess';
+import { LoadFailed, Notice } from '../../components/messages';
+import { useAction, useCreditCheck, useGodowns, useItemPicker, useItemViews, useOrder, useOrders } from '../../hooks/useApi';
+import { useDebouncedValue } from '../../hooks/useDebounce';
+import { useBillingActions } from '../../hooks/useBillingActions';
 import { lineAmounts, orderTotals, round3 } from '../../lib/calc';
 import { formatDateTime, formatINR, formatQty } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
-import { api } from '../../services/api';
-import { assessCredit } from '../../services/credit';
-import { DISCREPANCY_LABELS } from '../../services/inventory';
-import type { ItemView, OrderLineView, OrderView } from '../../services/views';
+import { DISCREPANCY_LABELS } from '../../domain/inventory';
+import type { ItemView, OrderLineView, OrderView } from '../../domain/views';
 import { toast } from '../../store/toast';
 import { askNote } from '../../store/noteDialog';
 
@@ -30,11 +32,15 @@ let k = 0;
 const newKey = () => `edit-${k++}`;
 
 export default function DiscrepancyQueue() {
-  const { data: orders = [] } = useOrders(['DISCREPANCY_FLAGGED']);
+  const { data: orders = [], isLoading, error, refetch } = useOrders(['DISCREPANCY_FLAGGED']);
   return (
     <div>
-      <PageHeader eyebrow="Billing · B.2" title="Discrepancy resolution" subtitle="Orders the godown pushed back. Adjust, substitute or split, then re-submit." />
-      {orders.length === 0 ? (
+      <PageHeader eyebrow="Billing" title="Discrepancy resolution" subtitle="Orders the godown pushed back. Adjust, substitute or split, then re-submit." />
+      {error && orders.length === 0 ? (
+        <LoadFailed error={error} onRetry={refetch} what="the flagged orders" />
+      ) : isLoading ? (
+        <SkeletonTable columns={5} rows={4} widths={[2.4, 1, 1, 1, 1.2]} label="Loading the flagged orders…" />
+      ) : orders.length === 0 ? (
         <EmptyState icon={<CheckCircle2 className="h-7 w-7" />} title="No flagged orders" hint="When inventory flags a shortage, damage or wrong brand, the order lands here instantly — no paper loop." />
       ) : (
         <div className="space-y-4">
@@ -47,13 +53,50 @@ export default function DiscrepancyQueue() {
   );
 }
 
+/** Live register rows carry no lines: the full order is loaded before the form starts from its lines. */
 function DiscrepancyCard({ order }: { order: OrderView }) {
+  const needsLines = order.itemCount !== undefined;
+  const { data: full, error, refetch } = useOrder(needsLines ? order.id : undefined);
+  if (needsLines && !full && error) return <LoadFailed error={error} onRetry={refetch} what={`${order.orderNo}'s lines`} />;
+  if (needsLines && !full) return <SkeletonTable columns={5} rows={3} widths={[2.4, 1, 1, 1, 1.2]} tableOnly label={`Loading ${order.orderNo}…`} />;
+  return <DiscrepancyForm order={full ?? order} />;
+}
+
+/** The substitute picker: the catalogue searched on the server, items with free stock other than the flagged one. */
+function SubstitutePicker({ exclude, onPick }: { exclude: string; onPick: (item: ItemView) => void }) {
+  const [text, setText] = useState('');
+  const searched = useDebouncedValue(text);
+  const { data } = useItemPicker(searched);
+  const options = (data?.rows ?? []).filter((i) => i.id !== exclude && i.totalAvailable > 0);
+  return (
+    <Combobox<ItemView>
+      autoFocus
+      options={options}
+      value={null}
+      getKey={(i) => i.id}
+      getLabel={(i) => i.name}
+      filter={(i, q) => tokenMatch(q, i.sku, i.name, i.shortCode ?? '')}
+      onQueryChange={setText}
+      placeholder="Search substitute SKU…"
+      renderOption={(i) => (
+        <div className="flex justify-between gap-2">
+          <span>{i.name}</span>
+          <span className="text-xs text-slate-500">
+            {formatQty(i.totalAvailable, i.uomPrecision)} {i.primaryUom} free
+          </span>
+        </div>
+      )}
+      onSelect={onPick}
+    />
+  );
+}
+
+function DiscrepancyForm({ order }: { order: OrderView }) {
   const actor = useActor();
-  const { data: items = [] } = useItems('');
+  const billing = useBillingActions();
   const { data: godowns = [] } = useGodowns();
-  const { data: customers = [] } = useCustomers('');
-  const { data: settings } = useSettings();
-  const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
+  // Each line's item read by id, for its live stock by godown; a substitute keeps the picker's copy until its own read lands
+  const [picked, setPicked] = useState<ReadonlyMap<string, ItemView>>(new Map());
   const [subFor, setSubFor] = useState<string | null>(null);
   const [lines, setLines] = useState<EditLine[]>(() =>
     order.items.map((l) => ({
@@ -66,9 +109,14 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
       resolved: !l.isDiscrepancy,
     })),
   );
+  const loaded = useItemViews(lines.map((l) => l.itemId));
+  const itemById = useMemo(() => new Map([...picked, ...loaded.items]), [picked, loaded.items]);
+  // Each write shows to those its route lets through: POST /orders/:id/cancel, PUT /orders/:id/adjust
+  const mayCancel = actor.can(DESK_ACCESS.orderCancel);
+  const mayResubmit = actor.can(DESK_ACCESS.orderAdjust);
 
   const resubmit = useAction(() =>
-    api.adjustOrder(
+    billing.adjustOrder(
       order.id,
       {
         resubmitToInventory: true,
@@ -80,7 +128,7 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
       actor.id,
     ),
   );
-  const cancel = useAction((reason: string) => api.cancelOrder(order.id, reason, actor.id));
+  const cancel = useAction((reason: string) => billing.cancelOrder(order.id, reason, actor.id));
 
   /** Stock this order already holds counts as available to itself on re-submit. */
   const availableFor = (itemId: string, godownId: string) => {
@@ -98,10 +146,43 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
   const overStock = lines.some((l) => (demand.get(`${l.itemId}|${l.godownId}`) ?? 0) > availableFor(l.itemId, l.godownId));
   const unresolved = lines.some((l) => !l.resolved);
   const customer = order.customer;
-  const view = customers.find((c) => c.id === customer.id);
-  const credit = view && settings ? assessCredit(customer, view.standing.bills, settings, totals.grandTotal, order.paymentMode) : null;
+  // The receivables service's own credit check with the re-submitted total
+  const { data: credit } = useCreditCheck(customer.id, totals.grandTotal, order.paymentMode === 'CREDIT');
   const willHold =
     !!credit && credit.applies && credit.stage === 'BLOCK' && !(order.creditOverrideApproved && order.creditApprovedAmount != null && totals.grandTotal <= order.creditApprovedAmount);
+  // Every line's item (its stock and GST) before the form: never a revised total without some of its lines
+  const missing = lines.some((l) => !itemById.has(l.itemId));
+  // Items this book's catalogue does not have (404): the lines cannot be adjusted, but the order can still be cancelled
+  const gone = order.items.filter((l) => loaded.notFound.has(l.itemId));
+  if (missing && gone.length && !loaded.error) {
+    return (
+      <section className="card space-y-3 border-alert-200 p-5">
+        <Notice>
+          {order.orderNo}, {order.customer.name}: {gone.length === 1 ? 'an item on it is' : 'items on it are'} not in this book’s item catalogue (
+          {gone.map((l) => `${l.item?.sku ?? l.itemId} ${l.item?.name ?? ''}`.trim()).join(', ')}), so its lines cannot be adjusted or re-submitted here.{mayCancel ? ' Cancel it, and raise a new order with items the catalogue has.' : ''}
+        </Notice>
+        {mayCancel && (
+          <div className="flex justify-end">
+            <Button
+              variant="ghost"
+              className="text-rose-600"
+              busy={cancel.isPending}
+              busyLabel="Cancelling…"
+              onClick={async () => {
+                const reason = await askNote({ title: `Cancel ${order.orderNo}?`, message: 'Its reserved stock is released.', label: 'Reason for cancelling', required: false, confirmLabel: 'Cancel order', tone: 'danger' });
+                if (reason !== null) cancel.mutate(reason, { onSuccess: () => toast.success(`${order.orderNo} cancelled; stock released.`) });
+              }}
+            >
+              <Ban className="h-4 w-4" /> Cancel order
+            </Button>
+          </div>
+        )}
+      </section>
+    );
+  }
+  if (missing && loaded.error) return <LoadFailed error={loaded.error} onRetry={loaded.refetch} what={`the stock for ${order.orderNo}'s lines`} />;
+  if (missing && loaded.loading) return <SkeletonTable columns={5} rows={3} widths={[2.4, 1, 1, 1, 1.2]} tableOnly label={`Loading ${order.orderNo}…`} />;
+  if (missing) return <Notice>{order.orderNo}, {order.customer.name}: its items’ stock cannot be read with this role, so its lines cannot be adjusted here.</Notice>;
 
   const patch = (key: string, p: Partial<EditLine>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...p } : l)));
   const addAfter = (key: string, line: Omit<EditLine, 'key'>) =>
@@ -147,15 +228,14 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
                     {!o && <Badge tone="blue" className="ml-2">Added</Badge>}
                   </div>
                   <div className="text-xs text-slate-500">
-                    {shortGodown(godowns.find((g) => g.id === l.godownId)?.name ?? '')} · ₹{l.unitPrice.toFixed(2)} · {item.gstRate}% GST · available to this order:{' '}
+                    {shortGodown(godowns.find((g) => g.id === l.godownId)?.name ?? '')} · {formatINR(l.unitPrice)} · {item.gstRate}% GST · available to this order:{' '}
                     {formatQty(avail, item.uomPrecision)} {item.primaryUom}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <input
-                    type="number"
+                  <NumberInput
                     min={0}
-                    className={cx('input w-24 text-right tabular-nums', over && 'border-amber-400 bg-amber-50')}
+                    className={cx('w-24 text-right tabular-nums', over && 'border-amber-400 bg-amber-50')}
                     value={l.quantity}
                     onChange={(e) => patch(l.key, { quantity: e.target.value, resolved: true })}
                     aria-label="Quantity"
@@ -210,23 +290,10 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
                   </div>
                   {subFor === l.key && (
                     <div className="mt-2 max-w-lg">
-                      <Combobox<ItemView>
-                        autoFocus
-                        options={items.filter((i) => i.id !== item.id && i.totalAvailable > 0)}
-                        value={null}
-                        getKey={(i) => i.id}
-                        getLabel={(i) => i.name}
-                        filter={(i, q) => tokenMatch(q, i.sku, i.name)}
-                        placeholder="Search substitute SKU…"
-                        renderOption={(i) => (
-                          <div className="flex justify-between gap-2">
-                            <span>{i.name}</span>
-                            <span className="text-xs text-slate-500">
-                              {formatQty(i.totalAvailable, i.uomPrecision)} {i.primaryUom} free
-                            </span>
-                          </div>
-                        )}
-                        onSelect={(sub) => {
+                      <SubstitutePicker
+                        exclude={item.id}
+                        onPick={(sub) => {
+                          setPicked((m) => new Map(m).set(sub.id, sub));
                           const godown = sub.stock.find((s) => s.godownId === l.godownId && s.available > 0) ?? sub.stock.find((s) => s.available > 0)!;
                           patch(l.key, { quantity: String(o.verifiedQty ?? 0), resolved: true });
                           addAfter(l.key, {
@@ -255,15 +322,18 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
         <div className="text-sm">
           <div className="text-slate-500">
             Revised total <b className="text-lg text-slate-900 tabular-nums">{formatINR(totals.grandTotal)}</b>{' '}
-            <span className="text-xs">({formatINR(totals.subtotal)} + GST {formatINR(totals.cgstAmount + totals.sgstAmount)})</span>
+            <span className="text-xs">({formatINR(totals.subtotal)} + GST {formatINR(totals.cgstAmount + totals.sgstAmount + totals.igstAmount)})</span>
           </div>
           {willHold && credit && <div className="mt-1 text-xs font-semibold text-rose-700">Credit blocked ({credit.reasons[0]}) — re-submitting will route this order to the supervisor.</div>}
           {unresolved && <div className="mt-1 text-xs text-amber-700">Resolve each flagged line (accept, split, substitute or edit) before re-submitting.</div>}
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {mayCancel && (
           <Button
             variant="ghost"
             className="text-rose-600"
+            busy={cancel.isPending}
+            busyLabel="Cancelling…"
             onClick={async () => {
               const reason = await askNote({ title: `Cancel ${order.orderNo}?`, message: 'Its reserved stock is released.', label: 'Reason for cancelling', required: false, confirmLabel: 'Cancel order', tone: 'danger' });
               if (reason !== null) cancel.mutate(reason, { onSuccess: () => toast.success(`${order.orderNo} cancelled; stock released.`) });
@@ -271,12 +341,17 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
           >
             <Ban className="h-4 w-4" /> Cancel order
           </Button>
+          )}
+          {mayResubmit && (
           <Button
-            disabled={unresolved || overStock || valid.length === 0 || resubmit.isPending}
+            disabled={unresolved || overStock || valid.length === 0}
+            busy={resubmit.isPending}
+            busyLabel="Re-submitting…"
             onClick={() => resubmit.mutate(undefined, { onSuccess: (r) => (r.status === 'CREDIT_HOLD' ? toast.warning(r.message) : toast.success(r.message)) })}
           >
             <Send className="h-4 w-4" /> Re-submit to Inventory
           </Button>
+          )}
         </div>
       </footer>
     </section>

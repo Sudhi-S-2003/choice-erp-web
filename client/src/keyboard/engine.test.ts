@@ -44,6 +44,16 @@ describe('the scope stack', () => {
     expect(shell).not.toHaveBeenCalled();
     expect(e.preventDefault).toHaveBeenCalled();
   });
+  it('the shell (a base scope) stays under a screen that registered first, as on a fresh page load', () => {
+    // React runs a screen's effects before its frame's: on a reload the screen registers F4 first, then the shell
+    const contra = vi.fn();
+    const submit = vi.fn();
+    pushScope('screen', [{ id: 'orderSubmit', run: submit }]);
+    pushScope('shell', [{ id: 'contra', run: contra }], false, true);
+    press({ key: 'F4', code: 'F4' });
+    expect(submit).toHaveBeenCalledOnce();
+    expect(contra).not.toHaveBeenCalled();
+  });
   it('a handler returning false lets the scope below have it', () => {
     const shell = vi.fn();
     pushScope('shell', [{ id: 'goTo', run: shell }]);

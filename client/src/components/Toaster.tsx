@@ -1,6 +1,8 @@
-// Where messages show: bottom right, above the phone navigation on small screens (the demo's place and look). Screen readers
+// Where messages show: bottom right, above the phone navigation on small screens. Screen readers
 // hear each one through two live regions that exist from the start (a region added together with its text is often not
 // announced). Alt+T moves focus to the newest message; Esc there closes it and returns focus to where it was.
+// A message comes in with a short fade and a few pixels of rise (`animate-toast-in`) and goes at once; the region's place
+// (`--toast-bottom`, layouts/toastLift.ts) is untouched by it.
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useKeys } from '../keyboard/useKeys';
@@ -85,7 +87,14 @@ export function Toaster() {
       <section
         ref={region}
         aria-label="Messages"
-        className="pointer-events-none fixed bottom-20 right-4 z-[80] flex w-[min(92vw,400px)] flex-col gap-2 sm:bottom-4 no-print"
+        // Phones: the full width less a 12 px gutter, 72 px up, clear of the home-bar inset. From 640 px: bottom right, at
+        // most 400 px wide, never wider than the screen. On the phone desks (godown, security, driver) their layout sets
+        // --toast-bottom at every width, measured to clear the bottom tabs and any action bar docked on them
+        // (layouts/toastLift.ts); everywhere else the variable is unset and these places hold.
+        className={cx(
+          'pointer-events-none fixed inset-x-3 bottom-[var(--toast-bottom,calc(4.5rem+env(safe-area-inset-bottom,0px)))] z-[80] flex flex-col gap-2 no-print',
+          'sm:inset-x-auto sm:bottom-[var(--toast-bottom,calc(1rem+env(safe-area-inset-bottom,0px)))] sm:right-4 sm:w-[min(400px,calc(100vw-2rem))]',
+        )}
         onPointerEnter={() => {
           hovered.current = true;
           syncPause();
@@ -110,11 +119,11 @@ export function Toaster() {
                 e.stopPropagation();
                 close(t.id, true);
               }}
-              className="pointer-events-auto flex items-start gap-2.5 rounded-xl bg-white px-3.5 py-3 text-sm text-slate-700 shadow-lift ring-1 ring-slate-900/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+              className="pointer-events-auto flex animate-toast-in items-start gap-2.5 rounded-xl bg-white px-3.5 py-3 text-sm text-slate-700 shadow-lift ring-1 ring-slate-900/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
             >
               <Icon className={cx('mt-0.5 h-4 w-4 shrink-0', cls)} aria-hidden />
               <div className="min-w-0 flex-1">
-                <span className="whitespace-pre-line">{t.message}</span>
+                <span className="whitespace-pre-line break-words">{t.message}</span>
                 {t.ref && <span className="mt-0.5 block font-mono text-[11px] text-slate-400">Ref {t.ref}</span>}
                 {t.action && (
                   <button
@@ -132,7 +141,7 @@ export function Toaster() {
               <button
                 type="button"
                 onClick={(e) => close(t.id, e.detail === 0)}
-                className="rounded text-slate-400 hover:text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                className="-m-1 shrink-0 rounded p-1 text-slate-400 hover:text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:-m-2 [@media(pointer:coarse)]:p-2.5"
                 aria-label="Dismiss notification"
               >
                 <X className="h-4 w-4" />

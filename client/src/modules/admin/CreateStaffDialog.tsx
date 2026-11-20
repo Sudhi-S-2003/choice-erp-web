@@ -2,15 +2,16 @@
 // supervisor lacks is shown but cannot be ticked, with the reason, and only the supervisor's own books are offered (the API
 // refuses anything else with CANNOT_GRANT anyway). The temporary password is shown once, here, and kept nowhere.
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import type { ApiError } from '../../api/errors';
 import { staffApi, type Created, type Role } from '../../api/staff';
 import { useSession } from '../../auth/session';
 import { Dialog } from '../../components/Dialog';
-import { Button, ErrorBox } from '../../components/ui';
+import { Button, ErrorBox, Select } from '../../components/ui';
 import { useKeys } from '../../keyboard/useKeys';
 import { companyName } from '../../real/companies';
 import { onFormEnter } from '../auth/fields';
+import { refreshStaff } from './staffCache';
 import { TemporaryPasswordDialog } from './TemporaryPasswordDialog';
 import { withStaffWords } from './words';
 
@@ -52,6 +53,7 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
   const [sendInvite, setSendInvite] = useState(false);
   const [tried, setTried] = useState(false);
   const [created, setCreated] = useState<Created | null>(null);
+  const fieldId = useId();
 
   const givable = useMemo(() => new Set(roles.filter((r) => canGive(r, held)).map((r) => r.code)), [roles, held]);
   const dirty = !!(fullName || username || email || phone || chosen.length);
@@ -67,7 +69,9 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
     return p;
   }, [fullName, username, email, phone, chosen, books]);
 
+  // The answer carries the temporary password: the mutation keeps no copy once it is done with (gcTime 0, reset on close)
   const create = useMutation({
+    gcTime: 0,
     mutationFn: () =>
       staffApi.create({
         fullName: fullName.trim(),
@@ -80,7 +84,8 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
         sendInvite: sendInvite || undefined,
       }),
     onSuccess: (result) => {
-      void queryClient.invalidateQueries({ queryKey: ['staff'] });
+      // The Staff list, the roles' people counts and the desks' staff pickers all gain the person
+      refreshStaff(queryClient, { roles: true });
       setCreated(result);
     },
   });
@@ -108,8 +113,12 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
         expiresAt={created.temporaryPasswordExpiresAt}
         invite={created.invite}
         onClose={() => {
+          const id = created.user.id;
+          // The password leaves this form's state and the mutation's before the dialog goes
+          setCreated(null);
+          create.reset();
           onClose();
-          onCreated(created.user.id);
+          onCreated(id);
         }}
       />
     );
@@ -158,7 +167,7 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
             {roles.map((r) => {
               const ok = givable.has(r.code);
               return (
-                <label key={r.id} className={`flex items-start gap-2 rounded-lg px-2 py-1.5 text-sm ${ok ? 'hover:bg-slate-50' : 'text-slate-400'}`} title={ok ? undefined : 'This role holds access you do not have.'}>
+                <label key={r.id} className={`flex items-start gap-2 rounded-lg px-2 py-1.5 text-sm ${ok ? 'hover:bg-slate-50' : 'text-slate-500'}`}>
                   <input type="checkbox" className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600" checked={chosen.includes(r.code)} disabled={!ok} onChange={() => toggleRole(r.code)} />
                   <span>
                     {r.name}
@@ -172,14 +181,13 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
         </fieldset>
 
         {chosen.length > 1 && (
-          <Field label="Main role" hint="The role they act as when they sign in. They can switch to the others.">
-            <select className="input" value={primary && chosen.includes(primary) ? primary : chosen[0]} onChange={(e) => setPrimary(e.target.value)}>
-              {chosen.map((code) => (
-                <option key={code} value={code}>
-                  {roles.find((r) => r.code === code)?.name ?? code}
-                </option>
-              ))}
-            </select>
+          <Field label="Main role" hint="The role they act as when they sign in. They can switch to the others." htmlFor={`${fieldId}-main-role`}>
+            <Select
+              id={`${fieldId}-main-role`}
+              value={primary && chosen.includes(primary) ? primary : chosen[0]}
+              onChange={setPrimary}
+              options={chosen.map((code) => ({ value: code, label: roles.find((r) => r.code === code)?.name ?? code }))}
+            />
           </Field>
         )}
 
@@ -214,12 +222,27 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
   );
 }
 
-export function Field({ label, hint, problem, children }: { label: string; hint?: string; problem?: string; children: ReactNode }) {
+/**
+ * A field with its label and its message. `htmlFor` (the field's id): the label sits beside the field instead of round it,
+ * for a list (Select), so a click in the open list never reaches the field again.
+ */
+export function Field({ label, hint, problem, children, htmlFor }: { label: string; hint?: string; problem?: string; children: ReactNode; htmlFor?: string }) {
+  const note = problem ? <span className="mt-1 block text-xs text-rose-700">{problem}</span> : hint ? <span className="mt-1 block text-xs text-slate-500">{hint}</span> : null;
+  if (htmlFor)
+    return (
+      <div className="block">
+        <label htmlFor={htmlFor} className="label">
+          {label}
+        </label>
+        {children}
+        {note}
+      </div>
+    );
   return (
     <label className="block">
       <span className="label">{label}</span>
       {children}
-      {problem ? <span className="mt-1 block text-xs text-rose-700">{problem}</span> : hint ? <span className="mt-1 block text-xs text-slate-500">{hint}</span> : null}
+      {note}
     </label>
   );
 }

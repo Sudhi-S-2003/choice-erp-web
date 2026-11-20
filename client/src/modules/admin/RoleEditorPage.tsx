@@ -2,15 +2,17 @@
 // from GET /admin/permissions, the live catalogue, with what the supervisor may grant; a permission they may not grant
 // shows, ticked or not, but cannot change. Saving replaces the role's whole list. Ctrl+A saves; leaving with changes asks.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft } from 'lucide-react';
-import { useMemo, useState, type FormEvent } from 'react';
+import { ArrowLeft, ChevronDown, SearchX } from 'lucide-react';
+import { useId, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { isApiError, type ApiError } from '../../api/errors';
 import { rolesApi, type CatalogueItem } from '../../api/staff';
 import { ACCESS } from '../../auth/access';
 import { useAllows } from '../../auth/useAccess';
-import { Badge, Button, ErrorBox, Notice, PageHeader, SkeletonRows } from '../../components/ui';
+import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
+import { Badge, Button, EmptyState, ErrorBox, Notice, PageHeader, ResultsRegion, Segmented, Select, SkeletonRows, cx, type Tone } from '../../components/ui';
 import { useAction } from '../../hooks/useAction';
+import { scrollIntoViewSmart } from '../../lib/scroll';
 import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
@@ -20,6 +22,10 @@ import { Field } from './CreateStaffDialog';
 import { withStaffWords } from './words';
 
 const ACTION_WORD: Record<string, string> = { CREATE: 'Create', READ: 'View', UPDATE: 'Change', EXECUTE: 'Do', OVERRIDE: 'Override' };
+const ACTION_TONE: Record<string, Tone> = { CREATE: 'emerald', READ: 'slate', UPDATE: 'amber', EXECUTE: 'indigo', OVERRIDE: 'rose' };
+const KIND_ORDER = ['READ', 'CREATE', 'UPDATE', 'EXECUTE', 'OVERRIDE'];
+type Show = 'ALL' | 'ON' | 'OFF';
+const areaId = (module: string) => `perm-area-${module.replace(/[^A-Za-z0-9]+/g, '-')}`;
 
 export function RoleEditorPage() {
   const { id } = useParams();
@@ -34,6 +40,9 @@ export function RoleEditorPage() {
   const [description, setDescription] = useState('');
   const [selected, setSelected] = useState<ReadonlySet<string> | null>(null);
   const [filter, setFilter] = useState('');
+  const [kind, setKind] = useState('');
+  const [show, setShow] = useState<Show>('ALL');
+  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const [problem, setProblem] = useState<string | null>(null);
   const [apiError, setApiError] = useState<ApiError | null>(null);
 
@@ -51,17 +60,71 @@ export function RoleEditorPage() {
   const editable = mayEdit && (isNew || (info?.editable ?? false));
   const unknown = catalogue.data?.unknownCodes ?? [];
 
+  // The areas and their permissions under the filters: words (name, code, what it allows, area), kind, ticked or not
   const modules = useMemo(() => {
     const words = filter.trim().toLowerCase();
     const groups = new Map<string, CatalogueItem[]>();
     for (const item of catalogue.data?.items ?? []) {
       if (words && !`${item.name} ${item.code} ${item.description} ${item.module}`.toLowerCase().includes(words)) continue;
+      if (kind && item.action !== kind) continue;
+      if (show !== 'ALL' && current.has(item.code) !== (show === 'ON')) continue;
       const list = groups.get(item.module) ?? [];
       list.push(item);
       groups.set(item.module, list);
     }
     return [...groups.entries()];
-  }, [catalogue.data, filter]);
+  }, [catalogue.data, filter, kind, show, current]);
+  const total = catalogue.data?.items.length ?? 0;
+  // Each area's whole count (ticked of all), whatever the filters show
+  const areaTotals = useMemo(() => {
+    const m = new Map<string, { on: number; all: number }>();
+    for (const item of catalogue.data?.items ?? []) {
+      const t = m.get(item.module) ?? { on: 0, all: 0 };
+      t.all += 1;
+      if (current.has(item.code)) t.on += 1;
+      m.set(item.module, t);
+    }
+    return m;
+  }, [catalogue.data, current]);
+  const kinds = useMemo(() => [...new Set((catalogue.data?.items ?? []).map((i) => i.action))].sort((a, b) => KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b)), [catalogue.data]);
+  const kindId = useId();
+  const kindOptions = useMemo(() => [{ value: '', label: 'Every kind' }, ...kinds.map((k) => ({ value: k, label: ACTION_WORD[k] ?? k }))], [kinds]);
+  // The phone's area picker: each area shown under the filters, with its whole ticked count under the name
+  const areaPickerId = useId();
+  const areaOptions = useMemo<SelectOption[]>(
+    () =>
+      modules.map(([module]) => {
+        const { on, all } = areaTotals.get(module) ?? { on: 0, all: 0 };
+        return { value: module, label: module, hint: `${on} of ${all} ticked` };
+      }),
+    [modules, areaTotals],
+  );
+  const shownCount = modules.reduce((s, [, items]) => s + items.length, 0);
+  const filtering = !!filter.trim() || !!kind || show !== 'ALL';
+  const clearFilters = () => {
+    setFilter('');
+    setKind('');
+    setShow('ALL');
+  };
+  const allFolded = modules.length > 0 && modules.every(([m]) => folded.has(m));
+  const toggleFold = (module: string, open: boolean) =>
+    setFolded((s) => {
+      const next = new Set(s);
+      if (open) next.add(module);
+      else next.delete(module);
+      return next;
+    });
+  // An area chip opens its group and brings it into view
+  const jumpTo = (module: string) => {
+    setFolded((s) => {
+      const next = new Set(s);
+      next.delete(module);
+      return next;
+    });
+    requestAnimationFrame(() => scrollIntoViewSmart(document.getElementById(`${areaId(module)}-group`), { block: 'start' }));
+  };
+  const added = [...current].filter((c) => !start.has(c)).length;
+  const removed = [...start].filter((c) => !current.has(c)).length;
 
   const toggle = (code: string, on: boolean) => {
     setSelected((prev) => {
@@ -136,8 +199,9 @@ export function RoleEditorPage() {
   const title = isNew ? 'New role' : (role.data?.name ?? 'Role');
 
   return (
-    <form onSubmit={submit}>
-      <Link to="/admin/roles" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800">
+    // The app's own checks say what is missing ("Give the role a name."), never the browser's bubble
+    <form noValidate onSubmit={submit}>
+      <Link to="/admin/roles" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800 [@media(pointer:coarse)]:min-h-[44px]">
         <ArrowLeft className="h-4 w-4" /> Roles
       </Link>
       <PageHeader
@@ -192,58 +256,185 @@ export function RoleEditorPage() {
         </div>
       )}
 
-      <div className="mb-3 flex flex-wrap items-end gap-3">
-        <label className="min-w-[14rem] flex-1">
-          <span className="label">
-            Find a permission <kbd className="kbd ml-1">{keyHint('filter')}</kbd>
+      {/* Find: words, what is ticked, and the kind of action; the areas below jump to their group */}
+      <section className="card mb-4 space-y-3 p-4" aria-label="Find a permission">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="min-w-[14rem] flex-1">
+            <span className="label">
+              Find a permission <kbd className="kbd ml-1">{keyHint('filter')}</kbd>
+            </span>
+            <input type="search" className="input" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Name, code or what it allows" data-filter />
+          </label>
+          {/* The label sits beside the field, not around it: a click in the open list must not reach the field again */}
+          <div className="w-full sm:w-auto">
+            <label htmlFor={kindId} className="label">
+              Kind
+            </label>
+            <Select id={kindId} className="sm:w-44" value={kind} onChange={setKind} options={kindOptions} />
+          </div>
+          <div>
+            <span className="label">Show</span>
+            <Segmented<Show>
+              value={show}
+              onChange={setShow}
+              ariaLabel="Show"
+              options={[
+                { value: 'ALL', label: `All · ${total}` },
+                { value: 'ON', label: `Ticked · ${current.size}` },
+                { value: 'OFF', label: `Not ticked · ${Math.max(0, total - current.size)}` },
+              ]}
+            />
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600">
+          <span aria-live="polite">
+            Showing <b className="text-slate-900">{shownCount}</b> of {total} permission{total === 1 ? '' : 's'} in {modules.length} area{modules.length === 1 ? '' : 's'}
           </span>
-          <input type="search" className="input" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Stock, invoice, approve…" data-filter />
-        </label>
-      </div>
+          <span className="flex items-center gap-3">
+            {filtering && (
+              <button type="button" className="font-semibold text-brand-700 hover:underline" onClick={clearFilters}>
+                Clear the filters
+              </button>
+            )}
+            {modules.length > 1 && (
+              <button type="button" className="font-semibold text-brand-700 hover:underline" onClick={() => setFolded(allFolded ? new Set() : new Set(modules.map(([m]) => m)))}>
+                {allFolded ? 'Open every area' : 'Fold every area'}
+              </button>
+            )}
+          </span>
+        </div>
+        {modules.length > 1 && (
+          // Phones: one searchable picker (it never holds a value: choosing jumps); from 640 px every area as a chip
+          <div className="sm:hidden">
+            <label htmlFor={areaPickerId} className="label">
+              Jump to an area
+            </label>
+            <SearchSelect id={areaPickerId} value="" placeholder="Choose an area…" options={areaOptions} onChange={(v) => v && jumpTo(v)} className="[@media(pointer:coarse)]:min-h-[48px]" />
+          </div>
+        )}
+        {modules.length > 1 && (
+          <nav aria-label="Areas" className="hidden flex-wrap gap-1.5 sm:flex">
+            {modules.map(([module]) => {
+              const { on, all } = areaTotals.get(module) ?? { on: 0, all: 0 };
+              return (
+                <button
+                  key={module}
+                  type="button"
+                  onClick={() => jumpTo(module)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[44px]"
+                >
+                  {module}
+                  <span className={cx('rounded-full px-1.5 tabular-nums', on ? 'bg-brand-100 text-brand-800' : 'bg-slate-100 text-slate-500')}>
+                    {on}/{all}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+        )}
+      </section>
       <FilterKey />
 
-      <div className="space-y-4">
+      {/* The areas the filters leave keep their place: fewer of them never pull the filters up while someone types */}
+      <ResultsRegion className="space-y-4">
         {modules.map(([module, items]) => {
           const grantable = items.filter((i) => i.canGrant && editable);
           const allOn = grantable.length > 0 && grantable.every((i) => current.has(i.code));
+          const { on, all } = areaTotals.get(module) ?? { on: 0, all: items.length };
+          const open = !folded.has(module);
+          const panel = areaId(module);
           return (
-            <fieldset key={module} className="card overflow-hidden">
+            <fieldset key={module} id={`${panel}-group`} className="card scroll-mt-24 overflow-hidden">
               <legend className="sr-only">{module}</legend>
-              <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
-                <h2 className="text-title-sm font-semibold text-slate-900">{module}</h2>
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  aria-controls={panel}
+                  onClick={() => toggleFold(module, open)}
+                  className="flex min-h-[40px] min-w-0 flex-1 items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[48px]"
+                >
+                  <ChevronDown className={cx('h-4 w-4 shrink-0 text-slate-400 transition-transform', !open && '-rotate-90')} aria-hidden />
+                  <h2 className="text-title-sm font-semibold text-slate-900">{module}</h2>
+                  <span className="text-xs tabular-nums text-slate-600">
+                    {on} of {all} ticked
+                  </span>
+                  <span className="ml-1 hidden h-1.5 w-20 overflow-hidden rounded-full bg-slate-200 sm:block" aria-hidden>
+                    <span className="block h-full rounded-full bg-brand-500" style={{ width: `${all ? (on / all) * 100 : 0}%` }} />
+                  </span>
+                </button>
                 {grantable.length > 0 && (
                   <button
                     type="button"
-                    className="rounded text-xs font-semibold text-brand-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                    className="min-h-[36px] rounded-lg px-2 text-xs font-semibold text-brand-700 hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[44px]"
                     onClick={() => grantable.forEach((i) => toggle(i.code, !allOn))}
                   >
                     {allOn ? 'Untick all here' : 'Tick all here'}
                   </button>
                 )}
               </div>
-              <div className="divide-y divide-slate-100">
-                {items.map((item) => {
-                  const can = editable && item.canGrant;
-                  return (
-                    <label key={item.code} className={`flex items-start gap-3 px-4 py-2.5 ${can ? 'hover:bg-slate-50' : ''}`}>
-                      <input type="checkbox" className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600" checked={current.has(item.code)} disabled={!can} onChange={(e) => toggle(item.code, e.target.checked)} />
-                      <span className="min-w-0 flex-1">
-                        <span className={`block text-sm ${can ? 'text-slate-900' : 'text-slate-500'}`}>
-                          {item.name} <span className="text-xs text-slate-400">· {ACTION_WORD[item.action] ?? item.action}</span>
+              {open && (
+                <div id={panel} className="divide-y divide-slate-100">
+                  {items.map((item) => {
+                    const can = editable && item.canGrant;
+                    const ticked = current.has(item.code);
+                    const was = start.has(item.code);
+                    return (
+                      <label key={item.code} className={cx('flex items-start gap-3 px-4 py-3', can ? 'cursor-pointer hover:bg-slate-50' : 'cursor-default', ticked !== was && 'bg-amber-50/60')}>
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-brand-600"
+                          checked={ticked}
+                          disabled={!can}
+                          onChange={(e) => toggle(item.code, e.target.checked)}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span className={cx('text-sm font-medium', can ? 'text-slate-900' : 'text-slate-500')}>{item.name}</span>
+                            <Badge tone={ACTION_TONE[item.action] ?? 'slate'}>{ACTION_WORD[item.action] ?? item.action}</Badge>
+                            {ticked !== was && <Badge tone={ticked ? 'emerald' : 'rose'}>{ticked ? 'Added' : 'Removed'}</Badge>}
+                          </span>
+                          <span className="mt-0.5 block break-words text-sm text-slate-600">{item.description}</span>
+                          <span className="mt-0.5 block font-mono text-[11px] text-slate-500 [overflow-wrap:anywhere]">{item.code}</span>
+                          {!item.canGrant && editable && <span className="mt-0.5 block text-xs text-slate-500">You cannot grant this: you do not hold it, or no role may hold it.</span>}
                         </span>
-                        <span className="block text-xs text-slate-500">{item.description}</span>
-                        {!item.canGrant && editable && <span className="block text-xs text-slate-400">You can't grant this: you don't hold it, or no role may hold it.</span>}
-                      </span>
-                      <span className="hidden shrink-0 font-mono text-[11px] text-slate-400 md:block">{item.code}</span>
-                    </label>
-                  );
-                })}
-              </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
             </fieldset>
           );
         })}
-        {modules.length === 0 && <p className="text-sm text-slate-500">No permission matches "{filter}".</p>}
-      </div>
+        {modules.length === 0 && (
+          <EmptyState
+            compact
+            className="card"
+            icon={SearchX}
+            title="No permission matches"
+            description={filter.trim() ? `Nothing is named or described like "${filter.trim()}" with these filters.` : 'No permission fits these filters.'}
+            actionLabel="Clear the filters"
+            onAction={clearFilters}
+          />
+        )}
+      </ResultsRegion>
+
+      {/* What this save changes, pinned to the bottom while there is something to save */}
+      {editable && !isNew && changed && (
+        <div className="sticky bottom-0 z-20 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/95 px-4 py-3 shadow-lift backdrop-blur no-print">
+          <span className="text-sm text-amber-900">
+            <b>{added}</b> added · <b>{removed}</b> removed. Not saved yet.
+          </span>
+          <span className="flex gap-2">
+            <Button variant="secondary" onClick={() => setSelected(null)} disabled={busy}>
+              Undo the changes
+            </Button>
+            <Button type="submit" busy={busy} busyLabel="Saving…">
+              Save the role
+            </Button>
+          </span>
+        </div>
+      )}
     </form>
   );
 }

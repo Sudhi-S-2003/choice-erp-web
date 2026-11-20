@@ -1,34 +1,56 @@
-import { mainGodownId } from '../../services/lookups';
-import { AlertTriangle, Ban, Banknote, CalendarClock, FileMinus2, FileText, Lock, MapPin, PencilLine, RotateCcw, Truck, Undo2 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { AlertTriangle, Ban, Banknote, CalendarClock, FileMinus2, FileText, Lock, MapPin, MoreHorizontal, PencilLine, RotateCcw, Truck, Undo2 } from 'lucide-react';
+import { useState, type ComponentProps, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { shortName } from '../../components/RoleSwitcherBar';
-import { Badge, Button, CodeChip, CreditStatusBadge, Modal, PriorityBadge, StatusBadge, TripBadge, cx } from '../../components/ui';
-import { BILLING_STAGES } from '../../services/duties';
+import { shortName } from '../../lib/format';
+import { Badge, Button, CodeChip, CreditStatusBadge, Menu, Modal, OFFLINE_PAUSED_TITLE, PriorityBadge, StatusBadge, TripBadge, cx, Table, TableScroll, TBody, TD, TH, THead, TR, type MenuItem } from '../../components/ui';
+import { useWritesPaused } from '../../store/network';
+import { splitPhoneActions, type RankedAction } from './footerActions';
+import { BILLING_STAGES } from '../../domain/duties';
 import { HandoverButton } from '../staff/Handover';
-import { DEMO_BY_NAME } from '../../data/demoAccess';
+import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
+import { ROUTES } from '../../auth/routes.generated';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useCustomers, useOrder, useOrderAudit } from '../../hooks/useApi';
+import { useAction, useCustomer, useGodowns, useOrder, useOrderAudit, useTrip } from '../../hooks/useApi';
+import { useBillingActions } from '../../hooks/useBillingActions';
+import { useLogisticsActions } from '../../hooks/useLogisticsActions';
 import { formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
-import { shortGodown } from '../../lib/godown';
-import { api } from '../../services/api';
-import { DISCREPANCY_LABELS } from '../../services/inventory';
-import type { OrderView } from '../../services/views';
+import { mainGodownOf, shortGodown } from '../../lib/godown';
+import { DISCREPANCY_LABELS } from '../../domain/inventory';
+import type { OrderView } from '../../domain/views';
 import { useDraftOrder } from '../../store/draftOrder';
 import { toast } from '../../store/toast';
 import type { OrderStatus } from '../../types';
-import { InvoiceModal, PaymentModal, TotalsBlock, tenderLabel, tenderRef, type CounterPayment } from './shared';
-import { CHANNEL_LABEL, channelOf } from '../../services/channels';
-import { DISCOUNT_REASON_LABEL, RATE_REASON_LABEL } from '../../services/pricing';
+import { DocumentTotals } from '../../components/DocumentTotals';
+import { InvoiceModal, PaymentModal, tenderLabel, tenderRef, totalsOf, type CounterPayment } from './shared';
+import { CHANNEL_LABEL, channelOf } from '../../domain/channels';
+import { DISCOUNT_REASON_LABEL, RATE_REASON_LABEL } from '../../domain/pricing';
 import { askNote } from '../../store/noteDialog';
 import { TallyChip } from '../../components/TallyChip';
+import { StatutoryDocs } from '../documents/StatutoryDocs';
 
-const CANCELLABLE: OrderStatus[] = ['DRAFT', 'CREDIT_HOLD', 'PRICE_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED'];
+/** One footer action: a button from 640 px, and below it a button or an item under More (`splitPhoneActions`). */
+interface FooterAction extends RankedAction {
+  label: string;
+  icon: ReactNode;
+  onSelect: () => void;
+  variant?: ComponentProps<typeof Button>['variant'];
+  offline?: 'ok' | 'pause';
+  /** Paused offline, as the button is (a saving variant, or `offline: 'pause'`). */
+  pausable?: boolean;
+  busy?: boolean;
+  busyLabel?: string;
+  className?: string;
+}
+
+const CANCELLABLE: OrderStatus[] =['DRAFT', 'CREDIT_HOLD', 'PRICE_HOLD', 'PENDING_INVENTORY', 'DISCREPANCY_FLAGGED', 'VERIFIED'];
 /** C1: a recheck can be asked for from the godown's verification until release. */
 const RECHECKABLE: OrderStatus[] = ['VERIFIED', 'LOADING', 'LOAD_CHECKED'];
 
-/** Loads a saved draft, or (C1) any order not yet released, into the B.1 entry grid. Line keys are the order's line ids. */
-export function loadDraftIntoEntry(o: OrderView) {
+/**
+ * Loads a saved draft, or (C1) any order not yet released, into the B.1 entry grid. Line keys are the order's line ids.
+ * `mainGodown` is the book's main godown, for an order with no lines (order entry picks one when it is left empty).
+ */
+export function loadDraftIntoEntry(o: OrderView, mainGodown = '') {
   const today = new Date().toLocaleDateString('en-CA');
   useDraftOrder.getState().set({
     orderId: o.id,
@@ -38,7 +60,7 @@ export function loadDraftIntoEntry(o: OrderView) {
     channel: o.channel ?? null,
     channelReason: o.channelReason ?? '',
     priceLevel: o.priceLevel,
-    godownId: o.items[0]?.godownId ?? mainGodownId(),
+    godownId: o.items[0]?.godownId ?? mainGodown,
     deliveryRequired: o.deliveryRequired,
     paymentMode: o.paymentMode === 'CASH' || o.paymentMode === 'UPI' ? o.paymentMode : 'CREDIT',
     priority: o.priority,
@@ -63,37 +85,85 @@ function Panel({ title, children, className }: { title: string; children: ReactN
 export function OrderDetailModal({ orderId, onClose }: { orderId: string | null; onClose: () => void }) {
   const { data: order } = useOrder(orderId ?? undefined);
   const { data: events = [] } = useOrderAudit(orderId ?? undefined);
-  const { data: customers = [] } = useCustomers('');
+  // Only while an order is open: the dialog stays mounted, closed, on every screen that can open one
+  const { data: godowns = [] } = useGodowns(!!orderId);
   const actor = useActor();
   const navigate = useNavigate();
+  // The live API in the real app (cancel, counter payment and recheck with billing's writes; revoke with the trip writes)
+  const billing = useBillingActions();
+  const logistics = useLogisticsActions();
   const [payOpen, setPayOpen] = useState(false);
   const [invoice, setInvoice] = useState<OrderView | null>(null);
+  // The customer for the counter payment's credit, and the trip (status, route, vehicle), each read by id
+  const { data: customerView } = useCustomer(order?.customerId);
+  const { data: trip } = useTrip(order?.deliveryTripId ?? undefined);
 
-  const cancel = useAction((reason: string) => api.cancelOrder(orderId!, reason, actor.id));
-  const counter = useAction((p: CounterPayment) => api.counterComplete(orderId!, p, actor.id));
-  const recheck = useAction((reason: string) => api.requestRecheck(orderId!, reason, actor.id));
-  const revoke = useAction((reason: string) => api.revokeFromTrip(orderId!, reason, actor.id));
+  const cancel = useAction((reason: string) => billing.cancelOrder(orderId!, reason, actor.id));
+  const counter = useAction((p: CounterPayment) => billing.counterComplete(orderId!, p, actor.id));
+  const recheck = useAction((reason: string) => billing.requestRecheck(orderId!, reason, actor.id));
+  const revoke = useAction((reason: string) => logistics.revokeFromTrip(orderId!, reason, actor.id));
+  // Offline on a desktop screen the saving buttons pause; their items under the phone's More pause with them
+  const writesPaused = useWritesPaused();
 
   if (!orderId) return null;
-  const customerView = customers.find((c) => c.id === order?.customerId) ?? null;
+  const orderNo = order?.orderNo ?? 'The order';
+  // Each button shows only to those the route lets through
+  const mayCancel = actor.can(ROUTES['POST /orders/:id/cancel'].anyOf);
+  const mayRevoke = actor.can(ROUTES['POST /orders/:id/revoke'].anyOf);
+  const mayRecheck = actor.can(ROUTES['POST /orders/:id/recheck'].anyOf);
+  const mayCollect = actor.can(ROUTES['POST /orders/:id/counter-complete'].anyOf);
+  // A draft opens in order entry to be saved again (POST /orders); a submitted order is edited by PUT /orders/:id/adjust
+  const mayEdit = !!order && actor.can(order.status === 'DRAFT' ? DESK_ACCESS.orderDraftSave : DESK_ACCESS.orderAdjust);
 
   const onRecheck = async () => {
     const reason = await askNote({ title: 'Send for a recheck?', message: 'The godown checks the pick again.', label: 'Why should the godown recheck it?', confirmLabel: 'Request recheck', tone: 'warning' });
     if (!reason) return;
-    recheck.mutate(reason, { onSuccess: () => toast.warning('Sent to the godown for a recheck.') });
+    recheck.mutate(reason, { onSuccess: () => toast.success(`${orderNo} sent to the godown for a recheck.`) });
   };
 
   const onRevoke = async () => {
     const reason = await askNote({ title: 'Revoke this order from its truck?', message: 'It goes back to dispatch staging.', label: 'Reason', required: false, confirmLabel: 'Revoke', tone: 'warning' });
     if (reason === null) return;
-    revoke.mutate(reason, { onSuccess: () => toast.info('Revoked from the truck; back in dispatch staging.') });
+    revoke.mutate(reason, { onSuccess: () => toast.success(`${orderNo} revoked from the truck; back in dispatch staging.`) });
   };
 
   const onCancel = async () => {
     const reason = await askNote({ title: 'Cancel this order?', message: 'Its reserved stock is released.', label: 'Reason for cancelling', required: false, confirmLabel: 'Cancel order', tone: 'danger' });
     if (reason === null) return;
-    cancel.mutate(reason, { onSuccess: () => toast.success('Order cancelled; reserved stock released.') });
+    cancel.mutate(reason, { onSuccess: () => toast.success(`${orderNo} cancelled; reserved stock released.`) });
   };
+
+  // The footer's actions in their desktop order; `rank` picks the phone's buttons (1 is the most important)
+  const actions: FooterAction[] = [];
+  if (order) {
+    if (CANCELLABLE.includes(order.status) && mayCancel)
+      actions.push({ key: 'cancel', rank: 7, danger: true, label: 'Cancel order', icon: <Ban className="h-4 w-4" />, onSelect: onCancel, variant: 'ghost', offline: 'pause', pausable: true, busy: cancel.isPending, busyLabel: 'Cancelling…', className: 'mr-auto text-rose-600 hover:bg-rose-50 hover:text-rose-700' });
+    if (order.onLoadingTruck && mayRevoke)
+      actions.push({ key: 'revoke', rank: 6, danger: true, label: 'Revoke from truck', icon: <Undo2 className="h-4 w-4" />, onSelect: onRevoke, variant: 'ghost', offline: 'pause', pausable: true, busy: revoke.isPending, busyLabel: 'Revoking…', className: 'text-rose-700 hover:bg-rose-50' });
+    if (RECHECKABLE.includes(order.status) && mayRecheck)
+      actions.push({ key: 'recheck', rank: 4, label: 'Request recheck', icon: <RotateCcw className="h-4 w-4" />, onSelect: onRecheck, variant: 'secondary', offline: 'pause', pausable: true, busy: recheck.isPending, busyLabel: 'Sending…' });
+    if (order.editable && mayEdit)
+      actions.push({
+        key: 'edit',
+        rank: 2,
+        label: order.status === 'DRAFT' ? 'Open in order entry' : 'Edit order',
+        icon: <PencilLine className="h-4 w-4" />,
+        onSelect: () => {
+          loadDraftIntoEntry(order, mainGodownOf(godowns));
+          onClose();
+          navigate('/billing/new');
+        },
+        offline: 'ok',
+      });
+    if (order.status === 'VERIFIED' && !order.deliveryRequired && mayCollect)
+      actions.push({ key: 'collect', rank: 1, label: 'Collect payment & invoice', icon: <Banknote className="h-4 w-4" />, onSelect: () => setPayOpen(true), variant: 'success', pausable: true });
+    // The e-Invoice JSON is downloaded from the statutory documents below (GET /compliance/orders/:orderId/einvoice.json)
+    // A4: a delivered invoice or a counter sale can take a credit note.
+    if (order.invoiceNo && (order.status === 'DELIVERED' || order.status === 'COMPLETED_COUNTER') && actor.canByName(DESK_BY_NAME.creditNoteRaise))
+      actions.push({ key: 'creditNote', rank: 5, label: 'Credit note', icon: <FileMinus2 className="h-4 w-4" />, onSelect: () => navigate(`/billing/credit-notes/new?order=${order.id}&invoice=${encodeURIComponent(order.invoiceNo!)}`), variant: 'ghost' });
+    if (order.invoiceNo) actions.push({ key: 'invoice', rank: 3, label: 'Invoice & receipts', icon: <FileText className="h-4 w-4" />, onSelect: () => setInvoice(order), variant: 'secondary' });
+  }
+  const phone = splitPhoneActions(actions);
 
   return (
     <>
@@ -119,64 +189,48 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
         footer={
           order && (
             <>
-              {CANCELLABLE.includes(order.status) && (
-                <Button variant="ghost" offline="pause" onClick={onCancel} className="mr-auto text-rose-600 hover:bg-rose-50 hover:text-rose-700">
-                  <Ban className="h-4 w-4" /> Cancel order
-                </Button>
+              {/* Below 640 px: the main one or two actions stay buttons and the rest are under More (./footerActions.ts) */}
+              {phone.more.length > 0 && (
+                <Menu
+                  label={
+                    <>
+                      <MoreHorizontal className="h-4 w-4" aria-hidden /> More
+                    </>
+                  }
+                  ariaLabel={`More actions: ${phone.more.map((a) => a.label).join(', ')}`}
+                  align="start"
+                  buttonClassName="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white px-3.5 text-sm font-semibold text-slate-700 shadow-sm ring-1 ring-inset ring-slate-300 hover:bg-slate-50 hover:text-slate-900 sm:hidden [@media(pointer:coarse)]:h-12"
+                  items={phone.more.flatMap((a, i): MenuItem[] => {
+                    const paused = a.pausable && writesPaused;
+                    const item: MenuItem = {
+                      key: a.key,
+                      label: a.busy ? a.busyLabel ?? a.label : a.label,
+                      text: a.label,
+                      icon: a.icon,
+                      tone: a.danger ? 'danger' : undefined,
+                      onSelect: a.onSelect,
+                      disabled: a.busy || paused,
+                      reason: a.busy ? a.busyLabel : paused ? OFFLINE_PAUSED_TITLE : undefined,
+                    };
+                    // A line before the actions that cancel or undo
+                    return a.danger && i > 0 && !phone.more[i - 1].danger ? [{ key: `${a.key}-line`, label: '', kind: 'separator' }, item] : [item];
+                  })}
+                />
               )}
-              {order.onLoadingTruck && (
-                <Button variant="ghost" offline="pause" onClick={onRevoke} disabled={revoke.isPending} className="text-rose-700 hover:bg-rose-50">
-                  <Undo2 className="h-4 w-4" /> Revoke from truck
-                </Button>
-              )}
-              {RECHECKABLE.includes(order.status) && (
-                <Button variant="secondary" offline="pause" onClick={onRecheck} disabled={recheck.isPending}>
-                  <RotateCcw className="h-4 w-4" /> Request recheck
-                </Button>
-              )}
-              {order.editable && (
+              {actions.map((a) => (
                 <Button
-                  offline="ok"
-                  onClick={() => {
-                    loadDraftIntoEntry(order);
-                    onClose();
-                    navigate('/billing/new');
-                  }}
+                  key={a.key}
+                  variant={a.variant}
+                  offline={a.offline}
+                  onClick={a.onSelect}
+                  busy={a.busy}
+                  busyLabel={a.busyLabel}
+                  // Under More on a phone: shown from 640 px only. A phone button shares the row with the others.
+                  className={cx(a.className, phone.buttons.has(a.key) ? 'max-sm:flex-1' : 'hidden sm:inline-flex')}
                 >
-                  <PencilLine className="h-4 w-4" /> {order.status === 'DRAFT' ? 'Open in order entry' : 'Edit order'}
+                  {a.icon} {a.label}
                 </Button>
-              )}
-              {order.status === 'VERIFIED' && !order.deliveryRequired && (
-                <Button variant="success" onClick={() => setPayOpen(true)}>
-                  <Banknote className="h-4 w-4" /> Collect payment & invoice
-                </Button>
-              )}
-              {order.einvoice && (
-                <Button
-                  variant="ghost"
-                  offline="ok"
-                  onClick={async () => {
-                    const json = await api.einvoiceJson(order.id);
-                    const url = URL.createObjectURL(new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' }));
-                    const a = Object.assign(document.createElement('a'), { href: url, download: `einvoice-${order.invoiceNo!.replace(/\//g, '-')}.json` });
-                    a.click();
-                    URL.revokeObjectURL(url);
-                  }}
-                >
-                  <FileText className="h-4 w-4" /> e-Invoice JSON
-                </Button>
-              )}
-              {/* A4: a delivered invoice or a counter sale can take a credit note. */}
-              {order.invoiceNo && (order.status === 'DELIVERED' || order.status === 'COMPLETED_COUNTER') && actor.canByName(DEMO_BY_NAME.creditNoteRaise) && (
-                <Button variant="ghost" onClick={() => navigate(`/billing/credit-notes/new?order=${order.id}`)}>
-                  <FileMinus2 className="h-4 w-4" /> Credit note
-                </Button>
-              )}
-              {order.invoiceNo && (
-                <Button variant="secondary" onClick={() => setInvoice(order)}>
-                  <FileText className="h-4 w-4" /> Invoice & receipts
-                </Button>
-              )}
+              ))}
             </>
           )
         }
@@ -242,6 +296,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 </div>
               </Panel>
             </div>
+            {order.invoiceNo && <StatutoryDocs orderId={order.id} invoiceNo={order.invoiceNo} />}
 
             {order.status === 'RECHECK' && order.recheckReason && (
               <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900">
@@ -285,60 +340,62 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
               </div>
             )}
 
-            <div className="overflow-x-auto rounded-xl border border-slate-200/80">
-              <table className="w-full min-w-[720px]">
-                <thead className="table-head">
-                  <tr>
-                    <th className="px-3 py-2">Item</th>
-                    <th className="px-2">Godown / Batch</th>
-                    <th className="px-2 text-right">Requested</th>
-                    <th className="px-2 text-right">Verified</th>
-                    <th className="px-2 text-right">Rate</th>
-                    <th className="px-2 text-right">GST</th>
-                    <th className="px-3 text-right">Total</th>
-                  </tr>
-                </thead>
-                <tbody>
+            <TableScroll label="Order lines" className="rounded-xl border border-slate-200/80">
+              {/* A document's lines, read only: compact rows, no hover */}
+              <Table density="compact" className="min-w-[720px]">
+                <THead>
+                  <TH>Item</TH>
+                  <TH>Godown / Batch</TH>
+                  <TH numeric>Requested</TH>
+                  <TH numeric>Verified</TH>
+                  <TH numeric>Rate</TH>
+                  <TH numeric>GST</TH>
+                  <TH numeric>Total</TH>
+                </THead>
+                <TBody>
                   {order.items.map((l) => (
-                    <tr key={l.id} className={cx('border-t border-slate-100 align-top', l.isDiscrepancy && 'bg-amber-50/70')}>
-                      <td className="px-3 py-2">
+                    <TR key={l.id} hover={false} className={cx('align-top', l.isDiscrepancy && 'bg-amber-50/70')}>
+                      <TD>
                         <div className="flex items-center gap-1.5 font-medium text-slate-900">
                           <CodeChip code={l.item.shortCode} /> {l.item.name}
                         </div>
                         {l.isDiscrepancy && l.discrepancyReason && (
                           <div className="text-xs text-amber-800">
-                            ⚠ {DISCREPANCY_LABELS[l.discrepancyReason]}
+                            {DISCREPANCY_LABELS[l.discrepancyReason]}
                             {l.discrepancyNotes ? ` — ${l.discrepancyNotes}` : ''}
                           </div>
                         )}
-                      </td>
-                      <td className="px-2 py-2 text-xs text-slate-600">
+                      </TD>
+                      <TD className="text-xs text-slate-600">
                         {shortGodown(l.godown.name)}
                         {l.batch && ` · ${l.batch.batchNumber}`}
-                      </td>
-                      <td className="px-2 py-2 text-right tabular-nums">
+                      </TD>
+                      <TD numeric>
                         {formatQty(l.requestedQty, l.item.uomPrecision)} {l.item.primaryUom}
-                      </td>
-                      <td className="px-2 py-2 text-right tabular-nums">{l.verifiedQty == null ? '—' : formatQty(l.verifiedQty, l.item.uomPrecision)}</td>
-                      <td className="px-2 py-2 text-right tabular-nums">
-                        {l.unitPrice.toFixed(2)}
+                      </TD>
+                      <TD numeric>{l.verifiedQty == null ? '—' : formatQty(l.verifiedQty, l.item.uomPrecision)}</TD>
+                      {/* The rate on one line; the reason for it under it, wrapped */}
+                      <TD align="right" className="tabular-nums">
+                        <span className="whitespace-nowrap">{formatINR(l.unitPrice)}</span>
                         {l.rateReason && (
-                          <div className="text-[11px] text-amber-800" title={l.rateNote ?? undefined}>
-                            {l.listPrice != null ? `${l.priceSource === 'CUSTOMER' ? 'customer' : 'list'} ${l.listPrice.toFixed(2)} · ` : 'no list price · '}
+                          <div className="text-[11px] text-amber-800">
+                            {l.listPrice != null ? `${l.priceSource === 'CUSTOMER' ? 'customer' : 'list'} ${formatINR(l.listPrice)} · ` : 'no list price · '}
                             {RATE_REASON_LABEL[l.rateReason]}
                             {l.rateNote ? `: ${l.rateNote}` : ''}
                           </div>
                         )}
-                      </td>
-                      <td className="px-2 py-2 text-right">
+                      </TD>
+                      <TD align="right">
                         {l.gstRate}%{order.isInterState && <div className="text-[11px] text-violet-600">IGST</div>}
-                      </td>
-                      <td className="px-3 py-2 text-right font-semibold tabular-nums">{formatINR(l.lineTotal)}</td>
-                    </tr>
+                      </TD>
+                      <TD numeric className="font-semibold">
+                        {formatINR(l.lineTotal)}
+                      </TD>
+                    </TR>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </TBody>
+              </Table>
+            </TableScroll>
 
             <div className="grid gap-4 md:grid-cols-[1fr_auto]">
               <Panel title="Payment">
@@ -372,18 +429,19 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                   </div>
                 )}
               </Panel>
-              <TotalsBlock order={order} interState={order.isInterState} />
+              <DocumentTotals {...totalsOf(order, order.isInterState)} />
             </div>
 
-            {order.trip && (
+            {/* The order names its trip and vehicle; the trip itself (read by id, for those who may) has its status, route and distance */}
+            {(trip || order.trip) && (
               <div className="flex flex-wrap items-center gap-2 rounded-xl border border-teal-200 bg-teal-50/60 px-3.5 py-2.5 text-xs text-teal-900">
                 <Truck className="h-4 w-4" />
-                <span className="font-semibold">{order.trip.tripNumber}</span>
-                <TripBadge status={order.trip.status} />
-                <span>{order.trip.routeName}</span>
-                <span>· Stop {order.tripStopPriority}</span>
-                {order.vehicle && <span>· {order.vehicle.regNumber}</span>}
-                {order.trip.totalDistance != null && <span>· {order.trip.totalDistance} km</span>}
+                <span className="font-semibold">{trip?.tripNumber ?? order.trip?.tripNumber}</span>
+                {trip && <TripBadge status={trip.status} />}
+                {trip?.routeName && <span>{trip.routeName}</span>}
+                {order.tripStopPriority != null && <span>· Stop {order.tripStopPriority}</span>}
+                {(trip?.vehicle.regNumber || order.vehicle?.regNumber) && <span>· {trip?.vehicle.regNumber || order.vehicle?.regNumber}</span>}
+                {trip?.totalDistance != null && <span>· {trip.totalDistance} km</span>}
               </div>
             )}
 
@@ -444,8 +502,15 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
           counter.mutate(p, {
             onSuccess: async (r) => {
               setPayOpen(false);
-              setInvoice(await api.order(r.id));
+              toast.success(`${r.invoiceNo ?? orderNo}: payment recorded; the invoice is ready to print.`);
+              // The change due comes from the API's answer, not from the order
               if (r.changeDue > 0) toast.info(`Return change: ${formatINR(r.changeDue)}`);
+              // The paid order read again, for the invoice to print
+              try {
+                setInvoice(await billing.order(r.id));
+              } catch (e) {
+                toast.error(e);
+              }
             },
           })
         }

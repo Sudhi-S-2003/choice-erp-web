@@ -1,4 +1,4 @@
-// Messages after an action: `toast.success('Role saved.')`. The demo's calls work as they did; added for the real app:
+// Messages after an action: `toast.success('Role saved.')`. Beyond the plain calls:
 // - `toast.error(err)` takes an ApiError and shows its sentence with the Ref, for support;
 // - `key` replaces an earlier message instead of stacking ("Saved" twice shows once, its time restarted);
 // - `action` adds one button, never the only way to do the thing;
@@ -17,6 +17,11 @@ export interface ToastAction {
 export interface ToastOptions {
   key?: string;
   action?: ToastAction;
+}
+
+export interface ErrorToastOptions extends ToastOptions {
+  /** What did not happen, before the server's sentence: "Receipt not saved: Choose the bank it goes to." */
+  prefix?: string;
 }
 
 export interface Toast {
@@ -114,9 +119,10 @@ export const toast = {
   success: (message: string, options?: ToastOptions) => useToasts.getState().push('success', message, options),
   info: (message: string, options?: ToastOptions) => useToasts.getState().push('info', message, options),
   warning: (message: string, options?: ToastOptions) => useToasts.getState().push('warning', message, options),
-  error: (err: unknown, options?: ToastOptions) => {
+  error: (err: unknown, options?: ErrorToastOptions) => {
     const { message, ref } = describe(err);
-    return useToasts.getState().push('error', message, { ...options, ref });
+    const { prefix, ...rest } = options ?? {};
+    return useToasts.getState().push('error', prefix ? `${prefix}: ${message}` : message, { ...rest, ref });
   },
   dismiss: (id: number) => useToasts.getState().dismiss(id),
 };
