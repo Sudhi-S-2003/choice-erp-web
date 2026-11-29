@@ -106,10 +106,16 @@ const required = (label: string) => z.string().trim().min(1, `Enter the ${label}
  * Company master edit (ADMIN). Built per company because a masked GSTIN / PAN / account number
  * is accepted only when it equals the stored value — the full value is never in the repo.
  */
-export function companyInputSchema(current: { gstin: string; pan: string; bankAccount: string }) {
+export function companyInputSchema(current: { gstin: string; pan: string; bankAccount: string; tallyName?: string; pincode?: string }) {
   return z
     .object({
       name: required('company name'),
+      // Empty only while there is none on file: the service clears neither of the two
+      tallyName: current.tallyName ? required('name in Tally') : z.string().trim().max(200),
+      pincode: z
+        .string()
+        .trim()
+        .refine((v) => /^\d{6}$/.test(v) || (v === '' && !current.pincode), 'PIN code is six digits'),
       gstin: upper.length(15, 'GSTIN must be 15 characters'),
       pan: upper.length(10, 'PAN must be 10 characters'),
       stateCode: z.string().trim().regex(/^\d{2}$/, 'State code is two digits'),
@@ -139,13 +145,13 @@ export function companyInputSchema(current: { gstin: string; pan: string; bankAc
     });
 }
 
-/** The editable invoice / receipt / challan series (Tally keeps billing until cut-over), plus the E purchase series. A1: per company (INST = CW/FW, RET = CR/FR, LULU = CLU/FLU). */
-export const EDITABLE_SERIES = ['INST', 'RET', 'LULU', 'CN', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY'] as const;
+/** The editable invoice / receipt / challan series (Tally keeps billing until cut-over), plus the E purchase series and (0.1.0) scans, new-product requests and customer notices. A1: per company (INST = CW/FW, RET = CR/FR, LULU = CLU/FLU). */
+export const EDITABLE_SERIES = ['INST', 'RET', 'LULU', 'CN', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY', 'SCN', 'NPR', 'NTC'] as const;
 export type EditableSeries = (typeof EDITABLE_SERIES)[number];
 
 const nextNumber = z.number().int('Use a whole number').min(1, 'Numbers start at 1').max(99999, 'Numbers are at most 5 digits');
 export const numberingSchema = z
-  .object({ INST: nextNumber, RET: nextNumber, LULU: nextNumber, CN: nextNumber, RCT: nextNumber, DC: nextNumber, PO: nextNumber, GRN: nextNumber, PB: nextNumber, PAY: nextNumber })
+  .object({ INST: nextNumber, RET: nextNumber, LULU: nextNumber, CN: nextNumber, RCT: nextNumber, DC: nextNumber, PO: nextNumber, GRN: nextNumber, PB: nextNumber, PAY: nextNumber, SCN: nextNumber, NPR: nextNumber, NTC: nextNumber })
   .partial()
   .refine((b) => Object.keys(b).length > 0, 'Change at least one series');
 
@@ -167,6 +173,13 @@ export const supplierSchema = z
     paymentTermsDays: z.number().int('Payment terms are whole days').min(0).max(365),
     openingBalance: money.default(0),
     openingAsOf: isoDate.optional(),
+    // 0.1.0 (M4): the Tally name, the bank details and the sister company's mark; blank is none
+    tallyName: z.string().trim().max(120, 'At most 120 letters').optional(),
+    bankName: z.string().trim().max(80, 'At most 80 letters').optional(),
+    bankAccountNo: z.string().trim().regex(/^$|^[0-9A-Za-z][0-9A-Za-z -]{3,33}$/, 'Account number: 4 to 34 digits or letters').optional(),
+    bankIfsc: upper.regex(/^$|^[A-Z]{4}0[A-Z0-9]{6}$/, 'IFSC must look like HDFC0000043').optional(),
+    bankBranch: z.string().trim().max(80, 'At most 80 letters').optional(),
+    sisterCompany: z.enum(['CTL', 'FS']).nullish(),
   })
   .superRefine((s, ctx) => {
     if (!/^\d{2}/.test(s.gstin)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['gstin'], message: 'GSTIN starts with the two-digit state code' });
@@ -237,10 +250,3 @@ export const supplierPaymentSchema = z
     if (p.mode === 'BANK' && !p.reference?.trim()) issue('Enter the bank transfer reference (UTR)');
   });
 export type SupplierPaymentInput = z.input<typeof supplierPaymentSchema>;
-
-// ---------------------------------------------------------------------------
-// F: scan & identify
-// ---------------------------------------------------------------------------
-
-/** Units a new product can be kept in, and the decimals each allows. */
-export const PRODUCT_UOMS = { Kg: 3, Ltr: 3, Nos: 0, Pack: 0 } as const;

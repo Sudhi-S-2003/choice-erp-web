@@ -2,32 +2,39 @@
 // actions on it: edit, send it to the workshop and bring it back, add or correct a paper, retire it and bring it back
 // into service. Each action names the vehicle and what follows; the server refuses what the vehicle's state does not
 // allow (a vehicle on a trip cannot be retired) and the buttons say so first. Writes need logistics:vehicle_manage.
-import { ArrowLeft, FileText, MoreHorizontal, Plus, Wrench } from 'lucide-react';
-import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { FUEL_LABEL, PAPER_KINDS, PAPER_LABEL, type MaintenanceStay, type PaperKind, type VehicleDetail, type VehiclePaper } from '../../api/vehicles';
+import { ArrowLeft, FileText, History, MoreHorizontal, Plus, Wrench } from 'lucide-react';
+import { memo, useCallback, useId, useMemo, useState, type FormEvent } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { FUEL_LABEL, PAPER_KINDS, PAPER_LABEL, VEHICLE_EVENT_LABEL, VEHICLE_EVENTS, type MaintenanceStay, type PaperKind, type VehicleDetail, type VehicleEvent, type VehicleHistoryEntry, type VehiclePaper } from '../../api/vehicles';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { KeyTable, type Column } from '../../components/KeyTable';
-import { Menu, type MenuItem } from '../../components/Menu';
+import { Menu, MENU_BUTTON, type MenuItem } from '../../components/Menu';
 import { Pagination } from '../../components/Pagination';
-import { Badge, Button, DateField, Dialog, EmptyState, ErrorBox, NumberInput, PageHeader, Select, SkeletonRows } from '../../components/ui';
+import { Badge, Button, ButtonKey, DetailRow, Field, DateField, Dialog, EmptyState, ErrorBox, NumberInput, PageHeader, Select, SkeletonRows } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction } from '../../hooks/useApi';
+import { useAction, useStaffDirectory } from '../../hooks/useApi';
+import { isRangeSet, type DateRange } from '../../components/DateRangeField';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { range, useListFilters } from '../../hooks/useListFilters';
+import { oneOf, rangeParam, withParam, withRange } from '../../domain/listParams';
 import { usePageState } from '../../hooks/usePager';
-import { useVehicle, useVehicleActions, useVehicleMaintenance, useVehiclePapers } from '../../hooks/useVehicles';
+import { useVehicle, useVehicleActions, useVehicleHistory, useVehicleMaintenance, useVehiclePapers } from '../../hooks/useVehicles';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
-import { formatDate, formatDateTime, formatINR, formatKm } from '../../lib/format';
+import { countText, formatINR, formatKm, shortName } from '../../lib/format';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
-import { Field, PaperDue, VehicleForm, VehicleStateBadge, todayIso } from './Vehicles';
+import { PaperDue, VehicleForm, VehicleStateBadge } from './Vehicles';
+import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 
 type Open = null | 'edit' | 'workshop-in' | 'workshop-out' | { paper: VehiclePaper | 'new' };
 const PAPER_OPTIONS = PAPER_KINDS.map((k) => ({ value: k, label: PAPER_LABEL[k] }));
 
 export default function VehiclePage() {
   const { id = '' } = useParams();
-  const canManage = useActor().can(DESK_ACCESS.vehicleManage);
+  const actor = useActor();
+  const canManage = actor.can(DESK_ACCESS.vehicleManage);
   const vehicle = useVehicle(id);
   const actions = useVehicleActions();
   const [open, setOpen] = useState<Open>(null);
@@ -121,7 +128,7 @@ export default function VehiclePage() {
                     </span>
                   }
                   ariaLabel={`More actions for ${v.regNumber}`}
-                  buttonClassName="inline-flex h-9 items-center rounded-xl bg-white px-3.5 text-sm font-semibold text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50 [@media(pointer:coarse)]:h-12"
+                  buttonClassName={MENU_BUTTON}
                   items={menu}
                 />
               )}
@@ -131,36 +138,37 @@ export default function VehiclePage() {
       />
 
       <section className="card divide-y divide-slate-100" aria-label="Details">
-        <Row label="Model">
+        <DetailRow label="Model">
           {v.model}
           {v.fuelType && <span className="text-slate-500"> · {FUEL_LABEL[v.fuelType]}</span>}
-        </Row>
-        <Row label="Payload">{`${formatKm(v.payloadCapacity)} kg`}</Row>
-        <Row label="Odometer">{`${formatKm(v.currentOdometer)} km`}</Row>
-        <Row label="Ownership">{v.ownership === 'HIRED' ? `Hired${v.ownerName ? ` from ${v.ownerName}` : ''}` : 'Own'}</Row>
-        <Row label="Parks at">{v.yardName ?? '—'}</Row>
-        <Row label="Trips and transfers">{v.journeys === 0 ? 'None yet' : v.journeys.toLocaleString('en-IN')}</Row>
+        </DetailRow>
+        <DetailRow label="Payload">{`${formatKm(v.payloadCapacity)} kg`}</DetailRow>
+        <DetailRow label="Odometer">{`${formatKm(v.currentOdometer)} km`}</DetailRow>
+        <DetailRow label="Ownership">{v.ownership === 'HIRED' ? `Hired${v.ownerName ? ` from ${v.ownerName}` : ''}` : 'Own'}</DetailRow>
+        <DetailRow label="Parks at">{v.yardName ?? '—'}</DetailRow>
+        <DetailRow label="Trips and transfers">{v.journeys === 0 ? 'None yet' : countText(v.journeys, v.journeysCapped)}</DetailRow>
         {v.maintenance && (
-          <Row label="In the workshop">
-            {`Since ${formatDateTime(v.maintenance.startedAt)}, sent by ${v.maintenance.startedBy}`}
+          <DetailRow label="In the workshop">
+            {`Since ${formatInstant(v.maintenance.startedAt)}, sent by ${v.maintenance.startedBy}`}
             <span className="block text-slate-600">{v.maintenance.reason}</span>
             {(v.maintenance.workshop || v.maintenance.expectedBackOn) && (
               <span className="block text-slate-500">
-                {[v.maintenance.workshop, v.maintenance.expectedBackOn && `expected back ${formatDate(v.maintenance.expectedBackOn)}`].filter(Boolean).join(', ')}
+                {[v.maintenance.workshop, v.maintenance.expectedBackOn && `expected back ${formatBusinessDate(v.maintenance.expectedBackOn)}`].filter(Boolean).join(', ')}
               </span>
             )}
-          </Row>
+          </DetailRow>
         )}
         {!v.active && (
-          <Row label="Retired">
-            {formatDateTime(v.retiredAt)}
+          <DetailRow label="Retired">
+            {formatInstant(v.retiredAt)}
             {v.retiredReason && <span className="block text-slate-600">&ldquo;{v.retiredReason}&rdquo;</span>}
-          </Row>
+          </DetailRow>
         )}
       </section>
 
       <Papers vehicle={v} canManage={canManage && v.active} onOpen={(paper) => setOpen({ paper })} />
       <WorkshopHistory id={v.id} />
+      {actor.can(DESK_ACCESS.vehicleHistory) && <VehicleHistory id={v.id} />}
 
       {open === 'edit' && <VehicleForm vehicle={v} onClose={() => setOpen(null)} />}
       {open === 'workshop-in' && <WorkshopIn vehicle={v} onClose={() => setOpen(null)} />}
@@ -175,15 +183,6 @@ function BackLink() {
     <Link to="/admin/vehicles" className="inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800 [@media(pointer:coarse)]:min-h-[48px]">
       <ArrowLeft className="h-4 w-4" /> Vehicles
     </Link>
-  );
-}
-
-function Row({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="grid gap-1 px-5 py-3 sm:grid-cols-[180px_1fr] sm:gap-4">
-      <div className="text-label-sm font-semibold uppercase tracking-wider text-slate-500">{label}</div>
-      <div className="break-words text-sm text-slate-900">{children}</div>
-    </div>
   );
 }
 
@@ -204,15 +203,15 @@ function Papers({ vehicle, canManage, onOpen }: { vehicle: VehicleDetail; canMan
     () => [
       { key: 'kind', header: 'Paper', mobile: 'title', cell: (p) => <span className="font-medium text-slate-900">{PAPER_LABEL[p.kind]}</span> },
       { key: 'number', header: 'Number', cell: (p) => <span className="font-mono text-xs [overflow-wrap:anywhere]">{p.number}</span> },
-      { key: 'from', header: 'Valid from', className: 'whitespace-nowrap', cell: (p) => formatDate(p.validFrom) },
-      { key: 'until', header: 'Valid until', className: 'whitespace-nowrap', cell: (p) => formatDate(p.validUntil) },
+      { key: 'from', header: 'Valid from', className: 'whitespace-nowrap', cell: (p) => formatBusinessDate(p.validFrom) },
+      { key: 'until', header: 'Valid until', className: 'whitespace-nowrap', cell: (p) => formatBusinessDate(p.validUntil) },
       { key: 'state', header: 'State', className: 'whitespace-nowrap', cell: paperState },
       {
         key: 'added',
         header: 'Added',
         cell: (p) => (
           <span className="block break-words text-xs text-slate-600 md:min-w-[9rem]">
-            {`${formatDate(p.addedAt)} by ${p.addedBy}`}
+            {`${formatBusinessDate(p.addedAt)} by ${p.addedBy}`}
             {p.note && <span className="block text-slate-500">{p.note}</span>}
           </span>
         ),
@@ -328,7 +327,7 @@ function PaperForm({ vehicle, paper, onClose }: { vehicle: VehicleDetail; paper?
             Cancel
           </Button>
           <Button type="submit" form="paper-form" busy={save.isPending} busyLabel="Saving…" disabled={remove.isPending} data-primary>
-            {paper ? 'Save' : 'Add paper'} <kbd className="kbd ml-1 bg-white/15 text-white ring-white/30">{keyHint('save')}</kbd>
+            {paper ? 'Save' : 'Add paper'} <ButtonKey>{keyHint('save')}</ButtonKey>
           </Button>
         </>
       }
@@ -365,7 +364,7 @@ function WorkshopIn({ vehicle, onClose }: { vehicle: VehicleDetail; onClose: () 
   const [backOn, setBackOn] = useState('');
   const [tried, setTried] = useState(false);
   const fieldId = useId();
-  const today = todayIso();
+  const today = businessToday();
   const problems: Record<string, string> = {};
   if (!reason.trim()) problems.reason = 'What the work is.';
   if (backOn && backOn < today) problems.backOn = 'Today or later.';
@@ -398,7 +397,7 @@ function WorkshopIn({ vehicle, onClose }: { vehicle: VehicleDetail; onClose: () 
             Cancel
           </Button>
           <Button type="submit" form="workshop-in-form" busy={save.isPending} busyLabel="Saving…" data-primary>
-            Send to the workshop <kbd className="kbd ml-1 bg-white/15 text-white ring-white/30">{keyHint('save')}</kbd>
+            Send to the workshop <ButtonKey>{keyHint('save')}</ButtonKey>
           </Button>
         </>
       }
@@ -454,7 +453,7 @@ function WorkshopOut({ vehicle, onClose }: { vehicle: VehicleDetail; onClose: ()
       open
       size="md"
       title={`${vehicle.regNumber} back from the workshop`}
-      subtitle={vehicle.maintenance ? `In since ${formatDateTime(vehicle.maintenance.startedAt)}: ${vehicle.maintenance.reason}` : undefined}
+      subtitle={vehicle.maintenance ? `In since ${formatInstant(vehicle.maintenance.startedAt)}: ${vehicle.maintenance.reason}` : undefined}
       dirty={odometer !== String(vehicle.currentOdometer) || !!(cost || note)}
       dismissible={!save.isPending}
       onClose={onClose}
@@ -464,7 +463,7 @@ function WorkshopOut({ vehicle, onClose }: { vehicle: VehicleDetail; onClose: ()
             Cancel
           </Button>
           <Button type="submit" form="workshop-out-form" busy={save.isPending} busyLabel="Saving…" data-primary>
-            Back in service <kbd className="kbd ml-1 bg-white/15 text-white ring-white/30">{keyHint('save')}</kbd>
+            Back in service <ButtonKey>{keyHint('save')}</ButtonKey>
           </Button>
         </>
       }
@@ -490,11 +489,15 @@ function WorkshopOut({ vehicle, onClose }: { vehicle: VehicleDetail; onClose: ()
 const stayKey = (s: MaintenanceStay) => s.id;
 
 function WorkshopHistory({ id }: { id: string }) {
-  const pages = usePageState(id, 10);
-  const history = useVehicleMaintenance(id, pages.page, pages.pageSize);
+  // The stays begun between two business days, asked of the server; in the address under keys of their own (27 Nov 2026), as
+  // from/to are the vehicle history's below
+  const f = useListFilters({ began: range('wentFrom', 'wentTo') });
+  const began = f.values.began;
+  const pages = usePageState(`${id}|${began.from}~${began.to}`, 10);
+  const history = useVehicleMaintenance(id, pages.page, pages.pageSize, began);
   const columns = useMemo<Column<MaintenanceStay>[]>(
     () => [
-      { key: 'in', header: 'In', mobile: 'title', className: 'whitespace-nowrap', cell: (s) => formatDateTime(s.startedAt) },
+      { key: 'in', header: 'In', mobile: 'title', className: 'whitespace-nowrap', cell: (s) => formatInstant(s.startedAt) },
       {
         key: 'work',
         header: 'Work',
@@ -506,7 +509,7 @@ function WorkshopHistory({ id }: { id: string }) {
         ),
       },
       { key: 'workshop', header: 'Workshop', cell: (s) => s.workshop ?? '—' },
-      { key: 'out', header: 'Back', className: 'whitespace-nowrap', cell: (s) => (s.endedAt ? formatDateTime(s.endedAt) : <Badge tone="amber">Still in</Badge>) },
+      { key: 'out', header: 'Back', className: 'whitespace-nowrap', cell: (s) => (s.endedAt ? formatInstant(s.endedAt) : <Badge tone="amber">Still in</Badge>) },
       { key: 'km', header: 'Km in the workshop', numeric: true, className: 'whitespace-nowrap', cell: (s) => (s.endOdometer != null ? formatKm(Math.max(0, s.endOdometer - s.startOdometer)) : '—') },
       { key: 'cost', header: 'Cost', numeric: true, className: 'whitespace-nowrap', cell: (s) => (s.cost != null ? formatINR(s.cost) : '—') },
       { key: 'by', header: 'By', cell: (s) => <span className="block break-words text-xs text-slate-600">{[s.startedBy, s.endedBy && s.endedBy !== s.startedBy ? s.endedBy : null].filter(Boolean).join(', then ')}</span> },
@@ -519,16 +522,99 @@ function WorkshopHistory({ id }: { id: string }) {
       <h2 id="workshop-heading" className="text-base font-semibold text-slate-900">
         Workshop history
       </h2>
+      <SearchFilterBar dates={[{ id: 'went', label: 'Went in', placeholder: 'Went in any day', value: began, onChange: (r) => f.set('began', r), max: businessToday() }]} onClear={f.clear} keysName="Workshop history" />
       <KeyTable
         label="Workshop history"
         rows={history.data?.rows}
         columns={columns}
         rowKey={stayKey}
         loading={history.isFetching}
-        empty={!history.isLoading && !history.error && <EmptyState icon={Wrench} compact title="It has not been to the workshop." />}
+        empty={!history.isLoading && !history.error && <FilteredEmpty compact filtered={isRangeSet(began)} noun="workshop stays" onClear={f.clear} empty={{ icon: Wrench, title: 'It has not been to the workshop.' }} />}
       />
-      {total > pages.pageSize && <Pagination page={pages.page} pageSize={pages.pageSize} total={total} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="stays" loading={history.isFetching} keyboard={false} />}
+      {total > pages.pageSize && <Pagination page={pages.page} pageSize={pages.pageSize} total={total} more={history.data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="stays" loading={history.isFetching} keyboard={false} />}
       {history.error && <ErrorBox error={history.error} />}
     </section>
   );
 }
+
+// ---------------------------------------------------------------- web 0.1.0: the vehicle's history
+// GET /fleet/vehicles/:id/history: trips, yard moves, transfers, the workshop and changes to the record, newest first. The
+// kind and the dates go to the service and live in the address (?event=&from=&to=), so a view of one vehicle can be linked.
+// The person is named from the book's staff directory (the entry carries an id). Rows are memoized: a filter change redraws
+// the section and the new page's rows only.
+
+/** The events; the bar puts "Everything" first. */
+const EVENT_OPTIONS = VEHICLE_EVENTS.map((e) => ({ value: e, label: VEHICLE_EVENT_LABEL[e] }));
+const eventWords = (e: string) => VEHICLE_EVENT_LABEL[e as VehicleEvent] ?? e;
+const eventTone = (e: string): 'blue' | 'amber' | 'rose' | 'emerald' | 'slate' | 'violet' =>
+  e.startsWith('TRIP') ? 'blue' : e === 'YARD_MISMATCH' ? 'amber' : e === 'RETIRED' ? 'rose' : e === 'REINSTATED' || e === 'ADDED' ? 'emerald' : e.startsWith('MAINTENANCE') ? 'violet' : 'slate';
+
+function VehicleHistory({ id }: { id: string }) {
+  const [params, setParams] = useSearchParams();
+  const eventType = oneOf(params, 'event', VEHICLE_EVENTS);
+  const { from, to } = rangeParam(params);
+  const filters = useMemo(() => ({ eventType, from, to }), [eventType, from, to]);
+  const pages = usePageState(`${id}|${JSON.stringify(filters)}`, 10);
+  const history = useVehicleHistory(id, filters, pages.page, pages.pageSize);
+  const staff = useStaffDirectory();
+  const names = useMemo(() => new Map(staff.map((u) => [u.id, shortName(u.fullName)])), [staff]);
+  const setEvent = useCallback((v: string) => setParams((p) => withParam(p, 'event', v), { replace: true }), [setParams]);
+  const setRange = useCallback((r: DateRange) => setParams((p) => withRange(p, r), { replace: true }), [setParams]);
+  const rangeValue = useMemo(() => ({ from, to }), [from, to]);
+  const rows = history.data?.rows;
+  const total = history.data?.total ?? 0;
+  const filtered = !!(eventType || from || to);
+  const clear = () => setParams((p) => withRange(withParam(p, 'event', ''), { from: '', to: '' }), { replace: true });
+  return (
+    <section className="space-y-3" aria-labelledby="vehicle-history-heading">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="vehicle-history-heading" className="text-base font-semibold text-slate-900">
+          History
+        </h2>
+      </div>
+      {/* The shared filter bar (27 Nov 2026), with the count and "Clear filters" under it */}
+      <SearchFilterBar
+        filters={[{ id: 'event', label: 'What happened', value: eventType, onChange: setEvent, allLabel: 'Everything', options: EVENT_OPTIONS }]}
+        dates={[{ id: 'date', label: 'Date', value: rangeValue, onChange: setRange, max: businessToday() }]}
+        count={history.data ? { total, capped: history.data.capped, noun: ['entry', 'entries'] } : undefined}
+        onClear={clear}
+        keysName="Vehicle history"
+      />
+      {history.error && !history.data ? (
+        <ErrorBox error={history.error} />
+      ) : !rows ? (
+        <div className="card">
+          <SkeletonRows rows={4} columns={4} />
+        </div>
+      ) : rows.length === 0 ? (
+        <FilteredEmpty compact filtered={filtered} noun="entries" onClear={clear} empty={{ icon: History, title: 'Nothing recorded yet.' }} />
+      ) : (
+        <ol className="card divide-y divide-slate-100" aria-label={`History, ${countText(total, history.data?.capped)} entries`}>
+          {rows.map((e) => (
+            <HistoryEntry key={e.id} entry={e} who={e.byUserId ? names.get(e.byUserId) : undefined} />
+          ))}
+        </ol>
+      )}
+      {total > pages.pageSize && <Pagination page={pages.page} pageSize={pages.pageSize} total={total} more={history.data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="entries" loading={history.isFetching} keyboard={false} />}
+    </section>
+  );
+}
+
+const HistoryEntry = memo(function HistoryEntry({ entry: e, who }: { entry: VehicleHistoryEntry; who: string | undefined }) {
+  const yards = e.fromYard && e.toYard && e.fromYard !== e.toYard ? `${e.fromYard} → ${e.toYard}` : (e.toYard ?? e.fromYard);
+  return (
+    <li className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 px-4 py-3 text-sm">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={eventTone(e.eventType)}>{eventWords(e.eventType)}</Badge>
+          {e.tripNumber && <span className="font-mono text-xs font-semibold text-slate-700">{e.tripNumber}</span>}
+        </div>
+        <div className="mt-0.5 break-words text-xs text-slate-600">
+          {[yards, e.odometer != null ? `${formatKm(e.odometer)} km` : null, who ? `by ${who}` : null].filter(Boolean).join(' · ')}
+        </div>
+        {e.reason && <div className="break-words text-xs text-slate-500">{e.reason}</div>}
+      </div>
+      <span className="whitespace-nowrap text-xs text-slate-500">{formatInstant(e.at)}</span>
+    </li>
+  );
+});

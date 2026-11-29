@@ -83,19 +83,19 @@ describe('one page of a register', () => {
     expect(r.rows).toHaveLength(1);
     expect(r.totalRows).toBe(120);
     expect(r.more).toBe(false);
-    expect(r.totals.grandTotal).toBe(99000);
+    expect(r.totals?.grandTotal).toBe(99000);
   });
 
-  it('a later activity page asks page 1 (one row) for the book counts too', async () => {
+  it('a later activity page keeps the book counts of page 1', async () => {
     const row = { id: 'a1', at: '2026-11-17T05:00:00Z', action: 'ORDER_CREATED', label: 'Order created', area: 'ORDERS', detail: '', user: null, order: null, customer: null, trip: null, receipt: null, batch: null, closing: null, supplier: null, doc: null, vehicle: null, fromTrip: null };
+    answer({ items: [row], pagination: { ...meta(130, 1, 50) }, nextCursor: 'x', total: 900, byArea: { ORDERS: 130 } });
+    await getActivityPage({ area: 'ORDERS', q: '  ' }, 1, 50);
     answer({ items: [row], pagination: { ...meta(130, 3, 50) }, nextCursor: null, total: null, byArea: null });
-    answer({ items: [row], pagination: { ...meta(130, 1, 1) }, nextCursor: 'x', total: 900, byArea: { ORDERS: 130 } });
     const a = await getActivityPage({ area: 'ORDERS', q: '  ' }, 3, 50);
-    expect(urlOf(0).searchParams.get('page')).toBe('3');
-    expect(urlOf(0).searchParams.get('limit')).toBe('50');
-    expect(urlOf(0).searchParams.has('q')).toBe(false);
-    expect(urlOf(1).searchParams.get('page')).toBe('1');
-    expect(urlOf(1).searchParams.get('limit')).toBe('1');
+    expect(urlOf(1).searchParams.get('page')).toBe('3');
+    expect(urlOf(1).searchParams.get('limit')).toBe('50');
+    expect(urlOf(1).searchParams.has('q')).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(a.total).toBe(900);
     expect(a.byArea).toEqual({ ORDERS: 130 });
     expect(a.matched).toBe(130);

@@ -71,7 +71,7 @@ export function DownloadButton({
   size = 'sm',
 }: {
   label: string;
-  build: () => ReactNode[];
+  build: () => ReactNode[] | Promise<ReactNode[]>;
   fileName: string;
   icon?: ReactNode;
   /** Documents in the merged PDF; 0 disables the button. */
@@ -83,7 +83,7 @@ export function DownloadButton({
   const run = async () => {
     setBusy(true);
     try {
-      await downloadPdf(build(), fileName);
+      await downloadPdf(await build(), fileName);
       toast.success(`Downloaded ${fileName}`);
     } catch (e) {
       toast.error(e instanceof Error ? `PDF failed: ${e.message}` : 'PDF failed');

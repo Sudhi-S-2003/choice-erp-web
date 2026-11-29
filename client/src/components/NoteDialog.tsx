@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react';
 import { useNoteDialog } from '../store/noteDialog';
 import { Dialog } from './Dialog';
-import { Button } from './ui';
+import { Button, TextArea } from './ui';
 
 export function NoteDialog() {
   const { request, close } = useNoteDialog();
@@ -40,10 +40,11 @@ export function NoteDialog() {
           {request.label ?? 'Note'}
           {request.required === false && <span className="ml-1 normal-case tracking-normal text-slate-400">(optional)</span>}
         </span>
-        <textarea
+        <TextArea
           data-autofocus
-          rows={3}
-          className="input text-base sm:text-sm"
+          minRows={3}
+          large
+          className="sm:text-sm"
           placeholder={request.placeholder}
           value={note}
           onChange={(e) => setNote(e.target.value)}

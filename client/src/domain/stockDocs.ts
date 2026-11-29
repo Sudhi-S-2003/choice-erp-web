@@ -28,6 +28,8 @@ export interface StockDocLineView extends StockDocLine {
   uom: string;
   precision: number;
   batchNumber: string;
+  /** S3 A6: the lot (1 for the first). */
+  lot?: number | null;
   expiryDate: string;
   quarantinedNow: number;
 }

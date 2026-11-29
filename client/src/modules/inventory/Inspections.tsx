@@ -3,13 +3,13 @@
 // today or overdue, so the godown knows what is coming before it arrives.
 import { ChevronRight, PackageSearch, Truck } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { Badge, EmptyState, cx } from '../../components/ui';
+import { Badge, HeroStat, EmptyState, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useInspectionQueue, usePurchaseOrders } from '../../hooks/useApi';
-import { countOf, formatDate, formatDateTime, formatQty } from '../../lib/format';
+import { countOf, formatQty } from '../../lib/format';
+import { businessToday, daysBetween, formatBusinessDate, formatInstant } from '../../lib/time';
 import { shortGodown } from '../../lib/godown';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
-import { localDate } from '../../domain/orders';
 import type { GrnList } from '../../domain/answers';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 
@@ -29,10 +29,7 @@ export default function Inspections() {
         subtitle="Godown · receiving"
         title="Inspect deliveries"
         right={
-          <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="font-display text-2xl font-semibold leading-none">{queueQ.data ? mine.length : '–'}</div>
-            <div className="text-[11px] uppercase tracking-wider text-white/70">for you</div>
-          </div>
+          <HeroStat label="for you" value={queueQ.data ? mine.length : '–'} />
         }
       />
       <MobileSheet wide>
@@ -60,7 +57,7 @@ export default function Inspections() {
                       </div>
                       <div className="mt-0.5 break-words font-semibold leading-snug text-slate-900">{g.supplier.name}</div>
                       <div className="text-xs text-slate-600">
-                        {g.supplierDocNo} · {g.po.poNo} · {shortGodown(g.godown.name)} · arrived {formatDateTime(g.createdAt)}
+                        {g.supplierDocNo} · {g.po.poNo} · {shortGodown(g.godown.name)} · arrived {formatInstant(g.createdAt)}
                       </div>
                       <div className="mt-1 text-xs text-slate-600">{g.lines.map((l) => `${formatQty(l.deliveredQty, l.item.uomPrecision)} ${l.item.primaryUom} ${l.item.name}`).join(' · ')}</div>
                     </div>
@@ -77,12 +74,10 @@ export default function Inspections() {
   );
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 /** Sent / partly received POs due today or overdue, with what is still pending on each line. */
 function ExpectedDeliveries() {
   const { data: open = [] } = usePurchaseOrders(['SENT', 'PARTLY_RECEIVED']);
-  const today = localDate();
+  const today = businessToday();
   const due = open.filter((p) => p.expectedDate <= today && p.pendingQty > 0).sort((a, b) => a.expectedDate.localeCompare(b.expectedDate));
   if (due.length === 0) return null;
   return (
@@ -92,7 +87,7 @@ function ExpectedDeliveries() {
       </h2>
       <ul className="space-y-3">
         {due.map((p) => {
-          const late = Math.round((Date.parse(today) - Date.parse(p.expectedDate)) / DAY_MS);
+          const late = daysBetween(p.expectedDate, today);
           return (
             <li key={p.id} className="card p-4">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -102,7 +97,7 @@ function ExpectedDeliveries() {
               </div>
               <div className="mt-0.5 font-semibold text-slate-900">{p.supplier.name}</div>
               <div className="text-xs text-slate-600">
-                into {shortGodown(p.godown.name)} · expected {formatDate(p.expectedDate)}
+                into {shortGodown(p.godown.name)} · expected {formatBusinessDate(p.expectedDate)}
               </div>
               <ul className="mt-2 space-y-0.5 text-sm text-slate-700">
                 {p.lines

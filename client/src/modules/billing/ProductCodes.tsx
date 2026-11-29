@@ -3,13 +3,17 @@
 // the order-entry search puts an exact code match first.
 // Live: PUT /inventory/items/:id/shortcode and GET /inventory/items/:id/suggest-shortcode (product:shortcode_manage).
 // The server checks the format and that no other item holds the code (409, naming the item that has it).
+// 27 Nov 2026: the search lives in the address (?q=) and sits in the filter bar under the header (it was a w-64 box in the
+// header), with the count; an empty search offers Clear filters.
 import { useQueryClient } from '@tanstack/react-query';
 import { Keyboard, Sparkles, X } from 'lucide-react';
 import { useState } from 'react';
 import { SHORT_CODE, setItemShortcode, suggestItemShortcode } from '../../api/inventory';
 import type { LiveItem } from '../../api/masters';
-import { Button, CodeChip, EmptyState, PageHeader, ResultsRegion, cx, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
+import { Button, CodeChip, PageHeader, ResultsRegion, cx, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { text, useListFilters } from '../../hooks/useListFilters';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
@@ -108,7 +112,8 @@ function CodeRow({ item, taken, editable }: { item: CodeItem; taken: Map<string,
 
 export default function ProductCodes() {
   // One page of the catalogue at a time, searched on the server (name, SKU, brand, HSN or the code itself)
-  const [search, setSearch] = useState('');
+  const f = useListFilters({ q: text() });
+  const search = f.values.q;
   const settled = useSettled(search.trim());
   const pages = usePageState(settled);
   const { data, isLoading, isFetching, error, refetch } = useItemMasterPage({ page: pages.page, limit: pages.pageSize, search: settled, showDormant: false });
@@ -123,7 +128,13 @@ export default function ProductCodes() {
         eyebrow="Sales desk"
         title="Product codes"
         subtitle={`Three-letter shorthands for fast billing: type the code in order entry and the product comes up first.${editable ? '' : ' View only: billing staff set the codes.'}`}
-        actions={<SearchFilterBar className="w-full sm:w-64" search={{ value: search, onChange: setSearch, placeholder: 'Product, SKU or code…', label: 'Search products' }} keysName="Product codes" />}
+      />
+      <SearchFilterBar
+        onClear={f.clear}
+        className="mb-4"
+        search={{ value: search, onChange: (v) => f.set('q', v), placeholder: 'Product, SKU or code…', label: 'Search products' }}
+        count={{ total: isLoading ? null : data?.total, capped: data?.capped, noun: ['product', 'products'] }}
+        keysName="Product codes"
       />
       {/* The results keep their place under the search: a shorter answer never pulls the page up */}
       <ResultsRegion aria-busy={(isFetching && !isLoading) || undefined}>
@@ -132,7 +143,13 @@ export default function ProductCodes() {
       ) : isLoading ? (
         <SkeletonTable columns={3} rows={10} widths={[3, 1, 1.6]} label="Loading products…" />
       ) : items.length === 0 ? (
-        <EmptyState icon={Keyboard} title={settled ? 'No product matches the search' : 'No products yet'} description={settled ? 'Search looks at the name, SKU, brand, HSN and code. Check the spelling, or clear the search.' : 'Products come from the item master.'} />
+        <FilteredEmpty
+          filtered={!!settled}
+          noun="products"
+          onClear={f.clear}
+          hint="Search looks at the name, SKU, brand, HSN and code. Check the spelling, or clear the filters."
+          empty={{ icon: Keyboard, title: 'No products yet', description: 'Products come from the item master.' }}
+        />
       ) : (
         <div className="relative">
           <PageLoadingIndicator active={isFetching && !isLoading} />
@@ -156,7 +173,7 @@ export default function ProductCodes() {
               </TBody>
             </Table>
           </TableScroll>
-          <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="products" loading={isFetching && !isLoading} />
+          <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="products" loading={isFetching && !isLoading} />
         </div>
       )}
       </ResultsRegion>

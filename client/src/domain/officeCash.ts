@@ -11,21 +11,28 @@ export interface OfficeCashRow extends OfficeCashEntry {
   byName: string;
 }
 
-export interface PettyView extends PettyVoucher {
+/** Web 0.1.0: a reversed voucher (POST /office-cash/:id/reverse): who reversed it, when and why; null while it stands. */
+export interface VoucherReversal {
+  reversedBy?: string | null;
+  reversedAt?: string | null;
+  reversalReason?: string | null;
+}
+
+export interface PettyView extends PettyVoucher, VoucherReversal {
   head: ExpenseHead;
   createdByName: string;
   decidedByName: string;
   statusLabel: string;
 }
 
-export interface ContraView extends ContraVoucher {
+export interface ContraView extends ContraVoucher, VoucherReversal {
   fromName: string;
   toName: string;
   typeLabel: string;
   createdByName: string;
 }
 
-export interface MdCashView extends MdCashVoucher {
+export interface MdCashView extends MdCashVoucher, VoucherReversal {
   createdByName: string;
 }
 

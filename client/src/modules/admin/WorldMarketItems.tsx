@@ -8,8 +8,10 @@ import { Check, Link2, Store, Unlink } from 'lucide-react';
 import { useId, useMemo, useState } from 'react';
 import { LoadFailed } from '../../components/messages';
 import { moreMatches, SearchSelect, type SelectOption } from '../../components/SearchSelect';
-import { Badge, Button, EmptyState, Modal, Pagination, ResultsRegion, Segmented, SkeletonTable, cx } from '../../components/ui';
+import { Badge, Button, Modal, Pagination, ResultsRegion, SkeletonTable, cx } from '../../components/ui';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { oneOf, text, useListFilters } from '../../hooks/useListFilters';
 import type { WmLinkView } from '../../api/adminViews';
 import type { WmShow } from '../../api/settings';
 import { DESK_ACCESS } from '../../auth/deskAccess';
@@ -25,6 +27,7 @@ import { toast } from '../../store/toast';
 import { SettingsShell } from './SettingsPage';
 
 type Show = WmShow;
+const SHOWN = ['CHECK', 'WM_ONLY', 'NONE'] as const satisfies readonly Show[];
 
 const LINK_TONE = { EXACT: 'emerald', NORMALISED: 'amber', MANUAL: 'indigo', WM_ONLY: 'violet', NONE: 'slate' } as const;
 const PAGE_SIZES = [25, 50, 100] as const;
@@ -45,8 +48,10 @@ export default function WorldMarketItems() {
   const actor = useActor();
   const admin = useAdminActions();
   const canEdit = actor.can(DESK_ACCESS.worldMarketEdit);
-  const [show, setShow] = useState<Show>('ALL');
-  const [q, setQ] = useState('');
+  // The links shown and the search in the address (27 Nov 2026: lost on refresh and Back before)
+  const f = useListFilters({ q: text(), show: oneOf(SHOWN, 'show') });
+  const show: Show = f.values.show || 'ALL';
+  const q = f.values.q;
   // One request when typing pauses, not one per key
   const search = useDebouncedValue(q.trim());
   const [page, setPage] = useState(1);
@@ -79,12 +84,10 @@ export default function WorldMarketItems() {
     setTarget(i ? { id: i.id, name: i.name, sku: i.sku, primaryUom: i.primaryUom, gstRate: i.gstRate } : null);
   };
   // A new filter or search starts again at the first page
-  const refine =
-    <T,>(set: (v: T) => void) =>
-    (v: T) => {
-      set(v);
-      setPage(1);
-    };
+  const refine = (change: () => void) => {
+    change();
+    setPage(1);
+  };
 
   const doUnlink = async (r: WmLinkView) => {
     const reason = await askNote({
@@ -109,37 +112,28 @@ export default function WorldMarketItems() {
   const c = data?.counts;
   return (
     <SettingsShell subtitle="Each product posts its Main stock to the plain Tally item and its World Market stock to the WM- item. Review the links A5's sync will use.">
-      {c && (
-        <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
-          {(
-            [
-              ['Exact twins', c.EXACT, 'emerald'],
-              ['Normalised (check)', c.NORMALISED, 'amber'],
-              ['Linked by hand', c.MANUAL, 'indigo'],
-              ['World Market only', c.WM_ONLY, 'violet'],
-              ['No WM- item yet', c.NONE, 'slate'],
-            ] as const
-          ).map(([label, n, tone]) => (
-            <div key={label} className="rounded-xl border border-slate-200 bg-white px-3 py-2">
-              <span className="block text-xs text-slate-500">{label}</span>
-              <span className={cx('text-lg font-semibold tabular-nums', tone === 'amber' && n > 0 ? 'text-amber-700' : 'text-slate-900')}>{n}</span>
-            </div>
-          ))}
-        </div>
-      )}
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <Segmented<Show>
-          value={show}
-          onChange={refine(setShow)}
-          options={[
-            { value: 'ALL', label: 'All' },
-            { value: 'CHECK', label: `To check${c?.check ? ` (${c.check})` : ''}` },
-            { value: 'WM_ONLY', label: 'WM-only' },
-            { value: 'NONE', label: 'No WM- item' },
-          ]}
-        />
-        <SearchFilterBar className="min-w-[12rem] flex-1" search={{ value: q, onChange: refine(setQ), placeholder: 'Filter by name, Tally name or SKU…', label: 'Filter World Market items' }} keysName="World Market items" />
-      </div>
+      {/* 29 Nov 2026 (owner's review): five count tiles above the bar repeated the chips' counts and pushed a phone's list below
+          the fold. The chips keep To check, WM-only and No WM- item with their counts; the links that are fine (exact twins,
+          normalised-name twins, linked by hand) are one line under the bar. */}
+      <SearchFilterBar
+        className="mb-2"
+        search={{ value: q, onChange: (v) => refine(() => f.set('q', v)), placeholder: 'Filter by name, Tally name or SKU…', label: 'Filter World Market items' }}
+        chips={{
+          id: 'show',
+          label: 'Links to show',
+          value: show === 'ALL' ? '' : show,
+          onChange: (v) => refine(() => f.set('show', v as (typeof SHOWN)[number] | '')),
+          options: [
+            { value: 'CHECK', label: 'To check', count: c?.check ?? null },
+            { value: 'WM_ONLY', label: 'WM-only', count: c?.WM_ONLY ?? null },
+            { value: 'NONE', label: 'No WM- item', count: c?.NONE ?? null },
+          ],
+        }}
+        count={{ total: data?.matching, noun: ['link', 'links'], loading: isLoading }}
+        onClear={() => refine(f.clear)}
+        keysName="World Market items"
+      />
+      {c && <p className="mb-3 text-xs text-slate-600">{wmLinkedLine(c)}</p>}
       {/* Everything the list shows takes this place (its first load, a failed read, the links, nothing matching, the pages),
           so a shorter answer never pulls the filter up while someone types */}
       <ResultsRegion aria-busy={isFetching || undefined}>
@@ -216,20 +210,11 @@ export default function WorldMarketItems() {
           ))}
         </ul>
         {data && rows.length === 0 && (
-          <EmptyState
-            icon={Store}
-            title={search || show !== 'ALL' ? 'No product matches this filter' : 'No World Market links to review'}
-            description={search || show !== 'ALL' ? 'Check the spelling, or show all the links.' : 'No product has a World Market stock item in Tally or World Market stock.'}
-            actionLabel={search || show !== 'ALL' ? 'Show all' : undefined}
-            onAction={
-              search || show !== 'ALL'
-                ? () => {
-                    setQ('');
-                    setShow('ALL');
-                    setPage(1);
-                  }
-                : undefined
-            }
+          <FilteredEmpty
+            filtered={!!search || show !== 'ALL'}
+            noun="links"
+            onClear={() => refine(f.clear)}
+            empty={{ icon: Store, title: 'No World Market links to review', description: 'No product has a World Market stock item in Tally or World Market stock.' }}
           />
         )}
         {data && data.matching > 0 && (
@@ -292,7 +277,7 @@ export default function WorldMarketItems() {
                 options={targetOptions}
                 onSearch={setTargetText}
                 loading={targetSearch.isFetching}
-                more={moreMatches(found?.length ?? 0, targetSearch.data?.total)}
+                more={moreMatches(found?.length ?? 0, targetSearch.data?.total, targetSearch.data?.capped)}
                 selectedLabel={target ? `${target.sku} — ${target.name}` : undefined}
                 searchPlaceholder="Name, SKU, brand or code"
                 placeholder="Search the main product…"
@@ -308,4 +293,13 @@ export default function WorldMarketItems() {
       </Modal>
     </SettingsShell>
   );
+}
+
+/**
+ * The links the chips do not count, in one line under the bar: "Linked: 1,204 exact twins, 37 by normalised name, 5 by hand."
+ * Every figure the five tiles showed is kept: the chips have To check, WM-only and No WM- item.
+ */
+export function wmLinkedLine(c: { EXACT: number; NORMALISED: number; MANUAL: number }): string {
+  const n = (v: number) => v.toLocaleString('en-IN');
+  return `Linked: ${n(c.EXACT)} exact twin${c.EXACT === 1 ? '' : 's'}, ${n(c.NORMALISED)} by normalised name, ${n(c.MANUAL)} by hand.`;
 }

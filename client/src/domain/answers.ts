@@ -13,8 +13,7 @@ import type { CreditNoteView, InvoiceForCredit, ReturnView } from './creditNotes
 import type { ReceiveIncomingForm, ReceiveIncomingResult } from './intercompany';
 import type { DamageLogView } from './inventory';
 import type { OrderAuditEntry } from './orders';
-import type { BillView, ExpectedLine, PaymentView, SupplierView, UnbilledGrn } from './payables';
-import type { CustomerPriceRow } from './pricing';
+import type { BillView, ExpectedLine, PaymentView, UnbilledGrn } from './payables';
 import type { GrnView, OpeningNow, PoView } from './purchase';
 import type { ReorderSuggestion } from './reorder';
 import type { StockDocView } from './stockDocs';
@@ -51,8 +50,6 @@ export interface DeskOverview {
   recent: (OrderAuditEntry & { orderNo: string | null })[];
 }
 
-/** A customer's own prices beside the list price at their level. */
-export type CustomerPrices = CustomerPriceRow[];
 /** Every credit note, latest first. */
 export type CreditNoteList = CreditNoteView[];
 /** Invoices that can take a credit note. */
@@ -92,8 +89,6 @@ export type YardList = YardRow[];
 export type PoList = PoView[];
 /** Receiving notes, newest first. */
 export type GrnList = GrnView[];
-/** Suppliers with their payables. */
-export type SupplierList = SupplierView[];
 /** Supplier bills, newest first. */
 export type BillList = BillView[];
 /** Inspected receiving notes not billed yet. */

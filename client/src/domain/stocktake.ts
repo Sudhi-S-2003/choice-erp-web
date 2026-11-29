@@ -7,6 +7,7 @@ export const SCOPE_LABEL: Record<CountScope, string> = { ITEMS: 'Items', GROUP: 
 export const COUNT_STATUS_LABEL: Record<CountStatus, string> = {
   OPEN: 'Counting',
   AWAITING_APPROVAL: 'Awaiting approval',
+  APPROVING: 'Going into stock',
   APPROVED: 'Adjusted',
   REJECTED: 'Rejected',
   MATCHED: 'No variance',
@@ -27,17 +28,29 @@ export interface CountSheet {
   assignedTo: string;
   assigneeName: string;
   submittedAt: string | null;
-  lines: { id: string; batchNumber: string; expiryDate: string; itemName: string; sku: string; uom: string; precision: number; countedQty: number | null }[];
+  /** The whole sheet's batches, and how many are counted (saved). */
+  lineCount: number;
+  countedLines: number;
+  /** One page of the sheet, in its order; `id` is the batch. */
+  lines: { id: string; lineNo: number; batchNumber: string; lot?: number | null; expiryDate: string; binCode: string | null; itemName: string; sku: string; uom: string; precision: number; countedQty: number | null }[];
+  /** The lines of the page's filter. */
+  total: number;
+  capped: boolean;
 }
 
 /** A count line with its batch and item, and the variance's value at cost. */
 export interface CountLineView extends StockCountLine {
   batchNumber: string;
+  /** S3 A6: the lot (1 for the first). */
+  lot?: number | null;
   expiryDate: string;
   itemName: string;
   uom: string;
   precision: number;
   value: number;
+  /** Why it could not go into stock; null when it could. */
+  heldReason: string | null;
+  postedAt: string | null;
 }
 
 /** Supervisor's view of a count: system quantity and variance once it is submitted. */
@@ -47,7 +60,18 @@ export interface CountView extends Omit<StockCount, 'lines'> {
   godown: string;
   assigneeName: string;
   decidedByName: string | null;
-  varianceValue: number;
+  /** Net variance at cost; null for those who do not see cost. */
+  varianceValue: number | null;
+  lineCount: number;
+  countedLines: number;
+  varianceLines: number;
+  postedLines: number;
+  heldLines: number;
+  /** How far an approved count's posting is (null until it is approved, and in lists). */
+  progress: { toPost: number; posted: number; held: number; stopped: boolean } | null;
+  /** The ADJ- documents its approvals posted, the latest approval's first. */
+  adjustments: { docId: string; docNo: string; run: number | null; lines: number | null }[];
+  /** A page of its lines, or the first with a variance on a card. */
   lines: CountLineView[];
 }
 
@@ -60,6 +84,8 @@ export interface CountDue {
   assignedTo: string;
   assigneeName: string;
   batches: number;
+  /** More than the 1,000 counted. */
+  batchesCapped?: boolean;
 }
 
 /** A count in progress (godown app). */

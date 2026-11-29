@@ -30,17 +30,21 @@ import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { SkeletonMetricGrid, SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed } from '../../components/messages';
-import { countOf, plural, shortName } from '../../lib/format';
+import { countOf, countText, LIST_COUNT_CAP, plural, shortName } from '../../lib/format';
 import { Badge, Button, CreditStageBadge, KpiTile, ORDER_STATUS, PageHeader, SectionTitle, Segmented, cx, Table, TableScroll, TBody, TD, TH, THead, TR, MetricGrid, Tooltip } from '../../components/ui';
 import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useDashboard, useFleetBoard } from '../../hooks/useApi';
 import { useAnalyticsActions } from '../../hooks/useAnalyticsActions';
-import type { DashboardView, MarginRowView } from '../../api/analyticsViews';
-import { formatDate, formatINR, formatINRCompact, formatKm, formatMinutes, formatQty } from '../../lib/format';
+import type { CardKey } from '../../api/analytics';
+import type { DashboardView, MarginRowView, PushTheseView } from '../../api/analyticsViews';
+import { useSession } from '../../auth/session';
+import { nearExpiryTarget } from '../../desks/nearExpiryRoute';
+import { formatINR, formatINRCompact, formatKm, formatMinutes, formatQty } from '../../lib/format';
+import { businessToday, dayPart, formatBusinessDate, formatInstant } from '../../lib/time';
 import type { DashboardPeriod } from '../../domain/dashboard';
 import type { MarginBy } from '../../domain/pricing';
-import { DISCREPANCY_LABELS } from '../../domain/inventory';
+import { batchLabel, DISCREPANCY_LABELS } from '../../domain/inventory';
 import { useDashboardPeriod } from '../../store/dashboardPeriod';
 import type { CustomerType, OrderStatus } from '../../types';
 import { BUCKET_STYLE, CUSTOMER_TYPE_LABEL } from '../billing/Customers';
@@ -49,6 +53,7 @@ import { HBar, Legend, StackedColumns, type Series } from './charts';
 import { lowStockTitle } from './dashboardWords';
 import { useNotYetInTally } from '../../hooks/useApi';
 import { Link } from 'react-router-dom';
+import { TallyFreshness } from '../../components/TallyFreshness';
 
 // Reference categorical palette, slots 1–4 in their validated order (adjacent CVD ΔE ≥ 9).
 const TYPE_SERIES: Series[] = [
@@ -64,12 +69,29 @@ const PERIOD_LABEL: Record<DashboardPeriod, string> = { TODAY: 'today', MTD: 'mo
 
 const pct = (n: number | null) => (n == null ? '—' : `${n.toFixed(1)}%`);
 
-function Card({ title, action, children, className }: { title: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
+/** What a missing card says in place of its figures; null when they are all there. */
+export function missingWords(cards: DashboardView['cards'], ...keys: CardKey[]): string | null {
+  const states = keys.map((k) => cards[k]?.state);
+  if (states.includes('TOO_LARGE')) return 'Too much to add up for these days. Choose a shorter period.';
+  if (states.includes('UNAVAILABLE')) return 'Not available right now. The other figures are not affected; try Refresh in a minute.';
+  return null;
+}
+
+/** `missing`: why its figures are not there, shown in their place. */
+function Card({ title, action, children, className, missing }: { title: ReactNode; action?: ReactNode; children: ReactNode; className?: string; missing?: string | null }) {
   return (
     <section className={cx('card p-5', className)}>
       <SectionTitle action={action}>{title}</SectionTitle>
-      {children}
+      {missing ? <Missing words={missing} /> : children}
     </section>
+  );
+}
+
+function Missing({ words }: { words: string }) {
+  return (
+    <p role="status" className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> {words}
+    </p>
   );
 }
 
@@ -115,9 +137,9 @@ function TallyCount() {
   if (!data) return null;
   return (
     <Link to="/admin/settings/tally" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-white px-4 py-2 text-sm ring-1 ring-inset ring-slate-200 hover:bg-slate-50">
-      <span className="font-semibold text-slate-800">{data.count} not yet in Tally</span>
-      {data.needsPerson > 0 && <span className="font-semibold text-rose-700">{data.needsPerson} need a person</span>}
-      {data.differences > 0 && <span className="font-semibold text-amber-700">{data.differences} differ from Tally</span>}
+      <span className="font-semibold text-slate-800">{countText(data.count, data.atLeast && data.count >= 10_000)} not yet in Tally</span>
+      {data.needsPerson > 0 && <span className="font-semibold text-rose-700">{countText(data.needsPerson, data.atLeast && data.needsPerson >= 10_000)} need a person</span>}
+      {data.differences > 0 && <span className="font-semibold text-amber-700">{countText(data.differences, data.atLeast && data.differences >= LIST_COUNT_CAP)} differ from Tally</span>}
     </Link>
   );
 }
@@ -139,7 +161,7 @@ export default function Dashboard() {
       </div>
     ) : (
       <div className="space-y-5">
-        <PageHeader eyebrow={new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} title="Dashboard" subtitle="Reading the figures from every desk…" />
+        <PageHeader eyebrow={formatBusinessDate(businessToday(), 'long')} title="Dashboard" subtitle="Reading the figures from every desk…" />
         <SkeletonMetricGrid count={8} />
         <div className="grid gap-5 lg:grid-cols-2">
           <SkeletonTable columns={4} rows={5} tableOnly label="Loading the dashboard…" />
@@ -156,16 +178,21 @@ export default function Dashboard() {
   const go = (rule: Parameters<typeof may>[0], to: string) => (may(rule) ? () => navigate(to) : undefined);
   const orders = (q: Record<string, string>) => go(DESK_ACCESS.ordersView, `/billing/orders?${new URLSearchParams(q)}`);
   const k = d.kpis;
+  // A card whose service did not answer shows why in its place; its blank figures never show
+  const off = (...keys: CardKey[]) => missingWords(d.cards, ...keys);
+  const fig = (key: CardKey, shown: string) => (off(key) ? '—' : shown);
+  const subOf = (key: CardKey, shown: string) => (off(key) ? 'Not available right now' : shown);
+  const salesAsOf = d.cards.sales?.state === 'OK' && d.cards.sales.cached ? d.cards.sales.asOf : null;
   const typeMax = Math.max(...d.typeSplit.map((t) => t.total));
   const ageMax = Math.max(...d.ageing.map((a) => a.amount));
-  const hour = new Date().getHours();
+  const part = dayPart(actor.displayTimeZone);
 
   return (
     <div className="space-y-5">
       <PageHeader
-        eyebrow={new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
-        title={`Good ${hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}${user && actor.heldByName(DESK_BY_NAME.mdOwn) ? `, ${shortName(user.fullName).split(' ')[0]}` : ''}`}
-        subtitle="Live from every desk, for the book in use."
+        eyebrow={formatBusinessDate(businessToday(), 'long')}
+        title={`Good ${part}${user && actor.heldByName(DESK_BY_NAME.mdOwn) ? `, ${shortName(user.fullName).split(' ')[0]}` : ''}`}
+        subtitle={`Live from every desk, for the book in use.${salesAsOf ? ` Sales figures as at ${formatInstant(salesAsOf)}.` : ''}`}
         actions={
           <>
             <Button variant="secondary" offline="pause" disabled={isFetching} busy={refresh.isPending} busyLabel="Refreshing…" onClick={() => refresh.mutate(undefined)} aria-label="Refresh the figures">
@@ -192,11 +219,13 @@ export default function Dashboard() {
         }
       />
       <TallyCount />
+      <TallyFreshness className="mb-4" />
 
       {/* KPI row: today and month to date regardless of the period switch */}
       <MetricGrid columns={4}>
-        <KpiTile icon={<IndianRupee className="h-5 w-5" />} label="Net sales today" value={formatINR(k.salesToday)} sub={`${countOf(k.invoicesToday, 'invoice')} · incl. GST${k.returnsToday > 0 ? ` · returns ${formatINR(k.returnsToday)}` : ''}`} onClick={orders({ from: d.today })} />
-        <KpiTile icon={<BarChart3 className="h-5 w-5" />} label="Net sales month to date" value={formatINR(k.salesMtd)} sub={`${k.invoicesMtd} invoices since ${formatDate(monthStart)}${k.returnsMtd > 0 ? ` · gross ${formatINR(k.grossMtd)} − returns ${formatINR(k.returnsMtd)}` : ''}`} onClick={orders({ from: monthStart })} />
+        <KpiTile icon={<IndianRupee className="h-5 w-5" />} label="Net sales today" value={fig('sales', formatINR(k.salesToday))} sub={subOf('sales', `${countOf(k.invoicesToday, 'invoice')} · incl. GST${k.returnsToday > 0 ? ` · returns ${formatINR(k.returnsToday)}` : ''}`)} onClick={orders({ from: d.today })} />
+        <KpiTile icon={<BarChart3 className="h-5 w-5" />} label="Net sales month to date" value={fig('sales', formatINR(k.salesMtd))} sub={subOf('sales', `${k.invoicesMtd} invoices since ${formatBusinessDate(monthStart)}${k.returnsMtd > 0 ? ` · gross ${formatINR(k.grossMtd)} − returns ${formatINR(k.returnsMtd)}` : ''}`)} onClick={orders({ from: monthStart })} />
+        {d.costShown && off('margin') && <KpiTile icon={<Percent className="h-5 w-5" />} accent="emerald" label="Gross margin MTD" value="—" sub="Not available right now" />}
         {k.marginMtd && (
           <KpiTile
             icon={<Percent className="h-5 w-5" />}
@@ -212,22 +241,22 @@ export default function Dashboard() {
             onClick={orders({ from: monthStart })}
           />
         )}
-        <KpiTile icon={<Wallet className="h-5 w-5" />} accent="emerald" label="Collected today" value={formatINR(k.collectionsToday)} sub={`${countOf(k.receiptsToday, 'receipt')} · all modes`} onClick={go(DESK_ACCESS.receiptsView, `/billing/receipts?from=${d.today}`)} />
-        <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="emerald" label="Collected month to date" value={formatINR(k.collectionsMtd)} sub="Counter, delivery & old-bill receipts" onClick={go(DESK_ACCESS.receiptsView, `/billing/receipts?from=${monthStart}`)} />
-        <KpiTile icon={<Banknote className="h-5 w-5" />} accent="violet" label="Receivables" value={formatINR(k.receivables)} sub="Bill-wise outstanding, all customers" onClick={go(DESK_ACCESS.receivablesView, '/billing/customers')} />
-        <KpiTile icon={<ShieldAlert className="h-5 w-5" />} accent="rose" label="Overdue" value={formatINR(k.overdue)} sub={`${countOf(k.overdueCustomers, 'customer')} past due date`} onClick={go(DESK_ACCESS.receivablesView, '/billing/customers?overdue=1')} />
+        <KpiTile icon={<Wallet className="h-5 w-5" />} accent="emerald" label="Collected today" value={fig('collections', formatINR(k.collectionsToday))} sub={subOf('collections', `${countOf(k.receiptsToday, 'receipt')} · all modes`)} onClick={go(DESK_ACCESS.receiptsView, `/billing/receipts?from=${d.today}`)} />
+        <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="emerald" label="Collected month to date" value={fig('collections', formatINR(k.collectionsMtd))} sub={subOf('collections', 'Counter, delivery & old-bill receipts')} onClick={go(DESK_ACCESS.receiptsView, `/billing/receipts?from=${monthStart}`)} />
+        <KpiTile icon={<Banknote className="h-5 w-5" />} accent="violet" label="Receivables" value={fig('receivables', formatINR(k.receivables))} sub={subOf('receivables', 'Bill-wise outstanding, all customers')} onClick={go(DESK_ACCESS.receivablesView, '/billing/customers')} />
+        <KpiTile icon={<ShieldAlert className="h-5 w-5" />} accent="rose" label="Overdue" value={fig('receivables', formatINR(k.overdue))} sub={subOf('receivables', `${countOf(k.overdueCustomers, 'customer')} past due date`)} onClick={go(DESK_ACCESS.receivablesView, '/billing/customers?overdue=1')} />
         <KpiTile
           icon={<Truck className="h-5 w-5" />}
           accent="teal"
           label="Cash with drivers"
-          value={formatINR(d.fleet.cashWithDrivers)}
-          sub={d.fleet.cashWithCollectors > 0 ? `+ ${formatINR(d.fleet.cashWithCollectors)} with collectors, not yet at billing` : 'Collected on delivery, not yet handed over'}
+          value={fig('custody', formatINR(d.fleet.cashWithDrivers))}
+          sub={subOf('custody', d.fleet.cashWithCollectors > 0 ? `+ ${formatINR(d.fleet.cashWithCollectors)} with collectors, not yet at billing` : 'Collected on delivery, not yet handed over')}
           onClick={go(DESK_ACCESS.counterView, '/billing/counter#handover')}
         />
       </MetricGrid>
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
-        <Card title="Sales — last 14 days" action={<Legend series={TYPE_SERIES} />}>
+        <Card missing={off('sales')} title="Sales — last 14 days" action={<Legend series={TYPE_SERIES} />}>
           <StackedColumns
             series={TYPE_SERIES}
             data={d.trend.map((t) => ({
@@ -237,7 +266,7 @@ export default function Dashboard() {
               tooltip: (
                 <>
                   <div className="mb-1.5 flex justify-between font-semibold text-slate-900">
-                    <span>{new Date(t.date).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}</span>
+                    <span>{formatBusinessDate(t.date, 'weekdayDayMonth')}</span>
                     <span className="tabular-nums">{formatINR(t.total)}</span>
                   </div>
                   {TYPE_SERIES.map((s) => (
@@ -256,13 +285,13 @@ export default function Dashboard() {
                 </>
               ),
             }))}
-            xLabel={(date, i) => (i % 2 === 1 || i === 13 ? new Date(date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '')}
+            xLabel={(date, i) => (i % 2 === 1 || i === 13 ? formatBusinessDate(date, 'dayMonth') : '')}
             onSelect={may(DESK_ACCESS.ordersView) ? (date) => orders({ from: date, to: date })?.() : undefined}
           />
           <p className="mt-1 text-xs text-slate-400">Invoiced value incl. GST by day; Sundays are closed. Hover a day for the split{may(DESK_ACCESS.ordersView) ? ', click it for the invoices' : ''}.</p>
         </Card>
 
-        <Card title={`By customer type · ${PERIOD_LABEL[period]}`}>
+        <Card missing={off('sales')} title={`By customer type · ${PERIOD_LABEL[period]}`}>
           <div className="space-y-3">
             {d.typeSplit.map((t, i) => (
               <div key={t.type}>
@@ -291,7 +320,7 @@ export default function Dashboard() {
       </div>
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-        <Card title="Receivables ageing" action={<DrillLink onClick={go(DESK_ACCESS.receivablesView, '/billing/customers')}>All customers</DrillLink>}>
+        <Card missing={off('receivables')} title="Receivables ageing" action={<DrillLink onClick={go(DESK_ACCESS.receivablesView, '/billing/customers')}>All customers</DrillLink>}>
           <div className="space-y-3">
             {d.ageing.map((a) => (
               <Drill key={a.key} onClick={go(DESK_ACCESS.receivablesView, `/billing/customers?bucket=${a.key}`)} className="group block w-full text-left [@media(pointer:coarse)]:min-h-[44px]">
@@ -309,7 +338,7 @@ export default function Dashboard() {
           </div>
         </Card>
 
-        <Card title="Top 5 overdue risk" action={<span className="text-xs text-slate-400">ranked by ₹ overdue × days</span>}>
+        <Card missing={off('receivables')} title="Top 5 overdue risk" action={<span className="text-xs text-slate-400">ranked by ₹ overdue × days</span>}>
           {d.topRisk.length === 0 ? (
             <p className="text-sm text-slate-500">Nothing overdue.</p>
           ) : (
@@ -336,12 +365,17 @@ export default function Dashboard() {
       </div>
 
       {/* A3: margin by item, brand or customer for the period (lowest first), and the after-tax discounts given. */}
+      {d.costShown && off('margin') && (
+        <Card title={`Margin · ${PERIOD_LABEL[period]}`} missing={off('margin')}>
+          {null}
+        </Card>
+      )}
       {d.marginViews && (
-        <MarginCard views={d.marginViews} live={!d.costEstimated} discounts={d.discountsGiven} periodLabel={PERIOD_LABEL[period]} onReport={go(DESK_ACCESS.reportMargin, `/reports?report=MARGIN&from=${d.from}&to=${d.today}`)} />
+        <MarginCard views={d.marginViews} live={!d.costEstimated} discounts={off('sales') ? null : d.discountsGiven} periodLabel={PERIOD_LABEL[period]} onReport={go(DESK_ACCESS.reportMargin, `/reports?report=MARGIN&from=${d.from}&to=${d.today}`)} />
       )}
 
       {/* A2: receivables and overdue per collection owner (Tally Sundry Debtors sub-group). */}
-      <Card title="Receivables by collection owner" action={<DrillLink onClick={go(DESK_ACCESS.receivablesView, '/billing/customers')}>Customers & dues</DrillLink>}>
+      <Card missing={off('receivables')} title="Receivables by collection owner" action={<DrillLink onClick={go(DESK_ACCESS.receivablesView, '/billing/customers')}>Customers & dues</DrillLink>}>
         {d.byOwner.length === 0 ? (
           <p className="text-sm text-slate-500">Nothing outstanding.</p>
         ) : (
@@ -370,12 +404,12 @@ export default function Dashboard() {
         )}
       </Card>
 
-      <Card title={`Order flow · stage times ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={go(DESK_ACCESS.ordersView, '/billing/orders')}>All orders</DrillLink>}>
+      <Card missing={off('flow')} title={`Order flow · stage times ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={go(DESK_ACCESS.ordersView, '/billing/orders')}>All orders</DrillLink>}>
         <div className="grid gap-2 sm:grid-cols-3 xl:grid-cols-9">
           {FLOW.map((s) => (
             <Drill key={s} onClick={orders({ status: s })} className="rounded-xl border border-slate-200 px-3 py-2 text-left transition" hover="hover:border-brand-200 hover:bg-brand-50/40">
               <span className="block text-xs text-slate-500">{ORDER_STATUS[s].label}</span>
-              <span className="text-xl font-semibold tabular-nums text-slate-900">{d.flow.byStatus[s] ?? 0}</span>
+              <span className="text-xl font-semibold tabular-nums text-slate-900">{countText(d.flow.byStatus[s] ?? 0, d.flow.byStatusCapped.has(s))}</span>
             </Drill>
           ))}
         </div>
@@ -417,6 +451,7 @@ export default function Dashboard() {
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
         <Card
+          missing={off('stock')}
           title={
             <span>
               Godown health {d.costShown && <Estimate d={d} />}
@@ -458,7 +493,7 @@ export default function Dashboard() {
           </div>
         </Card>
 
-        <Card title={lowStockTitle(d.lowStock.length)} action={<DrillLink onClick={go(DESK_ACCESS.itemsView, '/admin/stock?filter=low')}>Reorder list</DrillLink>}>
+        <Card missing={off('lowStock')} title={off('lowStock') ? 'Low stock' : lowStockTitle(d.lowStock.length, d.lowStockCapped)} action={<DrillLink onClick={go(DESK_ACCESS.itemsView, '/admin/stock?filter=low')}>Reorder list</DrillLink>}>
           {d.lowStock.length === 0 ? (
             <p className="text-sm text-slate-500">Every item is above its reorder level.</p>
           ) : (
@@ -489,9 +524,12 @@ export default function Dashboard() {
         </Card>
       </div>
 
+      {/* 0.1.0 (A8): batches to push before they expire; the full list is the near-expiry page of the person's own desk */}
+      {d.pushThese && <PushTheseCard push={d.pushThese} />}
+
       {/* A4: returns, write-offs and adjustments, and where the cash is. The MD views; every manual stock document is listed. */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-        <Card title={`Sales, returns & net · ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={go(DESK_ACCESS.reportCreditNotes, `/reports?report=CREDIT_NOTES&from=${d.from}&to=${d.today}`)}>Credit notes</DrillLink>}>
+        <Card missing={off('sales')} title={`Sales, returns & net · ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={go(DESK_ACCESS.reportCreditNotes, `/reports?report=CREDIT_NOTES&from=${d.from}&to=${d.today}`)}>Credit notes</DrillLink>}>
           <div className="grid grid-cols-1 gap-2 text-center min-[420px]:grid-cols-3">
             {[
               ['Gross', d.returns.gross],
@@ -516,26 +554,29 @@ export default function Dashboard() {
           </ul>
           <div className="mt-2 flex flex-wrap gap-1.5">
             {d.returns.pct != null && <Badge>{d.returns.pct}% of gross</Badge>}
-            {d.returns.awaitingApproval > 0 && <Badge tone="amber">{d.returns.awaitingApproval} waiting for approval · {formatINR(d.returns.awaitingApprovalValue)}</Badge>}
-            {d.returns.withGodown > 0 && <Badge tone="blue">{countOf(d.returns.withGodown, 'return')} with the godown</Badge>}
-            {d.returns.notReceivedOpen > 0 && <Badge tone="rose">{d.returns.notReceivedOpen} with goods not received</Badge>}
-            {d.returns.onAccount > 0 && <Badge tone="violet">{formatINR(d.returns.onAccount)} credit on account</Badge>}
+            {!off('creditNotes') && d.returns.awaitingApproval > 0 && <Badge tone="amber">{d.returns.awaitingApproval} waiting for approval · {formatINR(d.returns.awaitingApprovalValue)}</Badge>}
+            {!off('returnsInspection') && d.returns.withGodown > 0 && <Badge tone="blue">{countOf(d.returns.withGodown, 'return')} with the godown</Badge>}
+            {!off('returnsInspection') && d.returns.notReceivedOpen > 0 && <Badge tone="rose">{countText(d.returns.notReceivedOpen, d.returns.notReceivedOpenCapped)} with goods not received</Badge>}
+            {off('creditNotes', 'returnsInspection') && <Badge tone="amber">Some figures are not available right now</Badge>}
+            {!off('creditNotes') && d.returns.onAccount > 0 && <Badge tone="violet">{formatINR(d.returns.onAccount)} credit on account</Badge>}
           </div>
         </Card>
         <Card title="Cash position" action={<DrillLink onClick={go(DESK_ACCESS.reportOfficeCash, `/reports?report=OFFICE_CASH&from=${d.from}&to=${d.today}`)}>Office cash book</DrillLink>}>
           <div className="grid grid-cols-1 gap-2 text-center min-[400px]:grid-cols-2 sm:grid-cols-4">
             {[
-              ['Office cash', d.cash.officeBalance],
-              ['In the drawer', d.cash.inDrawer],
-              ['With drivers', d.cash.withDrivers],
-              ['With collectors', d.cash.withCollectors],
+              ['Office cash', off('officeCash') ? null : d.cash.officeBalance],
+              ['In the drawer', off('drawer') ? null : d.cash.inDrawer],
+              ['With drivers', off('custody') ? null : d.cash.withDrivers],
+              ['With collectors', off('custody') ? null : d.cash.withCollectors],
             ].map(([label, v]) => (
               <div key={label as string} className="rounded-xl bg-slate-50 px-2 py-3">
                 <div className="text-xs text-slate-500">{label}</div>
-                <div className="font-display text-base font-semibold tabular-nums">{formatINR(v as number)}</div>
+                <div className="font-display text-base font-semibold tabular-nums">{v === null ? '—' : formatINR(v as number)}</div>
               </div>
             ))}
           </div>
+          {off('officeCash') && <Missing words={off('officeCash')!} />}
+          {!off('officeCash') && (
           <ul className="mt-3 divide-y divide-slate-100 text-sm tabular-nums">
             {[
               ['Counter closings in', d.cash.fromClosings],
@@ -551,10 +592,11 @@ export default function Dashboard() {
               </li>
             ))}
           </ul>
+          )}
           <p className="mt-2 text-xs text-slate-500">{PERIOD_LABEL[period].charAt(0).toUpperCase() + PERIOD_LABEL[period].slice(1)}, except the four balances above, which are as of now. The change float stays outside the books.</p>
         </Card>
       </div>
-      <Card title={`Stock adjustments & write-offs · ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={go(DESK_ACCESS.reportStockDocs, `/reports?report=STOCK_DOCS&from=${d.from}&to=${d.today}`)}>Report</DrillLink>}>
+      <Card missing={off('stockDocs')} title={`Stock adjustments & write-offs · ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={go(DESK_ACCESS.reportStockDocs, `/reports?report=STOCK_DOCS&from=${d.from}&to=${d.today}`)}>Report</DrillLink>}>
         <div className="grid gap-2 text-center sm:grid-cols-4">
           {[
             ['Written off', d.stockDocs.writeOffs.value, `${countOf(d.stockDocs.writeOffs.count, 'document')}`],
@@ -597,6 +639,7 @@ export default function Dashboard() {
             </Table>
           </TableScroll>
         )}
+        {d.stockDocs.manualCapped && <p className="mt-2 text-xs text-slate-600">The newest {d.stockDocs.manual.length} of the period; the rest are in the report.</p>}
       </Card>
 
       {/* E: purchase & payables (live). The tiles above are unchanged. */}
@@ -606,43 +649,42 @@ export default function Dashboard() {
             icon={<Wallet className="h-5 w-5" />}
             accent="violet"
             label="Payables"
-            value={formatINR(d.purchase.payables)}
-            sub="Open supplier bills, opening balances included"
+            value={fig('payables', formatINR(d.purchase.payables))}
+            sub={subOf('payables', 'Open supplier bills, opening balances included')}
             onClick={go(DESK_ACCESS.reportPurchase, '/purchase/reports?report=PAYABLES')}
           />
           <KpiTile
             icon={<ShieldAlert className="h-5 w-5" />}
             accent="rose"
             label="Payables overdue"
-            value={formatINR(d.purchase.payablesOverdue)}
-            sub={`${countOf(d.purchase.overdueSuppliers, 'supplier')} past due date`}
+            value={fig('payables', formatINR(d.purchase.payablesOverdue))}
+            sub={subOf('payables', `${countOf(d.purchase.overdueSuppliers, 'supplier')} past due date`)}
             onClick={go(DESK_ACCESS.reportPurchase, '/purchase/reports?report=PAYABLES')}
           />
           <KpiTile
             icon={<ClipboardList className="h-5 w-5" />}
             accent="amber"
             label="POs awaiting approval"
-            value={d.purchase.posAwaitingApproval}
-            sub={
-              !d.purchase.posAwaitingApproval
+            value={fig('purchaseQueue', String(d.purchase.posAwaitingApproval))}
+            sub={subOf('purchaseQueue', !d.purchase.posAwaitingApproval
                 ? 'Nothing waiting for the supervisor'
                 : d.purchase.posAwaitingApprovalValue != null
                   ? `${formatINR(d.purchase.posAwaitingApprovalValue)} above the limit`
-                  : 'Above the approval limit'
-            }
+                  : 'Above the approval limit')}
             onClick={go(DESK_ACCESS.poView, '/admin/purchase-approvals')}
           />
           <KpiTile
             icon={<PackageSearch className="h-5 w-5" />}
             accent="teal"
             label="Receiving notes to inspect"
-            value={d.purchase.grnsAwaitingInspection}
-            sub={`${countOf(d.purchase.billsAwaitingAcceptance, 'bill difference')} · ${countOf(d.purchase.countsAwaitingApproval, 'stock count')} to approve`}
+            value={fig('purchaseQueue', String(d.purchase.grnsAwaitingInspection))}
+            sub={subOf('purchaseQueue', `${countOf(d.purchase.billsAwaitingAcceptance, 'bill difference')} · ${off('countsWaiting') ? 'stock counts not available' : `${countOf(d.purchase.countsAwaitingApproval, 'stock count')} to approve`}`)}
             onClick={go(DESK_ACCESS.grnView, '/purchase/receiving')}
           />
         </MetricGrid>
         <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-500">
           <CalendarCheck className="h-3.5 w-3.5" /> Payables by days past due:
+          {off('payables') && 'not available right now'}
           {d.purchase.payablesAgeing.map((b) => (
             <span key={b.key} className="inline-flex items-center gap-1 rounded-lg bg-slate-50 px-2 py-1 ring-1 ring-inset ring-slate-200">
               <span className={cx('h-2 w-2 rounded-full', BUCKET_STYLE[b.key].bar)} /> {b.label} <b className="tabular-nums text-slate-800">{formatINR(b.amount)}</b>
@@ -652,13 +694,13 @@ export default function Dashboard() {
       </Card>
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-        <Card title="Fleet today" action={<DrillLink onClick={go(DESK_ACCESS.tripsView, '/billing/dispatch')}>Dispatch</DrillLink>}>
+        <Card missing={off('fleet') && off('custody') ? off('fleet') : null} title="Fleet today" action={<DrillLink onClick={go(DESK_ACCESS.tripsView, '/billing/dispatch')}>Dispatch</DrillLink>}>
           <div className="grid grid-cols-1 gap-2 text-center min-[400px]:grid-cols-2 sm:grid-cols-4">
             {[
-              ['On the road', d.fleet.tripsOnRoad, `of ${d.fleet.vehicles} vehicles`],
-              ['Loading', d.fleet.tripsLoading, 'security check / release'],
-              ['Released', d.fleet.tripsStaged, 'waiting to start'],
-              ['Km today', formatKm(d.fleet.kmToday), `${countOf(d.fleet.tripsClosedToday, 'trip')} closed`],
+              ['On the road', fig('fleet', String(d.fleet.tripsOnRoad)), subOf('fleet', `of ${d.fleet.vehicles} vehicles`)],
+              ['Loading', fig('fleet', String(d.fleet.tripsLoading)), 'security check / release'],
+              ['Released', fig('fleet', String(d.fleet.tripsStaged)), 'waiting to start'],
+              ['Km today', fig('fleet', formatKm(d.fleet.kmToday)), subOf('fleet', `${countOf(d.fleet.tripsClosedToday, 'trip')} closed`)],
             ].map(([label, v, sub]) => (
               <div key={label as string} className="rounded-xl bg-slate-50 px-2 py-3">
                 <div className="text-xl font-semibold tabular-nums">{v}</div>
@@ -672,7 +714,7 @@ export default function Dashboard() {
               <span className="flex items-center gap-1.5 text-yellow-900">
                 <Banknote className="h-4 w-4" /> Cash held, not yet with billing
               </span>
-              <b className="tabular-nums text-yellow-950">{formatINR(d.fleet.cashWithDrivers + d.fleet.cashWithCollectors)}</b>
+              <b className="tabular-nums text-yellow-950">{fig('custody', formatINR(d.fleet.cashWithDrivers + d.fleet.cashWithCollectors))}</b>
             </div>
             {d.fleet.custody.map((c) => (
               <div key={`${c.kind}-${c.userId}`} className="mt-1 flex justify-between gap-2 text-xs text-yellow-900">
@@ -686,7 +728,7 @@ export default function Dashboard() {
           </Drill>
         </Card>
 
-        <Card title={`Staff · ${PERIOD_LABEL[period]}`} action={<Users className="h-4 w-4 text-slate-400" />}>
+        <Card missing={off('staff')} title={`Staff · ${PERIOD_LABEL[period]}`} action={<Users className="h-4 w-4 text-slate-400" />}>
           <div className="grid gap-4 lg:grid-cols-3">
             <StaffTable
               head={['Billing', 'Orders', 'Invoiced']}
@@ -705,23 +747,25 @@ export default function Dashboard() {
               onRow={may(DESK_ACCESS.ordersView) ? (id) => orders({ driver: id, deliveredFrom: d.from, deliveredTo: d.today })?.() : undefined}
             />
           </div>
+          {d.staff.capped && <p className="mt-2 text-xs text-slate-600">More people do these jobs than are listed here.</p>}
         </Card>
       </div>
 
-      <FleetYardsCard mismatches={d.exceptions.locationMismatches.count} periodLabel={PERIOD_LABEL[period]} onOpen={go(DESK_ACCESS.fleetBoardView, '/admin/fleet')} />
+      <FleetYardsCard mismatches={off('tripExceptions') ? null : d.exceptions.locationMismatches.count} periodLabel={PERIOD_LABEL[period]} onOpen={go(DESK_ACCESS.fleetBoardView, '/admin/fleet')} />
 
       <Card title={`Exceptions · ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={go(DESK_ACCESS.activityView, `/admin/activity?from=${d.from}`)}>Activity log</DrillLink>}>
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          <ExceptionBlock title="Credit overrides granted" icon={<ShieldAlert className="h-4 w-4" />} onClick={orders({ credit: 'OVERRIDDEN', from: d.from })}>
+          <ExceptionBlock missing={off('creditExceptions')} title="Credit overrides granted" icon={<ShieldAlert className="h-4 w-4" />} onClick={orders({ credit: 'OVERRIDDEN', from: d.from })}>
             <div className="font-display text-2xl font-semibold tabular-nums">{d.exceptions.creditOverrides.count}</div>
             <div className="text-xs text-slate-500">worth {formatINR(d.exceptions.creditOverrides.value)}</div>
-            {d.exceptions.creditHolds > 0 && (
+            {!off('flow') && d.exceptions.creditHolds > 0 && (
               <Badge tone="rose" className="mt-2">
                 {d.exceptions.creditHolds} waiting on hold now
               </Badge>
             )}
           </ExceptionBlock>
-          <ExceptionBlock title="Pick discrepancies" icon={<AlertTriangle className="h-4 w-4" />}>
+          <AllowancePassedBlock missing={off('creditExceptions')} figure={d.exceptions.passedUnderAllowance} onOpen={go(DESK_ACCESS.creditAllowancesView, '/admin/credit-allowances')} />
+          <ExceptionBlock missing={off('stockExceptions')} title="Pick discrepancies" icon={<AlertTriangle className="h-4 w-4" />}>
             <ul className="space-y-1 text-xs">
               {d.exceptions.discrepancies.map((x) => (
                 <li key={x.reason}>
@@ -736,7 +780,7 @@ export default function Dashboard() {
               ))}
             </ul>
           </ExceptionBlock>
-          <ExceptionBlock title="Damage logged" icon={<PackageX className="h-4 w-4" />} onClick={go(DESK_ACCESS.itemsView, `/admin/stock?view=damage&from=${d.from}`)}>
+          <ExceptionBlock missing={off('stockExceptions')} title="Damage logged" icon={<PackageX className="h-4 w-4" />} onClick={go(DESK_ACCESS.itemsView, `/admin/stock?view=damage&from=${d.from}`)}>
             <ul className="space-y-1 text-xs">
               {d.exceptions.damage.map((x) => (
                 <li key={x.category} className={cx('flex justify-between gap-2', !x.count && 'text-slate-400')}>
@@ -749,7 +793,7 @@ export default function Dashboard() {
               ))}
             </ul>
           </ExceptionBlock>
-          <ExceptionBlock title="Counter cash variance" icon={<Gauge className="h-4 w-4" />} onClick={go(DESK_ACCESS.counterView, '/billing/counter')}>
+          <ExceptionBlock missing={off('cashVariance')} title="Counter cash variance" icon={<Gauge className="h-4 w-4" />} onClick={go(DESK_ACCESS.counterView, '/billing/counter')}>
             <div className="font-display text-2xl font-semibold tabular-nums">
               {d.exceptions.cashVariance.withVariance}
               <span className="text-sm font-normal text-slate-500"> of {d.exceptions.cashVariance.closings} closings</span>
@@ -759,13 +803,13 @@ export default function Dashboard() {
             </div>
           </ExceptionBlock>
           {/* D: supervisor changes to trips on the road, and vehicles taken from a yard other than the recorded one. */}
-          <ExceptionBlock title="Trip overrides" icon={<Route className="h-4 w-4" />} onClick={go(DESK_ACCESS.activityView, `/admin/activity?from=${d.from}&area=DISPATCH&q=override`)}>
+          <ExceptionBlock missing={off('tripExceptions')} title="Trip overrides" icon={<Route className="h-4 w-4" />} onClick={go(DESK_ACCESS.activityView, `/admin/activity?from=${d.from}&area=DISPATCH&q=override`)}>
             <div className="font-display text-2xl font-semibold tabular-nums">{d.exceptions.tripOverrides.count}</div>
             <div className="text-xs text-slate-500">
               {d.exceptions.tripOverrides.added} added · {d.exceptions.tripOverrides.removed} returned to depot · {d.exceptions.tripOverrides.moved} moved
             </div>
           </ExceptionBlock>
-          <ExceptionBlock title="Location mismatches" icon={<MapPin className="h-4 w-4" />} onClick={go(DESK_ACCESS.fleetBoardView, '/admin/fleet')}>
+          <ExceptionBlock missing={off('tripExceptions')} title="Location mismatches" icon={<MapPin className="h-4 w-4" />} onClick={go(DESK_ACCESS.fleetBoardView, '/admin/fleet')}>
             <div className="font-display text-2xl font-semibold tabular-nums">{d.exceptions.locationMismatches.count}</div>
             <ul className="space-y-0.5 text-xs text-slate-500">
               {d.exceptions.locationMismatches.latest.length === 0 ? <li>Every vehicle was taken from the yard on record.</li> : d.exceptions.locationMismatches.latest.map((m) => <li key={m}>{m}</li>)}
@@ -778,7 +822,7 @@ export default function Dashboard() {
 }
 
 /** D: the fleet board in brief — each yard's vehicles, what is on the road, mismatches. */
-function FleetYardsCard({ mismatches, periodLabel, onOpen }: { mismatches: number; periodLabel: string; onOpen?: () => void }) {
+function FleetYardsCard({ mismatches, periodLabel, onOpen }: { mismatches: number | null; periodLabel: string; onOpen?: () => void }) {
   const { data: board } = useFleetBoard();
   if (!board) return null;
   return (
@@ -802,7 +846,7 @@ function FleetYardsCard({ mismatches, periodLabel, onOpen }: { mismatches: numbe
         </Drill>
       </div>
       <div className={cx('mt-3 flex items-center gap-1.5 text-xs', mismatches ? 'font-semibold text-rose-700' : 'text-slate-500')}>
-        <AlertTriangle className="h-3.5 w-3.5" /> {countOf(mismatches, 'location mismatch', 'location mismatches')} · {periodLabel}
+        <AlertTriangle className="h-3.5 w-3.5" /> {mismatches === null ? 'Location mismatches not available right now' : `${countOf(mismatches, 'location mismatch', 'location mismatches')} · ${periodLabel}`}
       </div>
     </Card>
   );
@@ -814,7 +858,8 @@ function MarginCard({
   views: Record<MarginBy, MarginRowView[]>;
   /** Live: real costs; a row whose item has no cost carries a note and no margin. */
   live: boolean;
-  discounts: { total: number; invoices: number };
+  /** Null when the sales figures are not there. */
+  discounts: { total: number; invoices: number } | null;
   periodLabel: string;
   onReport?: () => void;
 }) {
@@ -833,7 +878,7 @@ function MarginCard({
           ]}
         />
         <span className="text-xs text-slate-500">
-          Discounts after tax {formatINR(discounts.total)} on {countOf(discounts.invoices, 'invoice')}
+          {discounts && `Discounts after tax ${formatINR(discounts.total)} on ${countOf(discounts.invoices, 'invoice')}`}
         </span>
       </div>
       {rows.length === 0 ? (
@@ -905,7 +950,22 @@ function StaffTable({ head, rows, onRow }: { head: string[]; rows: { id: string;
   );
 }
 
-function ExceptionBlock({ title, icon, children, onClick }: { title: string; icon: ReactNode; children: ReactNode; onClick?: () => void }) {
+/**
+ * Release 0.1.0 (S2): the bills passed under the supervisor's allowance in the period (analytics' `passedUnderAllowance`),
+ * counted apart from the credit overrides (D-C6), and the credit they took. `onOpen` lists the allowances, for those who may.
+ */
+export function AllowancePassedBlock({ figure, onOpen, missing }: { figure: { count: number; value: number }; onOpen?: () => void; missing?: string | null }) {
+  return (
+    <ExceptionBlock missing={missing} title="Bills passed under an allowance" icon={<HandCoins className="h-4 w-4" />} onClick={onOpen}>
+      <div className="font-display text-2xl font-semibold tabular-nums">{figure.count.toLocaleString('en-IN')}</div>
+      <div className="text-xs text-slate-500">
+        {formatINR(figure.value)} of credit passed without a new approval
+      </div>
+    </ExceptionBlock>
+  );
+}
+
+function ExceptionBlock({ title, icon, children, onClick, missing }: { title: string; icon: ReactNode; children: ReactNode; onClick?: () => void; missing?: string | null }) {
   return (
     <div className="rounded-xl border border-slate-200 p-3">
       <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-slate-700">
@@ -914,7 +974,58 @@ function ExceptionBlock({ title, icon, children, onClick }: { title: string; ico
         </span>
         {onClick && <DrillLink onClick={onClick}>List<span className="sr-only">: {title}</span></DrillLink>}
       </div>
-      {children}
+      {missing ? <p className="text-xs text-amber-900">{missing}</p> : children}
     </div>
+  );
+}
+
+/** How many rows of "Push these" the card shows; the service sends its own first rows and the count of all of them. */
+const PUSH_ROWS = 8;
+/** The neutral link of the card (contract S3 7.7: analytics returns no link). */
+export const NEAR_EXPIRY_LINK = '/near-expiry?stage=NEAR_EXPIRY';
+
+/**
+ * "Push these" (S3 A8): unexpired batches with free stock within the near-expiry window, soonest first, with how many there
+ * are in all. The value at batch cost shows only when the answer carries it (pricing:cost_view: the service decides). The link
+ * is the neutral `/near-expiry?stage=NEAR_EXPIRY`, which opens billing's or the godown's list by the person's permissions
+ * (desks/nearExpiryRoute.ts); it shows only when one of them is theirs.
+ */
+export function PushTheseCard({ push }: { push: PushTheseView }) {
+  const navigate = useNavigate();
+  const held = useSession((s) => s.permissions);
+  const listed = nearExpiryTarget(held, 'NEAR_EXPIRY') !== null;
+  const rows = push.rows.slice(0, PUSH_ROWS);
+  const left = push.total - rows.length;
+  return (
+    <Card
+      title={push.total === 0 ? 'Push these · nothing near expiry' : `Push these · ${countOf(push.total, 'batch', 'batches')} within ${countOf(push.nearExpiryDays, 'day')}`}
+      action={listed ? <DrillLink onClick={() => navigate(NEAR_EXPIRY_LINK)}>Near-expiry list</DrillLink> : undefined}
+    >
+      {push.total === 0 ? (
+        <p className="text-sm text-slate-500">No batch with free stock expires within {countOf(push.nearExpiryDays, 'day')}.</p>
+      ) : (
+        <>
+          {push.value != null && (
+            <p className="mb-2 text-sm text-slate-700">
+              Worth <b className="tabular-nums text-amber-800">{formatINR(push.value)}</b> at batch cost.
+            </p>
+          )}
+          <ul className="divide-y divide-slate-100">
+            {rows.map((b) => (
+              <li key={b.batchId} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 py-2 text-xs">
+                <span className="min-w-0 break-words text-slate-800">
+                  <span className="font-medium">{b.itemName}</span> <span className="font-mono text-slate-500">{batchLabel(b)}</span> · {b.godownName}
+                </span>
+                <span className="ml-auto whitespace-nowrap tabular-nums text-slate-700">
+                  <Badge tone={b.daysLeft <= 1 ? 'rose' : 'amber'}>{b.daysLeft === 1 ? 'Last day' : `${b.daysLeft} days`}</Badge> {formatQty(b.qtyFree, b.precision)} {b.uom} free
+                  {b.value != null && <span className="text-slate-600"> · {formatINR(b.value)}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {left > 0 && <p className="mt-2 text-xs text-slate-600">{countOf(left, 'more batch', 'more batches')} in the near-expiry list.</p>}
+        </>
+      )}
+    </Card>
   );
 }

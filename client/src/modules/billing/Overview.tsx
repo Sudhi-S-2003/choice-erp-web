@@ -1,13 +1,14 @@
 // Billing desk overview: live pipeline, today's sales & collections, receivables ageing.
 import { ArrowRight, Banknote, CheckCircle2, ClipboardCheck, FilePlus2, IndianRupee, ReceiptText, ShieldAlert, Truck, Wallet } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { countOf, plural, shortName } from '../../lib/format';
+import { countOf, listCount, plural, shortName } from '../../lib/format';
 import { Button, KpiTile, MetricGrid, ORDER_STATUS, PageHeader, SectionTitle, SkeletonMetricGrid, SkeletonTable, cx } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { LoadFailed } from '../../components/messages';
 import { useActor } from '../../hooks/useActor';
 import { useOverview } from '../../hooks/useApi';
-import { formatDateTime, formatINR } from '../../lib/format';
+import { formatINR } from '../../lib/format';
+import { businessToday, dayPart, formatBusinessDate, formatInstant } from '../../lib/time';
 import type { OrderStatus, TenderMode } from '../../types';
 import { tenderLabel } from './shared';
 
@@ -67,8 +68,8 @@ export default function Overview() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}
-        title={`Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 17 ? 'afternoon' : 'evening'}${user ? `, ${shortName(user.fullName).split(' ')[0]}` : ''}`}
+        eyebrow={formatBusinessDate(businessToday(), 'long')}
+        title={`Good ${dayPart(actor.displayTimeZone)}${user ? `, ${shortName(user.fullName).split(' ')[0]}` : ''}`}
         subtitle="Today's orders, sales and collections, as they stand now."
         actions={
           <Button offline="ok" onClick={() => navigate('/billing/new')}>
@@ -89,7 +90,7 @@ export default function Overview() {
                 a.tone === 'rose' ? 'bg-rose-50 text-rose-700 ring-rose-200' : a.tone === 'amber' ? 'bg-amber-50 text-amber-800 ring-amber-200' : 'bg-emerald-50 text-emerald-700 ring-emerald-200',
               )}
             >
-              <b>{a.n}</b> {a.label} <ArrowRight className="h-3.5 w-3.5" />
+              <b>{listCount(a.n)}</b> {a.label} <ArrowRight className="h-3.5 w-3.5" />
             </button>
           ))}
         </div>
@@ -120,7 +121,7 @@ export default function Overview() {
                   key={s}
                   type="button"
                   onClick={() => go(s)}
-                  aria-label={`${ORDER_STATUS[s].label}: ${n}`}
+                  aria-label={`${ORDER_STATUS[s].label}: ${listCount(n)}`}
                   className={cx(
                     'flex min-h-[48px] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition hover:border-brand-200 hover:bg-brand-50/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
                     n ? 'border-slate-200 bg-white' : 'border-slate-100 bg-slate-50/60',
@@ -130,7 +131,7 @@ export default function Overview() {
                     <span className={cx('h-2 w-2 shrink-0 rounded-full', DOT[ORDER_STATUS[s].tone])} aria-hidden="true" />
                     <span className="min-w-0">{ORDER_STATUS[s].label}</span>
                   </span>
-                  <span className={cx('shrink-0 text-lg font-semibold tabular-nums', n ? 'text-slate-900' : 'text-slate-500')}>{n}</span>
+                  <span className={cx('shrink-0 text-lg font-semibold tabular-nums', n ? 'text-slate-900' : 'text-slate-500')}>{listCount(n)}</span>
                 </button>
               );
             })}
@@ -179,7 +180,7 @@ export default function Overview() {
                   {e.orderNo && <span className="ml-1 whitespace-nowrap font-mono text-xs text-slate-500">{e.orderNo}</span>}
                   {e.detail && <div className="break-words text-xs text-slate-500">{e.detail}</div>}
                 </div>
-                <span className="shrink-0 whitespace-nowrap text-xs text-slate-400">{formatDateTime(e.at)}</span>
+                <span className="shrink-0 whitespace-nowrap text-xs text-slate-400">{formatInstant(e.at)}</span>
               </li>
             ))}
           </ul>

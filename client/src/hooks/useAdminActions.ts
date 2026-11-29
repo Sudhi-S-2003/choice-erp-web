@@ -4,23 +4,26 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { decisionKey, type ApiCountApproval, type ScheduleBody } from '../api/approvals';
-import { toApiLevel } from '../api/billingViews';
-import type { ApiListLevel, CashListBody, CompanyBody, ComplianceSettingsBody, GodownBody, PriceRulesBody } from '../api/settings';
+import type { CashListBody, CompanyBody, ComplianceSettingsBody, GodownBody, PriceRulesBody } from '../api/settings';
 import type { ApiOpeningPreview, OpeningKind } from '../api/opening';
 import { toPricePreview } from '../api/adminViews';
 import { useSession } from '../auth/session';
 import { saveFile } from '../lib/csv';
 import type { PriceImportPreview } from '../domain/pricing';
+import type { AllowanceGrant } from '../domain/creditAllowance';
 import { COMPANY_FIELDS } from '../domain/company';
 import type { Company, CompanyCode, ListLevel } from '../types';
 import { LIVE, OPEN_BOOK_PROFILE } from './useApi';
+import { invalidateLive } from './liveCache';
+import type { ResumeTarget } from '../api/jobs';
 
 const loadLive = () => import('../api/billingLive');
 type Live = Awaited<ReturnType<typeof loadLive>>;
 
 /** What a screen reads back from each write. */
 export interface AdminActions {
-  approveCredit: (orderId: string, note: string, actorId: string) => Promise<{ status: string }>;
+  /** With `allowance` (release 0.1.0, S2) the customer is also given the supervisor's allowance; the answer names it. */
+  approveCredit: (orderId: string, note: string, actorId: string, allowance?: AllowanceGrant) => Promise<{ status: string; creditAllowance: { label: string } | null }>;
   rejectCredit: (orderId: string, note: string, actorId: string) => Promise<{ status: string }>;
   approvePrice: (orderId: string, note: string, actorId: string) => Promise<{ status: string }>;
   rejectPrice: (orderId: string, note: string, actorId: string) => Promise<{ status: string }>;
@@ -34,6 +37,7 @@ export interface AdminActions {
   approveCount: (id: string, note: string, actorId: string) => Promise<ApiCountApproval>;
   rejectCount: (id: string, note: string, actorId: string) => Promise<unknown>;
   createCountSchedule: (body: unknown, actorId: string) => Promise<{ name: string; nextDue: string }>;
+  updateCountSchedule: (id: string, body: unknown, actorId: string) => Promise<{ name: string; nextDue: string }>;
   setCountScheduleActive: (id: string, active: boolean, actorId: string) => Promise<unknown>;
   updateCompany: (id: string, body: unknown, actorId: string, current?: Company) => Promise<unknown>;
   updateNumbering: (body: Record<string, number>, actorId: string, company?: CompanyCode) => Promise<unknown>;
@@ -48,8 +52,6 @@ export interface AdminActions {
   priceSampleCsv: () => Promise<string>;
   previewPriceCsv: (text: string) => Promise<PriceImportPreview>;
   importPriceCsv: (text: string, reason: string, actorId: string) => Promise<{ changes: number; items: number }>;
-  setCustomerPrice: (body: { customerId: string | null; itemId: string; price: number; reason: string }, actorId: string) => Promise<unknown>;
-  removeCustomerPrice: (body: { customerId: string | null; itemId: string; reason: string }, actorId: string) => Promise<unknown>;
   setOwnerStaff: (ownerId: string, staffUserId: string | null, actorId: string) => Promise<{ staffUserId: string | null }>;
   // Stage 9 (no actorId: the service reads the person from the session)
   saveBank: (body: CashListBody) => Promise<{ name: string; active: boolean }>;
@@ -87,7 +89,7 @@ export function companyBody(form: Partial<Record<(typeof COMPANY_FIELDS)[number]
   return out as CompanyBody;
 }
 
-const COMPLIANCE_KEYS = ['creditWarnPct', 'overdueGraceDays', 'ewayThreshold', 'nearExpiryDays', 'changeFloat', 'poApprovalLimit', 'creditNoteLimit', 'pettyCashLimit', 'officeCashLedger', 'mdCashLedger'] as const;
+const COMPLIANCE_KEYS = ['creditWarnPct', 'overdueGraceDays', 'ewayThreshold', 'nearExpiryDays', 'rateAlertPct', 'changeFloat', 'poApprovalLimit', 'creditNoteLimit', 'pettyCashLimit', 'officeCashLedger', 'mdCashLedger'] as const;
 const PRICE_KEYS = ['rateCutHoldPct', 'minMarginPct', 'discountLimitAmount', 'discountLimitPct', 'discountLedger', 'freightLedger'] as const;
 /** The rules form split between the two services that keep them. */
 export function settingsBodies(body: Record<string, unknown>): { compliance: ComplianceSettingsBody; prices: PriceRulesBody } {
@@ -102,14 +104,14 @@ export function scheduleBody(f: ScheduleBody): ScheduleBody {
     godownId: f.godownId,
     scope: f.scope,
     ...(f.scope === 'ITEMS' ? { itemIds: f.itemIds ?? [] } : {}),
-    ...(f.scope === 'GROUP' && f.group ? { group: f.group } : {}),
+    ...(f.scope === 'GROUP' && f.groupId ? { groupId: f.groupId } : {}),
     frequency: f.frequency,
     startDate: f.startDate,
     assignedTo: f.assignedTo,
   };
 }
 
-const apiLevel = (l: ListLevel) => toApiLevel(l) as ApiListLevel;
+const apiLevel = (l: ListLevel) => l;
 
 const BOOKS: readonly CompanyCode[] = ['CTL', 'FS'];
 /** The open book (auth/session), for a write that names it. The desks open only once one is chosen. */
@@ -126,7 +128,7 @@ function liveActions(refresh: () => void, company: string | null): AdminActions 
     return result;
   };
   return {
-    approveCredit: (id, note) => write((b) => b.approveCredit(id, note)),
+    approveCredit: (id, note, _actorId, allowance) => write((b) => b.approveCredit(id, note, allowance)),
     rejectCredit: (id, note) => write((b) => b.rejectCredit(id, note)),
     approvePrice: (id, note) => write((b) => b.approvePrice(id, note)),
     rejectPrice: (id, note) => write((b) => b.rejectPrice(id, note)),
@@ -140,6 +142,14 @@ function liveActions(refresh: () => void, company: string | null): AdminActions 
     approveCount: (id, note) => write((b) => b.approveCount(id, note)),
     rejectCount: (id, note) => write((b) => b.rejectCount(id, note)),
     createCountSchedule: (body) => write((b) => b.createSchedule(scheduleBody(body as ScheduleBody))),
+    updateCountSchedule: (id, body) =>
+      write((b) => {
+        const f = body as ScheduleBody & { nextDue: string };
+        // The godown stays: the route takes none
+        const change: Partial<ScheduleBody> = scheduleBody(f);
+        delete change.godownId;
+        return b.updateSchedule(id, { ...(change as Omit<ScheduleBody, 'godownId'>), nextDue: f.nextDue });
+      }),
     setCountScheduleActive: (id, active) => write((b) => b.setScheduleActive(id, active)),
     updateCompany: (id, body, _actorId, current) => write((b) => b.updateCompany(id, current?.code ?? openBook(company), companyBody(body as Partial<Record<(typeof COMPANY_FIELDS)[number], string>>, current))),
     updateNumbering: (body, _actorId, code) => write((b) => b.updateNumbering(numberingBody(body, code ?? openBook(company)))),
@@ -165,8 +175,6 @@ function liveActions(refresh: () => void, company: string | null): AdminActions 
     previewPriceCsv: async (text) => toPricePreview(await (await loadLive()).previewPriceCsv(text)),
     importPriceCsv: (text, reason) => write((b) => b.importPriceCsv(text, reason)),
     // The screen offers these only once a customer is chosen
-    setCustomerPrice: (body) => write((b) => b.setCustomerPrice(body.customerId ?? '', body.itemId, body.price, body.reason)),
-    removeCustomerPrice: (body) => write((b) => b.removeCustomerPrice(body.customerId ?? '', body.itemId, body.reason)),
     setOwnerStaff: (ownerId, staffUserId) => write(async (b) => ({ staffUserId: (await b.setOwnerStaff(ownerId, staffUserId)).staffUserId ?? null })),
     saveBank: (body) => write((b) => b.saveBank(body)),
     saveExpenseHead: (body) => write((b) => b.saveExpenseHead(body)),
@@ -193,4 +201,45 @@ export function useAdminActions(): AdminActions {
   const company = useSession((s) => s.activeCompany);
   // The seller block too: the company master is one of these writes
   return useMemo(() => liveActions(() => void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE || q.queryKey[0] === OPEN_BOOK_PROFILE }), company), [qc, company]);
+}
+
+// ---------------------------------------------------------------- release 0.1.0, step 3: the rate-change log and the jobs page
+
+const loadRates = () => import('../api/inventoryRates');
+const loadJobs = () => import('../api/jobs');
+
+/**
+ * Supervisor > Rate changes' write: mark entries seen (POST /inventory/rate-changes/seen, pricing:rate_changes_ack), by their
+ * ids or every unseen one up to an instant. It refreshes only the log and the menu's unseen count (hooks/liveCache.ts).
+ */
+export function useRateChangeActions() {
+  const qc = useQueryClient();
+  return useMemo(
+    () => ({
+      markSeen: async (body: { ids: string[] } | { upTo: string }) => {
+        const r = await (await loadRates()).markRateChangesSeen(body);
+        void invalidateLive(qc, 'rateChanges');
+        return r;
+      },
+    }),
+    [qc],
+  );
+}
+
+/** Supervisor > Jobs' write: resume one parked cursor, chunk, broadcast or notice; refreshes the status reads only. */
+export function useJobActions() {
+  const qc = useQueryClient();
+  return useMemo(
+    () => ({
+      resume: async (target: ResumeTarget) => {
+        try {
+          await (await loadJobs()).resumeParked(target);
+        } finally {
+          // Resumed, or refused as no longer parked or gone: either way the status on screen is out of date
+          void invalidateLive(qc, 'jobs');
+        }
+      },
+    }),
+    [qc],
+  );
 }

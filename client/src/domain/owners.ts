@@ -10,6 +10,9 @@ export const UNASSIGNED = 'UNASSIGNED';
 
 export const ownerLabel = (o: Pick<CollectionOwner, 'name' | 'title'> | null | undefined) => (o ? (o.title ? `${o.name} · ${o.title}` : o.name) : 'Unassigned');
 
+/** An owner as a list of past and present ones shows it: a deactivated one marked (0.1.0, M1). */
+export const ownerHistoryLabel = (o: Pick<CollectionOwner, 'name' | 'title'> & { active: boolean }) => `${ownerLabel(o)}${o.active ? '' : ' (inactive)'}`;
+
 export interface OwnerTotals {
   ownerId: string | null;
   name: string;

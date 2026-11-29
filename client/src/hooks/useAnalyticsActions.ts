@@ -3,8 +3,9 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { csvFileName, saveFile } from '../lib/csv';
-import { localDate } from '../domain/orders';
+import { businessToday } from '../lib/time';
 import type { ActivityQuery } from '../domain/schemas';
+import type { ClaimsFilters } from '../api/analyticsClaims';
 import { LIVE, type ReportRequest } from './useApi';
 
 const loadLive = () => import('../api/billingLive');
@@ -15,6 +16,8 @@ export interface AnalyticsActions {
   downloadActivity: (q: ActivityQuery) => Promise<{ fileName: string; rows: number | null }>;
   /** The service drops its cached sales figures for the book, then the dashboard is read again. */
   refreshDashboard: () => Promise<void>;
+  /** 0.1.0 (A10): Possible claims as the service streams it (every row of the filters, a totals line). */
+  downloadClaims: (f: ClaimsFilters) => Promise<{ fileName: string; rows: number | null }>;
 }
 
 const liveActions = (refresh: () => void): AnalyticsActions => ({
@@ -27,14 +30,21 @@ const liveActions = (refresh: () => void): AnalyticsActions => ({
   },
   downloadActivity: async (q) => {
     const live = await loadLive();
-    const { blob, fileName } = await live.downloadActivityCsv({ q: q.q, userId: q.userId, area: q.area, from: q.from, to: q.to });
-    const name = fileName ?? csvFileName('Activity log', q.from ?? localDate(), q.to ?? localDate());
+    const { blob, fileName } = await live.downloadActivityCsv({ q: q.q, userId: q.userId, area: q.area, action: q.action, from: q.from, to: q.to });
+    const name = fileName ?? csvFileName('Activity log', q.from ?? businessToday(), q.to ?? businessToday());
     saveFile(name, blob);
     return { fileName: name, rows: null };
   },
   refreshDashboard: async () => {
     await (await loadLive()).refreshDashboard();
     refresh();
+  },
+  downloadClaims: async (f) => {
+    const { blob, fileName } = await (await import('../api/analyticsClaims')).downloadClaimsCsv(f);
+    const today = businessToday();
+    const name = fileName ?? csvFileName('Possible claims', f.from ?? f.taggedFrom ?? today, f.to ?? f.taggedTo ?? today);
+    saveFile(name, blob);
+    return { fileName: name, rows: null };
   },
 });
 

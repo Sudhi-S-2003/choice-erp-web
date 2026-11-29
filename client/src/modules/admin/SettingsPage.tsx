@@ -1,9 +1,10 @@
 // Blueprint Module M: configurable credit / compliance rules, editable by the supervisor.
-import { Building2, Hash, Landmark, Save, Settings2, SlidersHorizontal, Store, Tags, Upload, UsersRound, Warehouse, RefreshCw } from 'lucide-react';
+import { Building2, Hash, Landmark, PlugZap, RefreshCw, Save, Settings2, SlidersHorizontal, Store, Tags, Upload, UsersRound, Warehouse } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Navigate, NavLink } from 'react-router-dom';
+import { Navigate } from 'react-router-dom';
+import { SectionNav } from '../../components/SectionNav';
 import type { Permission } from '../../auth/permissions.generated';
-import { Button, cx, NumberInput, PageHeader } from '../../components/ui';
+import { Button, NumberInput, PageHeader } from '../../components/ui';
 import { SkeletonForm } from '../../components/LoadingStates';
 import { ErrorBox, LoadFailed, Notice } from '../../components/messages';
 import { DESK_ACCESS } from '../../auth/deskAccess';
@@ -18,6 +19,7 @@ const FIELDS = [
   { key: 'overdueGraceDays', label: 'Overdue grace', unit: 'days past due', hint: 'Stage 2 (Block): any bill overdue longer than this holds new credit orders for approval.' },
   { key: 'ewayThreshold', label: 'e-Way Bill threshold', unit: '₹ invoice value', hint: 'Dispatched invoices above this value get an e-Way Bill at dispatch. 0 = every dispatched bill (current policy).' },
   { key: 'nearExpiryDays', label: 'Near-expiry alert', unit: 'days', hint: 'Batches expiring within this window are flagged at billing and in the godown.' },
+  { key: 'rateAlertPct', label: 'Big rate change from', unit: '% (1 to 100)', hint: 'A list price or purchase cost that moves by at least this much is marked big in Rate changes, and the supervisor is told.' },
   { key: 'changeFloat', label: 'Counter change float', unit: '₹ in the drawer', hint: 'Counted at opening and set aside at closing; kept out of the books. Takes effect from the next opening.' },
   { key: 'poApprovalLimit', label: 'Purchase order approval limit', unit: '₹ PO total', hint: 'A purchase order with a total above this needs the supervisor’s approval before it can be sent.' },
   // A3: price guards and the Tally ledgers of the invoice's discount and freight lines.
@@ -50,37 +52,24 @@ const TABS = [
   { to: '/admin/settings/prices', label: 'Price lists', icon: Tags, need: DESK_ACCESS.settingsView },
   // A4: per-company banks (Contra) and expense heads (petty cash).
   { to: '/admin/settings/cash', label: 'Banks & expense heads', icon: Landmark, need: DESK_ACCESS.settingsView },
-  // A5: the simulated Tally sync (the supervisor runs it, the MD views it).
+  // A5: the Tally sync (the supervisor runs it, the MD views it).
   { to: '/admin/settings/tally', label: 'Tally sync', icon: RefreshCw, need: DESK_ACCESS.tallyView },
+  // 0.1.0 (P6b): the connector of each Tally PC
+  { to: '/admin/settings/external-apps', label: 'External apps', icon: PlugZap, need: DESK_ACCESS.externalApps },
 ] as const;
 
 /** Page frame shared by the Rules & settings screens; the MD only sees the company master. */
 export function SettingsShell({ subtitle, children, wide, title = 'Rules & settings' }: { subtitle: ReactNode; children: ReactNode; wide?: boolean; title?: string }) {
   const { can } = useActor();
   const tabs = TABS.filter((t) => can(t.need));
+  // The header and the section tabs take the page's full width on every section, so the row is the same everywhere (29 Nov
+  // 2026: inside the narrow sections' 3xl box it wrapped onto three rows, on the wide ones onto two); a form section's
+  // content stays narrow below them
   return (
-    <div className={wide ? undefined : 'max-w-3xl'}>
+    <div>
       <PageHeader eyebrow="Supervisor" title={title} subtitle={subtitle} />
-      {tabs.length > 1 && (
-        <nav className="mb-5 flex flex-wrap gap-1.5">
-          {tabs.map((t) => (
-            <NavLink
-              key={t.to}
-              to={t.to}
-              end
-              className={({ isActive }) =>
-                cx(
-                  'flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium ring-1 ring-inset [@media(pointer:coarse)]:min-h-[44px]',
-                  isActive ? 'bg-brand-50 text-brand-700 ring-brand-200' : 'bg-white text-slate-600 ring-slate-200 hover:text-slate-900',
-                )
-              }
-            >
-              <t.icon className="h-4 w-4" /> {t.label}
-            </NavLink>
-          ))}
-        </nav>
-      )}
-      {children}
+      <SectionNav label="Rules & settings" sections={tabs} />
+      <div className={wide ? undefined : 'max-w-3xl'}>{children}</div>
     </div>
   );
 }
@@ -127,6 +116,11 @@ function RulesForm() {
     const missing = FIELDS.find((f) => editable(f.key) && !('text' in f) && (form[f.key].trim() === '' || !(Number(form[f.key]) >= 0)));
     if (missing) {
       setInvalid(`Enter ${missing.label.toLowerCase()} (${missing.unit}), at zero or above.`);
+      return;
+    }
+    const alert = Number(form.rateAlertPct);
+    if (!Number.isInteger(alert) || alert < 1 || alert > 100) {
+      setInvalid('Enter big rate change from as a whole %, 1 to 100.');
       return;
     }
     setInvalid(null);

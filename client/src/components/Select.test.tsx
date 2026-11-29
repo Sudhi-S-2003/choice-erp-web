@@ -68,6 +68,6 @@ describe('Select', () => {
   it('shows the placeholder for a value no option has', () => {
     const html = renderToStaticMarkup(<NativeSelect value="" onChange={() => undefined} options={PLACES} placeholder="Choose a district" />);
     expect(html).toMatch(/<option value="" disabled=""[^>]*>Choose a district<\/option>/);
-    expect(html).toContain('text-slate-400');
+    expect(html).toContain('text-slate-500');
   });
 });

@@ -121,7 +121,7 @@ export function NativeSelect({ value, onChange, options, id, ariaLabel, disabled
       data-autofocus={autoFocus || undefined}
       onChange={(e) => onChange(e.target.value)}
       // pr-9: room for the forms plugin's chevron, which `.input`'s own padding would otherwise cover
-      className={cx(large ? 'input-lg' : 'input', 'pr-9', missing && 'text-slate-400', className)}
+      className={cx(large ? 'input-lg' : 'input', 'pr-9', missing && 'text-slate-500', className)}
     >
       {missing && (
         <option value={value} disabled>

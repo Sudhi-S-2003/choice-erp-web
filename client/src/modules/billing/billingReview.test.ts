@@ -34,7 +34,7 @@ describe('the customer form’s unsaved-changes check', () => {
     email: null,
     creditLimit: 50000,
     creditDays: 30,
-    defaultPriceLevel: 'INSTITUTIONAL',
+    priceLevelId: null, priceLevelCode: null,
   } as unknown as Customer;
 
   it('opens unchanged', () => {

@@ -3,8 +3,8 @@
 
 export type ReportId = 'SALES' | 'HSN' | 'COLLECTIONS' | 'AGEING' | 'STOCK' | 'DAMAGE' | 'PO_LEDGER' | 'PURCHASES' | 'PAYABLES' | 'SUPPLIER_PAYMENTS' | 'STOCK_VARIANCE' | 'MARGIN' | 'CREDIT_NOTES' | 'OFFICE_CASH' | 'PETTY_CASH' | 'STOCK_DOCS';
 
-/** money = ₹ to 2 places; qty = item quantity (3 places at most); int = counts and days. */
-export type ColumnKind = 'text' | 'date' | 'money' | 'qty' | 'int' | 'pct';
+/** money = ₹ to 2 places; rate = a price per unit, 2 to 4 places; qty = item quantity (3 places at most); int = counts and days. */
+export type ColumnKind = 'text' | 'date' | 'money' | 'rate' | 'qty' | 'int' | 'pct';
 
 export interface ReportColumn<R> {
   key: keyof R & string;

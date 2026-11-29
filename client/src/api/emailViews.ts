@@ -1,36 +1,9 @@
-// The e-mail screens' view shapes, built from the live answers (api/email.ts),
-// so the outbox, the settings, the templates and the notices read one shape. Typed against the screens'
-// own needs, without casts: what the live service does not keep (an attempt ceiling, an editor's name, every recipient of a
-// notice preview) is null or partial here, never made up.
-import type { CustomerType, EmailAttachment, EmailEvent, EmailSettings, EmailStatus, NoticeAudience } from '../types';
-import type { ApiCustomerWithoutEmail, ApiEmailAttachment, ApiEmailMessage, ApiEmailSender, ApiEmailSettings, ApiEmailTemplate, ApiNotice, ApiNoticePreview, ApiOutbox, ApiOutboxRow, ApiTemplatePreview } from './email';
-
-/** The e-mail service's events and message statuses (kept here, not in ./email, so this file imports only types from it). */
-export const LIVE_EMAIL_EVENTS = [
-  'ORDER_CONFIRMATION',
-  'INVOICE',
-  'RECEIPT',
-  'CREDIT_WARNING',
-  'CREDIT_HOLD',
-  'OVERDUE',
-  'STATEMENT',
-  'DELIVERY',
-  'NOTICE',
-  'STAFF_ALERT',
-] as const satisfies readonly EmailEvent[];
-export const LIVE_EMAIL_STATUSES = [
-  'QUEUED',
-  'SENDING',
-  'SENT',
-  'NOT_SENT',
-  'FAILED',
-  'SKIPPED',
-  'DELIVERED',
-  'DELAYED',
-  'HELD',
-  'DELIVERY_FAILED',
-  'BOUNCED',
-] as const satisfies readonly EmailStatus[];
+// The e-mail screens' shapes, made from the live answers (api/email.ts): the outbox rows named by their template, the
+// frozen message with its values laid out to read, the sender's delivery state, the notices and their previews. What the
+// service does not keep (a notice author's name, every recipient of a preview) is null or partial here, never made up.
+import { templateLabel } from '../domain/email';
+import type { ApiCustomerWithoutEmail, ApiEmailSender, ApiMessage, ApiMessagePage, ApiMessageRow, ApiNotice, ApiNoticePreview, ApiWithoutEmailPage } from './email';
+import { totalOf } from './paging';
 
 export interface EmailSenderView {
   /** postal, smtp or none. */
@@ -40,99 +13,205 @@ export interface EmailSenderView {
   allowList: { addresses: number; domains: number } | null;
 }
 
-export interface OutboxRowView {
+export const toSenderView = (s: ApiEmailSender): EmailSenderView => ({ name: s.name, configured: s.configured, allowList: s.allowList ?? null });
+
+export interface MessageRowView {
   id: string;
   messageNo: string;
-  event: EmailEvent;
+  templateKey: string;
+  /** The template's name: a built-in one's, else its key. */
+  templateName: string;
+  /** The version it came from; 0 for a test of a draft. */
+  version: number;
   customerId: string | null;
+  /** The customer, or null for an e-mail to a member of staff. */
   customerName: string | null;
   to: string | null;
   subject: string;
-  attachments: EmailAttachment[];
-  status: EmailStatus;
+  attachmentNames: string[];
+  status: string;
   reason: string | null;
   triggeredByName: string;
   createdAt: string;
-  /** Live: when the provider reported it delivered. */
   deliveredAt: string | null;
 }
 
-export interface OutboxView {
-  rows: OutboxRowView[];
-  /** Every message in the book per status, filters ignored; a status with none may be missing. */
-  counts: Partial<Record<EmailStatus, number>>;
-  /** Every message in the book. */
+export const toMessageRow = (r: ApiMessageRow): MessageRowView => ({
+  id: r.id,
+  messageNo: r.messageNo,
+  templateKey: r.templateKey,
+  templateName: templateLabel(r.templateKey),
+  version: r.templateVersion,
+  customerId: r.customerId ?? null,
+  customerName: r.customerName ?? null,
+  to: r.to ?? null,
+  subject: r.subject,
+  attachmentNames: r.attachments.map((a) => a.name),
+  status: r.status,
+  reason: r.reason ?? null,
+  triggeredByName: r.triggeredByName ?? r.triggeredBy,
+  createdAt: r.createdAt,
+  deliveredAt: r.deliveredAt ?? null,
+});
+
+export interface MessagePageView {
+  rows: MessageRowView[];
+  /** The messages the filters match, across every page. */
   total: number;
-  /** The messages matching the filter (more than `rows` when `more`). */
-  matched: number;
-  more: boolean;
+  capped: boolean;
+  /** Page 1 only: every message of the book per status, filters ignored. */
+  counts: Record<string, number> | null;
+  /** Page 1 only: every message of the book. */
+  allMessages: number | null;
   sender: EmailSenderView;
 }
 
-export interface EmailMessageView extends OutboxRowView {
+export const toMessagePage = (p: ApiMessagePage): MessagePageView => ({
+  rows: p.items.map(toMessageRow),
+  ...totalOf(p.pagination),
+  counts: p.counts ?? null,
+  allMessages: p.allMessages ?? null,
+  sender: toSenderView(p.sender),
+});
+
+/** One value a message was rendered from, to read: its placeholder path and the value as words. */
+export interface ValueRow {
+  path: string;
+  value: string;
+}
+
+/** A stored value as words: text as it is, a yes or no, a list or object as JSON (a table's rows). */
+export function valueText(v: unknown): string {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'bigint') return String(v);
+  if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+  return JSON.stringify(v);
+}
+
+/** The values as rows to read: data first (`data.invoiceNo`), then the system values by root (`company.name`). */
+export function valueRows(values: ApiMessage['values']): { data: ValueRow[]; system: ValueRow[] } | null {
+  if (!values || (!values.data && !values.system)) return null;
+  const data = Object.entries(values.data ?? {}).map(([k, v]) => ({ path: `data.${k}`, value: valueText(v) }));
+  const system = Object.entries(values.system ?? {}).flatMap(([root, fields]) => Object.entries(fields ?? {}).map(([k, v]) => ({ path: `${root}.${k}`, value: valueText(v) })));
+  return { data, system };
+}
+
+/** Only an address the browser can show by itself, as an image (a photo kept elsewhere is named, not shown broken). */
+const showable = (url: string | null | undefined) => (url && /^(https:|data:image\/|blob:)/.test(url) ? url : null);
+
+export interface MessageView extends MessageRowView {
+  category: string;
   fromName: string;
   fromAddress: string;
   replyTo: string | null;
-  body: string;
-  history: { at: string; status: EmailStatus; note: string | null }[];
+  preheader: string;
+  /**
+   * Where the HTML exactly as it went out is shown: the sandboxed frame's path (5 minutes). Null when the body was removed
+   * after 24 months, was never rendered, or the service could not make a frame just now.
+   */
+  frameUrl: string | null;
+  /** The plain-text part; null once removed after 24 months (or never rendered): then there is nothing to send again. */
+  text: string | null;
+  /** When the bodies were removed (after 24 months); the row stays. */
+  prunedAt: string | null;
+  values: { data: ValueRow[]; system: ValueRow[] } | null;
+  /** A test of a draft or of the live version, sent to the person who asked. */
+  isTest: boolean;
+  /** The message this one is a copy of (a resend). */
+  resentFrom: string | null;
+  attachmentsSent: { name: string; size: number | null; sha256: string | null; skipped: string | null }[];
+  history: { at: string; status: string; note: string | null }[];
   attempts: number;
-  /** The retry ceiling: always null, the service keeps its own to itself. */
-  maxAttempts: number | null;
   nextAttemptAt: string | null;
+  sentAt: string | null;
+  lastAttemptAt: string | null;
+  deliveryDetails: string | null;
   podPhotoUrl: string | null;
   orderNo: string | null;
   invoiceNo: string | null;
-  /** Who it went to: the customer, or the member of staff for a staff notification. */
-  toName: string | null;
 }
 
-export interface EmailSettingsView extends EmailSettings {
-  sender: EmailSenderView;
+export function toMessageView(m: ApiMessage): MessageView {
+  const refs = m.refs ?? {};
+  return {
+    ...toMessageRow(m),
+    category: m.category,
+    fromName: m.fromName,
+    fromAddress: m.fromAddress,
+    replyTo: m.replyTo || null,
+    preheader: m.preheader,
+    frameUrl: m.frameUrl ?? null,
+    text: m.text ?? null,
+    prunedAt: m.bodiesPrunedAt ?? null,
+    values: valueRows(m.values),
+    isTest: refs.test === 'true',
+    resentFrom: typeof refs.resentFrom === 'string' ? refs.resentFrom : null,
+    attachmentsSent: m.attachmentsSent.map((a) => ({ name: a.name, size: a.size ?? null, sha256: a.sha256 ?? null, skipped: a.skipped ?? null })),
+    history: m.history.map((h) => ({ at: h.at, status: h.status, note: h.note ?? null })),
+    attempts: m.attempts,
+    nextAttemptAt: m.nextAttemptAt ?? null,
+    sentAt: m.sentAt ?? null,
+    lastAttemptAt: m.lastAttemptAt ?? null,
+    deliveryDetails: m.deliveryDetails ?? null,
+    podPhotoUrl: showable(m.podPhotoUrl),
+    orderNo: m.orderNo ?? null,
+    invoiceNo: m.invoiceNo ?? null,
+  };
 }
 
-export interface EmailTemplateView {
-  event: EmailEvent;
-  label: string;
-  when: string;
-  enabled: boolean;
-  fields: { key: string; label: string }[];
-  subject: string;
-  body: string;
-  isDefault: boolean;
-  updatedAt: string | null;
-  /** Who edited it: always null, the service keeps a user id, not a name. */
-  updatedByName: string | null;
-  defaults: { subject: string; body: string };
+/** "version 3", or what a test was made from. */
+export const versionWords = (version: number, isTest: boolean) => (version === 0 ? 'a draft (test e-mail)' : `version ${version}${isTest ? ' (test e-mail)' : ''}`);
+
+export interface WithoutEmailRow {
+  id: string;
+  code: string;
+  name: string;
+  customerType: string | null;
+  phone: string | null;
+  skipped: number;
+  /** More than the 100 counted. */
+  skippedCapped: boolean;
 }
 
-export interface TemplatePreviewView {
-  subject: string;
-  body: string;
-  /** Live: the whole e-mail as the customer sees it (HTML escaped by the server). */
-  html: string | null;
-  to: string | null;
-  customerName: string | null;
-  source: string;
-  errors: string[];
-}
+export const toWithoutEmailRow = (c: ApiCustomerWithoutEmail): WithoutEmailRow => ({ id: c.customerId, code: c.code, name: c.name, customerType: c.customerType ?? null, phone: c.phone ?? null, skipped: c.skipped, skippedCapped: c.skippedCapped === true });
+export const toWithoutEmailPage = (p: ApiWithoutEmailPage) => ({ rows: p.items.map(toWithoutEmailRow), ...totalOf(p.pagination) });
 
 export interface NoticeView {
   id: string;
   noticeNo: string;
   title: string;
   body: string;
-  audience: NoticeAudience;
-  /** The background worker's progress. */
-  status: 'PENDING' | 'DELIVERING' | 'COMPLETED' | 'FAILED';
+  /** Who it went to, in words. */
+  audience: { kind: 'ALL' | 'TYPES' | 'CUSTOMERS'; types: string[]; customers: number };
+  status: ApiNotice['status'];
   recipients: number;
-  queued: number | null;
-  skipped: number | null;
+  queued: number;
+  skipped: number;
+  /** Parked after five failures in a row: it waits for the fix, then Resume. */
+  parked: boolean;
   createdAt: string;
 }
 
+export const toNoticeView = (n: ApiNotice): NoticeView => ({
+  id: n.id,
+  noticeNo: n.noticeNo,
+  title: n.title,
+  body: n.body,
+  audience: { kind: n.audience.kind, types: n.audience.types ?? [], customers: n.audience.customerIds?.length ?? 0 },
+  status: n.status,
+  recipients: n.recipients,
+  queued: n.queued,
+  skipped: n.skipped,
+  parked: n.status === 'FAILED' && !!n.parkedAt,
+  createdAt: n.createdAt,
+});
+
 export interface NoticePreviewView {
   subject: string;
-  body: string;
+  text: string;
+  /** Where the whole e-mail as the sample customer gets it is shown: the sandboxed frame's path, or null. */
+  frameUrl: string | null;
   /** The customer the preview is filled for. */
   sampleCustomer: string | null;
   /** Customers the notice reaches. */
@@ -143,138 +222,10 @@ export interface NoticePreviewView {
   skippedPartial: boolean;
 }
 
-export interface WithoutEmailRow {
-  id: string;
-  code: string;
-  name: string;
-  customerType: CustomerType | null;
-  phone: string | null;
-  skipped: number;
-}
-export interface WithoutEmailView {
-  rows: WithoutEmailRow[];
-  total: number;
-}
-
-const CUSTOMER_TYPES: readonly CustomerType[] = ['HORECA', 'RETAIL', 'SUPERMARKET', 'WALKIN'];
-const asCustomerType = (t: string | null | undefined): CustomerType | null => CUSTOMER_TYPES.find((x) => x === t) ?? null;
-const isEvent = (k: string): k is EmailEvent => (LIVE_EMAIL_EVENTS as readonly string[]).includes(k);
-const isStatus = (k: string): k is EmailStatus => (LIVE_EMAIL_STATUSES as readonly string[]).includes(k);
-
-// ---------------------------------------------------------------- live answers
-
-export const toSenderView = (s: ApiEmailSender): EmailSenderView => ({ name: s.name, configured: s.configured, allowList: s.allowList ?? null });
-
-const toAttachment = (a: ApiEmailAttachment): EmailAttachment => ({
-  name: a.name,
-  kind: a.kind,
-  refId: a.refId ?? '',
-  ...(a.month ? { month: a.month } : {}),
-  ...(a.url ? { url: a.url } : {}),
-});
-
-export const toOutboxRow = (r: ApiOutboxRow): OutboxRowView => ({
-  id: r.id,
-  messageNo: r.messageNo,
-  event: r.event,
-  customerId: r.customerId ?? null,
-  customerName: r.customerName ?? null,
-  to: r.to ?? null,
-  subject: r.subject,
-  attachments: r.attachments.map(toAttachment),
-  status: r.status,
-  reason: r.reason ?? null,
-  triggeredByName: r.triggeredByName ?? r.triggeredBy,
-  createdAt: r.createdAt,
-  deliveredAt: r.deliveredAt ?? null,
-});
-
-export function toOutboxView(o: ApiOutbox): OutboxView {
-  const counts: Partial<Record<EmailStatus, number>> = {};
-  for (const [k, v] of Object.entries(o.counts)) if (isStatus(k)) counts[k] = v;
-  return { rows: o.rows.map(toOutboxRow), counts, total: o.allMessages, matched: o.matched, more: o.more, sender: toSenderView(o.sender) };
-}
-
-export function toEmailMessageView(m: ApiEmailMessage): EmailMessageView {
-  const staffName = typeof m.context?.staffName === 'string' ? m.context.staffName : null;
-  return {
-    ...toOutboxRow(m),
-    fromName: m.fromName,
-    fromAddress: m.fromAddress,
-    replyTo: m.replyTo || null,
-    body: m.body,
-    history: m.history.map((h) => ({ at: h.at, status: h.status, note: h.note ?? null })),
-    attempts: m.attempts,
-    maxAttempts: null,
-    nextAttemptAt: m.nextAttemptAt ?? null,
-    podPhotoUrl: m.podPhotoUrl ?? null,
-    orderNo: m.orderNo ?? null,
-    invoiceNo: m.invoiceNo ?? null,
-    toName: m.customerName ?? staffName,
-  };
-}
-
-export function toEmailSettingsView(s: ApiEmailSettings): EmailSettingsView {
-  const events: Partial<Record<EmailEvent, boolean>> = {};
-  for (const [k, v] of Object.entries(s.events)) if (isEvent(k)) events[k] = v;
-  return {
-    senderName: s.senderName,
-    senderAddress: s.senderAddress,
-    replyTo: s.replyTo ?? '',
-    footer: s.footer ?? '',
-    events,
-    creditWarnPct: s.creditWarnPct,
-    overdueDays: s.overdueDays,
-    sender: toSenderView(s.sender),
-  };
-}
-
-export const toEmailTemplateView = (t: ApiEmailTemplate): EmailTemplateView => ({
-  event: t.event,
-  label: t.label,
-  when: t.when,
-  enabled: t.enabled,
-  fields: t.fields,
-  subject: t.subject,
-  body: t.body,
-  isDefault: t.isDefault,
-  updatedAt: t.updatedAt ?? null,
-  updatedByName: null,
-  defaults: t.defaults,
-});
-
-export const toTemplatePreviewView = (p: ApiTemplatePreview): TemplatePreviewView => ({
-  subject: p.renderedSubject,
-  body: p.renderedBody,
-  html: p.renderedHtml ?? null,
-  to: p.to ?? null,
-  customerName: p.customerName ?? null,
-  source: p.source,
-  errors: p.errors,
-});
-
-function toAudience(a: ApiNotice['audience']): NoticeAudience {
-  if (a.kind === 'TYPES') return { kind: 'TYPES', types: (a.types ?? []).map(asCustomerType).filter((t): t is CustomerType => t !== null) };
-  if (a.kind === 'CUSTOMERS') return { kind: 'CUSTOMERS', customerIds: a.customerIds ?? [] };
-  return { kind: 'ALL' };
-}
-
-export const toNoticeView = (n: ApiNotice): NoticeView => ({
-  id: n.id,
-  noticeNo: n.noticeNo,
-  title: n.title,
-  body: n.body,
-  audience: toAudience(n.audience),
-  status: n.status,
-  recipients: n.recipients,
-  queued: n.queued,
-  skipped: n.skipped,
-  createdAt: n.createdAt,
-});
-
-export const toNoticePreviewView = (p: ApiNoticePreview): NoticePreviewView => ({
+export const toNoticePreview = (p: ApiNoticePreview): NoticePreviewView => ({
   subject: p.subject,
-  body: p.body,
+  text: p.body,
+  frameUrl: p.frameUrl,
   // The service fills the preview for the first sampled customer with an address, else the first one
   sampleCustomer: p.sample.find((s) => s.hasEmail)?.name ?? p.sample[0]?.name ?? null,
   total: p.matchingCustomerCount,
@@ -282,9 +233,3 @@ export const toNoticePreviewView = (p: ApiNoticePreview): NoticePreviewView => (
   skippedNames: p.sample.filter((s) => !s.hasEmail).map((s) => s.name),
   skippedPartial: p.matchingCustomerCount > p.sample.length,
 });
-
-export const toWithoutEmailView = (w: { rows: ApiCustomerWithoutEmail[]; total: number }): WithoutEmailView => ({
-  rows: w.rows.map((c) => ({ id: c.customerId, code: c.code, name: c.name, customerType: asCustomerType(c.customerType), phone: c.phone ?? null, skipped: c.skipped })),
-  total: w.total,
-});
-

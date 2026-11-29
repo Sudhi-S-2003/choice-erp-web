@@ -6,8 +6,8 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { shortName } from '../../lib/format';
 import { SkeletonForm, SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed, Notice } from '../../components/messages';
-import { SearchSelect } from '../../components/SearchSelect';
-import { Badge, Button, CodeChip, DateField, Disclosure, EmptyState, Modal, NumberInput, PageHeader, SectionTitle, Select, cx, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
+import { moreMatches, SearchSelect } from '../../components/SearchSelect';
+import { Badge, Button, CodeChip, DateField, Disclosure, EmptyState, Modal, NumberInput, PageHeader, SectionTitle, Select, cx, Table, TableScroll, TBody, TD, TextArea, TH, THead, TR } from '../../components/ui';
 import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { DocumentTotals } from '../../components/DocumentTotals';
@@ -16,13 +16,14 @@ import { useItemPicker, useSupplierRecord, useSupplierSearch, type ItemPick } fr
 import { usePurchaseActions } from '../../hooks/usePurchaseActions';
 import { GST_RATE_CHOICES, poFormOf, poSourceKey, type PoSource } from './purchaseRules';
 import { lineAmounts, orderTotals, round3 } from '../../lib/calc';
-import { formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { formatINR, formatQty } from '../../lib/format';
+import { formatRate, PURCHASE_RATE_STEP, purchaseRateOf, purchaseRateProblem } from '../../lib/rate';
+import { addDays, businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 import { usableGodowns } from '../../lib/godown';
 import { isApiError } from '../../api/errors';
 import { pdfFileName } from '../../lib/pdf';
 import { EDITABLE_PO, REJECT_REASON_LABEL, type PoView } from '../../domain/purchase';
 import type { ReorderSuggestion } from '../../domain/reorder';
-import { localDate } from '../../domain/orders';
 import { toast } from '../../store/toast';
 import { DownloadButton } from '../documents/Downloads';
 import { GrnStatusBadge, PoSheet, PoStatusBadge } from './shared';
@@ -38,7 +39,7 @@ interface Line {
 /** Stable empty pre-fill, so the editor's initial form doesn't change on every render. */
 const NO_REORDER: ReorderSuggestion[] = [];
 
-const inDays = (n: number) => new Date(Date.now() + n * 24 * 60 * 60 * 1000).toLocaleDateString('en-CA');
+const inDays = (n: number) => addDays(businessToday(), n);
 
 export default function PoPage() {
   const { id } = useParams();
@@ -128,7 +129,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
     const c = lookups.items?.get(id);
     return picked[id] ?? (c ? { id, name: c.name, sku: c.sku, brand: '', shortCode: c.shortCode, hsnCode: c.hsnCode, primaryUom: c.primaryUom, uomPrecision: c.uomPrecision, gstRate: c.gstRate, lastPurchaseRate: c.lastPurchaseRate, totalAvailable: c.totalAvailable } : known.get(id));
   };
-  const itemMore = picker.total > picker.rows.length ? `Showing ${picker.rows.length} of ${picker.total.toLocaleString('en-IN')}: type to narrow` : undefined;
+  const itemMore = moreMatches(picker.rows.length, picker.total, picker.capped);
   const amounts = form.lines.map((l) => lineAmounts(round3(Number(l.qty) || 0), Number(l.rate) || 0, l.gstRate, inter));
   const totals = orderTotals(amounts);
   // The service decides (strictly above the limit); this is the same rule, for the warning while typing
@@ -138,12 +139,12 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
   const godownId = form.godownId || godowns.find((g) => g.active !== false)?.id || '';
   const godownChoices = usableGodowns(godowns, [po?.godownId, godownId]);
   const aboveLimit = totals.grandTotal > limit;
-  const linesValid = form.lines.length > 0 && form.lines.every((l) => l.itemId && Number(l.qty) > 0 && Number(l.rate) > 0) && new Set(form.lines.map((l) => l.itemId)).size === form.lines.length;
+  const linesValid = form.lines.length > 0 && form.lines.every((l) => l.itemId && Number(l.qty) > 0 && (purchaseRateOf(l.rate) ?? 0) > 0) && new Set(form.lines.map((l) => l.itemId)).size === form.lines.length;
   const valid = !!form.supplierId && !!godownId && !!form.expectedDate && linesValid;
 
   const save = useAction(() =>
     purchase.savePo(
-      { poId: po?.id, supplierId: form.supplierId, godownId, expectedDate: form.expectedDate, notes: form.notes, lines: form.lines.map((l) => ({ itemId: l.itemId, qty: Number(l.qty), rate: Number(l.rate), gstRate: l.gstRate })) },
+      { poId: po?.id, supplierId: form.supplierId, godownId, expectedDate: form.expectedDate, notes: form.notes, lines: form.lines.map((l) => ({ itemId: l.itemId, qty: Number(l.qty), rate: purchaseRateOf(l.rate)!, gstRate: l.gstRate })) },
       actor.id,
     ),
   );
@@ -193,7 +194,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
           <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>
             Rejected by {po.rejectedByUser ? shortName(po.rejectedByUser.fullName) : 'the supervisor'}
-            {po.rejectedAt ? ` on ${formatDateTime(po.rejectedAt)}` : ''}: <b>{po.rejectedNote}</b>. Change it and send it for approval again.
+            {po.rejectedAt ? ` on ${formatInstant(po.rejectedAt)}` : ''}: <b>{po.rejectedNote}</b>. Change it and send it for approval again.
           </span>
         </div>
       )}
@@ -237,7 +238,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
       {po?.status === 'APPROVED' && (
         <div className="flex items-center gap-2 rounded-2xl border border-violet-200 bg-violet-50 p-4 text-sm text-violet-900">
           <CheckCircle2 className="h-4 w-4" /> Approved by {po.approvedByUser ? shortName(po.approvedByUser.fullName) : 'the supervisor'}
-          {po.approvalAt ? ` on ${formatDateTime(po.approvalAt)}` : ''}
+          {po.approvalAt ? ` on ${formatInstant(po.approvalAt)}` : ''}
           {po.approvalNote ? `: ${po.approvalNote}` : ''}. Mark it sent once the PO PDF has gone to the supplier.
         </div>
       )}
@@ -265,7 +266,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
                 selectedLabel={supplierLabel}
                 onSearch={setSupplierText}
                 loading={suppliers.loading}
-                more={suppliers.total > suppliers.rows.length ? `Showing ${suppliers.rows.length} of ${suppliers.total.toLocaleString('en-IN')}: type to narrow` : undefined}
+                more={moreMatches(suppliers.rows.length, suppliers.total, suppliers.capped)}
                 onChange={(v) => setForm({ ...form, supplierId: v })}
                 options={supplierOptions}
               />
@@ -291,7 +292,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
               <label htmlFor={`${ids}-expected`} className="label">
                 Expected date
               </label>
-              <DateField id={`${ids}-expected`} value={form.expectedDate} min={localDate()} onChange={(expectedDate) => setForm({ ...form, expectedDate })} />
+              <DateField id={`${ids}-expected`} value={form.expectedDate} min={businessToday()} onChange={(expectedDate) => setForm({ ...form, expectedDate })} />
             </div>
           </div>
 
@@ -355,7 +356,8 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
                     </div>
                     <label>
                       <span className="label">Rate before GST</span>
-                      <NumberInput min={0} step="0.01" inputMode="decimal" className="h-12 text-right" value={l.rate} onChange={(e) => setLine(i, { rate: e.target.value })} aria-label={`Line ${i + 1} rate`} />
+                      <NumberInput min={0} step={PURCHASE_RATE_STEP} inputMode="decimal" className="h-12 text-right" value={l.rate} onChange={(e) => setLine(i, { rate: e.target.value })} aria-label={`Line ${i + 1} rate`} />
+                      {purchaseRateProblem(l.rate) && <span className="mt-1 block text-xs text-rose-700">{purchaseRateProblem(l.rate)}</span>}
                     </label>
                   </div>
                   <Disclosure
@@ -443,7 +445,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
                         />
                         {it && (
                           <span className="mt-1 flex items-center gap-1.5 text-xs text-slate-600">
-                            <CodeChip code={it.shortCode} /> {[it.sku, it.hsnCode && `HSN ${it.hsnCode}`, `last purchase ${formatINR(it.lastPurchaseRate)} / ${it.primaryUom}`, it.totalAvailable != null && `available ${formatQty(it.totalAvailable, it.uomPrecision)}`].filter(Boolean).join(' · ')}
+                            <CodeChip code={it.shortCode} /> {[it.sku, it.hsnCode && `HSN ${it.hsnCode}`, `last purchase ${formatRate(it.lastPurchaseRate)} / ${it.primaryUom}`, it.totalAvailable != null && `available ${formatQty(it.totalAvailable, it.uomPrecision)}`].filter(Boolean).join(' · ')}
                           </span>
                         )}
                         {dup && <span className="text-xs text-rose-600">Already on this PO — change that line's quantity.</span>}
@@ -452,7 +454,8 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
                         <NumberInput min={0} inputMode="decimal" className="text-right" value={l.qty} onChange={(e) => setLine(i, { qty: e.target.value })} aria-label={`Line ${i + 1} quantity`} placeholder={it?.primaryUom ?? ''} />
                       </TD>
                       <TD>
-                        <NumberInput min={0} step="0.01" inputMode="decimal" className="text-right" value={l.rate} onChange={(e) => setLine(i, { rate: e.target.value })} aria-label={`Line ${i + 1} rate`} />
+                        <NumberInput min={0} step={PURCHASE_RATE_STEP} inputMode="decimal" className="text-right" value={l.rate} onChange={(e) => setLine(i, { rate: e.target.value })} aria-label={`Line ${i + 1} rate`} />
+                        {purchaseRateProblem(l.rate) && <span className="mt-1 block text-xs text-rose-700">{purchaseRateProblem(l.rate)}</span>}
                       </TD>
                       <TD>
                         <Select ariaLabel={`Line ${i + 1} GST`} className="text-right" value={String(l.gstRate)} onChange={(v) => setLine(i, { gstRate: Number(v) })} options={GST_RATE_CHOICES} />
@@ -487,7 +490,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
           <div className="mt-5 grid gap-4 md:grid-cols-[1fr_320px]">
             <label>
               <span className="label">Notes for the supplier (optional)</span>
-              <textarea className="input" rows={3} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Deliver frozen goods before 10 am; cold-chain vehicle only" />
+              <TextArea minRows={3} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Deliver frozen goods before 10 am; cold-chain vehicle only" />
             </label>
             <div className="rounded-xl bg-slate-50 p-4 ring-1 ring-inset ring-slate-200">
               <DocumentTotals className="w-full" taxable={totals.subtotal} cgst={totals.cgstAmount} sgst={totals.sgstAmount} igst={totals.igstAmount} interState={inter} roundOff={totals.roundOff} showRoundOff grandTotal={totals.grandTotal} totalLabel="PO total" />
@@ -616,11 +619,11 @@ function PoDetail({ po }: { po: PoView }) {
           </div>
           <div>
             <div className="label">Expected</div>
-            {formatDate(po.expectedDate)}
+            {formatBusinessDate(po.expectedDate)}
           </div>
           <div>
             <div className="label">Sent</div>
-            {po.sentAt ? `${formatDateTime(po.sentAt)} by ${po.sentByUser ? shortName(po.sentByUser.fullName) : ''}` : '—'}
+            {po.sentAt ? `${formatInstant(po.sentAt)} by ${po.sentByUser ? shortName(po.sentByUser.fullName) : ''}` : '—'}
           </div>
         </div>
         {(po.status === 'CLOSED' || po.status === 'CANCELLED') && po.closedReason && (
@@ -652,7 +655,7 @@ function PoDetail({ po }: { po: PoView }) {
                         {l.item.sku} · {l.gstRate}% GST · {l.item.primaryUom}
                       </div>
                     </TD>
-                    <TD numeric>{formatINR(l.rate)}</TD>
+                    <TD numeric>{formatRate(l.rate)}</TD>
                     <TD numeric className="font-semibold">
                       {formatQty(l.qty, l.item.uomPrecision)}
                     </TD>
@@ -696,7 +699,7 @@ function PoDetail({ po }: { po: PoView }) {
                   <span className="flex items-center gap-2">
                     <PackageCheck className="h-4 w-4 text-slate-400" /> <span className="font-mono font-semibold">{g.grnNo}</span>
                     <span className="text-slate-600">
-                      {g.supplierDocNo} · {formatDateTime(g.createdAt)}
+                      {g.supplierDocNo} · {formatInstant(g.createdAt)}
                     </span>
                   </span>
                   <span className="flex items-center gap-2">
@@ -721,7 +724,7 @@ export function ArrivalModal({ po, open, onClose }: { po: PoView; open: boolean;
   const openQty = (l: PoView['lines'][number]) => round3(Math.max(0, l.qty - l.progress.accepted - l.progress.inspecting));
   const blank = () => ({
     doc: '',
-    date: localDate(),
+    date: businessToday(),
     vehicle: '',
     assignedTo: actor.heldByName(DESK_BY_NAME.goodsInspector) ? actor.id : '',
     qty: Object.fromEntries(po.lines.map((l) => [l.id, String(openQty(l))])) as Record<string, string>,
@@ -781,7 +784,7 @@ export function ArrivalModal({ po, open, onClose }: { po: PoView; open: boolean;
           <label htmlFor={dateField} className="label">
             Its date
           </label>
-          <DateField id={dateField} value={f.date} max={localDate()} onChange={(date) => setF({ ...f, date })} />
+          <DateField id={dateField} value={f.date} max={businessToday()} onChange={(date) => setF({ ...f, date })} />
         </div>
         <label>
           <span className="label">Vehicle (optional)</span>

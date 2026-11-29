@@ -4,14 +4,19 @@
 // through the ordinary 3-way check. No stock or ledger moves in this book until then (as Tally books it).
 // Review 19 Nov 2026: the invoices page on the server by stage (GET /purchase/incoming `stage`, `page`), each chip's count is
 // that stage's `totalItems`; Receive and Enter bill show only to those whose permissions the two routes accept.
+// 27 Nov 2026: the stage and the invoice days live in the address (?stage=, ?from=&to=) and sit in the one filter bar (the
+// stage as chips, "All" first) with the count. The service takes no search here.
 import { ArrowDownToLine, CheckCircle2, FileCheck2, PackageCheck, Truck } from 'lucide-react';
 import { useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed, Notice } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
-import { SearchSelect } from '../../components/SearchSelect';
-import { Badge, Button, EmptyState, PageHeader, ResultsRegion, Segmented, Select, type Tone, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
+import { moreMatches, SearchSelect } from '../../components/SearchSelect';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { oneOf, range, useListFilters } from '../../hooks/useListFilters';
+import { Badge, Button, PageHeader, ResultsRegion, Select, type Tone, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import type { IncomingView } from '../../api/procurementViews';
@@ -20,7 +25,10 @@ import { useAction, useBillingLookups, useGodowns, useInspectors } from '../../h
 import { useIncomingCount, useIncomingPage, useItemPicker } from '../../hooks/usePurchaseLists';
 import { usePageState } from '../../hooks/usePager';
 import { usePurchaseActions } from '../../hooks/usePurchaseActions';
-import { formatDate, formatINR, formatQty } from '../../lib/format';
+import { formatINR, formatQty, listCount } from '../../lib/format';
+import { formatRate } from '../../lib/rate';
+import { businessToday, formatBusinessDate } from '../../lib/time';
+import { isRangeSet } from '../../components/DateRangeField';
 import { INCOMING_STAGE_LABEL, type IncomingStage } from '../../domain/intercompany';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
@@ -37,13 +45,18 @@ const EMPTY: Record<IncomingStageFilter, string> = {
   BILLED: 'No invoice from the sister company has been billed yet.',
 };
 
-/** "To receive · 4" once the count is in; the bare label while it loads or where the service does not count. */
-const chip = (label: string, n: number | null | undefined) => (n == null ? label : `${label} · ${n.toLocaleString('en-IN')}`);
+/** The stages a link may name; none is All. */
+const STAGES = ['NEW', 'AWAITING_INSPECTION', 'TO_BILL', 'BILLED'] as const satisfies readonly IncomingStageFilter[];
 
 export default function Incoming() {
-  const [stage, setStage] = useState<IncomingStageFilter>('ALL');
-  const pages = usePageState(stage, 10);
-  const { data, isLoading, isFetching, error, refetch } = useIncomingPage({ page: pages.page, limit: pages.pageSize, stage });
+  const f = useListFilters({ stage: oneOf(STAGES), invoiced: range('from', 'to') });
+  const stage: IncomingStageFilter = f.values.stage || 'ALL';
+  const setStage = (v: IncomingStageFilter) => f.set('stage', v === 'ALL' ? '' : v);
+  // The invoice date, asked of the server; the stage counts stay the whole register's, so they hide while dates are chosen
+  const invoiced = f.values.invoiced;
+  const dated = isRangeSet(invoiced);
+  const pages = usePageState(`${stage}|${invoiced.from}~${invoiced.to}`, 10);
+  const { data, isLoading, isFetching, error, refetch } = useIncomingPage({ page: pages.page, limit: pages.pageSize, stage, from: invoiced.from, to: invoiced.to });
   const rows = data?.rows ?? NONE;
   const refreshing = isFetching && !isLoading;
   const counts = {
@@ -60,18 +73,28 @@ export default function Incoming() {
         eyebrow="Purchase"
         title="Incoming from the sister company"
         subtitle="Invoices the sister company issued to us, pre-filled from its invoice. Receive them into a godown, let the godown inspect, then enter the bill (3-way check)."
-        actions={open ? <Badge tone="amber">{open} open</Badge> : undefined}
+        actions={open ? <Badge tone="amber">{listCount(open)} open</Badge> : undefined}
       />
-      <Segmented<IncomingStageFilter>
-        value={stage}
-        onChange={setStage}
-        options={[
-          { value: 'ALL', label: chip('All', counts.ALL) },
-          { value: 'NEW', label: chip(INCOMING_STAGE_LABEL.NEW, counts.NEW) },
-          { value: 'AWAITING_INSPECTION', label: chip(INCOMING_STAGE_LABEL.AWAITING_INSPECTION, counts.AWAITING_INSPECTION) },
-          { value: 'TO_BILL', label: chip('To bill', counts.TO_BILL) },
-          { value: 'BILLED', label: chip(INCOMING_STAGE_LABEL.BILLED, counts.BILLED) },
-        ]}
+      <SearchFilterBar
+        onClear={f.clear}
+        dates={[{ id: 'invoiced', label: 'Invoice date', placeholder: 'Any invoice date', value: invoiced, onChange: (r) => f.set('invoiced', r), max: businessToday() }]}
+        chips={{
+          id: 'stage',
+          label: 'Stage',
+          value: stage,
+          allValue: 'ALL',
+          // The counts are the whole register's: none while days are chosen
+          allCount: dated ? null : (counts.ALL ?? null),
+          onChange: (v) => setStage(v as IncomingStageFilter),
+          options: [
+            { value: 'NEW', label: INCOMING_STAGE_LABEL.NEW, count: dated ? null : (counts.NEW ?? null) },
+            { value: 'AWAITING_INSPECTION', label: INCOMING_STAGE_LABEL.AWAITING_INSPECTION, count: dated ? null : (counts.AWAITING_INSPECTION ?? null) },
+            { value: 'TO_BILL', label: 'To bill', count: dated ? null : (counts.TO_BILL ?? null) },
+            { value: 'BILLED', label: INCOMING_STAGE_LABEL.BILLED, count: dated ? null : (counts.BILLED ?? null) },
+          ],
+        }}
+        count={{ total: isLoading ? null : data?.total, capped: data?.capped, noun: ['invoice', 'invoices'] }}
+        keysName="Incoming"
       />
       {/* The results keep their place while the stage changes: the chips never move */}
       <ResultsRegion aria-busy={refreshing || undefined}>
@@ -80,7 +103,18 @@ export default function Incoming() {
         ) : isLoading ? (
           <SkeletonTable columns={6} rows={4} widths={[2.2, 2, 1, 1, 0.8, 1.1]} tableOnly label="Loading the sister company's invoices…" />
         ) : rows.length === 0 ? (
-          <EmptyState icon={Truck} title={stage === 'ALL' ? 'Nothing incoming' : `Nothing ${stage === 'TO_BILL' ? 'to bill' : INCOMING_STAGE_LABEL[stage].toLowerCase()}`} description={EMPTY[stage]} {...(stage !== 'ALL' ? { actionLabel: 'Show all invoices', onAction: () => setStage('ALL') } : {})} />
+          <FilteredEmpty
+            filtered={dated}
+            noun="invoices"
+            onClear={f.clear}
+            hint="Choose other invoice days, or clear the filters to see every invoice."
+            empty={{
+              icon: Truck,
+              title: stage === 'ALL' ? 'Nothing incoming' : `Nothing ${stage === 'TO_BILL' ? 'to bill' : INCOMING_STAGE_LABEL[stage].toLowerCase()}`,
+              description: EMPTY[stage],
+              ...(stage !== 'ALL' ? { actionLabel: 'Show all invoices', onAction: () => setStage('ALL') } : {}),
+            }}
+          />
         ) : (
           <div className="relative space-y-4">
             <PageLoadingIndicator active={refreshing} />
@@ -93,8 +127,8 @@ export default function Incoming() {
             <Pagination
               page={pages.page}
               pageSize={pages.pageSize}
-              total={data?.total ?? (pages.page - 1) * pages.pageSize + rows.length}
-              more={data?.total == null && !!data?.more}
+              total={data?.total ?? 0}
+              more={data?.capped}
               onPageChange={pages.setPage}
               onPageSizeChange={pages.setPageSize}
               pageSizeOptions={PAGE_SIZES}
@@ -168,7 +202,7 @@ function IncomingCard({ row }: { row: Row }) {
             <Badge tone={STAGE_TONE[row.stage]}>{INCOMING_STAGE_LABEL[row.stage]}</Badge>
           </div>
           <div className="mt-0.5 text-xs text-slate-600">
-            From <b>{row.sellerName}</b> ({row.fromCompany}) · {formatDate(row.invoiceDate)}
+            From <b>{row.sellerName}</b> ({row.fromCompany}) · {formatBusinessDate(row.invoiceDate)}
             {row.irn && ' · IRN'}
             {row.ewbNo && ` · e-Way Bill ${row.ewbNo}`}
             {row.vehicleNo && ` · ${row.vehicleNo}`}
@@ -234,7 +268,7 @@ function IncomingCard({ row }: { row: Row }) {
                           selectedLabel={picked?.name}
                           onSearch={setItemText}
                           loading={picker.loading}
-                          more={picker.total > picker.rows.length ? `Showing ${picker.rows.length} of ${picker.total.toLocaleString('en-IN')}: type to narrow` : undefined}
+                          more={moreMatches(picker.rows.length, picker.total, picker.capped)}
                           options={picker.rows.map((x) => ({ value: x.id, label: x.name, hint: [x.shortCode, x.sku].filter(Boolean).join(' · ') }))}
                           onChange={(id) => {
                             const x = picker.rows.find((r) => r.id === id);
@@ -249,7 +283,7 @@ function IncomingCard({ row }: { row: Row }) {
                   <TD numeric>
                     {formatQty(l.qty, Number.isInteger(l.qty) ? 0 : 3)} {l.uom}
                   </TD>
-                  <TD numeric>{formatINR(l.rate)}</TD>
+                  <TD numeric>{formatRate(l.rate)}</TD>
                   <TD numeric>{l.gstRate}%</TD>
                   <TD numeric>{formatINR(l.taxableAmount)}</TD>
                 </TR>

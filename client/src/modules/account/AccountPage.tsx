@@ -1,17 +1,23 @@
 // The person's own account: who they are, the devices they are signed in on (GET /auth/sessions, sign one out, sign out
-// all the others), and changing their own password (POST /auth/change-password, which ends every session, this one too).
+// all the others), the display time zone (PATCH /auth/me/preferences, P9e), and changing their own password (POST
+// /auth/change-password, which ends every session, this one too); since web 0.1.0 sign out everywhere (POST
+// /auth/sessions/revoke-all) and forget remembered devices (POST /auth/remember-me/revoke-all).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MonitorSmartphone } from 'lucide-react';
 import { useCallback, useMemo, useState, type FormEvent } from 'react';
+import type { TimeZonePreference } from '../../api/auth';
 import { accountApi, revokedOthersMessage, type SessionRow } from '../../api/staff';
 import { useSession } from '../../auth/session';
 import { KeyTable, type Column } from '../../components/KeyTable';
-import { Button, EmptyState, ErrorBox, Notice, PageHeader, SectionTitle } from '../../components/ui';
+import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
+import { Button, ButtonKey, EmptyState, ErrorBox, Notice, PageHeader, SectionTitle } from '../../components/ui';
 import { useAction } from '../../hooks/useAction';
+import { useTimeZones } from '../../hooks/useTimeZones';
 import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 import { useKeys } from '../../keyboard/useKeys';
-import { formatDateTime } from '../../lib/format';
+import { formatInstant, now, nowIso, timeZoneNames, zoneLabel } from '../../lib/time';
 import { companyName } from '../../real/companies';
+import { NotificationPreferences } from '../notifications/NotificationPreferences';
 import { confirm } from '../../store/confirm';
 import { toast } from '../../store/toast';
 import { PASSWORD_HINT, passwordProblem, PasswordField } from '../auth/fields';
@@ -59,7 +65,7 @@ export function AccountPage() {
       }
       const ok = await confirm({
         title: `Sign out ${deviceLabel(s)}?`,
-        message: `Signed in ${formatDateTime(s.loginAt)}${s.ipAddress ? ` from ${s.ipAddress}` : ''}. Whoever uses it will need your password again.`,
+        message: `Signed in ${formatInstant(s.loginAt)}${s.ipAddress ? ` from ${s.ipAddress}` : ''}. Whoever uses it will need your password again.`,
         confirmLabel: 'Sign out that device',
         tone: 'danger',
       });
@@ -90,9 +96,9 @@ export function AccountPage() {
           </span>
         ),
       },
-      { key: 'since', header: 'Signed in', className: 'whitespace-nowrap', cell: (s) => formatDateTime(s.loginAt) },
+      { key: 'since', header: 'Signed in', className: 'whitespace-nowrap', cell: (s) => formatInstant(s.loginAt) },
       { key: 'ip', header: 'Address', cell: (s) => <span className="font-mono text-xs [overflow-wrap:anywhere]">{s.ipAddress ?? '—'}</span> },
-      { key: 'until', header: 'Stays signed in until', className: 'whitespace-nowrap', cell: (s) => (s.refreshTokenExpiresAt ? formatDateTime(s.refreshTokenExpiresAt) : '—') },
+      { key: 'until', header: 'Stays signed in until', className: 'whitespace-nowrap', cell: (s) => (s.refreshTokenExpiresAt ? formatInstant(s.refreshTokenExpiresAt) : '—') },
     ],
     [],
   );
@@ -129,10 +135,163 @@ export function AccountPage() {
         <p className="mt-2 text-xs text-slate-500">Select a device (or press Enter on it) to sign it out.</p>
       </section>
 
+      <DeviceSecurity />
+
+      <DisplayTimeZone />
+
+      {/* Web 0.1.0: the person's notification preferences, moved here from the notifications page */}
+      <NotificationPreferences />
+
       <ChangePassword />
     </>
   );
 }
+
+/**
+ * The display time zone's choices: "Company time zone" first (it follows the company: the value '' sends null), then every
+ * IANA zone the browser knows, each with its name at `at` ("Asia/Dubai", hint "GMT+4"), so typing "dubai" or "gmt+4" finds it.
+ */
+export function displayZoneOptions(businessZone: string, names: readonly string[], at: Date = now()): SelectOption[] {
+  return [
+    { value: '', label: `Company time zone (${businessZone})`, hint: zoneLabel(businessZone, at) },
+    ...names.map((zone) => ({ value: zone, label: zone.replace(/_/g, ' '), hint: zoneLabel(zone, at) })),
+  ];
+}
+
+/**
+ * What the setting shows as saved: "Company time zone" ('') when the person chose none (displayTimeZoneSet false), else the
+ * zone they chose, even the company's own, spelt as auth stored it (Temporal's spelling: `America/New_York`).
+ */
+export const savedDisplayZone = (p: Pick<TimeZonePreference, 'displayTimeZone' | 'displayTimeZoneSet'>) => (p.displayTimeZoneSet ? p.displayTimeZone : '');
+
+/**
+ * P9e (D-T2): the person's display time zone. It changes only how times are shown (with the zone's name when it is not the
+ * company's), never which day a record belongs to. Saved with PATCH /auth/me/preferences (null follows the company); its
+ * answer, the zone as auth stored it, goes into the session, so every screen takes it at once. Keys: the list as every
+ * dropdown (type to search, Enter chooses), then Tab to Save and Enter.
+ */
+function DisplayTimeZone() {
+  const { businessZone, displayZone, followsCompany } = useTimeZones();
+  const takePreference = useSession((s) => s.setTimeZonePreference);
+  const saved = savedDisplayZone({ displayTimeZone: displayZone, displayTimeZoneSet: !followsCompany });
+  const [choice, setChoice] = useState<string | null>(null);
+  const value = choice ?? saved;
+  const options = useMemo(() => displayZoneOptions(businessZone, timeZoneNames()), [businessZone]);
+  const shownZone = value || businessZone;
+  const save = useMutation({
+    mutationFn: (zone: string) => accountApi.setDisplayTimeZone(zone || null),
+    // The answer is the truth: the zone as auth stored it (`america/new_york` comes back `America/New_York`), or none
+    onSuccess: (p) => {
+      takePreference(p);
+      setChoice(null);
+      toast.success(p.displayTimeZoneSet ? `Times now show in ${p.displayTimeZone}.` : `Times now show in the company's time zone (${p.businessTimeZone}).`);
+    },
+    onError: (e) => toast.error(e),
+  });
+  return (
+    <section className="mb-8">
+      <SectionTitle>Display time zone</SectionTitle>
+      <div className="card grid max-w-xl gap-3 p-5">
+        <div>
+          <label htmlFor="display-time-zone" className="label">
+            Show times in
+          </label>
+          {/* A saved name the list spells otherwise still shows as it was stored */}
+          <SearchSelect id="display-time-zone" value={value} onChange={setChoice} options={options} search searchPlaceholder="City, region or GMT offset" selectedLabel={value ? value.replace(/_/g, ' ') : undefined} />
+        </div>
+        <p className="text-sm text-slate-700" role="status">
+          A time now reads <b>{formatInstant(nowIso(), shownZone, 'dateTime')}</b>.
+        </p>
+        <p className="text-xs text-slate-600">
+          Only how times are shown changes, with the zone&rsquo;s name when it is not the company&rsquo;s. Which day a bill, a receipt or a report belongs to stays the company&rsquo;s
+          ({businessZone}).
+        </p>
+        <div>
+          <Button disabled={value === saved} busy={save.isPending} busyLabel="Saving…" onClick={() => save.mutate(value)}>
+            Save time zone
+          </Button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Web 0.1.0: the two account-wide actions the sessions table cannot do one device at a time. "Sign out everywhere" (POST
+ * /auth/sessions/revoke-all) ends every session, this one too, and the cookies go: the session is forgotten here and the
+ * sign-in page shows. "Forget remembered devices" (POST /auth/remember-me/revoke-all) keeps everyone signed in but no device
+ * signs in again by itself. Signing out this device alone is the account menu's Sign out (POST /auth/logout, the same as
+ * /auth/sessions/current/revoke), so it is not repeated here. Both ask first, naming what follows.
+ */
+function DeviceSecurity() {
+  const forgetEnded = useSession((s) => s.forgetEnded);
+  const everywhere = useMutation({
+    mutationFn: () => accountApi.revokeAll(),
+    onSuccess: () => {
+      toast.success('Signed out everywhere. Sign in again to carry on.');
+      forgetEnded();
+    },
+    onError: (e) => toast.error(e),
+  });
+  const forget = useMutation({
+    mutationFn: () => accountApi.forgetRememberedDevices(),
+    onSuccess: (r) => toast.success(rememberedForgottenMessage(r.revokedCount)),
+    onError: (e) => toast.error(e),
+  });
+  const askEverywhere = async () => {
+    const ok = await confirm({
+      title: 'Sign out everywhere, this device too?',
+      message: 'Every device you are signed in on, this one included, needs your password again. Anything you have not saved is lost.',
+      confirmLabel: 'Sign out everywhere',
+      tone: 'danger',
+    });
+    if (ok) everywhere.mutate();
+  };
+  const askForget = async () => {
+    const ok = await confirm({
+      title: 'Forget your remembered devices?',
+      message: 'You stay signed in where you are now. Once a session ends, no device signs you in by itself: you type your password again.',
+      confirmLabel: 'Forget remembered devices',
+      tone: 'warning',
+    });
+    if (ok) forget.mutate();
+  };
+  return (
+    <section className="mb-8" aria-labelledby="device-security">
+      <h2 id="device-security" className="mb-3 text-base font-semibold text-slate-900">
+        Lost a phone or shared a computer?
+      </h2>
+      <div className="grid gap-3 md:grid-cols-2">
+        <div className="card flex flex-col gap-3 p-4">
+          <div className="text-sm text-slate-700">
+            <div className="font-semibold text-slate-900">Forget remembered devices</div>
+            Computers where you ticked “Keep me signed in on this computer” stop signing you in by themselves. Nobody is signed out now.
+          </div>
+          <div className="mt-auto">
+            <Button variant="secondary" size="sm" offline="pause" busy={forget.isPending} busyLabel="Forgetting…" onClick={() => void askForget()}>
+              Forget remembered devices
+            </Button>
+          </div>
+        </div>
+        <div className="card flex flex-col gap-3 p-4">
+          <div className="text-sm text-slate-700">
+            <div className="font-semibold text-slate-900">Sign out everywhere</div>
+            Ends every session at once, this device too. Use Sign out the others above to stay signed in here.
+          </div>
+          <div className="mt-auto">
+            <Button variant="danger" size="sm" offline="pause" busy={everywhere.isPending} busyLabel="Signing out…" onClick={() => void askEverywhere()}>
+              Sign out everywhere
+            </Button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** "Forgot 2 remembered devices.", or that there was none to forget. */
+export const rememberedForgottenMessage = (count: number | undefined) =>
+  count === undefined ? 'Remembered devices forgotten.' : count === 0 ? 'No device was remembered.' : `Forgot ${count === 1 ? '1 remembered device' : `${count.toLocaleString('en-IN')} remembered devices`}.`;
 
 function ChangePassword() {
   const forgetEnded = useSession((s) => s.forgetEnded);
@@ -183,7 +342,7 @@ function ChangePassword() {
         {(problem || error) && <ErrorBox error={problem ? null : error}>{problem ?? undefined}</ErrorBox>}
         <div>
           <Button type="submit" busy={busy} busyLabel="Changing…">
-            Change password <kbd className="kbd ml-1 bg-white/15 text-white ring-white/30">Ctrl+A</kbd>
+            Change password <ButtonKey>Ctrl+A</ButtonKey>
           </Button>
         </div>
       </form>

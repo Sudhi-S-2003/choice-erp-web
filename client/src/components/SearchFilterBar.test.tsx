@@ -3,7 +3,7 @@
 // pills that each remove their filter.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { SearchFilterBar, type FilterFacet } from './SearchFilterBar';
+import { SearchFilterBar, type DateFacet, type FilterFacet } from './SearchFilterBar';
 
 const realError = console.error;
 const quiet = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
@@ -62,6 +62,54 @@ describe('SearchFilterBar', () => {
   it('shows a filter in force as a pill that removes it', () => {
     const html = render([status('PAID')]);
     expect(html).toContain('Status: Paid');
-    expect(html).toContain('aria-label="Remove the Status filter"');
+    expect(html).toContain('aria-label="Remove Status: Paid"');
+  });
+});
+
+describe('SearchFilterBar date ranges', () => {
+  const billDate = (from = '', to = ''): DateFacet => ({ label: 'Bill date', value: { from, to }, onChange: noop });
+  const withDates = (dates: DateFacet[], filters: FilterFacet[] = []) =>
+    renderToStaticMarkup(<SearchFilterBar search={{ value: '', onChange: noop, placeholder: 'Search bills' }} filters={filters} dates={dates} />);
+
+  it('puts a date range in the strip from 640 px, reading its placeholder until one is chosen', () => {
+    const html = withDates([billDate()]);
+    expect(html).toContain('hidden sm:block');
+    expect(html).toContain('Any bill date');
+    expect(html).toContain('aria-label="Bill date, any date"');
+    expect(html).not.toContain('Filters in use');
+  });
+
+  it('shows a chosen range as a pill that removes it, and gives the phone a Filters button with the count', () => {
+    const html = withDates([billDate('2026-11-01', '2026-11-26')], [status('PAID')]);
+    expect(html).toContain('Bill date: 1 Nov to 26 Nov 2026');
+    expect(html).toContain('aria-label="Remove Bill date: 1 Nov to 26 Nov 2026"');
+    expect(html).toMatch(/Filters<span[^>]*>2<\/span>/);
+    expect(html).toContain('Clear filters');
+  });
+
+  it('gives a phone the Filters button for date ranges alone, and keeps ids free of spaces', () => {
+    const html = withDates([billDate('', '2026-11-26')]);
+    expect(html).toContain('Filters');
+    expect(html).toContain('Bill date: up to 26 Nov 2026');
+    expect(html).toMatch(/id="[^"]*-date-Bill-date"/);
+  });
+});
+
+describe('SearchFilterBar layout', () => {
+  it('keeps the search box at 22rem beside the filters from 640 px (they wrap to the next row first), 14rem on a phone', () => {
+    const html = renderToStaticMarkup(
+      <SearchFilterBar
+        search={{ value: '', onChange: noop, placeholder: 'e-Way Bill no, invoice, buyer or vehicle' }}
+        filters={[status()]}
+        dates={[
+          { label: 'Invoice date', value: { from: '', to: '' }, onChange: noop },
+          { label: 'Valid until', value: { from: '', to: '' }, onChange: noop, lookAhead: true },
+        ]}
+      />,
+    );
+    expect(html).toContain('class="flex flex-wrap items-center gap-2"');
+    expect(html).toMatch(/class="relative min-w-0 flex-1 basis-56 sm:basis-\[22rem\]"/);
+    // Each date facet is its own wrapping item, never squeezing the search box
+    expect(html.match(/class="hidden sm:block"/g)).toHaveLength(2);
   });
 });

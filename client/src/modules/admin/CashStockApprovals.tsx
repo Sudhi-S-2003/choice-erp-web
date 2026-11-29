@@ -10,12 +10,14 @@ import { useActor } from '../../hooks/useActor';
 import { useAction, useOfficeCash } from '../../hooks/useApi';
 import { useCreditNotePage } from '../../hooks/usePagedLists';
 import { useStockDocPage } from '../../hooks/useSupervisorPages';
-import { formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { formatINR, formatQty, countText } from '../../lib/format';
+import { formatInstant } from '../../lib/time';
 import { useAdminActions } from '../../hooks/useAdminActions';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import { CreditNoteLines } from '../billing/CreditNotes';
 import { QUEUE_PAGE_SIZES, queueRead, useQueuePage } from './queue';
+import { batchLabel } from '../../domain/inventory';
 
 /** A decision on its way: which card it is for, so only that card's button spins. */
 interface Pending {
@@ -122,9 +124,9 @@ export default function CashStockApprovals() {
       <PageHeader eyebrow="Supervisor" title="Cash & stock approvals" subtitle="Credit notes above the limit and cash refunds, petty cash above the limit, and every manual stock adjustment, write-off and release." />
 
       <section>
-        <SectionTitle>Credit notes{notesQuery.data ? ` · ${notesTotal.toLocaleString('en-IN')}` : ''}</SectionTitle>
+        <SectionTitle>Credit notes{notesQuery.data ? ` · ${countText(notesTotal, notesQuery.data?.capped)}` : ''}</SectionTitle>
         {queueRead(notesQuery, 'the credit notes waiting') ??
-          (waitingNotes.length === 0 ? (
+          (notesTotal === 0 ? (
             <EmptyState icon={<ClipboardCheck className="h-7 w-7" />} title="No credit note is waiting" />
           ) : (
             <div className="space-y-3">
@@ -136,7 +138,7 @@ export default function CashStockApprovals() {
                         <div className="font-medium text-slate-900">{n.customer.name}</div>
                         <div className="text-xs text-slate-500">
                           {n.kindLabel}
-                          {n.invoiceNo ? ` against ${n.invoiceNo}` : ''} · raised by {n.createdByName} · {formatDateTime(n.createdAt)}
+                          {n.invoiceNo ? ` against ${n.invoiceNo}` : ''} · raised by {n.createdByName} · {formatInstant(n.createdAt)}
                         </div>
                         <div className="text-xs text-slate-600">
                           {n.reasonLabel}
@@ -170,7 +172,7 @@ export default function CashStockApprovals() {
                   </div>
                 ))}
               </div>
-              <Pagination page={notePage.page} pageSize={notePage.size} total={notesTotal} onPageChange={notePage.setPage} onPageSizeChange={notePage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={notesQuery.isFetching} noun="credit notes" keyboard={false} />
+              <Pagination page={notePage.page} pageSize={notePage.size} total={notesTotal} more={notesQuery.data?.capped} onPageChange={notePage.setPage} onPageSizeChange={notePage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={notesQuery.isFetching} noun="credit notes" keyboard={false} />
             </div>
           ))}
       </section>
@@ -189,7 +191,7 @@ export default function CashStockApprovals() {
       )}
       {flagsTotal > 0 && (
         <section>
-          <SectionTitle>Goods credited but not received · {flagsTotal.toLocaleString('en-IN')}</SectionTitle>
+          <SectionTitle>Goods credited but not received · {countText(flagsTotal, flagQuery.data?.capped)}</SectionTitle>
           <div className="space-y-3">
           <div className="grid gap-4 lg:grid-cols-2">
             {flags.map((n) => (
@@ -227,15 +229,15 @@ export default function CashStockApprovals() {
               </div>
             ))}
           </div>
-          <Pagination page={flagPage.page} pageSize={flagPage.size} total={flagsTotal} onPageChange={flagPage.setPage} onPageSizeChange={flagPage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={flagQuery.isFetching} noun="credit notes" keyboard={false} />
+          <Pagination page={flagPage.page} pageSize={flagPage.size} total={flagsTotal} more={flagQuery.data?.capped} onPageChange={flagPage.setPage} onPageSizeChange={flagPage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={flagQuery.isFetching} noun="credit notes" keyboard={false} />
           </div>
         </section>
       )}
 
       <section>
-        <SectionTitle>Stock adjustments, write-offs & releases{docsQuery.data ? ` · ${docsTotal.toLocaleString('en-IN')}` : ''}</SectionTitle>
+        <SectionTitle>Stock adjustments, write-offs & releases{docsQuery.data ? ` · ${countText(docsTotal, docsQuery.data?.capped)}` : ''}</SectionTitle>
         {queueRead(docsQuery, 'the stock documents waiting') ??
-          (waitingDocs.length === 0 ? (
+          (docsTotal === 0 ? (
             <EmptyState icon={<ClipboardCheck className="h-7 w-7" />} title="No stock document is waiting" />
           ) : (
             <div className="space-y-3">
@@ -247,7 +249,7 @@ export default function CashStockApprovals() {
                         <div className="font-mono text-sm font-semibold">{d.docNo}</div>
                         <div className="font-medium text-slate-900">{d.kindLabel}</div>
                         <div className="text-xs text-slate-500">
-                          {d.godownName} · raised by {d.createdByName} · {formatDateTime(d.createdAt)}
+                          {d.godownName} · raised by {d.createdByName} · {formatInstant(d.createdAt)}
                         </div>
                         <div className="text-xs text-slate-600">
                           {d.reasonLabel}
@@ -266,7 +268,7 @@ export default function CashStockApprovals() {
                         <li key={l.id} className="flex justify-between gap-2">
                           <span className="min-w-0 text-slate-700">
                             {d.kind === 'ADJUSTMENT' && l.qty > 0 ? '+' : ''}
-                            {formatQty(l.qty, l.precision)} {l.uom} {l.itemName} · {l.batchNumber}
+                            {formatQty(l.qty, l.precision)} {l.uom} {l.itemName} · {batchLabel(l)}
                             {d.kind !== 'ADJUSTMENT' && <span className="text-xs text-slate-500"> ({formatQty(l.quarantinedNow, l.precision)} quarantined)</span>}
                           </span>
                           {l.value != null && <span className="shrink-0 tabular-nums">{formatINR(l.value)}</span>}
@@ -288,7 +290,7 @@ export default function CashStockApprovals() {
                   </div>
                 ))}
               </div>
-              <Pagination page={docPage.page} pageSize={docPage.size} total={docsTotal} onPageChange={docPage.setPage} onPageSizeChange={docPage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={docsQuery.isFetching} noun="stock documents" keyboard={false} />
+              <Pagination page={docPage.page} pageSize={docPage.size} total={docsTotal} more={docsQuery.data?.capped} onPageChange={docPage.setPage} onPageSizeChange={docPage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={docsQuery.isFetching} noun="stock documents" keyboard={false} />
             </div>
           ))}
       </section>
@@ -307,7 +309,7 @@ export default function CashStockApprovals() {
                       <div className="font-mono text-sm font-semibold">{v.voucherNo}</div>
                       <div className="font-medium text-slate-900">{v.head.name}</div>
                       <div className="text-xs text-slate-500">
-                        Paid to {v.paidTo} · raised by {v.createdByName} · {formatDateTime(v.createdAt)}
+                        Paid to {v.paidTo} · raised by {v.createdByName} · {formatInstant(v.createdAt)}
                       </div>
                       {v.note && <div className="text-xs text-slate-600">{v.note}</div>}
                     </div>

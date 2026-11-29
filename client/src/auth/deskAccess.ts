@@ -18,8 +18,12 @@ function route(...keys: RouteKey[]): readonly Permission[] {
 export const DESK_ACCESS = {
   // --- Desks (layouts/Layouts.tsx). The supervisor and the MD view every desk (PRD §1): the MD through the dashboard's
   // permission wherever the desk's own route leaves them out.
-  /** Sales desk: new order (POST /orders) and customers & dues (GET /customers, which the MD may read). */
-  billingDesk: route('POST /orders', 'GET /customers'),
+  /**
+   * Sales desk: new order (POST /orders) and customers & dues (GET /customers, which the MD may read). 0.1.0 (A10): also GET
+   * /reports/CLAIMS, so a role holding only reports:claims_view reaches Possible claims on the reports page (its menu shows
+   * Reports alone; every other page checks its own reads).
+   */
+  billingDesk: route('POST /orders', 'GET /customers', 'GET /reports/CLAIMS'),
   /** Purchase desk: GET /purchase/suppliers (not GET /purchase/orders, which the godown also holds). */
   purchaseDesk: route('GET /purchase/suppliers'),
   /** Godown app: GET /inventory/queue; the MD views (not GET /inventory/stock, which billing also holds). */
@@ -28,8 +32,14 @@ export const DESK_ACCESS = {
   securityDesk: route('GET /security/loading-trips', 'GET /analytics/dashboard'),
   /** Driver app: GET /driver/trips; the MD views. */
   driverDesk: route('GET /driver/trips', 'GET /analytics/dashboard'),
-  /** Supervisor screens, home on credit approvals: GET /orders/credit-overrides; the MD views. */
-  supervisorDesk: route('GET /orders/credit-overrides', 'GET /analytics/dashboard'),
+  /**
+   * Supervisor screens, home on credit approvals: GET /orders/credit-overrides; the MD views. 0.1.0 (S2): also GET
+   * /orders/credit-allowances, so a role holding only order:credit_allowance_view reaches Credit allowances. 0.1.0 (step 3):
+   * also GET /inventory/jobs (admin:settings:manage or admin:settings:view, the same as the analytics and notification job
+   * routes), so a role holding only one of those reaches Jobs; the menu then shows Jobs alone. Web 0.1.0 (support-service): also GET
+   * /blogs/manage (blog:post_manage), so a role given only the guides reaches the guides' manage pages under /admin.
+   */
+  supervisorDesk: route('GET /orders/credit-overrides', 'GET /analytics/dashboard', 'GET /orders/credit-allowances', 'GET /inventory/jobs', 'GET /blogs/manage'),
   /** MD dashboard: GET /analytics/dashboard. The desks also let the MD in through it, to view them (each page then checks its own reads). */
   managementDesk: route('GET /analytics/dashboard'),
   /** The supervisor's own menu (approvals, settings, Tally, e-mail; Staff & roles follows ACCESS.staffScreen) and the MD's menu after it: PUT /orders/price-settings. */
@@ -49,6 +59,9 @@ export const DESK_ACCESS = {
   companyMaster: route('PUT /compliance/companies/:id'),
   /** Add, edit and move godowns: POST /inventory/godowns, PUT /inventory/godowns/:id, POST /inventory/godowns/:id/move. */
   godownsEdit: route('POST /inventory/godowns', 'PUT /inventory/godowns/:id', 'POST /inventory/godowns/:id/move'),
+  /** A godown's bins (0.1.0, M2): the list, and adding, changing, deactivating and bringing one back. */
+  binsView: route('GET /inventory/godowns/:id/bins'),
+  binsEdit: route('POST /inventory/godowns/:id/bins', 'PUT /inventory/bins/:id', 'POST /inventory/bins/:id/deactivate', 'POST /inventory/bins/:id/reactivate'),
   /** Link World Market items: POST /inventory/items/:id/world-market/link, /confirm, /unlink. */
   worldMarketEdit: route('POST /inventory/items/:id/world-market/link', 'POST /inventory/items/:id/world-market/confirm', 'POST /inventory/items/:id/world-market/unlink'),
   /** Mark an item dormant or active: PUT /inventory/items/:id/dormant. */
@@ -63,8 +76,14 @@ export const DESK_ACCESS = {
   tallyView: route('GET /tally/console', 'GET /tally/not-yet'),
   /** Run the Tally sync: POST /tally/send-next and the console's other actions. */
   tallyRun: route('POST /tally/send-next', 'POST /tally/pause', 'PUT /tally/mapping'),
+  /** External apps (0.1.0, P6b): the Tally connector of each Tally PC, GET and POST /auth/external-clients. */
+  externalApps: route('GET /auth/external-clients', 'POST /auth/external-clients'),
   /** Link a collection owner to a person: PUT /owners/:id/staff. */
   ownerStaffLink: route('PUT /owners/:id/staff'),
+  /** The owner master (0.1.0, M1): POST /owners, PUT /owners/:id, POST /owners/:id/deactivate and /reactivate. */
+  ownerManage: route('POST /owners', 'PUT /owners/:id', 'POST /owners/:id/deactivate', 'POST /owners/:id/reactivate'),
+  /** Mark a customer as the sister company's ledger (0.1.0, M3): PUT /customers/:id/sister-company. */
+  customerSister: route('PUT /customers/:id/sister-company'),
   /** Assign customers to a collection owner: PUT /customers/owner. */
   ownerAssign: route('PUT /customers/owner'),
   /** Force a waiting handover: POST /staff/handovers/:id/force. */
@@ -92,25 +111,40 @@ export const DESK_ACCESS = {
   priceDecide: route('POST /orders/:id/price-approve', 'POST /orders/:id/price-reject'),
   /** Stock-take schedules and adjustments: GET /inventory/stocktake/overview, POST /inventory/stocktake/schedules,
    *  PUT /inventory/stocktake/schedules/:id/active, POST /inventory/stocktake/counts/:id/approve, /reject. */
-  stocktakeManage: route('GET /inventory/stocktake/overview', 'POST /inventory/stocktake/schedules', 'PUT /inventory/stocktake/schedules/:id/active', 'POST /inventory/stocktake/counts/:id/approve', 'POST /inventory/stocktake/counts/:id/reject'),
+  stocktakeManage: route('GET /inventory/stocktake/overview', 'POST /inventory/stocktake/schedules', 'PUT /inventory/stocktake/schedules/:id', 'PUT /inventory/stocktake/schedules/:id/active', 'POST /inventory/stocktake/counts/:id/approve', 'POST /inventory/stocktake/counts/:id/reject'),
   /** Approve or reject a purchase order above the limit: POST /purchase/orders/:id/approve, /reject. */
   poDecide: route('POST /purchase/orders/:id/approve', 'POST /purchase/orders/:id/reject'),
   /** Accept a supplier bill's differences: POST /payables/bills/:id/accept-difference. */
   billAcceptDifference: route('POST /payables/bills/:id/accept-difference'),
   /** Change a trip on the road: POST /dispatch/trips/:id/add-stop, POST /dispatch/orders/:id/remove-stop, /move-stop. */
   tripOverride: route('POST /dispatch/trips/:id/add-stop', 'POST /dispatch/orders/:id/remove-stop', 'POST /dispatch/orders/:id/move-stop'),
-  /** Yards, and correcting a vehicle's yard: POST /fleet/yards, PUT and DELETE /fleet/yards/:id, POST /fleet/vehicles/:id/location. */
-  yardManage: route('POST /fleet/yards', 'PUT /fleet/yards/:id', 'DELETE /fleet/yards/:id', 'POST /fleet/vehicles/:id/location'),
+  /** Yards, and correcting a vehicle's yard: POST /fleet/yards, PUT /fleet/yards/:id, POST /fleet/yards/:id/deactivate and /reinstate, POST /fleet/vehicles/:id/location. */
+  yardManage: route('POST /fleet/yards', 'PUT /fleet/yards/:id', 'POST /fleet/yards/:id/deactivate', 'POST /fleet/yards/:id/reinstate', 'POST /fleet/vehicles/:id/location'),
   /** The vehicle master: add, edit, retire, the workshop and the papers (logistics:vehicle_manage, the supervisor's). */
   vehicleManage: route('POST /fleet/vehicles', 'PUT /fleet/vehicles/:id', 'POST /fleet/vehicles/:id/retire', 'POST /fleet/vehicles/:id/maintenance', 'POST /fleet/vehicles/:id/documents'),
   // The item master: edit an item, import the CSV (product:master_manage; purchase and the supervisor)
   itemMasterManage: route('PUT /inventory/items/:id', 'POST /inventory/items/import'),
+  /** 0.1.0 (M10): an item's Tally names in the open book: PUT /inventory/items/:id/tally-names (admin:settings:manage). */
+  itemTallyNames: route('PUT /inventory/items/:id/tally-names'),
+  /** 0.1.0 (M6, M7): brands, categories, product groups and units, the same for both books (product:master_manage). */
+  itemListsManage: route('POST /inventory/taxa', 'PUT /inventory/taxa/:id', 'POST /inventory/taxa/:id/merge', 'POST /inventory/taxa/:id/deactivate', 'POST /inventory/taxa/:id/reactivate', 'POST /inventory/units', 'PUT /inventory/units/:id', 'POST /inventory/units/:id/deactivate', 'POST /inventory/units/:id/reactivate'),
+  /** Read brands, categories and groups, for a picker or a filter: GET /inventory/taxa. */
+  taxaRead: route('GET /inventory/taxa'),
 
   // --- Customers and cash
   /** A customer's channel and e-mail address: PUT /customers/:id/channel, PUT /customers/:id/email. */
   customerManage: route('PUT /customers/:id/channel', 'PUT /customers/:id/email'),
   /** The customer master: add, edit, export and import (customer:manage). */
   customerMasterManage: route('POST /customers', 'PATCH /customers/:id', 'POST /customers/import'),
+  /**
+   * 0.1.0 (S2, D-C2): a customer's credit days, cycle and limit, through PUT /customers/:id/credit-terms
+   * (customer:credit_terms_manage). The same permission lets the customer forms and the import send the credit fields.
+   */
+  creditTermsManage: route('PUT /customers/:id/credit-terms'),
+  /** 0.1.0 (A7, D-B7): a customer's minimum shelf life, with a reason: PUT /customers/:id/shelf-life (customer:shelf_life_manage). */
+  shelfLifeManage: route('PUT /customers/:id/shelf-life'),
+  /** 0.1.0 (M3): deactivate and reactivate a customer, with a reason: POST /customers/:id/deactivate and /reactivate. */
+  customerStatus: route('POST /customers/:id/deactivate', 'POST /customers/:id/reactivate'),
   /** Read customers, for a customer picker (the price lists' Customer prices tab): GET /customers. */
   customerRead: route('GET /customers'),
   /** Record cash to the MD: POST /office-cash/cash-to-md. */
@@ -122,27 +156,44 @@ export const DESK_ACCESS = {
   /** Product shorthands: PUT /inventory/items/:id/shortcode. */
   shortcodes: route('PUT /inventory/items/:id/shortcode'),
 
-  // --- Customer e-mail
-  /** E-mail settings and templates, and the screen they are on: GET and PUT /email/settings, PUT /email/templates/:event. */
-  emailSettings: route('GET /email/settings', 'PUT /email/settings', 'PUT /email/templates/:event'),
-  /** Queue an e-mail again, check reminders now: POST /email/outbox/requeue, POST /email/outbox/run-scheduled. */
-  emailQueue: route('POST /email/outbox/requeue', 'POST /email/outbox/run-scheduled'),
+  // --- Customer and staff e-mail (P8, the template engine; modules/email)
+  /** E-mail settings: the sender, the reply-to, the link allow-list, the reminders, pause and resume (email:settings_manage). */
+  emailSettings: route('GET /email/settings', 'PUT /email/settings', 'POST /email/settings/pause', 'POST /email/settings/resume'),
+  /** Templates and layouts: list, drafts, previews, versions, restore, test sends, details (email:template_manage). */
+  emailTemplates: route('GET /email/templates', 'PUT /email/templates/:key/draft', 'PATCH /email/templates/:key', 'GET /email/layouts', 'PATCH /email/layouts/:key'),
+  /** Publish a draft as the live version, and archive or delete a custom template: the checker's permission (email:template_publish). */
+  emailPublish: route('POST /email/templates/:key/publish', 'DELETE /email/templates/:key'),
+  /** Queue an e-mail again, resend one, cancel one still queued, check reminders now (email:outbox_manage). */
+  emailQueue: route('POST /email/messages/requeue', 'POST /email/messages/run-scheduled', 'POST /email/messages/:id/resend', 'POST /email/messages/:id/cancel'),
   /** The live notice send: POST /notices asks email:notice_send (billing and the supervisor). */
   noticeSend: route('POST /notices'),
-  /** Read the outbox (a sent notice's link to its e-mails): GET /email/outbox. */
-  emailOutbox: route('GET /email/outbox'),
+  /** Read the outbox and one frozen message: GET /email/messages, GET /email/messages/:id (email:outbox_view). */
+  emailOutbox: route('GET /email/messages', 'GET /email/messages/:id'),
+  /** Addresses that bounced: GET /email/suppressions (email:outbox_view or email:outbox_manage). */
+  emailSuppressionsView: route('GET /email/suppressions'),
+  /** Let a suppressed address get e-mail again, with a reason: DELETE /email/suppressions/:id (email:outbox_manage). */
+  emailSuppressionRemove: route('DELETE /email/suppressions/:id'),
+  /** Customers' notice opt-outs, read and changed with a reason: GET /email/opt-outs, PUT /email/opt-outs/:customerId (customer:manage or email:outbox_manage). */
+  emailOptOuts: route('GET /email/opt-outs', 'PUT /email/opt-outs/:customerId'),
 
   // --- Prices and cost
   /** Edit price lists: PUT /inventory/price-lists/:itemId, POST /inventory/price-lists/import, DELETE .../scheduled. */
   priceListEdit: route('PUT /inventory/price-lists/:itemId', 'POST /inventory/price-lists/import', 'DELETE /inventory/price-lists/:itemId/scheduled'),
   /** Customer prices: PUT and DELETE /customers/:id/prices/:itemId. */
   customerPrices: route('PUT /customers/:id/prices/:itemId', 'DELETE /customers/:id/prices/:itemId'),
+  /** Price levels (0.1.0, P6e): POST and PUT /inventory/price-levels, deactivate and reactivate. */
+  priceLevelManage: route('POST /inventory/price-levels', 'PUT /inventory/price-levels/:id'),
+  /** Resume a stopped price update (0.1.0, P6e): POST /customer-price-jobs/refreshes/:id/resume. */
+  priceRefreshResume: route('POST /customer-price-jobs/refreshes/:id/resume'),
   /** See cost and margin: GET /orders/:id/price-review. */
   seeCost: route('GET /orders/:id/price-review'),
 
   // --- Purchase
   /** Add and edit suppliers: POST /purchase/suppliers, PUT /purchase/suppliers/:id. */
   supplierManage: route('POST /purchase/suppliers', 'PUT /purchase/suppliers/:id'),
+  /** 0.1.0 (M4): deactivate and bring back a supplier; the suppliers' CSV (export, sample, import). */
+  supplierRetire: route('POST /purchase/suppliers/:id/deactivate', 'POST /purchase/suppliers/:id/reactivate'),
+  supplierCsv: route('GET /purchase/suppliers/export.csv', 'POST /purchase/suppliers/import/preview', 'POST /purchase/suppliers/import'),
   /** Raise, submit, send, cancel and short-close purchase orders: POST /purchase/orders and its actions. */
   poWork: route('POST /purchase/orders', 'POST /purchase/orders/:id/submit', 'POST /purchase/orders/:id/send', 'POST /purchase/orders/:id/cancel', 'POST /purchase/orders/:id/short-close'),
   /** Reassign a receiving inspection: POST /purchase/receiving/:id/reassign. */
@@ -253,6 +304,26 @@ export const DESK_ACCESS = {
   // --- Billing and documents writes and reads (review 19 Nov 2026: B1, B3, B5, B10, B16). Each is the route the control calls.
   /** The supervisor's credit approvals page (billing's attention chip links there only for those who may read it): GET /orders/credit-overrides. */
   creditOverridesView: route('GET /orders/credit-overrides'),
+  /**
+   * 0.1.0 (S2): the supervisor's credit allowances, to read: GET /orders/credit-allowances (order:credit_override, or the MD's
+   * order:credit_allowance_view).
+   */
+  creditAllowancesView: route('GET /orders/credit-allowances'),
+  /** 0.1.0 (S2): change or revoke an allowance, with a reason: PUT /orders/credit-allowances/:id, POST /orders/credit-allowances/:id/revoke. */
+  creditAllowanceManage: route('PUT /orders/credit-allowances/:id', 'POST /orders/credit-allowances/:id/revoke'),
+  /** 0.1.0 (S2): what a customer's allowance has left today, on order entry and the order: GET /orders/credit-allowances/left. */
+  creditAllowanceLeft: route('GET /orders/credit-allowances/left'),
+  /** 0.1.0 (A7): order entry's batch picker on a line: GET /inventory/order-batches (order:create or inventory:stock_read). */
+  orderBatches: route('GET /inventory/order-batches'),
+  /** 0.1.0 (A7): on a WRONG_BATCH line, take the picked batch or pick again: POST /orders/:id/lines/:lineId/use-picked-batch, /pick-again. */
+  wrongBatchResolve: route('POST /orders/:id/lines/:lineId/use-picked-batch', 'POST /orders/:id/lines/:lineId/pick-again'),
+  /** 0.1.0 (A8): billing's near-expiry list: GET /inventory/near-expiry (inventory:stock_read, order:create or inventory:pick_verify). */
+  nearExpiryView: route('GET /inventory/near-expiry'),
+  /**
+   * 0.1.0 (A10): tag and untag an invoiced sale or a line for a claim, with the line's supplier prefill: POST and DELETE
+   * /orders/:id/claim and /orders/:id/lines/:lineId/claim, GET .../claim-suggestion (order:claim_tag).
+   */
+  claimTag: route('POST /orders/:id/claim', 'DELETE /orders/:id/claim', 'POST /orders/:id/lines/:lineId/claim', 'DELETE /orders/:id/lines/:lineId/claim', 'GET /orders/:id/lines/:lineId/claim-suggestion'),
   /** Collect a payment against old bills: POST /receivables/collections. */
   receivablesCollect: route('POST /receivables/collections'),
   /** Save a draft order, or open one in order entry to save it again: POST /orders. */
@@ -285,6 +356,62 @@ export const DESK_ACCESS = {
   notificationSend: route('POST /notifications'),
   /** Read every staff notification sent (the audit list): GET /notifications. */
   notificationAudit: route('GET /notifications'),
+
+  // --- Release 0.1.0, step 3 (A6 to A10): the godown, purchase, supervisor and report screens of builder W2
+  /** An item's batches at a godown, for the pick's "wrong batch" choice: GET /inventory/batches. */
+  batchesView: route('GET /inventory/batches'),
+  // The near-expiry list's read is nearExpiryView (above, with the billing desk's entries)
+  /**
+   * The neutral /near-expiry link's billing side: billing's own work, POST /orders (order:create), which the NEAR_EXPIRY and
+   * LAST_DAY notes are sent to. The godown side is the godown desk's gate with a read of its alerts page (desks/nearExpiryRoute.ts).
+   */
+  nearExpiryBilling: route('POST /orders'),
+  /** The godown side's own work: POST /inventory/orders/:id/verify (inventory:pick_verify), which LAST_DAY and EXPIRED notes reach. */
+  nearExpiryGodown: route('POST /inventory/orders/:id/verify'),
+  /** Supervisor > Rate changes (A9), the list and the menu's unseen count: GET /inventory/rate-changes. */
+  rateChangesView: route('GET /inventory/rate-changes', 'GET /inventory/rate-changes/unseen-count'),
+  /** Mark rate changes seen: POST /inventory/rate-changes/seen (pricing:rate_changes_ack). */
+  rateChangesAck: route('POST /inventory/rate-changes/seen'),
+  /** Supervisor > Jobs, each service's status: GET /inventory/jobs, /analytics/jobs, /notifications/jobs, /customer-price-jobs (web 0.1.0). */
+  jobsView: route('GET /inventory/jobs', 'GET /analytics/jobs', 'GET /notifications/jobs', 'GET /customer-price-jobs'),
+  /** Resume a parked cursor or chunk (admin:settings:manage): inventory's and analytics' routes, notification's licence cursor and the price jobs' cursor. */
+  jobsResume: route('POST /inventory/jobs/:runId/cursors/:partition/resume', 'POST /inventory/jobs/:runId/chunks/:startKey/resume', 'POST /analytics/jobs/:runId/cursors/:partition/resume', 'POST /analytics/jobs/:runId/chunks/:startKey/resume', 'POST /notifications/jobs/:runId/cursors/:partition/resume', 'POST /customer-price-jobs/:runId/cursors/:partition/resume'),
+  /** Resume a parked broadcast: POST /notifications/:id/resume (notification:broadcast). */
+  broadcastResume: route('POST /notifications/:id/resume'),
+  /** Resume a parked customer notice: POST /notices/:id/resume (email:notice_send). */
+  noticeResume: route('POST /notices/:id/resume'),
+  /** The Possible claims report (A10): GET /reports/CLAIMS and its CSV (reports:claims_view). */
+  claimsView: route('GET /reports/CLAIMS', 'GET /reports/CLAIMS/export.csv'),
+
+  // --- Web 0.1.0 (26 Nov 2026): the screens for the routes the web had none for. Each is the route the screen calls.
+  /** The staff audit log: GET /staff/audit (audit:trail_view). */
+  staffAuditView: route('GET /staff/audit'),
+  /** Day-end figures: GET /analytics/snapshots (reports:executive_dashboard). */
+  snapshotsView: route('GET /analytics/snapshots'),
+  /** The cost types of day-end figures (margin, stock value): snapshot.service.ts canSeeMargin. */
+  snapshotCost: ['pricing:cost_view', 'reports:margin_view'],
+  /** Reverse an office cash voucher with a reason: POST /office-cash/:id/reverse (office_cash:reverse). */
+  officeCashReverse: route('POST /office-cash/:id/reverse'),
+  /** Scan review: approve what was read and link it to an entry made already (document:ocr_approve). */
+  scanVerifyLink: route('POST /documents/:id/verify', 'POST /documents/:id/link'),
+  /** The pick discrepancy log: GET /inventory/discrepancies (inventory:pick_view or inventory:discrepancy_flag). */
+  pickDiscrepancyLog: route('GET /inventory/discrepancies'),
+  /** Look an item up by its barcode, SKU or short code: GET /inventory/items/lookup. */
+  itemLookup: route('GET /inventory/items/lookup'),
+  /** A vehicle's history: GET /fleet/vehicles/:id/history. */
+  vehicleHistory: route('GET /fleet/vehicles/:id/history'),
+  /** Put a trip's stops in another order: PUT /dispatch/trips/:id/sequence. */
+  tripSequence: route('PUT /dispatch/trips/:id/sequence'),
+  /** …once the trip is out for delivery: the service also asks dispatch:trip_override (dispatch.service.ts resequence). */
+  tripSequenceOnRoad: ['dispatch:trip_override'],
+  /** The server's trip manifest PDF: GET /logistics/trips/:id/manifest/pdf. */
+  tripManifestPdf: route('GET /logistics/trips/:id/manifest/pdf'),
+  /** A real recipient's system values in the template editor: POST /email/variables/resolve (email:outbox_view). */
+  emailResolveValues: route('POST /email/variables/resolve'),
+
+  // --- Web 0.1.0 (support-service, 26 Nov 2026): the guides. Reading needs no permission (GET /blogs is anyone signed in).
+  /** Write, publish and unpublish guides, their chosen readers and the reader groups: every /blogs/manage and /blogs/groups route (blog:post_manage). */
+  guidesManage: route('GET /blogs/manage', 'POST /blogs/manage', 'PATCH /blogs/manage/:id', 'POST /blogs/manage/:id/publish', 'POST /blogs/manage/:id/unpublish', 'GET /blogs/groups', 'POST /blogs/groups'),
 } as const satisfies Record<string, readonly Permission[]>;
 
 /**

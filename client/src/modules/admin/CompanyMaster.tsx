@@ -1,6 +1,6 @@
 // Rules & settings → Company master: the print details every invoice, receipt, e-Invoice /
 // e-Way Bill and challan reads. The supervisor edits; the MD may view.
-import { Eye, Lock, Save } from 'lucide-react';
+import { Clock, Eye, Lock, Save } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { LoadFailed } from '../../components/messages';
 import { Badge, Button, Segmented, SkeletonForm } from '../../components/ui';
@@ -9,6 +9,7 @@ import { useSession } from '../../auth/session';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useCompanies } from '../../hooks/useApi';
 import { stateName } from '../../lib/gstStates';
+import { zoneLabel } from '../../lib/time';
 import { useAdminActions } from '../../hooks/useAdminActions';
 import { COMPANY_FIELD_LABELS, COMPANY_FIELDS, companyFieldErrors } from '../../domain/company';
 import { isMasked } from '../../domain/schemas';
@@ -26,6 +27,7 @@ const LAYOUT: { title: string; fields: { key: Field; wide?: boolean; mono?: bool
     title: 'Registration',
     fields: [
       { key: 'name', wide: true },
+      { key: 'tallyName', wide: true, mono: true, hint: 'The company’s name in Tally exactly, spaces and capitals included.' },
       { key: 'gstin', mono: true, hint: '15 characters; starts with the state code; check digit verified.' },
       { key: 'pan', mono: true, hint: 'Characters 3–12 of the GSTIN.' },
       { key: 'stateCode', mono: true },
@@ -34,7 +36,7 @@ const LAYOUT: { title: string; fields: { key: Field; wide?: boolean; mono?: bool
   },
   {
     title: 'Address & contact',
-    fields: [{ key: 'address', wide: true }, { key: 'city' }, { key: 'phone' }, { key: 'email', wide: true }],
+    fields: [{ key: 'address', wide: true }, { key: 'city' }, { key: 'pincode', mono: true, hint: 'Six digits.' }, { key: 'phone' }, { key: 'email', wide: true }],
   },
   {
     title: 'Bank (printed on invoices)',
@@ -42,7 +44,29 @@ const LAYOUT: { title: string; fields: { key: Field; wide?: boolean; mono?: bool
   },
 ];
 
-const toForm = (c: Company): Form => Object.fromEntries(COMPANY_FIELDS.map((k) => [k, c[k]])) as Form;
+/**
+ * P9e: the company's business time zone, read only. It decides which day every record belongs to (today, invoice dates,
+ * report days, the GST periods) and is set for the deployment, not here.
+ */
+export function BusinessZone({ zone }: { zone: string }) {
+  return (
+    <div className="mb-4 flex flex-wrap items-start gap-x-3 gap-y-1 rounded-xl bg-slate-50 p-3 text-sm ring-1 ring-inset ring-slate-200" role="group" aria-label="Business time zone">
+      <Clock className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+      <div className="min-w-0">
+        <div>
+          Business time zone <b className="font-mono text-slate-900">{zone}</b>
+          <span className="text-slate-500"> ({zoneLabel(zone)})</span>
+        </div>
+        <div className="text-xs text-slate-600">
+          Set for the deployment, not here. It decides which day a record belongs to: today, invoice and due dates, report days and the GST periods. Each person can still show
+          times in their own zone (My account).
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const toForm = (c: Company): Form => Object.fromEntries(COMPANY_FIELDS.map((k) => [k, c[k] ?? ''])) as Form;
 const NO_COMPANIES: Company[] = [];
 
 export default function CompanyMaster() {
@@ -65,7 +89,7 @@ export default function CompanyMaster() {
   }, [company]);
 
   const errors = useMemo(() => (company && form && tried ? companyFieldErrors(company, form) : {}), [company, form, tried]);
-  const dirty = !!company && !!form && COMPANY_FIELDS.some((k) => form[k] !== company[k]);
+  const dirty = !!company && !!form && COMPANY_FIELDS.some((k) => form[k] !== (company[k] ?? ''));
 
   const save = useAction(() => admin.updateCompany(companyId, form, actor.id, company ?? undefined));
   const onSave = () => {
@@ -100,6 +124,8 @@ export default function CompanyMaster() {
           one, enter the full value. The compliance service checks every GSTIN against its PAN and state before it saves.
         </span>
       </div>
+
+      {company?.businessTimeZone && <BusinessZone zone={company.businessTimeZone} />}
 
       {companiesQuery.error && !companiesQuery.data && <LoadFailed error={companiesQuery.error} onRetry={companiesQuery.refetch} what="the company master" />}
       {companiesQuery.isLoading && <SkeletonForm fields={8} />}

@@ -32,6 +32,9 @@ export const ACCESS = {
   rolesScreen: route('GET /admin/roles'),
   roleCreate: route('POST /admin/roles'),
   roleEdit: route('PUT /admin/roles/:id'),
+  // 0.1.0 (M5): a role's name, and whether it is in use
+  roleRename: route('PUT /admin/roles/:id/name'),
+  roleRetire: route('POST /admin/roles/:id/deactivate', 'POST /admin/roles/:id/reactivate'),
   managementDesk: route('GET /analytics/dashboard'),
 
   // TallyPrime's voucher keys, each by the route its screen saves through

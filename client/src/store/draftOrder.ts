@@ -12,6 +12,12 @@ export interface DraftLine {
   /** A3: billing's reason when the rate differs from the price that applies. */
   rateReason?: RateReason | null;
   rateNote?: string;
+  /**
+   * 0.1.0 (A7): the batch chosen for the line (null or absent: earliest expiry first), cleared when the item or the godown
+   * changes; and why a batch short of the customer's minimum shelf life is sold anyway.
+   */
+  chosenBatchId?: string | null;
+  shelfNote?: string;
 }
 
 interface DraftFields {
@@ -62,7 +68,7 @@ const initial = {
   customerId: null,
   channel: null as Channel | null,
   channelReason: '',
-  priceLevel: 'Cash & Carry' as PriceLevel,
+  priceLevel: 'CASH_AND_CARRY' as PriceLevel,
   godownId: 'gdn-chk',
   deliveryRequired: true,
   paymentMode: 'CREDIT' as PaymentMode,
@@ -72,6 +78,8 @@ const initial = {
   discountReason: null as DiscountReason | null,
   discountNote: '',
 };
+
+const OLD_LEVELS: Readonly<Record<string, PriceLevel>> = { 'Cash & Carry': 'CASH_AND_CARRY', Retail: 'RETAIL', Lulu: 'LULU' };
 
 export const useDraftOrder = create<DraftState>()(
   persist(
@@ -95,6 +103,14 @@ export const useDraftOrder = create<DraftState>()(
       reset: () => set({ ...initial, godownId: get().godownId, lines: [blankLine(get().godownId)] }),
       clearForBook: (godownId = '') => set({ ...initial, godownId, lines: [blankLine(godownId)] }),
     }),
-    { name: 'choice-erp-draft-order-v5' },
+    {
+      name: 'choice-erp-draft-order-v5',
+      version: 1,
+      // Before 0.1.0 a level was kept by its name on screen; it is its code now
+      migrate: (kept) => {
+        const draft = kept as DraftState;
+        return { ...draft, priceLevel: OLD_LEVELS[draft.priceLevel] ?? draft.priceLevel };
+      },
+    },
   ),
 );

@@ -2,16 +2,19 @@
 // analytics-reporting-service's log for the open book (and the entries that belong to no book), one numbered page at a
 // time (50 rows by default, at most 100); the book's counts (the total, the area chips) come with every page.
 // Read-only by design — there is no edit or delete anywhere; services only ever append entries.
-// Filters live in the URL (?q=&user=&area=&from=&to=) so the dashboard can link straight to a view.
-import { ArrowRight, Download, History, Lock, Search, X } from 'lucide-react';
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
+// Filters live in the URL (?q=&user=&area=&action=&from=&to=) so the dashboard can link straight to a view. Since web 0.1.0 the
+// areas and an action filter come from the service's catalogue (GET /activity/areas), the app's list until it answers.
+import { ArrowRight, Download, History, Lock } from 'lucide-react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { EmptyState } from '../../components/EmptyState';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
 import { Pagination } from '../../components/Pagination';
-import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
-import { shortName } from '../../lib/format';
-import { Badge, Button, DateField, ORDER_STATUS, PageHeader, ResultsRegion, Table, TBody, TD, TH, THead, TR, Tooltip, cx, type Tone, TableScroll } from '../../components/ui';
+import type { SelectOption } from '../../components/SearchSelect';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { countText, shortName } from '../../lib/format';
+import { Badge, Button, DateTimeText, ORDER_STATUS, PageHeader, ResultsRegion, Table, TBody, TD, TH, THead, TR, Tooltip, cx, type Tone, TableScroll } from '../../components/ui';
+import { DATE_PRESET } from '../../components/DateRangeField';
 import type { ActivityRowView } from '../../api/analyticsViews';
 import { VirtualList, tableSpacer, type RowMeasure } from '../../components/VirtualList';
 import { useAnalyticsActions } from '../../hooks/useAnalyticsActions';
@@ -21,13 +24,15 @@ import { useActivityPage, useSettled } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
 import { useReceiptOpener } from '../../hooks/usePurchaseLists';
 import { DESK_ACCESS } from '../../auth/deskAccess';
+import type { Permission } from '../../auth/permissions.generated';
 import { LoadFailed } from '../../components/messages';
 
-import { formatDate } from '../../lib/format';
+import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 import { shortGodown } from '../../lib/godown';
 import { AREAS, type ActivityArea } from '../../domain/activity';
-import { periodStart } from '../../domain/dashboard';
-import { localDate } from '../../domain/orders';
+import { actionsOf } from '../../api/snapshots';
+import { withParam, withRange } from '../../domain/listParams';
+import { useActivityCatalogue } from '../../hooks/useScreens010';
 import { toast } from '../../store/toast';
 import type { UserRole } from '../../types';
 import { ManifestModal } from '../billing/DispatchBoard';
@@ -83,8 +88,13 @@ const ROLE_SHORT: Readonly<Record<UserRole, string>> = { BILLING: 'Billing', INV
 /** The role's short name; a custom role keeps its own code. */
 const roleLabel = (r: string | null) => (r ? (ROLE_SHORT[r] ?? r) : null);
 
-/** What a document's page reads: its link shows only to a person who may read that (a kind not listed has no link). */
-const DOC_READS: Partial<Record<string, keyof typeof DESK_ACCESS>> = {
+type AccessKey = keyof typeof DESK_ACCESS;
+
+/**
+ * What a document's page reads: its link shows only to a person who may read that (every rule listed; a kind not listed has
+ * no link). A page behind a desk names that desk's gate too, so a link never opens on "no access to this desk".
+ */
+export const DOC_READS: Partial<Record<string, AccessKey | readonly AccessKey[]>> = {
   PO: 'poView',
   GRN: 'grnView',
   BILL: 'billsView',
@@ -94,30 +104,54 @@ const DOC_READS: Partial<Record<string, keyof typeof DESK_ACCESS>> = {
   SCAN_ORDER: 'scanView',
   SCAN_BILL: 'scanView',
   PRODUCT: 'productRequestsView',
-  NOTICE: 'noticesView',
   CREDIT_NOTE: 'creditNotesView',
   STOCK_DOC: 'stockDocsView',
   VOUCHER: 'officeCashView',
+  // P8 phase 3 (analytics feed-mappers.ts emailDoc): an e-mail (emailId), its template (templateKey), its layout (layoutKey)
+  EMAIL: ['emailOutbox', 'billingDesk'],
+  EMAIL_TEMPLATE: ['emailTemplates', 'supervisorDesk'],
+  EMAIL_LAYOUT: ['emailTemplates', 'supervisorDesk'],
+  NOTICE: ['noticesView', 'billingDesk'],
+  // A staff announcement resumed (docKind NOTIFICATION): the notifications page's sent list
+  NOTIFICATION: 'notificationAudit',
 };
 
 /** E: where a purchase / stock-take document opens. A kind not listed here shows its number without a link. */
-const DOC_LINK: Partial<Record<string, (id: string) => string>> = {
+export const DOC_LINK: Partial<Record<string, (id: string) => string>> = {
   PO: (id) => `/purchase/orders/${id}`,
   GRN: (id) => `/purchase/receiving?grn=${id}`,
   BILL: (id) => `/purchase/bills?bill=${id}`,
   PAYMENT: (id) => `/purchase/payments?pay=${id}`,
   COUNT: () => '/admin/stocktake',
   SCHEDULE: () => '/admin/stocktake',
-  // F: scanned documents, new products, notices.
+  // F: scanned documents, new products.
   SCAN_ORDER: (id) => `/billing/scan/${id}`,
   SCAN_BILL: (id) => `/purchase/scan/${id}`,
   PRODUCT: () => '/purchase/new-products',
-  NOTICE: () => '/admin/email/notices',
   // A4.
   CREDIT_NOTE: (id) => `/billing/credit-notes?note=${id}`,
   STOCK_DOC: () => '/admin/cash-stock-approvals',
   VOUCHER: () => '/billing/office-cash',
+  // P8 phase 3: the frozen message, the template's editor, the layout's page, the outbox's notices tab
+  EMAIL: (id) => `/billing/email/${encodeURIComponent(id)}`,
+  EMAIL_TEMPLATE: (key) => `/admin/email/templates/${encodeURIComponent(key)}`,
+  EMAIL_LAYOUT: (key) => `/admin/email/layouts/${encodeURIComponent(key)}`,
+  NOTICE: () => '/billing/email?tab=notices',
+  NOTIFICATION: () => '/notifications',
 };
+
+/** Where a document chip opens for this person, or undefined (a plain label) when they may not read its page. */
+export function docTarget(kind: string | null | undefined, id: string, can: (rule: readonly Permission[]) => boolean): string | undefined {
+  if (!kind) return undefined;
+  const reads = DOC_READS[kind];
+  const link = DOC_LINK[kind];
+  if (!reads || !link) return undefined;
+  const rules = (Array.isArray(reads) ? reads : [reads]) as readonly AccessKey[];
+  return rules.every((r) => can(DESK_ACCESS[r])) ? link(id) : undefined;
+}
+
+/** A document's words on its chip: its number, else what it is (an e-mail's entries carry its id only). */
+export const docWords = (kind: string | null | undefined, no: string) => no || (kind === 'EMAIL' ? 'E-mail' : kind === 'NOTIFICATION' ? 'Announcement' : kind === 'NOTICE' ? 'Notice' : 'Document');
 
 /** A record the entry touched; `title` says where a click goes, in the shared tooltip (hover, keyboard focus). */
 function Chip({ onClick, children, title }: { onClick?: () => void; children: ReactNode; title?: string }) {
@@ -137,6 +171,9 @@ function Chip({ onClick, children, title }: { onClick?: () => void; children: Re
   );
 }
 
+/** The log's quick ranges, as its own chips were: today, the last 7 days, the month to date (cleared: every entry). */
+const ACTIVITY_PRESETS = [DATE_PRESET.today, DATE_PRESET.last7, DATE_PRESET.thisMonth];
+
 const PAGE_SIZES = [25, 50, 100] as const;
 /** The table's columns as shares of its width (When, User, Area, Action, Touched), for the skeleton. */
 const COLUMN_WIDTHS = [1, 1.2, 1.2, 3, 1.8];
@@ -144,7 +181,7 @@ const COLUMN_WIDTHS = [1, 1.2, 1.2, 3, 1.8];
 export default function ActivityLog() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
-  const today = localDate();
+  const today = businessToday();
   const typed = params.get('q') ?? undefined;
   // The search box's words, settled for a moment before they are asked (one call per pause, not per key)
   const q = useSettled(typed, 350);
@@ -152,6 +189,8 @@ export default function ActivityLog() {
     q,
     userId: params.get('user') ?? undefined,
     area: params.get('area') ?? undefined,
+    // Web 0.1.0: one action of the service's catalogue (GET /activity/areas); choosing another area clears it
+    action: params.get('action') ?? undefined,
     from: params.get('from') ?? undefined,
     to: params.get('to') ?? undefined,
   };
@@ -160,17 +199,34 @@ export default function ActivityLog() {
   const { data, error, isLoading, isFetching, refetch } = useActivityPage(query, pager.page, pager.pageSize);
   const refreshing = isFetching && !isLoading;
   const users = useStaffDirectory();
-  // "Everyone" first, then each person with their roles under the name (searched too)
-  const userOptions = useMemo<SelectOption[]>(
-    () => [{ value: '', label: 'Everyone' }, ...users.map((u) => ({ value: u.id, label: shortName(u.fullName), hint: u.roles.map((r) => roleLabel(r)).join(' + ') || undefined }))],
-    [users],
+  // Each person with their roles under the name (searched too); the bar puts "Everyone" first
+  const userOptions = useMemo<SelectOption[]>(() => users.map((u) => ({ value: u.id, label: shortName(u.fullName), hint: u.roles.map((r) => roleLabel(r)).join(' + ') || undefined })), [users]);
+  // Web 0.1.0: the areas and actions in the service's own words (GET /activity/areas); the app's list until it answers
+  const catalogue = useActivityCatalogue();
+  const areaChips = catalogue.data?.areas ?? AREAS;
+  // The area chips with the book's counts, made once per answer (the shared row shows the busiest, the rest under More)
+  const byArea = data?.byArea as Partial<Record<string, number>> | undefined;
+  const areaOptions = useMemo(
+    () => areaChips.filter((a) => a.key !== 'OTHER' || byArea?.OTHER).map((a) => ({ value: a.key, label: a.label, count: byArea ? (byArea[a.key] ?? 0) : null })),
+    [areaChips, byArea],
   );
+  const actionOptions = useMemo<SelectOption[]>(() => actionsOf(catalogue.data, query.area).map((a) => ({ value: a.action, label: a.label })), [catalogue.data, query.area]);
+  /** An area chip: the area (or every area); an action of another area no longer applies and goes. */
+  const chooseArea = (area: string | null) =>
+    setParams(
+      (p) => {
+        const next = withParam(p, 'area', area);
+        const action = next.get('action');
+        if (area && action && catalogue.data?.actions.find((a) => a.action === action)?.area !== area) next.delete('action');
+        return next;
+      },
+      { replace: true },
+    );
   const actor = useActor();
   const analytics = useAnalyticsActions();
   const save = useAction(() => analytics.downloadActivity(query));
   // The table's box: the rows render only while in view, following the page's scroll (VirtualList)
   const box = useRef<HTMLDivElement>(null);
-  const fieldId = useId();
   const [orderId, setOrderId] = useState<string | null>(null);
   // A trip opens by its id (GET /dispatch/trips/:id), not by looking for it among the trips on the board
   const [tripId, setTripId] = useState<string | null>(null);
@@ -195,18 +251,6 @@ export default function ActivityLog() {
       { replace: true },
     );
   };
-  const range = (from: string | null) => {
-    setParams(
-      (p) => {
-        const q = new URLSearchParams(p);
-        q.delete('to');
-        if (from) q.set('from', from);
-        else q.delete('from');
-        return q;
-      },
-      { replace: true },
-    );
-  };
   const filtered = Object.values(query).some(Boolean) || !!typed;
   const rows = data?.rows ?? [];
 
@@ -214,13 +258,6 @@ export default function ActivityLog() {
     save.mutate(undefined, {
       onSuccess: (r) => toast.success(`${r.fileName} downloaded${r.rows != null ? `: ${r.rows} entr${r.rows === 1 ? 'y' : 'ies'}` : ''}.`),
     });
-
-  const presets = [
-    { label: 'Today', from: periodStart('TODAY') },
-    { label: '7 days', from: localDate(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)) },
-    { label: 'Month to date', from: periodStart('MTD') },
-    { label: 'All', from: null },
-  ];
 
   return (
     <div className="space-y-4">
@@ -242,86 +279,34 @@ export default function ActivityLog() {
           {data && (
             <>
               {' '}
-              <b className="text-slate-800">{data.total.toLocaleString('en-IN')}</b> entries in total.
+              <b className="text-slate-800">{countText(data.total, data.totalCapped)}</b> entries in total.
             </>
           )}
         </span>
       </div>
 
-      <section className="card space-y-3 p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-0 flex-1 basis-64">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" aria-hidden="true" />
-            <input
-              className="input pl-9"
-              type="search"
-              aria-label="Search the activity log"
-              placeholder="Order, invoice, receipt, trip, batch, customer or detail…"
-              maxLength={100}
-              value={typed ?? ''}
-              onChange={(e) => set('q', e.target.value || null)}
-            />
-          </div>
-          <SearchSelect className="w-full sm:w-56" value={query.userId ?? ''} onChange={(v) => set('user', v || null)} options={userOptions} ariaLabel="User" />
-          {/* Each label beside its field (the shared date field reads 22 Nov 2026 on every PC), not round it */}
-          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-            <label htmlFor={`${fieldId}-from`}>From</label>
-            <DateField id={`${fieldId}-from`} className="h-10 w-[9.5rem] py-0 text-sm" value={query.from ?? ''} max={today} onChange={(d) => set('from', d || null)} />
-          </div>
-          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-            <label htmlFor={`${fieldId}-to`}>To</label>
-            <DateField id={`${fieldId}-to`} className="h-10 w-[9.5rem] py-0 text-sm" value={query.to ?? ''} max={today} onChange={(d) => set('to', d || null)} />
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {presets.map((p) => (
-              <button
-                key={p.label}
-                type="button"
-                aria-pressed={(query.from ?? null) === p.from && !query.to}
-                onClick={() => range(p.from)}
-                className={cx(
-                  'min-h-[36px] cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-semibold [@media(pointer:coarse)]:min-h-[44px]',
-                  (query.from ?? null) === p.from && !query.to ? 'bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-200' : 'text-slate-600 hover:bg-slate-100',
-                )}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            aria-pressed={!query.area}
-            onClick={() => set('area', null)}
-            className={cx(
-              'min-h-[32px] cursor-pointer rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset [@media(pointer:coarse)]:min-h-[44px]',
-              !query.area ? 'bg-slate-900 text-white ring-slate-900' : 'bg-white text-slate-700 ring-slate-200 hover:ring-slate-300',
-            )}
-          >
-            All areas
-          </button>
-          {AREAS.filter((a) => a.key !== 'OTHER' || data?.byArea.OTHER).map((a) => (
-            <button
-              key={a.key}
-              type="button"
-              aria-pressed={query.area === a.key}
-              onClick={() => set('area', query.area === a.key ? null : a.key)}
-              className={cx(
-                'min-h-[32px] cursor-pointer rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset [@media(pointer:coarse)]:min-h-[44px]',
-                query.area === a.key ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-slate-700 ring-slate-200 hover:ring-slate-300',
-              )}
-            >
-              {a.label} <span className={cx('tabular-nums', query.area === a.key ? 'text-white/80' : 'text-slate-500')}>{data?.byArea[a.key] ?? 0}</span>
-            </button>
-          ))}
-          {filtered && (
-            <button type="button" onClick={() => setParams({}, { replace: true })} className="ml-auto inline-flex min-h-[32px] cursor-pointer items-center gap-1 text-xs font-semibold text-brand-700">
-              <X className="h-3.5 w-3.5" /> Clear filters
-            </button>
-          )}
-        </div>
-      </section>
+      {/* The shared filter bar (27 Nov 2026): it was a row of its own in a card, with "All areas" in one colour when chosen
+          and every other area in another. The areas are chips with the book's counts; those at 0 fold under "More" */}
+      <SearchFilterBar
+        search={{ value: typed ?? '', onChange: (v) => set('q', v.slice(0, 100) || null), placeholder: 'Order, invoice, receipt, trip, batch, customer or detail…', label: 'Search the activity log' }}
+        filters={[
+          { id: 'user', label: 'User', value: query.userId ?? '', onChange: (v) => set('user', v || null), allLabel: 'Everyone', options: userOptions },
+          { id: 'action', label: 'Action', value: query.action ?? '', onChange: (v) => set('action', v || null), allLabel: 'Every action', options: actionOptions },
+        ]}
+        // One range (its quick ranges: today, the last 7 days, the month to date); cleared, it is every entry
+        dates={[{ id: 'dates', label: 'Dates', placeholder: 'All dates', value: { from: query.from ?? '', to: query.to ?? '' }, max: today, presets: ACTIVITY_PRESETS, onChange: (r) => setParams((p) => withRange(p, r), { replace: true }) }]}
+        chips={{
+          id: 'area',
+          label: 'Area',
+          value: query.area ?? '',
+          onChange: (v) => chooseArea(v || null),
+          allLabel: 'All areas',
+          options: areaOptions,
+        }}
+        count={{ total: data?.matched, capped: data?.matchedCapped, noun: ['entry', 'entries'], loading: !data }}
+        onClear={() => setParams({}, { replace: true })}
+        keysName="Activity log"
+      />
 
       {/* The results keep their place while the filters change: a shorter answer never pulls the filters up */}
       <ResultsRegion aria-busy={refreshing || undefined}>
@@ -338,19 +323,17 @@ export default function ActivityLog() {
                 ? 'Nothing was recorded for this search, person, area or date range. Try a wider date range, or clear the filters to see every entry.'
                 : 'Entries appear here as soon as anyone works on a desk: orders, picking, trips, cash, purchase and settings.'
             }
-            {...(filtered ? { actionLabel: 'Clear the filters', onAction: () => setParams({}, { replace: true }) } : {})}
+            {...(filtered ? { actionLabel: 'Clear filters', onAction: () => setParams({}, { replace: true }) } : {})}
           />
         ) : (
           <div className="relative">
             <PageLoadingIndicator active={refreshing} />
             {error && <LoadFailed error={error} onRetry={refetch} what="the latest entries" />}
             <div className="card">
-              <div className="border-b border-slate-100 px-4 py-2.5 text-xs text-slate-600">
-                <b className="text-slate-800">{data.matched.toLocaleString('en-IN')}</b> matching entr{data.matched === 1 ? 'y' : 'ies'}, newest first
-              </div>
+              {/* The count is the filter bar's (29 Nov 2026: it was said twice, there and here); newest first is in the subtitle */}
               {/* The page scrolls (one scrollbar) and the header floats under the top bar; the widths keep every column in
                   its place whatever a search or filter brings */}
-              <TableScroll label="Activity log" className="rounded-b-2xl" scrollRef={box}>
+              <TableScroll label="Activity log" className="rounded-2xl" scrollRef={box}>
                 <Table className="min-w-[940px]">
                   <THead>
                     <TH width="8.5rem">When</TH>
@@ -380,6 +363,7 @@ export default function ActivityLog() {
               page={pager.page}
               pageSize={pager.pageSize}
               total={data.matched}
+              more={data.matchedCapped}
               onPageChange={pager.setPage}
               onPageSizeChange={pager.setPageSize}
               pageSizeOptions={PAGE_SIZES}
@@ -412,13 +396,11 @@ function ActivityTableRow({
   onReceipt: (row: ActivityRowView) => void;
   onNavigate: (to: string) => void;
 }) {
-  const at = new Date(r.at);
   const moved = r.statusTo && r.statusFrom !== r.statusTo;
   const role = r.user ? roleLabel(r.user.role) : null;
   // Each chip opens what it names only for a person who may read the route behind it; otherwise it is a plain label
-  const { can } = useActor();
-  const docRule = r.doc?.kind ? DOC_READS[r.doc.kind] : undefined;
-  const docLink = r.doc?.kind && docRule && can(DESK_ACCESS[docRule]) ? DOC_LINK[r.doc.kind] : undefined;
+  const { can, displayTimeZone } = useActor();
+  const docLink = r.doc ? docTarget(r.doc.kind, r.doc.id, can) : undefined;
   const seeOrders = can(DESK_ACCESS.ordersView);
   const seeTrips = can(DESK_ACCESS.tripsView);
   const seeFleet = can(DESK_ACCESS.fleetBoardView);
@@ -428,8 +410,9 @@ function ActivityTableRow({
     // A tinted row keeps its tint (no hover over it); an untinted one takes the light hover
     <TR {...measure} hover={!AREA_TINT[r.area]} className={cx('align-top', AREA_TINT[r.area])}>
       <TD nowrap className="text-xs tabular-nums text-slate-600">
-        <div className="font-medium text-slate-700">{formatDate(r.at)}</div>
-        {at.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+        {/* The day and the time in the person's display zone, so the two always agree; the title gives the exact moment */}
+        <div className="font-medium text-slate-700">{formatInstant(r.at, displayTimeZone, 'date')}</div>
+        <DateTimeText value={r.at} style="time" />
       </TD>
       <TD>
         <div className="break-words font-medium text-slate-800">{r.user?.name ?? '—'}</div>
@@ -497,7 +480,7 @@ function ActivityTableRow({
           )}
           {r.closing && (
             <Chip onClick={can(DESK_ACCESS.counterView) ? () => onNavigate('/billing/counter') : undefined} title={can(DESK_ACCESS.counterView) ? 'Open counter closing' : undefined}>
-              {r.closing.opening ? 'Opening' : 'Closing'} {r.closing.date ? formatDate(r.closing.date) : ''}
+              {r.closing.opening ? 'Opening' : 'Closing'} {r.closing.date ? formatBusinessDate(r.closing.date) : ''}
             </Chip>
           )}
           {r.supplier && (
@@ -506,13 +489,18 @@ function ActivityTableRow({
             </Chip>
           )}
           {r.doc && (
-            <Chip onClick={docLink ? () => onNavigate(docLink(r.doc!.id)) : undefined} title={docLink ? 'Open document' : undefined}>
-              {r.doc.kind === 'SCHEDULE' ? <span className="font-sans">{r.doc.no}</span> : r.doc.no}
+            <Chip onClick={docLink ? () => onNavigate(docLink) : undefined} title={docLink ? 'Open document' : undefined}>
+              {r.doc.kind === 'SCHEDULE' || !r.doc.no ? <span className="font-sans">{docWords(r.doc.kind, r.doc.no)}</span> : r.doc.no}
             </Chip>
           )}
           {r.action === 'SETTINGS_CHANGED' && (
             <Chip onClick={() => onNavigate('/admin/settings')} title="Open rules & settings">
               <span className="font-sans">Rules & settings</span>
+            </Chip>
+          )}
+          {(r.action === 'EMAIL_SETTINGS_CHANGED' || r.action === 'EMAIL_SENDING_PAUSED' || r.action === 'EMAIL_SENDING_RESUMED') && can(DESK_ACCESS.emailSettings) && can(DESK_ACCESS.supervisorDesk) && (
+            <Chip onClick={() => onNavigate('/admin/email/settings')} title="Open the e-mail settings">
+              <span className="font-sans">E-mail settings</span>
             </Chip>
           )}
           {r.action === 'SHORTCODE_SET' && seeStock && (

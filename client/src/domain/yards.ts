@@ -50,6 +50,8 @@ export interface FleetBoard {
   unplaced: VehicleStatusView[];
   vehicles: VehicleStatusView[];
   mismatches: number;
+  /** More than the 1,000 counted. */
+  mismatchesCapped: boolean;
 }
 
 export interface LocationRow {
@@ -82,4 +84,20 @@ export interface VehicleHistory {
 /** GET /fleet/yards — an active yard with how many vehicles it holds, for pickers (the list carries no creation time). */
 export interface YardRow extends Omit<Yard, 'createdAt'> {
   vehicles: number;
+}
+
+/** M15: where a vehicle is parked, or where a trip is loaded. */
+export const YARD_KINDS = ['PARKING', 'STAGING_BAY'] as const;
+export type YardKind = (typeof YARD_KINDS)[number];
+export const YARD_KIND_LABEL: Record<YardKind, string> = { PARKING: 'Parking yard', STAGING_BAY: 'Staging bay' };
+
+/** A yard or bay on the yard master. */
+export interface YardMasterRow {
+  id: string;
+  name: string;
+  kind: YardKind;
+  active: boolean;
+  deactivatedAt: string | null;
+  deactivateReason: string | null;
+  vehiclesParked: number;
 }

@@ -44,6 +44,18 @@ export const isApiError = (e: unknown): e is ApiError => e instanceof ApiError;
 export const UNREACHABLE_MESSAGE = "Can't reach the server. Check the connection; your work here is kept.";
 
 /**
+ * What a long list's refusals mean, in the words of the people using the screens (release 0.1.0): the services' own sentences
+ * speak of cursors and sort columns. USE_CURSOR itself never reaches a screen (paging.ts).
+ */
+export const LIST_WORDS: Readonly<Record<string, string>> = {
+  USE_CURSOR: 'That page is too far down the list to open on its own. Narrow the filters, or go there with Next.',
+  INVALID_CURSOR: 'The list changed since this page was opened. Go back to its first page.',
+  SEARCH_TOO_BROAD: 'Too many rows match this search to look through them all. Type more of the text, or choose dates or another filter.',
+  SORT_NOT_SUPPORTED: 'This list cannot be put in that order with these filters. Leave out a filter, or use the usual order.',
+  SORT_RANGE_TOO_LARGE: 'These dates hold too many rows to put in that order. Choose a shorter period, or use the usual order.',
+};
+
+/**
  * Builds an ApiError from a failed answer. The envelope is `{ success: false, error: { code, message, details }, requestId }`;
  * anything else (a proxy's HTML page, an empty body) still gives a usable error.
  */
@@ -56,13 +68,14 @@ export function errorFromResponse(status: number, body: unknown, headers: Header
   const err = typeof env.error === 'object' && env.error !== null ? env.error : null;
   const code = typeof err?.code === 'string' ? err.code : typeof env.error === 'string' ? env.error : `HTTP_${status}`;
   const message =
-    typeof err?.message === 'string' && err.message
+    LIST_WORDS[code] ??
+    (typeof err?.message === 'string' && err.message
       ? err.message
       : typeof env.message === 'string' && env.message
         ? env.message
         : status >= 500
           ? UNREACHABLE_MESSAGE
-          : `The server refused this (${status}).`;
+          : `The server refused this (${status}).`);
   const details = err?.details ?? null;
   const fromDetails =
     typeof details === 'object' && details !== null && typeof (details as { retryAfterSeconds?: unknown }).retryAfterSeconds === 'number'

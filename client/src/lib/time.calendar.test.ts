@@ -12,7 +12,7 @@ import {
   formatDayLong,
   fromIso,
   inRange,
-  isIsoDay,
+  isRealDate,
   isLeapYear,
   monthFromName,
   monthGrid,
@@ -20,10 +20,10 @@ import {
   monthLabel,
   parseDateInput,
   rangeProblem,
-  startOfWeek,
-  todayIso,
+  weekStart,
+  businessToday,
   weekdayIndex,
-} from './dates';
+} from './time';
 
 const TODAY = '2026-11-20'; // a Friday
 
@@ -38,8 +38,8 @@ describe('days as YYYY-MM-DD', () => {
     expect(fromIso('22-11-2026')).toBeNull();
     expect(fromIso('')).toBeNull();
     expect(fromIso(undefined)).toBeNull();
-    expect(isIsoDay('2026-11-22')).toBe(true);
-    expect(isIsoDay('2026-11-2')).toBe(false);
+    expect(isRealDate('2026-11-22')).toBe(true);
+    expect(isRealDate('2026-11-2')).toBe(false);
   });
 
   it('knows leap years and month lengths', () => {
@@ -77,11 +77,11 @@ describe('days as YYYY-MM-DD', () => {
   it('runs weeks Monday to Sunday', () => {
     expect(weekdayIndex('2026-11-16')).toBe(0); // Monday
     expect(weekdayIndex('2026-11-22')).toBe(6); // Sunday
-    expect(startOfWeek('2026-11-20')).toBe('2026-11-16');
+    expect(weekStart('2026-11-20')).toBe('2026-11-16');
     expect(endOfWeek('2026-11-20')).toBe('2026-11-22');
-    expect(startOfWeek('2026-12-02')).toBe('2026-11-30'); // across the month
+    expect(weekStart('2026-12-02')).toBe('2026-11-30'); // across the month
     expect(endOfWeek('2026-12-29')).toBe('2027-01-03'); // across the year
-    expect(startOfWeek('2026-11-16')).toBe('2026-11-16');
+    expect(weekStart('2026-11-16')).toBe('2026-11-16');
   });
 });
 
@@ -154,17 +154,17 @@ describe('dates on screen', () => {
 describe('today in India', () => {
   it('is the day in Asia/Kolkata, not in UTC', () => {
     // 20:00 UTC on 20 Nov is 01:30 on 21 Nov in India
-    expect(todayIso(new Date('2026-11-20T20:00:00Z'))).toBe('2026-11-21');
+    expect(businessToday('Asia/Kolkata', new Date('2026-11-20T20:00:00Z'))).toBe('2026-11-21');
     // 18:29 UTC is still 23:59 in India
-    expect(todayIso(new Date('2026-11-20T18:29:00Z'))).toBe('2026-11-20');
-    expect(todayIso(new Date('2026-11-20T18:30:00Z'))).toBe('2026-11-21');
+    expect(businessToday('Asia/Kolkata', new Date('2026-11-20T18:29:00Z'))).toBe('2026-11-20');
+    expect(businessToday('Asia/Kolkata', new Date('2026-11-20T18:30:00Z'))).toBe('2026-11-21');
     // New Year's Eve and a leap day
-    expect(todayIso(new Date('2026-12-31T19:00:00Z'))).toBe('2027-01-01');
-    expect(todayIso(new Date('2028-02-28T20:00:00Z'))).toBe('2028-02-29');
+    expect(businessToday('Asia/Kolkata', new Date('2026-12-31T19:00:00Z'))).toBe('2027-01-01');
+    expect(businessToday('Asia/Kolkata', new Date('2028-02-28T20:00:00Z'))).toBe('2028-02-29');
   });
 
   it('can be asked for another zone', () => {
-    expect(todayIso(new Date('2026-11-20T20:00:00Z'), 'UTC')).toBe('2026-11-20');
+    expect(businessToday('UTC', new Date('2026-11-20T20:00:00Z'))).toBe('2026-11-20');
   });
 });
 

@@ -83,7 +83,8 @@ export type OrderStatus =
  */
 export type TripStatus = 'LOADING' | 'LOAD_CHECKED' | 'STAGED' | 'OUT_FOR_DELIVERY' | 'TRIP_CLOSED' | 'CANCELLED';
 
-export type DiscrepancyReason = 'DAMAGED' | 'SHORTAGE' | 'WRONG_BRAND_BATCH' | 'EXPIRED';
+/** S3 A7 (D-B8): WRONG_BRAND_BATCH became WRONG_BRAND, and WRONG_BATCH (another batch or lot of the item was picked) was added. */
+export type DiscrepancyReason = 'DAMAGED' | 'SHORTAGE' | 'WRONG_BRAND' | 'WRONG_BATCH' | 'EXPIRED';
 
 export type DamageCategory = 'PEST_DAMAGE' | 'CARTON_CRUSHED' | 'LEAKING' | 'SEAL_BROKEN' | 'EXPIRED';
 
@@ -94,13 +95,14 @@ export type PaymentMode = 'CASH' | 'UPI' | 'CARD' | 'BANK' | 'CHEQUE' | 'CREDIT'
 export type TenderMode = 'CASH' | 'UPI' | 'CARD' | 'BANK' | 'CHEQUE';
 
 /** A3: Lulu is Tally's "S" price-level label (the Lulu channel's default). MRP is the item's MRP, not a list. */
-export type PriceLevel = 'INSTITUTIONAL' | 'Cash & Carry' | 'Retail' | 'Lulu' | 'MRP';
+/** A price level by its code (0.1.0, P6e: levels are data of each book; domain/priceLevels.ts names them). */
+export type PriceLevel = string;
 
 /** A3: the price lists kept per company (every level but MRP). */
-export type ListLevel = Exclude<PriceLevel, 'MRP'>;
+export type ListLevel = PriceLevel;
 
 /** A3: which price a line's rate is checked against: the customer's own price, the order's level, or none yet. */
-export type PriceSource = 'CUSTOMER' | 'LEVEL' | 'NONE';
+export type PriceSource = 'CUSTOMER' | 'CUSTOMER_RULE' | 'LEVEL' | 'NONE';
 
 /** A3: preset reasons for a rate other than the price that applies (OTHER needs a note). */
 export type RateReason = 'CUSTOMER_AGREED' | 'COMPETITOR' | 'BULK' | 'CLEARANCE' | 'DAMAGED_PACK' | 'LIST_OUTDATED' | 'SCHEME' | 'NO_LIST_PRICE' | 'OTHER';
@@ -125,6 +127,7 @@ export interface Company {
   stateCode: string;
   address: string;
   city: string;
+  pincode?: string;
   phone: string;
   email: string;
   fssai: string;
@@ -134,6 +137,8 @@ export interface Company {
   bankIfsc: string;
   /** A1: the company's name in Tally exactly (SVCURRENTCOMPANY). */
   tallyName?: string;
+  /** P9e: the company's IANA business zone (the company master's read only; the printed seller block does not carry it). */
+  businessTimeZone?: string;
 }
 
 /**
@@ -170,6 +175,25 @@ export interface User {
   phone: string;
 }
 
+/**
+ * 0.1.0 (S2): a customer's credit cycle, as customer-receivables keeps it (`Customer.creditCycle`). Null on the customer means
+ * "Days": each bill is due `creditDays` after its date. Weekdays run 0 (Sunday) to 6 (Saturday); a Custom start is `YYYY-MM-DD`.
+ * Words for it: domain/creditTerms.ts `termsLabel`.
+ */
+export type CreditCycle =
+  | { kind: 'MONTHLY'; payDay: number }
+  | { kind: 'HALF_MONTHLY'; firstPayDay: number; secondPayDay: number }
+  | { kind: 'WEEKLY'; periodEndDay: number; payDay: number }
+  | { kind: 'CUSTOM'; periodDays: number; payAfterDays: number; startDate: string };
+
+/**
+ * 0.1.0 (S2): the supervisor's credit allowance, as order-sales keeps it. TODAY runs on the Indian business date it was
+ * given; STANDING a day at a time until its last day, or until revoked. Words and forms: domain/creditAllowance.ts.
+ */
+export type CreditAllowanceKind = 'TODAY' | 'STANDING';
+/** The status a list shows: ACTIVE runs today; ENDED is past its last day or was replaced by a newer one; REVOKED by the supervisor. */
+export type CreditAllowanceStatus = 'ACTIVE' | 'ENDED' | 'REVOKED';
+
 export interface Customer {
   id: string;
   code: string;
@@ -187,7 +211,15 @@ export interface Customer {
   creditLimit: number;
   currentOutstanding: number;
   creditDays: number;
-  defaultPriceLevel: PriceLevel;
+  /** 0.1.0 (S2): the bills' cycle; null means Days, `creditDays` per bill. */
+  creditCycle: CreditCycle | null;
+  /** 0.1.0 (A7): the fewest days of shelf life a batch must have left for this customer, 0 to 365 (0: none); absent when the service does not say. */
+  minShelfLifeDays?: number;
+  /** 0.1.0 (M3): false once deactivated (left out of lists, pickers and new orders, kept for history). */
+  active: boolean;
+  /** The customer's own price level; null: its channel's. */
+  priceLevelId: string | null;
+  priceLevelCode: PriceLevel | null;
   /** F: where customer e-mails go (invoice copies, receipts, reminders…); null = none on file. */
   email: string | null;
   /** A1: this customer is the sister company (a sale to it arrives on the sister's Purchase desk as Incoming). */
@@ -256,8 +288,10 @@ export interface StockItem {
   wmCheck?: boolean;
   /** A2: why the builder did not link a WM- twin (unit or GST rate differs). */
   wmNote?: string | null;
-  /** A2: brand (Tally stock group) and category (Tally category; "Not Applicable" = none). */
+  /** A2: brand (Tally stock group) and category (Tally category; "Not Applicable" = none); M6: by id too. */
+  brandId?: string | null;
   brand?: string | null;
+  categoryId?: string | null;
   category?: string | null;
   /** A2: hidden from billing search unless "Show dormant" (real data: never sampled, no estimated stock; or set by the supervisor). */
   dormant?: boolean;
@@ -317,6 +351,8 @@ export interface ItemBatch {
   itemId: string;
   godownId: string;
   batchNumber: string;
+  /** S3 A6: the lot within the batch number (1 for the first); shown as "B-123 (lot 2)" when more than 1 (domain/inventory.ts batchLabel). */
+  lot?: number;
   expiryDate: string;
   qtyPhysical: number;
   qtyReservedInProgress: number;
@@ -353,6 +389,34 @@ export interface OrderItem {
   /** A3: billing's reason for a rate other than the price that applies (audited per line). */
   rateReason?: RateReason | null;
   rateNote?: string | null;
+  /** 0.1.0 (A7): the batch chosen at billing (null: earliest expiry), and why a short one is sold anyway. */
+  chosenBatchId?: string | null;
+  shelfNote?: string | null;
+  /** 0.1.0 (A7): on a WRONG_BATCH line, the batch the godown picked; null on any other line. */
+  pickedBatch?: PickedBatch | null;
+  /** 0.1.0 (A10): the line's claim tag (the order itself only). */
+  claim?: ClaimTag | null;
+}
+
+/** 0.1.0 (A7): the batch the godown picked on a WRONG_BATCH line; `label` is the service's "B-125 (lot 2)". */
+export interface PickedBatch {
+  batchId: string;
+  batchNumber: string | null;
+  lot: number | null;
+  label: string | null;
+}
+
+/** 0.1.0 (A10): money to claim from a supplier or brand on an invoiced sale or one of its lines. No cost. */
+export interface ClaimTag {
+  brandId: string | null;
+  brand: string | null;
+  supplierId: string | null;
+  supplierName: string | null;
+  expectedAmount: number;
+  note: string | null;
+  /** Who tagged it (a staff id) and when (an instant). */
+  by: string;
+  at: string;
 }
 
 /** A3: what the supervisor approved on a price hold: these rates (or higher) and this discount (or lower). */
@@ -362,6 +426,8 @@ export interface PriceApproval {
   note: string;
   lines: { itemId: string; rate: number }[];
   discount: number;
+  /** 0.1.0 (A7): the short-shelf batches the approval covers. */
+  shortShelf?: { orderItemId: string; batchId: string }[] | null;
 }
 
 export interface SalesOrder {
@@ -410,6 +476,8 @@ export interface SalesOrder {
   /** Grand total the manager approved; a later re-submit above this re-triggers the hold. */
   creditApprovedAmount: number | null;
   invoicedAt: string | null;
+  /** P9: the invoice's business date (YYYY-MM-DD); null until invoiced. Show the invoice date from it, the time from invoicedAt. */
+  invoiceDate: string | null;
   dueDate: string | null;
   podPhotoUrl: string | null;
   podReceiverName: string | null;
@@ -443,6 +511,10 @@ export interface SalesOrder {
   priceHoldReasons?: string[];
   /** A3: the supervisor's latest price approval (covers the same or better rates and a discount up to it). */
   priceApproval?: PriceApproval | null;
+  /** 0.1.0 (A7): the customer's minimum shelf life the order was submitted with (0: none). */
+  minShelfLifeDays?: number;
+  /** 0.1.0 (A10): the claim tag on the whole sale (the order itself only). */
+  claim?: ClaimTag | null;
   items: OrderItem[];
   createdAt: string;
   updatedAt: string;
@@ -802,6 +874,8 @@ export interface Settings {
   invoicingCompanyCode: string;
   /** Batches expiring within this many days are flagged near-expiry. */
   nearExpiryDays: number;
+  /** 0.1.0 (A9): a rate change of at least this % is big in the rate-change log. */
+  rateAlertPct?: number;
   /** C2: change float kept in the counter drawer, outside the books (₹4,000; rarely changes). */
   changeFloat: number;
   /** E: a purchase order with a total above this needs supervisor approval before it is sent (₹50,000). */
@@ -927,6 +1001,10 @@ export interface Supplier {
   /** A1: this supplier is the sister company (its sales to us arrive as Incoming on the Purchase desk). */
   sisterCompany?: CompanyCode | null;
   tallyName?: string | null;
+  bankName?: string | null;
+  bankAccountNo?: string | null;
+  bankIfsc?: string | null;
+  bankBranch?: string | null;
 }
 
 /**
@@ -1152,8 +1230,11 @@ export interface CountSchedule {
   createdAt: string;
 }
 
-/** OPEN = being counted (blind); AWAITING_APPROVAL = variances wait for the supervisor; MATCHED = no variance. */
-export type CountStatus = 'OPEN' | 'AWAITING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'MATCHED';
+/**
+ * OPEN = being counted (blind); AWAITING_APPROVAL = variances wait for the supervisor; APPROVING = approved, its variances
+ * going into stock; APPROVED = done (some may be held); MATCHED = no variance.
+ */
+export type CountStatus = 'OPEN' | 'AWAITING_APPROVAL' | 'APPROVING' | 'APPROVED' | 'REJECTED' | 'MATCHED';
 
 export interface StockCountLine {
   id: string;
@@ -1223,11 +1304,6 @@ export interface Database {
   /** F: scanned customer orders and supplier bills, and products waiting to be approved. */
   scannedDocuments: ScannedDocument[];
   productRequests: ProductRequest[];
-  /** F: customer e-mail — settings, edited templates (defaults live in code), notices and the outbox. */
-  emailSettings: EmailSettings;
-  emailTemplates: EmailTemplate[];
-  notices: CustomerNotice[];
-  emailOutbox: EmailMessage[];
   /** A4: credit notes and their godown inspections, stock documents, the office cash book and its vouchers. */
   creditNotes: CreditNote[];
   returnInspections: ReturnInspection[];
@@ -1679,105 +1755,8 @@ export interface ProductRequest {
   itemId: string | null;
 }
 
-// ---------------------------------------------------------------------------
-// F: customer e-mail (point 12). Production-shaped, delivery not configured yet.
-// ---------------------------------------------------------------------------
-
-/**
- * The e-mail events of notification-email-service. STAFF_ALERT is a staff notification by e-mail.
- */
-export type EmailEvent = 'ORDER_CONFIRMATION' | 'INVOICE' | 'RECEIPT' | 'CREDIT_WARNING' | 'CREDIT_HOLD' | 'OVERDUE' | 'STATEMENT' | 'DELIVERY' | 'NOTICE' | 'STAFF_ALERT';
-
-export interface EmailSettings {
-  senderName: string;
-  /** The no-reply address mail goes out from. */
-  senderAddress: string;
-  /** Where customer replies go. */
-  replyTo: string;
-  /** Appended to every e-mail. */
-  footer: string;
-  /** One switch per event. A switch that is not there is on (the e-mail service's rule): read it as `events[e] !== false`. */
-  events: Partial<Record<EmailEvent, boolean>>;
-  /** Credit warning once a customer's outstanding reaches this % of the limit. */
-  creditWarnPct: number;
-  /** Overdue reminder stages, days past the due date (ascending; each sent once per bill). */
-  overdueDays: number[];
-}
-
-/** An edited template. Events without one use the built-in default. */
-export interface EmailTemplate {
-  event: EmailEvent;
-  subject: string;
-  body: string;
-  updatedBy: string;
-  updatedAt: string;
-}
-
-/**
- * QUEUED → SENDING → SENT; NOT_SENT = refused for good (delivery not configured, or not on a test server's allow-list);
- * FAILED = gave up after retries. After SENT the mail provider reports DELIVERED, DELAYED, HELD, DELIVERY_FAILED or
- * BOUNCED (live only).
- */
-export type EmailStatus = 'QUEUED' | 'SENDING' | 'SENT' | 'NOT_SENT' | 'FAILED' | 'SKIPPED' | 'DELIVERED' | 'DELAYED' | 'HELD' | 'DELIVERY_FAILED' | 'BOUNCED';
-
-export interface EmailAttachment {
-  name: string;
-  kind: 'INVOICE_PDF' | 'RECEIPT_PDF' | 'STATEMENT_PDF' | 'POD_PHOTO';
-  /** The record the attachment is rendered from (order, receipt, customer). */
-  refId: string;
-  /** A statement's month (yyyy-mm). */
-  month?: string;
-  /** Where a proof-of-delivery photo is. */
-  url?: string;
-}
-
-export interface EmailMessage {
-  id: string;
-  /** A1: the company (book) the document belongs to, stamped when it is saved. */
-  companyCode?: CompanyCode;
-  messageNo: string;
-  event: EmailEvent;
-  /** The same event never queues twice (e.g. OVERDUE:<bill>:15). */
-  dedupeKey: string;
-  customerId: string | null;
-  to: string | null;
-  fromName: string;
-  fromAddress: string;
-  replyTo: string;
-  subject: string;
-  body: string;
-  attachments: EmailAttachment[];
-  status: EmailStatus;
-  /** Why it was skipped / not sent / failed. */
-  reason: string | null;
-  attempts: number;
-  /** The retry ceiling, when known (the service keeps its own to itself). */
-  maxAttempts?: number;
-  nextAttemptAt: string | null;
-  lastAttemptAt: string | null;
-  providerMessageId: string | null;
-  history: { at: string; status: EmailStatus; note: string | null }[];
-  refs: { orderId?: string; receiptId?: string; billId?: string; noticeId?: string; tripId?: string };
-  /** The person whose action raised it, or 'system' for scheduled e-mails. */
-  triggeredBy: string;
-  createdAt: string;
-}
-
-export type NoticeAudience = { kind: 'ALL' } | { kind: 'TYPES'; types: CustomerType[] } | { kind: 'CUSTOMERS'; customerIds: string[] };
-
-/** A notice from management (price changes, holidays) to all customers or a group. */
-export interface CustomerNotice {
-  id: string;
-  /** A1: the company (book) the document belongs to, stamped when it is saved. */
-  companyCode?: CompanyCode;
-  noticeNo: string;
-  title: string;
-  body: string;
-  audience: NoticeAudience;
-  recipients: number;
-  createdBy: string;
-  createdAt: string;
-}
+// Customer and staff e-mail (P8, release 0.1.0): the API's shapes are in api/email.ts and the words for its codes in
+// domain/email.ts.
 
 // ---------------------------------------------------------------------------
 // A1: sister-company goods
@@ -1847,8 +1826,8 @@ export type TallyJobKind =
 export type TallyAction = 'CREATE' | 'ALTER' | 'CANCEL';
 /** Masters are served first. */
 export type TallyLane = 'MASTER' | 'VOUCHER';
-/** `DLQ` is the needs-a-person list. `RESOLVED`: a person closed a job with a note (it never went to Tally). */
-export type TallyJobState = 'QUEUED' | 'HELD' | 'SENDING' | 'SYNCED' | 'VERIFIED' | 'FAILED' | 'DLQ' | 'DRIFT' | 'SUPERSEDED' | 'RESOLVED';
+/** `DLQ` is the needs-a-person list. `RESOLVED`: a person closed a job with a note (it never went to Tally). `WITHDRAWN`: its document was cancelled before it was sent, so nothing went. */
+export type TallyJobState = 'QUEUED' | 'HELD' | 'SENDING' | 'SYNCED' | 'VERIFIED' | 'FAILED' | 'DLQ' | 'DRIFT' | 'SUPERSEDED' | 'RESOLVED' | 'WITHDRAWN';
 export type TallyErrorCode =
   | 'TALLY_DOWN' | 'COMPANY_NOT_OPEN' | 'NO_REPLY' | 'UNKNOWN_LEDGER' | 'UNKNOWN_ITEM' | 'DATE_LOCKED' | 'DUPLICATE_NUMBER' | 'DUPLICATE_LEFT_OUT'
   | 'NO_TALLY_NAME' | 'UNKNOWN_UNIT' | 'AMOUNT_MISMATCH' | 'BUILD_FAILED' | 'VOUCHER_MISSING';
@@ -2077,7 +2056,7 @@ export interface TallyMapping {
   godown: string;
   wmPrefix: string;
   wmStockGroup: string;
-  priceUdf: { tag: string; index: number; lulu: string };
+  priceUdf: { tag: string; index: number };
   debtorsGroup: string;
   creditorsGroup: string;
 }

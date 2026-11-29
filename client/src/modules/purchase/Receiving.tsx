@@ -2,6 +2,8 @@
 // was accepted into stock and what was not. ?grn=<id> opens one (activity log and PO links).
 // Stage 8: the notes page on the server (GET /purchase/receiving, `status` for the waiting ones); the chips count each
 // status's `totalItems`. A note opened by link and not on the page on screen is read on its own.
+// 27 Nov 2026: the status and the received days live in the address (?status=ALL, ?from=&to=) and sit in the one filter bar
+// (the status as chips) with the count; opening and closing a note keeps them. The service takes no search here.
 import { PackageCheck, Truck } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useKeys } from '../../keyboard/useKeys';
@@ -11,7 +13,11 @@ import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingSta
 import { LoadFailed } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
 import { SearchSelect } from '../../components/SearchSelect';
-import { Badge, Button, EmptyState, Modal, PageHeader, ResultsRegion, Segmented, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { oneOf, range, useListFilters } from '../../hooks/useListFilters';
+import { withParam } from '../../domain/listParams';
+import { Badge, Button, Modal, PageHeader, ResultsRegion, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
 import { VirtualList, blockSpacer, tableSpacer } from '../../components/VirtualList';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
@@ -19,7 +25,9 @@ import { useAction, useInspectors, usePurchaseOrders, useReceivingNote } from '.
 import { useReceivingCount, useReceivingPage } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
 import { usePurchaseActions } from '../../hooks/usePurchaseActions';
-import { formatDate, formatDateTime, formatExpiry, formatQty } from '../../lib/format';
+import { formatQty } from '../../lib/format';
+import { businessToday, formatBusinessDate, formatExpiry, formatInstant } from '../../lib/time';
+import { isRangeSet } from '../../components/DateRangeField';
 import { shortGodown } from '../../lib/godown';
 import { REJECT_REASON_LABEL, type GrnView } from '../../domain/purchase';
 import { toast } from '../../store/toast';
@@ -35,7 +43,11 @@ export default function Receiving() {
   // The arrival form's choice of PO: every sent or partly received one (a short list, held whole)
   const { data: open = [] } = usePurchaseOrders(['SENT', 'PARTLY_RECEIVED']);
   const [params, setParams] = useSearchParams();
-  const [filter, setFilter] = useState<'WAITING' | 'ALL'>('WAITING');
+  // No status in the address is Awaiting inspection, the list's usual view
+  const f = useListFilters({ status: oneOf(['ALL'] as const), made: range('from', 'to') });
+  const filter: 'WAITING' | 'ALL' = f.values.status || 'WAITING';
+  const setFilter = (v: 'WAITING' | 'ALL') => f.set('status', v === 'ALL' ? 'ALL' : '');
+  const made = f.values.made;
   const [poId, setPoId] = useState('');
   const [arrival, setArrival] = useState(false);
   const navigate = useNavigate();
@@ -52,13 +64,14 @@ export default function Receiving() {
       },
     },
   ]);
-  const pages = usePageState(filter);
-  const { data, isLoading, isFetching, error, refetch } = useReceivingPage({ page: pages.page, limit: pages.pageSize, status: filter === 'WAITING' ? 'AWAITING_INSPECTION' : null });
+  // The days the notes were made, sent to the server; the chips count inside them too
+  const pages = usePageState(`${filter}|${made.from}~${made.to}`);
+  const { data, isLoading, isFetching, error, refetch } = useReceivingPage({ page: pages.page, limit: pages.pageSize, status: filter === 'WAITING' ? 'AWAITING_INSPECTION' : null, from: made.from, to: made.to });
   const grns = data?.rows ?? NO_GRNS;
   const refreshing = isFetching && !isLoading;
   // Every note is awaiting inspection or inspected: the two counts make "All"
-  const waitingCount = useReceivingCount('AWAITING_INSPECTION').data;
-  const inspectedCount = useReceivingCount('INSPECTED').data;
+  const waitingCount = useReceivingCount('AWAITING_INSPECTION', made.from, made.to).data;
+  const inspectedCount = useReceivingCount('INSPECTED', made.from, made.to).data;
   const allCount = waitingCount === undefined || inspectedCount === undefined ? undefined : waitingCount + inspectedCount;
   // ?grn=<id>: the row on this page, else the note read on its own (an older one, a link from a PO or the activity log)
   const grnId = params.get('grn');
@@ -67,8 +80,7 @@ export default function Receiving() {
   const selected = onPage ?? (linked && linked.id === grnId ? linked : null);
   const po = open.find((p) => p.id === poId);
   const inspection = (g: GrnView) =>
-    g.status === 'INSPECTED' ? `${g.inspectedByUser ? shortName(g.inspectedByUser.fullName) : ''}, ${g.inspectedAt ? formatDateTime(g.inspectedAt) : ''}` : `Assigned to ${g.assignee ? shortName(g.assignee.fullName) : ''}`;
-  const chip = (label: string, n: number | undefined) => (n === undefined ? label : `${label} · ${n.toLocaleString('en-IN')}`);
+    g.status === 'INSPECTED' ? `${g.inspectedByUser ? shortName(g.inspectedByUser.fullName) : ''}, ${g.inspectedAt ? formatInstant(g.inspectedAt) : ''}` : `Assigned to ${g.assignee ? shortName(g.assignee.fullName) : ''}`;
 
   return (
     <div className="space-y-4">
@@ -90,7 +102,7 @@ export default function Receiving() {
               options={open.map((p) => ({
                 value: p.id,
                 label: `${p.poNo} · ${p.supplier.name}`,
-                hint: [p.supplier.code, `expected ${formatDate(p.expectedDate)}`, p.status === 'PARTLY_RECEIVED' && 'partly received'].filter(Boolean).join(' · '),
+                hint: [p.supplier.code, `expected ${formatBusinessDate(p.expectedDate)}`, p.status === 'PARTLY_RECEIVED' && 'partly received'].filter(Boolean).join(' · '),
               }))}
             />
             <Button disabled={!po} onClick={() => setArrival(true)}>
@@ -100,13 +112,21 @@ export default function Receiving() {
           )
         }
       />
-      <Segmented
-        value={filter}
-        onChange={setFilter}
-        options={[
-          { value: 'WAITING', label: chip('Awaiting inspection', waitingCount) },
-          { value: 'ALL', label: chip('All', allCount) },
-        ]}
+      <SearchFilterBar
+        onClear={f.clear}
+        dates={[{ id: 'received', label: 'Received', placeholder: 'Received any day', value: made, onChange: (r) => f.set('made', r), max: businessToday() }]}
+        chips={{
+          id: 'status',
+          label: 'Status',
+          value: filter,
+          allValue: 'ALL',
+          defaultValue: 'WAITING',
+          allCount: allCount ?? null,
+          onChange: (v) => setFilter(v as 'WAITING' | 'ALL'),
+          options: [{ value: 'WAITING', label: 'Awaiting inspection', count: waitingCount ?? null }],
+        }}
+        count={{ total: isLoading ? null : data?.total, capped: data?.capped, noun: ['receiving note', 'receiving notes'] }}
+        keysName="Receiving"
       />
       {/* The results keep their place while the filter changes: the chips never move */}
       <ResultsRegion aria-busy={refreshing || undefined}>
@@ -115,17 +135,23 @@ export default function Receiving() {
         ) : isLoading ? (
           <SkeletonTable columns={6} rows={8} widths={[1.4, 1.8, 1.3, 1.1, 1.6, 1.2]} label="Loading receiving notes…" />
         ) : grns.length === 0 ? (
-          filter === 'WAITING' ? (
-            <EmptyState
-              icon={PackageCheck}
-              title="Nothing waiting for inspection"
-              description="Every receiving note has been inspected. Record an arrival when goods come in against a sent purchase order, or see all the notes."
-              actionLabel="Show all notes"
-              onAction={() => setFilter('ALL')}
-            />
-          ) : (
-            <EmptyState icon={PackageCheck} title="No receiving notes yet" description="A receiving note is made when goods arrive against a sent purchase order: choose the PO above and record the arrival." />
-          )
+          <FilteredEmpty
+            filtered={isRangeSet(made)}
+            noun={filter === 'WAITING' ? 'receiving notes awaiting inspection' : 'receiving notes'}
+            onClear={f.clear}
+            hint="Choose other days, or clear the filters to see every note."
+            empty={
+              filter === 'WAITING'
+                ? {
+                    icon: PackageCheck,
+                    title: 'Nothing waiting for inspection',
+                    description: 'Every receiving note has been inspected. Record an arrival when goods come in against a sent purchase order, or see all the notes.',
+                    actionLabel: 'Show all notes',
+                    onAction: () => setFilter('ALL'),
+                  }
+                : { icon: PackageCheck, title: 'No receiving notes yet', description: 'A receiving note is made when goods arrive against a sent purchase order: choose the PO above and record the arrival.' }
+            }
+          />
         ) : (
           <div className="relative">
             <PageLoadingIndicator active={refreshing} />
@@ -135,7 +161,7 @@ export default function Receiving() {
                 <VirtualList rows={grns} scrollRef={cardBox} estimate={128} getKey={(g) => g.id} spacer={blockSpacer}>
                   {(g, measure) => (
                     <li {...measure} className="pb-2">
-                      <button type="button" onClick={() => setParams({ grn: g.id })} className="card block min-h-[48px] w-full p-4 text-left hover:bg-brand-50/40">
+                      <button type="button" onClick={() => setParams((p) => withParam(p, 'grn', g.id))} className="card block min-h-[48px] w-full p-4 text-left hover:bg-brand-50/40">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-mono text-[13px] font-semibold">{g.grnNo}</span>
                           <span className="flex flex-wrap gap-1">
@@ -169,10 +195,10 @@ export default function Receiving() {
                 <TBody>
                   <VirtualList rows={grns} scrollRef={tableBox} estimate={65} getKey={(g) => g.id} spacer={tableSpacer(6)}>
                     {(g, measure) => (
-                      <TR {...measure} onOpen={() => setParams({ grn: g.id })}>
+                      <TR {...measure} onOpen={() => setParams((p) => withParam(p, 'grn', g.id))}>
                         <TD nowrap>
                           <div className="font-mono text-[13px] font-semibold">{g.grnNo}</div>
-                          <div className="text-xs text-slate-600">{formatDateTime(g.createdAt)}</div>
+                          <div className="text-xs text-slate-600">{formatInstant(g.createdAt)}</div>
                         </TD>
                         <TD>
                           <div className="break-words font-medium text-slate-900">{g.supplier.name}</div>
@@ -182,7 +208,7 @@ export default function Receiving() {
                         </TD>
                         <TD className="text-slate-600">
                           <div className="[overflow-wrap:anywhere]">{g.supplierDocNo}</div>
-                          <div className="whitespace-nowrap text-xs text-slate-600">{formatDate(g.supplierDocDate)}</div>
+                          <div className="whitespace-nowrap text-xs text-slate-600">{formatBusinessDate(g.supplierDocDate)}</div>
                         </TD>
                         <TD className="break-words text-slate-600">{shortGodown(g.godown.name)}</TD>
                         <TD className="break-words text-slate-600">{inspection(g)}</TD>
@@ -198,11 +224,11 @@ export default function Receiving() {
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="receiving notes" loading={refreshing} />
+            <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="receiving notes" loading={refreshing} />
           </div>
         )}
       </ResultsRegion>
-      <GrnModal grn={selected} onClose={() => setParams({})} />
+      <GrnModal grn={selected} onClose={() => setParams((p) => withParam(p, 'grn', ''))} />
       {po && <ArrivalModal po={po} open={arrival} onClose={() => setArrival(false)} />}
     </div>
   );
@@ -216,7 +242,7 @@ export function GrnModal({ grn, onClose }: { grn: GrnView | null; onClose: () =>
   if (!grn) return null;
   const canReassign = grn.status === 'AWAITING_INSPECTION' && actor.heldCan(DESK_ACCESS.grnReassign);
   return (
-    <Modal open onClose={onClose} size="xl" title={`${grn.grnNo} · ${grn.supplier.name}`} subtitle={`${grn.po.poNo} · ${grn.supplierDocNo} of ${formatDate(grn.supplierDocDate)} · into ${grn.godown.name}`}>
+    <Modal open onClose={onClose} size="xl" title={`${grn.grnNo} · ${grn.supplier.name}`} subtitle={`${grn.po.poNo} · ${grn.supplierDocNo} of ${formatBusinessDate(grn.supplierDocDate)} · into ${grn.godown.name}`}>
       <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
         <GrnStatusBadge status={grn.status} />
         {grn.status === 'AWAITING_INSPECTION' ? (
@@ -243,7 +269,7 @@ export function GrnModal({ grn, onClose }: { grn: GrnView | null; onClose: () =>
           </span>
         ) : (
           <span className="text-slate-600">
-            Inspected by {grn.inspectedByUser ? shortName(grn.inspectedByUser.fullName) : ''} at {formatDateTime(grn.inspectedAt!)}
+            Inspected by {grn.inspectedByUser ? shortName(grn.inspectedByUser.fullName) : ''} at {formatInstant(grn.inspectedAt!)}
           </span>
         )}
       </div>

@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from '../store/toast';
 import type { LiveItem } from '../api/masters';
-import type { ApiBill, ApiIncoming, ApiReorderRow, ApiSupplier, ApiSupplierLedgerPage, BillFilter, IncomingStageFilter, SupplierFilter } from '../api/procurement';
+import type { ApiBill, ApiIncoming, BillDates, ApiReorderRow, ApiSupplier, ApiSupplierLedgerPage, BillFilter, IncomingStageFilter, SupplierFilter } from '../api/procurement';
 import { toBillView, toIncomingView, toReorderSuggestion, toSupplierLedger, toSupplierView, type IncomingView } from '../api/procurementViews';
 import { toReceiptView } from '../api/billingViews';
 import type { ApiReceiptListItem } from '../api/receivables';
@@ -15,8 +15,11 @@ import type { BillView, SupplierLedger, SupplierView } from '../domain/payables'
 import type { ReceiptView } from '../domain/views';
 import { useItemSearch, useSourced } from './useApi';
 import type { PageOf } from './usePagedLists';
+import { totalOf } from '../api/paging';
 
 const searchKey = (s: string | undefined) => s?.trim().slice(0, 100) ?? '';
+/** Bill and due date ranges in a query key. */
+const datesKey = (d: BillDates) => `${d.from ?? ''}~${d.to ?? ''}|${d.dueFrom ?? ''}~${d.dueTo ?? ''}`;
 
 // ---------------------------------------------------------------- suppliers
 
@@ -25,36 +28,46 @@ const searchKey = (s: string | undefined) => s?.trim().slice(0, 100) ?? '';
  * on the server (the 19 Nov 2026 update: overdue, something payable, inter-state). `unsupported` when an older service refuses the
  * filter: the screen says so instead of showing an empty list.
  */
-export const useSupplierPage = (q: { page: number; limit: number; search?: string; filter?: SupplierFilter | null; enabled?: boolean }) =>
-  useSourced<PageOf<SupplierView> & { unsupported: boolean }, { items: ApiSupplier[]; total: number; unsupported: boolean }>({
+export const useSupplierPage = (q: { page: number; limit: number; search?: string; filter?: SupplierFilter | null; includeInactive?: boolean; enabled?: boolean }) =>
+  useSourced<PageOf<SupplierView> & { unsupported: boolean }, { items: ApiSupplier[]; total: number; capped?: boolean; unsupported: boolean }>({
     route: 'GET /purchase/suppliers',
-    key: ['suppliers-page', q.filter ?? 'all', searchKey(q.search), q.page, q.limit],
-    live: (b, signal) => b.listSupplierPageFor({ page: q.page, limit: q.limit, search: q.search, filter: q.filter ?? null }, signal),
-    adapt: (r) => ({ rows: r.items.map(toSupplierView), total: r.total, unsupported: r.unsupported }),
+    key: ['suppliers-page', q.filter ?? 'all', !!q.includeInactive, searchKey(q.search), q.page, q.limit],
+    live: (b, signal) => b.listSupplierPageFor({ page: q.page, limit: q.limit, search: q.search, filter: q.filter ?? null, includeInactive: q.includeInactive }, signal),
+    adapt: (r) => ({ rows: r.items.map(toSupplierView), total: r.total, capped: r.capped, unsupported: r.unsupported }),
     enabled: q.enabled ?? true,
     keepPrevious: true,
   });
 
-/** A supplier picker: the first 50 suppliers by name matching `text`, and how many match in all. */
-export function useSupplierSearch(text: string, enabled = true) {
-  const q = useSourced<{ rows: SupplierView[]; total: number }, { rows: ApiSupplier[]; total: number }>({
+/**
+ * A supplier picker: the first 50 suppliers by name matching `text`, and how many match in all; with `includeInactive`
+ * deactivated ones too (bills, payments, history: never a new purchase order). Label them with supplierPick.
+ */
+export function useSupplierSearch(text: string, enabled = true, includeInactive = false) {
+  const q = useSourced<{ rows: SupplierView[]; total: number; capped?: boolean }, { rows: ApiSupplier[]; total: number; capped?: boolean }>({
     route: 'GET /purchase/suppliers',
-    key: ['supplier-search', searchKey(text)],
-    live: (b, signal) => b.searchSuppliers(text, signal),
-    adapt: (r) => ({ rows: r.rows.map(toSupplierView), total: r.total }),
+    key: ['supplier-search', searchKey(text), includeInactive],
+    live: (b, signal) => b.searchSuppliers(text, signal, includeInactive),
+    adapt: (r) => ({ rows: r.rows.map(toSupplierView), total: r.total, capped: r.capped }),
     enabled,
     keepPrevious: true,
   });
-  return { rows: q.data?.rows ?? NO_SUPPLIERS, total: q.data?.total ?? 0, loading: q.isFetching, error: q.error };
+  return { rows: q.data?.rows ?? NO_SUPPLIERS, total: q.data?.total ?? 0, capped: q.data?.capped, loading: q.isFetching, error: q.error };
 }
 const NO_SUPPLIERS: SupplierView[] = [];
 
-/** One supplier by id: its ledger's first entry asked for, which carries the supplier (there is no GET /purchase/suppliers/:id). */
+/** A supplier as a picker shows it, a deactivated one marked. */
+export const supplierPick = (s: Pick<SupplierView, 'id' | 'code' | 'name' | 'city' | 'gstin' | 'active'>) => ({
+  value: s.id,
+  label: `${s.code} · ${s.name}${s.active ? '' : ' (inactive)'}`,
+  hint: [s.city, s.gstin].filter(Boolean).join(' · '),
+});
+
+/** One supplier by id, in use or deactivated. */
 export const useSupplierRecord = (id: string | null | undefined) =>
   useSourced<SupplierView, ApiSupplier>({
-    route: 'GET /purchase/suppliers/:id/ledger',
+    route: 'GET /purchase/suppliers/:id',
     key: ['supplier-record', id],
-    live: async (b, signal) => (await b.getSupplierLedgerPage(id!, { page: 1, limit: 1 }, signal)).supplier,
+    live: async (_b, signal) => (await import('../api/suppliers')).getSupplier(id!, signal),
     adapt: toSupplierView,
     enabled: !!id,
   });
@@ -63,12 +76,12 @@ export const useSupplierRecord = (id: string | null | undefined) =>
  * GET /purchase/suppliers/:id/ledger, one page, newest entries first (each with the running balance over the whole ledger).
  * The supplier, its open bills (the oldest 100) and the ageing come with every page; `total` counts every entry.
  */
-export const useSupplierLedgerPage = (id: string | null | undefined, page: number, limit: number) =>
-  useSourced<SupplierLedger & { total: number }, ApiSupplierLedgerPage>({
+export const useSupplierLedgerPage = (id: string | null | undefined, page: number, limit: number, range: { from: string; to: string } = { from: '', to: '' }) =>
+  useSourced<SupplierLedger & { total: number; capped?: boolean }, ApiSupplierLedgerPage>({
     route: 'GET /purchase/suppliers/:id/ledger',
-    key: ['supplier-ledger-page', id, page, limit],
-    live: (b, signal) => b.getSupplierLedgerPage(id!, { page, limit, sortOrder: 'desc' }, signal),
-    adapt: (l) => ({ ...toSupplierLedger(l), total: l.pagination.totalItems }),
+    key: ['supplier-ledger-page', id, range.from, range.to, page, limit],
+    live: (b, signal) => b.getSupplierLedgerPage(id!, { page, limit, sortOrder: 'desc', from: range.from, to: range.to }, signal),
+    adapt: (l) => ({ ...toSupplierLedger(l), ...totalOf(l.pagination) }),
     enabled: !!id,
     keepPrevious: true,
   });
@@ -80,24 +93,24 @@ export const useSupplierLedgerPage = (id: string | null | undefined, page: numbe
  * `toPay` and `dueBefore`, the 19 Nov 2026 update), newest first, `search` on bill ref, supplier bill no. and supplier.
  * `unsupported` when an older service refuses those filters: the screen says so instead of showing an empty list.
  */
-export const useBillPage = (q: { page: number; limit: number; filter: BillFilter; today: string; search?: string; enabled?: boolean }) =>
-  useSourced<PageOf<BillView> & { unsupported: boolean }, { items: ApiBill[]; total: number; unsupported: boolean }>({
+export const useBillPage = (q: { page: number; limit: number; filter: BillFilter; today: string; search?: string; enabled?: boolean } & BillDates) =>
+  useSourced<PageOf<BillView> & { unsupported: boolean }, { items: ApiBill[]; total: number; capped?: boolean; unsupported: boolean }>({
     route: 'GET /payables/bills',
-    key: ['supplier-bills-page', q.filter, q.filter === 'OVERDUE' ? q.today : '', searchKey(q.search), q.page, q.limit],
-    live: (b, signal) => b.findBillsFor({ page: q.page, limit: q.limit, filter: q.filter, today: q.today, search: q.search }, signal),
+    key: ['supplier-bills-page', q.filter, q.filter === 'OVERDUE' ? q.today : '', searchKey(q.search), datesKey(q), q.page, q.limit],
+    live: (b, signal) => b.findBillsFor({ page: q.page, limit: q.limit, filter: q.filter, today: q.today, search: q.search, from: q.from, to: q.to, dueFrom: q.dueFrom, dueTo: q.dueTo }, signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: r.items.map((x) => toBillView(x, lookups)), total: r.total, unsupported: r.unsupported }),
+    adapt: (r, lookups) => ({ rows: r.items.map((x) => toBillView(x, lookups)), total: r.total, capped: r.capped, unsupported: r.unsupported }),
     enabled: q.enabled ?? true,
     keepPrevious: true,
   });
 
 /** How many bills a filter and search hold (one row asked for, its `totalItems` read); null where an older service lacks the filter. */
-export const useBillCount = (filter: BillFilter, today: string, search?: string) =>
+export const useBillCount = (filter: BillFilter, today: string, search?: string, dates: BillDates = {}) =>
   useSourced<number | null, number | null>({
     route: 'GET /payables/bills',
-    key: ['supplier-bills-count', filter, filter === 'OVERDUE' ? today : '', searchKey(search)],
+    key: ['supplier-bills-count', filter, filter === 'OVERDUE' ? today : '', searchKey(search), datesKey(dates)],
     live: async (b, signal) => {
-      const r = await b.findBillsFor({ page: 1, limit: 1, filter, today, search }, signal);
+      const r = await b.findBillsFor({ page: 1, limit: 1, filter, today, search, ...dates }, signal);
       return r.unsupported ? null : r.total;
     },
     adapt: (n) => n,
@@ -106,16 +119,16 @@ export const useBillCount = (filter: BillFilter, today: string, search?: string)
 
 // ---------------------------------------------------------------- the sister company's invoices
 
-/** GET /purchase/incoming: one page of one stage, newest invoice first. `total` is null where the service does not count (NEW with a search). */
-export const useIncomingPage = (q: { page: number; limit: number; stage: IncomingStageFilter }) =>
-  useSourced<{ rows: IncomingView[]; total: number | null; more: boolean }, { items: ApiIncoming[]; total: number | null; more: boolean }>({
+/** GET /purchase/incoming: one page of one stage, newest invoice first. */
+export const useIncomingPage = (q: { page: number; limit: number; stage: IncomingStageFilter; from?: string; to?: string }) =>
+  useSourced<PageOf<IncomingView>, { items: ApiIncoming[]; total: number; capped: boolean }>({
     route: 'GET /purchase/incoming',
-    key: ['incoming-page', q.stage, q.page, q.limit],
+    key: ['incoming-page', q.stage, q.from ?? '', q.to ?? '', q.page, q.limit],
     live: async (b, signal) => {
-      const r = await b.listIncomingPage({ page: q.page, limit: q.limit, stage: q.stage }, signal);
-      return { items: r.items, total: r.pagination.totalItems, more: r.pagination.hasNextPage };
+      const r = await b.listIncomingPage({ page: q.page, limit: q.limit, stage: q.stage, from: q.from, to: q.to }, signal);
+      return { items: r.items, ...totalOf(r.pagination) };
     },
-    adapt: (r) => ({ rows: r.items.map(toIncomingView), total: r.total, more: r.more }),
+    adapt: (r) => ({ rows: r.items.map(toIncomingView), total: r.total, capped: r.capped }),
     keepPrevious: true,
   });
 
@@ -132,11 +145,11 @@ export const useIncomingCount = (stage: IncomingStageFilter) =>
 
 /** Low stock to reorder (up to 500 rows) and how many items are at or below their reorder level in all. */
 export const useReorderCounted = () =>
-  useSourced<{ rows: ReorderList; total: number }, { items: ApiReorderRow[]; total: number }>({
+  useSourced<{ rows: ReorderList; total: number; capped?: boolean }, { items: ApiReorderRow[]; total: number; capped?: boolean }>({
     route: 'GET /inventory/reorder-list',
     key: ['reorder-list', 'counted'],
     live: (b, signal) => b.getReorderListCounted(signal),
-    adapt: (r) => ({ rows: r.items.map(toReorderSuggestion), total: r.total }),
+    adapt: (r) => ({ rows: r.items.map(toReorderSuggestion), total: r.total, capped: r.capped }),
   });
 
 // ---------------------------------------------------------------- the item picker
@@ -175,7 +188,7 @@ export const itemPickOf = (i: LiveItem): ItemPick => ({
 export function useItemPicker(text: string, enabled = true) {
   const q = useItemSearch(text, enabled);
   const rows = useMemo(() => (q.data?.rows ?? []).map(itemPickOf), [q.data]);
-  return { rows, total: q.data?.total ?? 0, loading: q.isFetching, error: q.error };
+  return { rows, total: q.data?.total ?? 0, capped: q.data?.capped, loading: q.isFetching, error: q.error };
 }
 
 // ---------------------------------------------------------------- one receipt

@@ -38,29 +38,35 @@ const links = (held: ReadonlySet<string>, desk: Parameters<typeof deskNav>[0]) =
 describe('deskNav, by the standard roles’ seeded permissions', () => {
   it('billing sees the sales desk only, with its own Reports link', () => {
     const held = rolePermissions('BILLING');
-    expect(titles(held, 'billing')).toEqual(['Sales desk']);
+    expect(titles(held, 'billing')).toEqual(['Sales desk', 'Blog']);
     expect(links(held, 'billing')).toContain('/reports');
   });
 
   it('purchase sees its own desk only, with the approvals count', () => {
     const held = rolePermissions('PURCHASE');
-    expect(titles(held, 'purchase')).toEqual(['Purchase']);
+    expect(titles(held, 'purchase')).toEqual(['Purchase', 'Blog']);
     expect(deskNav('purchase', checksFor(held), NONE)[0].items[0].count).toBe(3);
   });
 
   it('the supervisor sees every menu, the open desk first, and none of the by-name links', () => {
     const held = rolePermissions('ADMIN');
-    expect(titles(held, 'admin')).toEqual(['Supervisor', 'Sales desk', 'Purchase', 'Management']);
-    expect(titles(held, 'billing')).toEqual(['Sales desk', 'Supervisor', 'Purchase', 'Management']);
+    expect(titles(held, 'admin')).toEqual(['Supervisor', 'Sales desk', 'Purchase', 'Management', 'Blog']);
+    expect(titles(held, 'billing')).toEqual(['Sales desk', 'Supervisor', 'Purchase', 'Management', 'Blog']);
     expect(links(held, 'admin')).not.toContain('/purchase/reports');
     expect(links(held, 'admin')).not.toContain('/admin/settings/company');
     expect(links(held, 'admin')).toContain('/admin/settings');
     expect(deskNav('admin', checksFor(held), NONE).find((g) => g.title === 'Purchase')?.items[0].count).toBeUndefined();
   });
 
+  it('offers the outbox once: the supervisor through E-mail, billing on its own desk (29 Nov 2026)', () => {
+    expect(links(rolePermissions('ADMIN'), 'admin')).toContain('/admin/email');
+    expect(links(rolePermissions('ADMIN'), 'admin')).not.toContain('/billing/email');
+    expect(links(rolePermissions('BILLING'), 'billing')).toContain('/billing/email');
+  });
+
   it('the MD sees their menu first, their own supervisor items, and not the supervisor’s', () => {
     const held = rolePermissions('MANAGEMENT');
-    expect(titles(held, 'management')).toEqual(['Management', 'Sales desk', 'Supervisor', 'Purchase']);
+    expect(titles(held, 'management')).toEqual(['Management', 'Sales desk', 'Supervisor', 'Purchase', 'Blog']);
     const all = links(held, 'management');
     expect(all).toContain('/admin/settings/company');
     expect(all).not.toContain('/admin/settings');
@@ -80,7 +86,7 @@ describe('deskNav, by any set of permissions', () => {
     // A "senior cashier" with order entry and the credit queue, and nothing else
     const held = new Set<Permission>(['order:create', 'order:credit_override']);
     expect(canAny(held, ['order:create'])).toBe(true);
-    expect(titles(held, 'billing')).toEqual(['Sales desk', 'Supervisor']);
+    expect(titles(held, 'billing')).toEqual(['Sales desk', 'Supervisor', 'Blog']);
     expect(links(held, 'billing')).toContain('/admin/overrides');
     expect(links(held, 'billing')).not.toContain('/admin/settings');
   });

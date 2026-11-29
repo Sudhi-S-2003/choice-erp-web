@@ -3,22 +3,26 @@
 import { CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Clock, Hand, MapPin, RotateCcw, Search, Store, Truck } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { shortName } from '../../lib/format';
-import { Badge, Button, EmptyState, Notice, PriorityBadge, ResultsRegion, cx } from '../../components/ui';
+import { shortName, countText } from '../../lib/format';
+import { Badge, HeroStat, Button, EmptyState, Notice, PriorityBadge, ResultsRegion, cx } from '../../components/ui';
 import { Pagination } from '../../components/Pagination';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { isMissingRoute } from '../../api/errors';
 import { useActor } from '../../hooks/useActor';
-import { usePickingQueue } from '../../hooks/useApi';
-import { usePager, usePageState } from '../../hooks/usePager';
-import { usePickedPage } from '../../hooks/useGodownPages';
+import { usePickingQueueCount } from '../../hooks/useApi';
+import { usePageState, useStayOnLastPage } from '../../hooks/usePager';
+import { usePickedPage, usePickingQueuePage } from '../../hooks/useGodownPages';
 import { useSettled } from '../../hooks/usePagedLists';
 import { SyncChip } from '../../components/Offline';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 import { queued, useQueuedAction } from '../../store/outbox';
 import type { OrderView } from '../../domain/views';
 import { toast } from '../../store/toast';
-import { formatDate, formatDateTime } from '../../lib/format';
+import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
+import { DateRangeField, isRangeSet } from '../../components/DateRangeField';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { oneOf, range, text as textFilter, useListFilters } from '../../hooks/useListFilters';
+import { ToggleChip } from '../../components/ToggleChip';
 import { unitsSummary } from '../../lib/units';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { MyDesk } from '../staff/MyDesk';
@@ -46,12 +50,17 @@ function PickedOrders() {
 function PickedOrderList() {
   const actor = useActor();
   const canRecheck = actor.can(DESK_ACCESS.orderRecheck);
-  const [open, setOpen] = useState(false);
-  const [text, setText] = useState('');
+  // The search and the days in the address (27 Nov 2026: lost on refresh and Back before); the godown's own large fields stay
+  const f = useListFilters({ q: textFilter('pickedQ'), picked: range('pickedFrom', 'pickedTo') });
+  const text = f.values.q;
+  // Opened again after a refresh when it was filtered
+  const [open, setOpen] = useState(() => f.active > 0);
   const search = useSettled(text);
   // Ten to a page; the main queue's bar keeps the [ ] keys
-  const paging = usePageState(search, 10);
-  const pickedQ = usePickedPage({ page: paging.page, limit: paging.pageSize, search });
+  // The day each was verified (picked), asked of the server with the search
+  const picked = f.values.picked;
+  const paging = usePageState(`${search}|${picked.from}~${picked.to}`, 10);
+  const pickedQ = usePickedPage({ page: paging.page, limit: paging.pageSize, search, from: picked.from, to: picked.to });
   const rows = pickedQ.data?.rows ?? [];
   const total = pickedQ.data?.total ?? 0;
   const problem = readProblem(pickedQ);
@@ -76,7 +85,7 @@ function PickedOrderList() {
     // Sent: this toast; kept on the phone (offline): the outbox says it is saved and will sync
     recheck.mutate({ id: o.id, orderNo: o.orderNo, reason }, { onSuccess: () => toast.warning(`${o.orderNo} is back in your queue for a recheck.`) });
   };
-  const searching = search.trim() !== '';
+  const searching = search.trim() !== '' || isRangeSet(picked);
   return (
     <section className="mt-5">
       <button
@@ -86,7 +95,7 @@ function PickedOrderList() {
         className="flex min-h-[48px] w-full items-center justify-between rounded-2xl bg-white px-4 text-sm font-semibold text-slate-700 shadow-card"
       >
         <span>
-          Picked, not yet released ({total.toLocaleString('en-IN')}
+          Picked, not yet released ({countText(total, pickedQ.data?.capped)}
           {searching ? ' found' : ''})
         </span>
         <ChevronDown className={cx('h-5 w-5 text-slate-600 transition-transform', open && 'rotate-180')} />
@@ -98,17 +107,20 @@ function PickedOrderList() {
           <input
             type="search"
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => f.set('q', e.target.value)}
             placeholder="Order number or customer"
             className="input min-h-[48px] w-full pl-9"
           />
         </label>
       )}
+      {open && <DateRangeField label="Picked" placeholder="Picked any day" value={picked} onChange={(r) => f.set('picked', r)} max={businessToday()} large className="mt-2" />}
       {/* The results keep their place while the search changes: the search box never moves */}
       {open && (
         <ResultsRegion>
           {total === 0 && (
-            <p className="card mt-2 p-4 text-sm text-slate-600">{searching ? `No picked order matches "${search.trim()}".` : 'No picked order is waiting for release.'}</p>
+            <div className="card mt-2">
+              <FilteredEmpty compact filtered={searching} noun="picked orders" onClear={f.clear} empty={{ title: 'No picked order is waiting for release.' }} />
+            </div>
           )}
           {total > 0 && (
             <div className="relative">
@@ -130,7 +142,7 @@ function PickedOrderList() {
                       <div className="break-words text-sm font-semibold leading-snug text-slate-900">{o.customer.name}</div>
                       {(verifiedAt || verifiedByName) && (
                         <div className="mt-0.5 text-xs text-slate-600">
-                          Picked{verifiedAt ? ` ${formatDateTime(verifiedAt)}` : ''}
+                          Picked{verifiedAt ? ` ${formatInstant(verifiedAt)}` : ''}
                           {verifiedByName ? ` by ${shortName(verifiedByName)}` : ''}
                         </div>
                       )}
@@ -147,6 +159,7 @@ function PickedOrderList() {
                 page={paging.page}
                 pageSize={paging.pageSize}
                 total={total}
+                more={pickedQ.data?.capped}
                 onPageChange={paging.setPage}
                 onPageSizeChange={paging.setPageSize}
                 loading={pickedQ.isFetching}
@@ -161,17 +174,37 @@ function PickedOrderList() {
   );
 }
 
+/** The queue's choice of cards: every one, or only those sent back for a recheck (the service's `status`). */
+const SHOW = ['recheck'] as const;
+const RECHECK_ONLY = ['RECHECK'] as const;
+/** The cards that need attention first: counter pickups (a customer waits), and urgent route deliveries. */
+const COUNTER = { deliveryRequired: false } as const;
+const URGENT_ROUTE = { deliveryRequired: true, priority: ['URGENT'] } as const;
+
 export default function PickingQueue() {
-  const queueQ = usePickingQueue();
-  const queue = queueQ.data ?? NO_ORDERS;
+  const { user } = useActor();
+  const today = businessToday();
+  // A page at a time from the server, in its own order, with its search and the rechecks-only choice in the address
+  // (29 Nov 2026: the whole queue was read, 100 cards a call, and paged in the browser)
+  const f = useListFilters({ q: textFilter('q'), show: oneOf(SHOW, 'show') });
+  const search = useSettled(f.values.q);
+  const rechecks = f.values.show === 'recheck';
+  const filtered = search.trim() !== '' || rechecks;
+  const paging = usePageState(`${search}|${f.values.show}`);
+  const queueQ = usePickingQueuePage({ page: paging.page, limit: paging.pageSize, search, status: rechecks ? RECHECK_ONLY : undefined });
+  const queue = queueQ.data?.rows ?? NO_ORDERS;
+  const total = queueQ.data?.total ?? 0;
   const isLoading = queueQ.isLoading;
   const problem = readProblem(queueQ);
-  const { user } = useActor();
-  const today = new Date().toLocaleDateString('en-CA');
-  // The count in the header and "need attention first" read the whole queue; the page only splits the long list
-  const urgent = queue.filter((o) => o.priority === 'URGENT' || !o.deliveryRequired).length;
-  const pager = usePager(queue);
-  const firstNo = (pager.page - 1) * pager.pageSize;
+  // The header counts the whole queue, and "need attention first" the counter pickups and urgent deliveries in it: three
+  // counts from the server (one row each), never the queue read whole
+  const allQ = usePickingQueueCount();
+  const counterQ = usePickingQueueCount(COUNTER);
+  const urgentQ = usePickingQueueCount(URGENT_ROUTE);
+  const urgent = (counterQ.data ?? 0) + (urgentQ.data ?? 0);
+  const firstNo = (paging.page - 1) * paging.pageSize;
+  // Cards picked off the last page: go back to the last page there is
+  useStayOnLastPage(paging, total, !!queueQ.data && !queueQ.isPlaceholderData && queue.length === 0);
 
   return (
     <>
@@ -179,17 +212,31 @@ export default function PickingQueue() {
         subtitle={`Godown · ${user ? shortName(user.fullName) : ''}`}
         title="Picking queue"
         right={
-          <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="font-display text-2xl font-semibold leading-none">{queueQ.data ? queue.length : '–'}</div>
-            <div className="text-[11px] uppercase tracking-wider text-white/70">to pick</div>
-          </div>
+          <HeroStat label="to pick" value={allQ.data !== undefined ? allQ.data.toLocaleString('en-IN') : '–'} />
         }
       />
       <MobileSheet wide>
         <MyDesk className="mb-3" />
-        {queue.length > 0 && (
+        {(allQ.data ?? 0) > 0 && (
           <div className="mb-3 rounded-2xl bg-white px-4 py-2.5 text-xs text-slate-600 shadow-card">
             Sorted by priority: customers waiting at the counter, then urgent, then wanted-by date. {urgent > 0 && <b className="text-rose-600">{urgent} need attention first.</b>}
+          </div>
+        )}
+        {((allQ.data ?? 0) > 0 || filtered) && (
+          <div className="mb-3 space-y-2">
+            <label className="relative block">
+              <span className="sr-only">Find an order to pick by order number or customer</span>
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" aria-hidden />
+              <input type="search" value={f.values.q} onChange={(e) => f.set('q', e.target.value)} placeholder="Order number or customer" className="input min-h-[48px] w-full pl-9" />
+            </label>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Cards shown">
+              <ToggleChip on={!rechecks} onClick={() => f.set('show', '')}>
+                All
+              </ToggleChip>
+              <ToggleChip on={rechecks} onClick={() => f.set('show', 'recheck')}>
+                Rechecks only
+              </ToggleChip>
+            </div>
           </div>
         )}
         {isLoading ? (
@@ -197,15 +244,21 @@ export default function PickingQueue() {
         ) : problem === 'offline' || problem === 'failed' ? (
           <PhoneReadProblem problem={problem} query={queueQ} what="the picking queue" />
         ) : queue.length === 0 ? (
-          <EmptyState
-            icon={ClipboardCheck}
-            title="All caught up"
-            description="Nothing is waiting to be picked. New orders from the billing desk, and rechecks sent back by security, appear here the moment they come in."
-          />
+          filtered ? (
+            <div className="card">
+              <FilteredEmpty compact filtered noun="orders to pick" onClear={f.clear} empty={{ title: 'All caught up' }} />
+            </div>
+          ) : (
+            <EmptyState
+              icon={ClipboardCheck}
+              title="All caught up"
+              description="Nothing is waiting to be picked. New orders from the billing desk, and rechecks sent back by security, appear here the moment they come in."
+            />
+          )
         ) : (
           <div className="relative">
           <ul className="space-y-3">
-            {pager.rows.map((o, at) => {
+            {queue.map((o, at) => {
               const i = firstNo + at;
               const first = !o.deliveryRequired || o.priority === 'URGENT';
               const toPick = o.items.filter((l) => l.verifiedQty == null).length;
@@ -256,7 +309,7 @@ export default function PickingQueue() {
                           {o.items.length} line{o.items.length > 1 ? 's' : ''} · {unitsSummary([o])}
                         </span>
                         <span className={cx('inline-flex items-center gap-1', o.wantedBy <= today && 'font-semibold text-rose-600')}>
-                          <CalendarClock className="h-3.5 w-3.5" /> {o.wantedBy <= today ? 'Due today' : `By ${formatDate(o.wantedBy)}`}
+                          <CalendarClock className="h-3.5 w-3.5" /> {o.wantedBy <= today ? 'Due today' : `By ${formatBusinessDate(o.wantedBy)}`}
                         </span>
                         <span className="inline-flex items-center gap-1">
                           <Clock className="h-3.5 w-3.5" /> {waited(o.updatedAt)}
@@ -269,7 +322,7 @@ export default function PickingQueue() {
               );
             })}
           </ul>
-          <Pagination {...pager.bar} noun="orders" />
+          <Pagination page={paging.page} pageSize={paging.pageSize} total={total} more={queueQ.data?.capped} onPageChange={paging.setPage} onPageSizeChange={paging.setPageSize} loading={queueQ.isFetching && !queueQ.isLoading} noun="orders" />
           </div>
         )}
         <PickedOrders />

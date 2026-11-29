@@ -3,7 +3,7 @@
 // trip, and clears once its cash is handed over. A service older than that does not say per trip, so the driver's cash
 // still held (`unhandedAmount`, 0 once the counter or the trip's collector received it) stands in, and cheques, which have no
 // such record there, keep the reminder only on the day the trip closed, never for days after.
-import { localDay } from '../../lib/format';
+import { businessDateOf } from '../../lib/time';
 import type { DriverTripCash } from '../../domain/counter';
 import type { TripView } from '../../domain/views';
 
@@ -24,12 +24,12 @@ export function handoverState(
   today: string,
   cash?: DriverTripCash | null,
 ): HandoverState {
-  const closedToday = !!trip.closedAt && localDay(trip.closedAt) === today;
+  const closedToday = !!trip.closedAt && businessDateOf(trip.closedAt) === today;
   if (cash !== undefined) {
     if (cash === null) return null;
     if (owes(cash)) return 'owe';
     // Handed over: said on the day it happened (or the trip closed), then the card clears
-    const handedToday = !!cash.handover && localDay(cash.handover.receivedAt) === today;
+    const handedToday = !!cash.handover && businessDateOf(cash.handover.receivedAt) === today;
     return cash.handedOver && (closedToday || handedToday) ? 'settled' : null;
   }
   if (trip.cashCollected > 0 && typeof held === 'number') return held > 0 ? 'owe' : closedToday ? 'settled' : null;

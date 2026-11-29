@@ -2,6 +2,8 @@
 // to chosen bills, the way customer collections allocate. Each payment has a PAY voucher PDF.
 // Stage 8: the register pages on the server (GET /payables/payments, `search` on voucher, reference and supplier).
 // U14: a `?pay=` link reads that one payment (GET /payables/payments/:id, the 19 Nov 2026 update), never the whole register.
+// 27 Nov 2026: the search and the paid days live in the address (?q=, ?from=&to=), so a refresh or Back keeps the view; the
+// count is under the bar, and clearing a `?pay=` link keeps the filters.
 import { Banknote, FileText, Wallet } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useKeys } from '../../keyboard/useKeys';
@@ -10,22 +12,26 @@ import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingSta
 import { LoadFailed, Notice } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
-import { SearchSelect } from '../../components/SearchSelect';
-import { Button, DateField, EmptyState, Modal, NumberInput, PageHeader, ResultsRegion, Segmented, cx, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
+import { isRangeSet } from '../../components/DateRangeField';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { range, text, useListFilters } from '../../hooks/useListFilters';
+import { withParam } from '../../domain/listParams';
+import { moreMatches, SearchSelect } from '../../components/SearchSelect';
+import { Button, DateField, Modal, NumberInput, PageHeader, ResultsRegion, Segmented, cx, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
 import { VirtualList, blockSpacer, tableSpacer } from '../../components/VirtualList';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useSupplierPayment } from '../../hooks/useApi';
 import { usePaymentPage, useSettled } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
-import { useSupplierLedgerPage, useSupplierSearch } from '../../hooks/usePurchaseLists';
+import { supplierPick, useSupplierLedgerPage, useSupplierSearch } from '../../hooks/usePurchaseLists';
 import { round2 } from '../../lib/calc';
-import { formatDate, formatDateTime, formatINR } from '../../lib/format';
+import { formatINR } from '../../lib/format';
+import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 import { pdfFileName } from '../../lib/pdf';
 import { usePurchaseActions } from '../../hooks/usePurchaseActions';
 import { paymentReferenceProblem } from '../../api/procurement';
 import { allocatePayment } from '../../domain/collections';
-import { localDate } from '../../domain/orders';
 import { PAY_MODE_LABEL, type PaymentView } from '../../domain/payables';
 import { confirm } from '../../store/confirm';
 import { toast } from '../../store/toast';
@@ -49,8 +55,26 @@ function SupplierLink({ id, name, className }: { id: string; name: string; class
   );
 }
 
+/** The payment with its supplier's address, read by id when the register's row has none; as it is when that cannot be read. */
+async function withSupplierAddress(payment: PaymentView): Promise<PaymentView> {
+  if (payment.supplier.address) return payment;
+  try {
+    const { toSupplierView } = await import('../../api/procurementViews');
+    const s = await (await import('../../api/suppliers')).getSupplier(payment.supplierId);
+    return { ...payment, supplier: toSupplierView(s) };
+  } catch {
+    return payment;
+  }
+}
+
 export const VoucherButton =({ payment, size = 'sm' }: { payment: PaymentView; size?: 'sm' | 'md' }) => (
-  <DownloadButton size={size} label="Voucher PDF" icon={<FileText className="h-3.5 w-3.5" />} fileName={pdfFileName(payment.voucherNo, 'payment-voucher')} build={() => [<PaymentVoucherSheet key="v" payment={payment} />]} />
+  <DownloadButton
+    size={size}
+    label="Voucher PDF"
+    icon={<FileText className="h-3.5 w-3.5" />}
+    fileName={pdfFileName(payment.voucherNo, 'payment-voucher')}
+    build={async () => [<PaymentVoucherSheet key="v" payment={await withSupplierAddress(payment)} />]}
+  />
 );
 
 export default function Payments() {
@@ -58,15 +82,18 @@ export default function Payments() {
   const cardBox = useRef<HTMLDivElement>(null);
   const [params, setParams] = useSearchParams();
   const [paying, setPaying] = useState(false);
-  const [search, setSearch] = useState('');
+  const f = useListFilters({ q: text(), paid: range('from', 'to') });
+  const search = f.values.q;
   const actor = useActor();
   const canPay = actor.heldCan(DESK_ACCESS.supplierPay);
   // F5 (Payment) on this screen opens "Pay a supplier", as in Tally; without the permission it does what it does elsewhere
   useKeys('Supplier payments', [{ id: 'payment', run: () => (canPay ? setPaying(true) : false) }]);
   // The search goes to the server once typing pauses; a new search opens on page 1
   const settled = useSettled(search.trim());
-  const pages = usePageState(settled);
-  const { data, isLoading, isFetching, error, refetch } = usePaymentPage({ page: pages.page, limit: pages.pageSize, search: settled });
+  // The days the vouchers were made, sent to the server with the search
+  const paid = f.values.paid;
+  const pages = usePageState(`${settled}|${paid.from}~${paid.to}`);
+  const { data, isLoading, isFetching, error, refetch } = usePaymentPage({ page: pages.page, limit: pages.pageSize, search: settled, from: paid.from, to: paid.to });
   const payments = data?.rows ?? NO_PAYMENTS;
   const refreshing = isFetching && !isLoading;
   // ?pay=<id> (links from a bill and a supplier's ledger): highlighted on this page, else read on its own and shown above
@@ -90,12 +117,16 @@ export default function Payments() {
           )
         }
       />
-      <SearchFilterBar search={{ value: search, onChange: setSearch, placeholder: 'Voucher, reference or supplier', label: 'Search supplier payments' }} keysName="Supplier payments" />
+      <SearchFilterBar onClear={f.clear} search={{ value: search, onChange: (v) => f.set('q', v), placeholder: 'Voucher, reference or supplier', label: 'Search supplier payments' }}
+        dates={[{ id: 'paid', label: 'Paid', placeholder: 'Paid any day', value: paid, onChange: (r) => f.set('paid', r), max: businessToday() }]}
+        count={{ total: isLoading ? null : data?.total, capped: data?.capped, noun: ['payment', 'payments'] }}
+        keysName="Supplier payments"
+      />
       {focus && !onPage && one.error && <LoadFailed error={one.error} onRetry={one.refetch} what="the linked payment" />}
       {linkMissing && (
         <div className="flex flex-wrap items-center gap-3">
           <Notice>That payment is not in this book. It may belong to the other book: switch with F3 and open the link again.</Notice>
-          <button type="button" className="text-xs font-semibold text-brand-700" onClick={() => setParams({})}>
+          <button type="button" className="text-xs font-semibold text-brand-700" onClick={() => setParams((p) => withParam(p, 'pay', ''))}>
             Clear the link
           </button>
         </div>
@@ -108,13 +139,13 @@ export default function Payments() {
           </div>
           <SupplierLink id={linked.supplierId} name={linked.supplier.name} className="mt-1 block font-medium" />
           <div className="mt-0.5 text-xs text-slate-600">
-            {formatDateTime(linked.createdAt)} · {linked.paidBy} · {PAY_MODE_LABEL[linked.mode]}
+            {formatInstant(linked.createdAt)} · {linked.paidBy} · {PAY_MODE_LABEL[linked.mode]}
             {linked.reference ? ` ${linked.reference}` : ''}
           </div>
           <div className="mt-1 text-xs text-slate-600">{linked.allocations.map((a) => `${a.ref} (${a.supplierBillNo})`).join(', ')}</div>
           <div className="mt-2 flex flex-wrap items-center gap-3">
             <VoucherButton payment={linked} />
-            <button type="button" className="text-xs font-semibold text-brand-700" onClick={() => setParams({})}>
+            <button type="button" className="text-xs font-semibold text-brand-700" onClick={() => setParams((p) => withParam(p, 'pay', ''))}>
               Clear highlight
             </button>
           </div>
@@ -127,22 +158,22 @@ export default function Payments() {
         ) : isLoading ? (
           <SkeletonTable columns={6} rows={8} widths={[1.6, 1.6, 1.2, 2, 1, 0.9]} label="Loading payments…" />
         ) : payments.length === 0 ? (
-          settled ? (
-            <EmptyState
-              icon={Banknote}
-              title="No payments match the search"
-              description="Search looks at the voucher number, the bank or cheque reference and the supplier. Check the spelling, or clear the search."
-              actionLabel="Clear the search"
-              onAction={() => setSearch('')}
-            />
-          ) : (
-            <EmptyState
-              icon={Banknote}
-              title="No supplier payments yet"
-              description="Pay a supplier against their open bills: each payment gets a PAY voucher to download for the supplier."
-              {...(canPay ? { actionLabel: 'Pay a supplier', onAction: () => setPaying(true) } : {})}
-            />
-          )
+          <FilteredEmpty
+            filtered={isRangeSet(paid) || !!settled}
+            noun="payments"
+            onClear={f.clear}
+            hint={
+              isRangeSet(paid)
+                ? 'Choose other days, or clear the filters to see every payment.'
+                : 'Search looks at the voucher number, the bank or cheque reference and the supplier. Check the spelling, or clear the filters.'
+            }
+            empty={{
+              icon: Banknote,
+              title: 'No supplier payments yet',
+              description: 'Pay a supplier against their open bills: each payment gets a PAY voucher to download for the supplier.',
+              ...(canPay ? { actionLabel: 'Pay a supplier', onAction: () => setPaying(true) } : {}),
+            }}
+          />
         ) : (
           <div className="relative">
             <PageLoadingIndicator active={refreshing} />
@@ -159,7 +190,7 @@ export default function Payments() {
                         </div>
                         <SupplierLink id={p.supplierId} name={p.supplier.name} className="mt-1 block break-words font-medium" />
                         <div className="mt-0.5 text-xs text-slate-600 [overflow-wrap:anywhere]">
-                          {formatDateTime(p.createdAt)} · {p.paidBy} · {PAY_MODE_LABEL[p.mode]}
+                          {formatInstant(p.createdAt)} · {p.paidBy} · {PAY_MODE_LABEL[p.mode]}
                           {p.reference ? ` ${p.reference}` : ''}
                         </div>
                         <div className="mt-1 text-xs text-slate-600 [overflow-wrap:anywhere]">{p.allocations.map((a) => `${a.ref} (${a.supplierBillNo})`).join(', ')}</div>
@@ -196,7 +227,7 @@ export default function Payments() {
                           <div className="whitespace-nowrap font-mono text-[13px] font-semibold">{p.voucherNo}</div>
                           <TallyChip kind="SUPPLIER_PAYMENT" docId={p.id} />
                           <div className="text-xs text-slate-600">
-                            <span className="whitespace-nowrap">{formatDateTime(p.createdAt)}</span> · <span className="break-words">{p.paidBy}</span>
+                            <span className="whitespace-nowrap">{formatInstant(p.createdAt)}</span> · <span className="break-words">{p.paidBy}</span>
                           </div>
                         </TD>
                         <TD className="break-words">
@@ -219,11 +250,11 @@ export default function Payments() {
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="payments" loading={refreshing} />
+            <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="payments" loading={refreshing} />
           </div>
         )}
         {focus && !linked && (
-          <button type="button" className="mt-4 text-xs font-semibold text-brand-700" onClick={() => setParams({})}>
+          <button type="button" className="mt-4 text-xs font-semibold text-brand-700" onClick={() => setParams((p) => withParam(p, 'pay', ''))}>
             Clear highlight
           </button>
         )}
@@ -241,25 +272,22 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
   const chequeDateField = useId();
   // The supplier picker searches the server (name, code or GSTIN), one page of matches per pause in typing
   const [supplierText, setSupplierText] = useState('');
-  const suppliers = useSupplierSearch(supplierText, open && !fixed);
-  const supplierOptions = useMemo(
-    () => suppliers.rows.map((s) => ({ value: s.id, label: `${s.code} · ${s.name} — ${formatINR(s.outstanding)} payable`, hint: [s.city, s.gstin].filter(Boolean).join(' · ') })),
-    [suppliers.rows],
-  );
+  const suppliers = useSupplierSearch(supplierText, open && !fixed, true);
+  const supplierOptions = useMemo(() => suppliers.rows.map((s) => ({ ...supplierPick(s), label: `${supplierPick(s).label} — ${formatINR(s.outstanding)} payable` })), [suppliers.rows]);
   // The supplier, its open bills and their ageing come with any page of its ledger: one entry asked for, not the whole ledger
   const { data: page, error: ledgerError, refetch: refetchLedger } = useSupplierLedgerPage(supplierId || undefined, 1, 1);
   const ledger = page?.supplier.id === supplierId ? page : undefined;
   const [mode, setMode] = useState<SupplierPayMode>('BANK');
   const [allocation, setAllocation] = useState<'OLDEST_FIRST' | 'SELECTED'>('OLDEST_FIRST');
   const [selected, setSelected] = useState<string[]>([]);
-  const [f, setF] = useState({ amount: '', reference: '', bankName: '', chequeDate: localDate(), note: '' });
+  const [f, setF] = useState({ amount: '', reference: '', bankName: '', chequeDate: businessToday(), note: '' });
   const [doneId, setDoneId] = useState<string | null>(null);
   useEffect(() => {
     if (open) {
       setSupplierId(fixed ?? '');
       setSelected([]);
       setAllocation('OLDEST_FIRST');
-      setF({ amount: '', reference: '', bankName: '', chequeDate: localDate(), note: '' });
+      setF({ amount: '', reference: '', bankName: '', chequeDate: businessToday(), note: '' });
       setDoneId(null);
     }
   }, [open, fixed]);
@@ -371,7 +399,7 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
                 selectedLabel={ledger ? `${ledger.supplier.code} · ${ledger.supplier.name}` : undefined}
                 onSearch={setSupplierText}
                 loading={suppliers.loading}
-                more={suppliers.total > suppliers.rows.length ? `Showing ${suppliers.rows.length} of ${suppliers.total.toLocaleString('en-IN')}: type to narrow` : undefined}
+                more={moreMatches(suppliers.rows.length, suppliers.total, suppliers.capped)}
                 onChange={(v) => {
                   if (v === supplierId) return; // the same supplier again keeps the ticked bills
                   setSupplierId(v);
@@ -423,7 +451,7 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
                             <span className="font-mono text-xs font-semibold">{b.billRef}</span> <span className="text-xs text-slate-600">{b.supplierBillNo}</span>
                           </TD>
                           <TD className={cx(b.overdueDays > 0 && 'text-rose-700')}>
-                            {formatDate(b.dueDate)}
+                            {formatBusinessDate(b.dueDate)}
                             {b.overdueDays > 0 && <span className="text-xs"> · {b.overdueDays}d late</span>}
                           </TD>
                           <TD numeric>{formatINR(b.pending)}</TD>

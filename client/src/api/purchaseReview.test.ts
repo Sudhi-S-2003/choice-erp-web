@@ -17,7 +17,7 @@ const meta = (totalItems: number | null, hasNextPage = false, currentPage = 1) =
 
 const supplier: ApiSupplier = {
   id: 'sup-6', code: 'SUP-006', name: 'Malabar Spices', tallyName: null, gstin: '32AAKFS7707Q1ZK', stateCode: '32', address: 'Market Rd', city: 'Kozhikode', phone: '9847000111', email: 'a@b.in', paymentTermsDays: 45, openingBalance: 0,
-  openingAsOf: '2026-11-11', sisterCompany: null, interState: false, outstanding: 146, overdue: 0, oldestOverdueDays: 0, openBills: 1, awaitingAcceptance: 0, nextDue: '2026-12-26', lastPaymentAt: null, openPos: 0,
+  openingAsOf: '2026-11-11', sisterCompany: null, active: true, deactivatedAt: null, deactivateReason: null, interState: false, outstanding: 146, overdue: 0, oldestOverdueDays: 0, openBills: 1, awaitingAcceptance: 0, nextDue: '2026-12-26', lastPaymentAt: null, openPos: 0,
   createdAt: '2026-11-11T05:08:20.302Z',
 };
 
@@ -46,7 +46,7 @@ describe('one page at a time from the server (U5, U7, U10)', () => {
     answer({ items: [supplier], pagination: meta(7) });
     const found = await searchSuppliers('mal');
     expect(Object.fromEntries(urlOf(1).searchParams)).toEqual({ page: '1', limit: '50', search: 'mal', sortBy: 'name', sortOrder: 'asc' });
-    expect(found).toEqual({ rows: [supplier], total: 7 });
+    expect(found).toEqual({ rows: [supplier], total: 7, capped: false });
     answer({ items: [], pagination: meta(0) });
     await listSupplierPage({ page: 1, limit: 25, search: '   ' });
     expect(urlOf(2).searchParams.has('search')).toBe(false);
@@ -63,7 +63,7 @@ describe('one page at a time from the server (U5, U7, U10)', () => {
     answer({ items: [], pagination: meta(null, true) });
     const page = await listIncomingPage({ page: 1, limit: 10, stage: 'NEW', search: 'INV' });
     expect(Object.fromEntries(urlOf().searchParams)).toEqual({ page: '1', limit: '10', stage: 'NEW', search: 'INV' });
-    expect(page.pagination).toMatchObject({ totalItems: null, hasNextPage: true });
+    expect(page.pagination).toMatchObject({ totalCapped: true, hasNextPage: true });
   });
 
   it("the reorder list reads up to 5 pages and keeps the service's own count", async () => {
@@ -131,11 +131,12 @@ describe('forms start again only for a new record (U9)', () => {
 
 describe('one receipt by its id (U11)', () => {
   it('searches its customer on the days round it, then the customer alone, then the days alone', () => {
+    // 18:40 UTC on 17 Nov is 00:10 on 18 Nov in India (P9: the business zone decides the day): the days round 18 Nov
     const s = receiptSearches({ id: 'r1', customerId: 'c1', at: '2026-11-17T18:40:00.000Z' });
     expect(s).toEqual([
-      { limit: 100, sortBy: 'createdAt', sortOrder: 'desc', customerId: 'c1', from: '2026-11-16', to: '2026-11-18' },
+      { limit: 100, sortBy: 'createdAt', sortOrder: 'desc', customerId: 'c1', from: '2026-11-17', to: '2026-11-19' },
       { limit: 100, sortBy: 'createdAt', sortOrder: 'desc', customerId: 'c1' },
-      { limit: 100, sortBy: 'createdAt', sortOrder: 'desc', from: '2026-11-16', to: '2026-11-18' },
+      { limit: 100, sortBy: 'createdAt', sortOrder: 'desc', from: '2026-11-17', to: '2026-11-19' },
     ]);
   });
 

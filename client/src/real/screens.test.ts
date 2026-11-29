@@ -5,12 +5,12 @@ import { mayOpen, screenOf, screensFor } from './screens';
 describe('screens by permission', () => {
   it('shows the supervisor screens only to people holding their permissions', () => {
     // Everyone signed in has their own notifications
-    expect(screensFor(new Set(['order:create'])).map((s) => s.key)).toEqual(['home', 'notifications', 'account', 'shortcuts']);
+    expect(screensFor(new Set(['order:create'])).map((s) => s.key)).toEqual(['home', 'notifications', 'account', 'shortcuts', 'guides']);
     // Every role holds crew view for the staff pickers; the Staff screen follows the account routes, so it stays hidden
     expect(screensFor(new Set(['staff:crew_view'])).map((s) => s.key)).not.toContain('staff');
     expect(screensFor(new Set(['admin:users:manage'])).map((s) => s.key)).toContain('staff');
     expect(screensFor(new Set(['admin:users:manage'])).map((s) => s.key)).not.toContain('roles');
-    expect(screensFor(new Set(['*'])).map((s) => s.key)).toEqual(['home', 'staff', 'roles', 'notifications', 'account', 'shortcuts']);
+    expect(screensFor(new Set(['*'])).map((s) => s.key)).toEqual(['home', 'staff', 'roles', 'notifications', 'account', 'shortcuts', 'guides']);
   });
   it('finds the screen a path belongs to', () => {
     expect(screenOf('/notifications')?.key).toBe('notifications');

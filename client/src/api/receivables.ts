@@ -17,19 +17,12 @@
 import { z } from 'zod';
 import { request, type Query } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { PageMetaSchema, totalOf } from './paging';
 import { LiveCustomerSchema } from './masters';
 import { isApiError, isMissingRoute, refusesParam } from './errors';
 
 const text = z.string().nullish();
 
-const PageMetaSchema = z.object({
-  totalItems: z.number(),
-  totalPages: z.number(),
-  currentPage: z.number(),
-  limit: z.number(),
-  hasNextPage: z.boolean(),
-  hasPrevPage: z.boolean(),
-});
 const ListPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]);
 
 /** A fresh idempotency key for one write (credit notes, office cash): a retry of the same write reuses it. */
@@ -519,9 +512,6 @@ export interface ContraBody {
 
 // ---------------------------------------------------------------- customer prices
 
-const CustomerPriceSchema = z.object({ id: z.string(), customerId: z.string(), itemId: z.string(), unitPrice: z.number(), source: z.string(), levelPrice: z.number().nullish(), level: text });
-export type ApiCustomerPrice = z.infer<typeof CustomerPriceSchema>;
-const CustomerPricePageSchema = z.object({ items: z.array(CustomerPriceSchema), pagination: PageMetaSchema });
 
 // ---------------------------------------------------------------- the calls
 
@@ -534,17 +524,6 @@ export const getCustomerLedger = (customerId: string, params: Query = {}, signal
 /** GET /customers/:id/credit-check: the standing with an order of `orderAmount` added. A block is an answer, not an error. */
 export const checkCredit = (customerId: string, orderAmount = 0, signal?: AbortSignal) =>
   request(pathOf(ENDPOINTS.customers.creditCheck, byId(customerId)), { query: { orderAmount }, signal, schema: CreditCheckSchema });
-
-/** GET /customers/:id/prices (pricing:view): every one of the customer's own prices (they override the price level). */
-export async function getCustomerPrices(customerId: string, signal?: AbortSignal): Promise<ApiCustomerPrice[]> {
-  const out: ApiCustomerPrice[] = [];
-  for (let page = 1; page <= 50; page++) {
-    const res = await request(pathOf(ENDPOINTS.customers.prices, byId(customerId)), { query: { page, limit: 100 }, signal, schema: CustomerPricePageSchema });
-    out.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return out;
-}
 
 /** POST /receivables/collections: one receipt over split tenders, spread oldest bill first. */
 export const recordCollection = (body: CollectionBody) => request(ENDPOINTS.receivables.collections, { body, schema: CollectionResultSchema });
@@ -689,6 +668,9 @@ export interface CreditNotePageQuery {
   limit: number;
   status?: string;
   flag?: CreditNoteFlag;
+  /** Issued on or after / on or before (business days): the service then sorts by issuedAt. */
+  issuedFrom?: string;
+  issuedTo?: string;
 }
 
 /**
@@ -701,8 +683,8 @@ export async function listCreditNotePage(
   signal?: AbortSignal,
 ): Promise<{ items: ApiCreditNote[]; total: number; summary: { count: number; total: number } | null; unsupported: boolean }> {
   try {
-    const r = await listCreditNotes({ page: q.page, limit: Math.min(Math.max(1, q.limit), 100), status: q.status || undefined, flag: q.flag }, signal);
-    return { items: r.items, total: r.pagination.totalItems ?? r.items.length, summary: r.summary ?? null, unsupported: false };
+    const r = await listCreditNotes({ page: q.page, limit: Math.min(Math.max(1, q.limit), 100), status: q.status || undefined, flag: q.flag, issuedFrom: q.issuedFrom || undefined, issuedTo: q.issuedTo || undefined }, signal);
+    return { items: r.items, ...totalOf(r.pagination), summary: r.summary ?? null, unsupported: false };
   } catch (e) {
     if (q.flag && refusesParam(e, 'flag')) return { items: [], total: 0, summary: null, unsupported: true };
     throw e;
@@ -730,8 +712,9 @@ export const setOffCreditNote = (noteId: string, body: { amount?: number; billId
 export const getOfficeCashSummary = (signal?: AbortSignal) => request(ENDPOINTS.officeCash.summary, { signal, schema: OfficeCashSchema });
 
 /** GET /office-cash/entries (office_cash:view): older book lines after the summary's, by cursor only (no `page`). */
-export const listOfficeCashEntries = (params: { limit: number; cursor: string }, signal?: AbortSignal) =>
-  request(ENDPOINTS.officeCash.entries, { query: { limit: Math.min(params.limit, 100), cursor: params.cursor }, signal, schema: BookPageSchema });
+// `from`, `to`: business days on when the line was posted; a cursor goes with the same dates it was made for
+export const listOfficeCashEntries = (params: { limit: number; cursor?: string; from?: string; to?: string }, signal?: AbortSignal) =>
+  request(ENDPOINTS.officeCash.entries, { query: { limit: Math.min(params.limit, 100), cursor: params.cursor, from: params.from || undefined, to: params.to || undefined }, signal, schema: BookPageSchema });
 
 /** POST /office-cash/contra: cash to or from the bank, or bank to bank. */
 export const recordContra = (body: ContraBody, sourceRequestId = newRequestId('ctr')) =>
@@ -745,6 +728,19 @@ export const raisePetty = (body: { headId: string; paidTo: string; amount: numbe
 export const cashToMd = (body: { amount: number; note?: string }, sourceRequestId = newRequestId('cmd')) =>
   request(ENDPOINTS.officeCash.cashToMd, { body: { ...body, sourceRequestId }, schema: MdSchema });
 
+/**
+ * Web 0.1.0: POST /office-cash/:id/reverse (office_cash:reverse), office-cash.service.ts reverseVoucher. A cash-to-MD, contra or
+ * petty voucher (a petty one once PAID) is reversed with a reason: the book gets the opposite line under the same voucher
+ * number, and the voucher keeps who reversed it, when and why. `sourceRequestId` makes a repeat of the same click harmless.
+ * Refusals: 404 VOUCHER_NOT_FOUND, 409 ALREADY_REVERSED, 409 INVALID_STATE (petty not paid), 409 OFFICE_CASH_SHORT (undoing a
+ * withdrawal would take the cash below zero).
+ */
+export const reverseOfficeVoucher = (voucherId: string, reason: string, sourceRequestId = newRequestId('rev')) =>
+  request(pathOf(ENDPOINTS.screens010.officeCashReverse, byId(voucherId)), {
+    body: { reason: reason.trim(), sourceRequestId },
+    schema: z.object({ voucherType: z.enum(['MD', 'CONTRA', 'PETTY']), id: z.string(), voucherNo: z.string(), ...ReversalFields }).passthrough(),
+  });
+
 // ---------------------------------------------------------------- who owes what (GET /receivables)
 
 const AGE_BUCKET_KEYS = ['CURRENT', 'D0_7', 'D8_15', 'D16_30', 'D30_PLUS'] as const;
@@ -752,6 +748,8 @@ const AGE_BUCKET_KEYS = ['CURRENT', 'D0_7', 'D8_15', 'D16_30', 'D30_PLUS'] as co
 /** One customer of GET /receivables: the customer as GET /customers gives it, and their open bills by days past due. */
 const ReceivableRowSchema = z.object({
   customer: LiveCustomerSchema,
+  /** 0.1.0 (M3): false for a deactivated customer, listed because it still owes money (or asked for with includeInactive). */
+  active: z.boolean(),
   /** All five buckets, in order, each with its pending amount. */
   buckets: z.array(z.object({ key: z.enum(AGE_BUCKET_KEYS), label: z.string(), amount: z.number() })),
   overdueAmount: z.number(),
@@ -760,17 +758,6 @@ const ReceivableRowSchema = z.object({
 });
 export type ApiReceivableRow = z.infer<typeof ReceivableRowSchema>;
 const ReceivablePageSchema = z.object({ items: z.array(ReceivableRowSchema), pagination: PageMetaSchema });
-
-/** GET /receivables (customer:read): every customer of the book, largest outstanding first, page after page (100 a page). */
-export async function listReceivables(signal?: AbortSignal, maxPages = 50): Promise<ApiReceivableRow[]> {
-  const out: ApiReceivableRow[] = [];
-  for (let page = 1; page <= maxPages; page++) {
-    const res = await request(ENDPOINTS.receivables.outstanding, { query: { page, limit: 100 }, signal, schema: ReceivablePageSchema });
-    out.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return out;
-}
 
 /**
  * The book's receivables as GET /receivables sums them (receivables.service.ts getOverview): the whole book, whatever page or
@@ -795,7 +782,7 @@ const ReceivablesFilteredSchema = z.object({
   buckets: z.array(z.object({ key: z.enum(AGE_BUCKET_KEYS), label: z.string(), amount: z.number(), bills: z.number(), customers: z.number() })),
 });
 export type ApiReceivablesFiltered = z.infer<typeof ReceivablesFilteredSchema>;
-const ReceivablesOverviewSchema = ReceivablePageSchema.extend({ summary: ReceivablesSummarySchema, filtered: ReceivablesFilteredSchema.optional() });
+const ReceivablesOverviewSchema = ReceivablePageSchema.extend({ summary: ReceivablesSummarySchema, filtered: ReceivablesFilteredSchema.nullish() });
 
 export interface ReceivablesPageParams {
   page: number;
@@ -810,6 +797,11 @@ export interface ReceivablesPageParams {
   bucket?: readonly (typeof AGE_BUCKET_KEYS)[number][];
   /** The 19 Nov 2026 update: customers with (true) or without (false) a bill past its due date. */
   overdue?: boolean;
+  /**
+   * 0.1.0 (M3): deactivated customers that owe nothing too. Without it the service still lists a deactivated customer while
+   * it owes money (row `active: false`).
+   */
+  includeInactive?: boolean;
 }
 
 /** The query one customers-and-dues page sends: empty filters left out, so an older service sees only what it knows. */
@@ -821,6 +813,7 @@ export const receivablesPageQuery = (params: ReceivablesPageParams): Query => ({
   customerType: params.customerType || undefined,
   bucket: params.bucket?.length ? params.bucket.join(',') : undefined,
   overdue: params.overdue,
+  includeInactive: params.includeInactive || undefined,
 });
 
 /** GET /receivables (customer:read): one page, largest outstanding first, with the book's summary (and the filtered one, the 19 Nov 2026 update). */

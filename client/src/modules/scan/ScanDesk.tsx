@@ -5,14 +5,18 @@ import { AlertTriangle, Camera, ChevronRight, FileImage, FileScan, FileText, Loa
 import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { ScanRowView, ScanState } from '../../api/scanViews';
-import { Badge, Button, EmptyState, PageHeader, PageLoadingIndicator, Pagination, ResultsRegion, Segmented, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
+import { Badge, Button, EmptyState, PageHeader, PageLoadingIndicator, Pagination, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
 import { VirtualList, blockSpacer, tableSpacer } from '../../components/VirtualList';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useOpenScanCount, useScans, type ScanFilter } from '../../hooks/useApi';
 import { usePageState } from '../../hooks/usePager';
 import { useScanActions } from '../../hooks/useScanActions';
-import { countOf, formatDateTime } from '../../lib/format';
+import { countOf, listCount } from '../../lib/format';
+import { businessToday, formatInstant } from '../../lib/time';
+import { isRangeSet } from '../../components/DateRangeField';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { oneOf, range, useListFilters } from '../../hooks/useListFilters';
 import { SCAN_DESK, SCAN_STATUS_LABEL } from '../../domain/scan';
 import { useWritesPaused } from '../../store/network';
 import { toast } from '../../store/toast';
@@ -47,6 +51,8 @@ const FILTERS: { value: ScanFilter; label: string }[] = [
   { value: 'DISCARDED', label: 'Discarded' },
   { value: 'ALL', label: 'All' },
 ];
+/** Beside the default "To confirm" (the address leaves it out). */
+const SHOWN = ['CONVERTED', 'DISCARDED', 'ALL'] as const satisfies readonly ScanFilter[];
 
 export default function ScanDesk({ kind }: { kind: ScanKind }) {
   const desk = DESK[kind];
@@ -54,10 +60,15 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
   const navigate = useNavigate();
   const paused = useWritesPaused();
   const scanActions = useScanActions();
-  const [filter, setFilter] = useState<ScanFilter>('OPEN');
+  // Which scans and the two dates in the address (27 Nov 2026: in memory before), in the shared bar
+  const f = useListFilters({ show: oneOf(SHOWN, 'show'), docDate: range('docFrom', 'docTo'), scanned: range() });
+  const filter: ScanFilter = f.values.show || 'OPEN';
   // Numbered pages from the server (a new filter goes back to page 1); the list polls while a row is being read
-  const pages = usePageState(filter);
-  const { data, isLoading, isFetching, error } = useScans(kind, filter, pages.page, pages.pageSize);
+  // The document's own date (a supplier bill's bill date) and the day it was scanned, both sent to the server
+  const { docDate, scanned } = f.values;
+  const dated = isRangeSet(docDate) || isRangeSet(scanned);
+  const pages = usePageState(`${filter}|${docDate.from}~${docDate.to}|${scanned.from}~${scanned.to}`);
+  const { data, isLoading, isFetching, error } = useScans(kind, filter, pages.page, pages.pageSize, { invoiceFrom: docDate.from, invoiceTo: docDate.to, from: scanned.from, to: scanned.to });
   const refreshing = isFetching && !isLoading && !(data?.rows ?? []).some((r) => r.status === 'READING');
   const { data: open = 0 } = useOpenScanCount(kind);
   const [reading, setReading] = useState<string | null>(null);
@@ -88,7 +99,7 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
     if (fileRef.current) fileRef.current.value = '';
     if (cameraRef.current) cameraRef.current.value = '';
   };
-  const choose = (f: ScanFilter) => setFilter(f);
+  const choose = (v: ScanFilter) => f.set('show', v === 'OPEN' ? '' : (v as (typeof SHOWN)[number]));
 
   return (
     <div className="space-y-5">
@@ -122,12 +133,30 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
       )}
 
       <section>
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-title-sm font-semibold text-slate-900">
-            Scanned documents{open > 0 && <span className="ml-2 text-sm font-normal text-slate-600">{open} to confirm</span>}
-          </h2>
-          <Segmented value={filter} onChange={choose} options={FILTERS} />
-        </div>
+        <h2 className="mb-3 text-title-sm font-semibold text-slate-900">
+          Scanned documents{open > 0 && <span className="ml-2 text-sm font-normal text-slate-600">{listCount(open)} to confirm</span>}
+        </h2>
+        {/* One bar (27 Nov 2026): which scans as chips ("To confirm" first) with the two dates, the count under it */}
+        <SearchFilterBar
+          className="mb-3"
+          dates={[
+            { id: 'doc', label: kind === 'SUPPLIER_BILL' ? 'Bill date' : 'Order date', value: docDate, onChange: (r) => f.set('docDate', r), max: businessToday() },
+            { id: 'scanned', label: 'Scanned', placeholder: 'Any scan date', value: scanned, onChange: (r) => f.set('scanned', r), max: businessToday() },
+          ]}
+          chips={{
+            id: 'show',
+            label: 'Which scans',
+            // "All" first; the list opens on "To confirm" (left out of the address), which is not a filter
+            value: filter,
+            allValue: 'ALL',
+            defaultValue: 'OPEN',
+            onChange: (v) => choose(v as ScanFilter),
+            options: FILTERS.filter((o) => o.value !== 'ALL'),
+          }}
+          count={data ? { total: data.total, capped: data.capped, noun: ['scan', 'scans'] } : undefined}
+          onClear={f.clear}
+          keysName="Scanned documents"
+        />
         {/* The list keeps its place while the filter changes: a shorter answer never pulls the page up */}
         <ResultsRegion aria-busy={refreshing || undefined}>
           {error ? (
@@ -139,16 +168,20 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
           ) : rows.length === 0 ? (
             <EmptyState
               icon={FileScan}
-              title={filter === 'OPEN' ? 'Nothing waiting to be confirmed' : 'No scanned documents here'}
-              description={canScan ? 'Upload a photo or PDF above; it is read in a few seconds and waits here to be checked.' : 'Documents scanned by the desk appear here.'}
-              {...(filter !== 'ALL' ? { actionLabel: 'Show all scans', onAction: () => choose('ALL') } : {})}
+              title={dated ? 'No scanned documents in these dates' : filter === 'OPEN' ? 'Nothing waiting to be confirmed' : 'No scanned documents here'}
+              description={dated ? 'Choose other dates, or clear them to see every scan.' : canScan ? 'Upload a photo or PDF above; it is read in a few seconds and waits here to be checked.' : 'Documents scanned by the desk appear here.'}
+              {...(dated
+                ? { actionLabel: 'Clear filters', onAction: f.clear }
+                : filter !== 'ALL'
+                  ? { actionLabel: 'Show all scans', onAction: () => choose('ALL') }
+                  : {})}
             />
           ) : (
             // A page turn brings the list's top back into view (the page bar); the page scrolls, not a box
             <div className="relative">
               <PageLoadingIndicator active={refreshing} />
               <ScanRows rows={rows} base={desk.base} />
-              <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="scans" loading={refreshing} />
+              <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="scans" loading={refreshing} />
             </div>
           )}
         </ResultsRegion>
@@ -189,7 +222,7 @@ function ScanRows({ rows, base }: { rows: ScanRowView[]; base: string }) {
                   {createdLink(r) && <div className="mt-1 text-xs text-slate-600">Created <span className="whitespace-nowrap font-mono font-semibold text-slate-800">{createdLabel(r)}</span></div>}
                   <div className="mt-1 text-xs text-slate-500">
                     {r.scannedBy ? `${r.scannedBy}, ` : ''}
-                    {formatDateTime(r.scannedAt)}
+                    {formatInstant(r.scannedAt)}
                   </div>
                 </button>
               </li>
@@ -246,11 +279,11 @@ function ScanRows({ rows, base }: { rows: ScanRowView[]; base: string }) {
                     </TD>
                     <TD className="text-xs text-slate-600">
                       <div className="break-words">{r.scannedBy}</div>
-                      <div className="whitespace-nowrap text-slate-500">{formatDateTime(r.scannedAt)}</div>
+                      <div className="whitespace-nowrap text-slate-500">{formatInstant(r.scannedAt)}</div>
                     </TD>
                     <TD className="text-xs text-slate-600">
                       <div className="break-words">{r.confirmedBy ?? r.discardedBy ?? '—'}</div>
-                      {r.confirmedAt && <div className="whitespace-nowrap text-slate-500">{formatDateTime(r.confirmedAt)}</div>}
+                      {r.confirmedAt && <div className="whitespace-nowrap text-slate-500">{formatInstant(r.confirmedAt)}</div>}
                     </TD>
                     <TD className="text-slate-600">
                       <ChevronRight className="h-4 w-4" aria-hidden="true" />

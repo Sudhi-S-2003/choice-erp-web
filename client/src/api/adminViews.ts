@@ -1,15 +1,18 @@
 // The supervisor desk's live answers in the shapes its screens read. Each adapter is typed against the screen's type,
 // so a field a screen reads and the answer lacks fails the typecheck.
+import { isZone, type Zone } from '../domain/bins';
 import type { CountView } from '../domain/stocktake';
 import type { PriceImportPreview, PriceListRow } from '../domain/pricing';
 import type { CompanyCode, CountSchedule, ListLevel, PriceApproval, PriceChange, Settings, User, UserRole } from '../types';
 import type { PriceCheck } from '../domain/pricing';
-import { fromApiLevel, toPriceCheck, type OrderLookups } from './billingViews';
+import { toPriceCheck, type OrderLookups } from './billingViews';
 import type { ApiCreditOverride, ApiPriceReview, ApiSchedule, ApiStockTake, ApiSupervisorCount } from './approvals';
-import type { ApiAdminGodown, ApiComplianceSettings, ApiListLevel, ApiOwners, ApiPriceHistory, ApiPriceListRow, ApiPriceLists, ApiPricePreview, ApiPriceRules, ApiWmLinkRow, ApiWmLinks } from './settings';
+import type { ApiCountSheet } from './inventory';
+import type { ApiAdminGodown, ApiComplianceSettings, ApiOwners, ApiPriceHistory, ApiPriceListRow, ApiPriceLists, ApiPricePreview, ApiPriceRules, ApiWmLinkRow, ApiWmLinks } from './settings';
+import { RATE_CHANGE_KINDS, type ApiRateChange, type ApiRateChangePage, type RateChangeKind } from './inventoryRates';
+import { resumeTargetOf, type ApiJobRun, type ApiJobs, type JobService, type ResumeTarget } from './jobs';
+import { totalOf } from './paging';
 
-const listLevel = (l: ApiListLevel): ListLevel => fromApiLevel(l) as ListLevel;
-const API_LEVELS: readonly ApiListLevel[] = ['INSTITUTIONAL', 'CASH_AND_CARRY', 'RETAIL', 'LULU'];
 
 // ---------------------------------------------------------------- credit and price holds
 
@@ -58,11 +61,14 @@ export function grossMargin(lines: readonly { rate: number; cost?: number; qty: 
 
 // ---------------------------------------------------------------- stock-take
 
-export type ScheduleView = CountSchedule & { scopeText: string; assigneeName: string; batches: number };
+export type ScheduleView = CountSchedule & { godownName: string; groupId: string | null; scopeText: string; assigneeName: string; batches: number; batchesCapped: boolean; openCountNo: string | null };
 export interface StockTakeView {
-  schedules: ScheduleView[];
-  counts: CountView[];
-  groups: string[];
+  /** Approved, still going into stock. */
+  approving: CountView[];
+  /** Approved, with variances held back. */
+  held: CountView[];
+  approvingCount: number;
+  heldCount: number;
 }
 
 const nameOf = (id: string | null | undefined, name: string | null | undefined, lookups: OrderLookups) => name ?? (id ? (lookups.users?.get(id)?.fullName ?? id) : '');
@@ -71,8 +77,10 @@ const toSchedule = (s: ApiSchedule, lookups: OrderLookups): ScheduleView => ({
   id: s.id,
   name: s.name,
   godownId: s.godownId,
+  godownName: s.godownName ?? '',
   scope: s.scope,
   itemIds: s.itemIds,
+  groupId: s.groupId ?? null,
   group: s.group ?? null,
   frequency: s.frequency,
   startDate: s.startDate,
@@ -84,12 +92,14 @@ const toSchedule = (s: ApiSchedule, lookups: OrderLookups): ScheduleView => ({
   scopeText: s.scopeText ?? s.name,
   assigneeName: nameOf(s.assignedTo, s.assigneeName, lookups),
   batches: s.batches ?? 0,
+  batchesCapped: s.batchesCapped === true,
+  openCountNo: s.openCount?.countNo ?? null,
 });
 
 const toCount = (c: ApiSupervisorCount, lookups: OrderLookups): CountView => ({
   id: c.id,
   countNo: c.countNo,
-  scheduleId: c.scheduleId,
+  scheduleId: c.scheduleId ?? '',
   godownId: c.godown.id,
   dueDate: c.dueDate,
   assignedTo: c.assignedTo,
@@ -106,7 +116,14 @@ const toCount = (c: ApiSupervisorCount, lookups: OrderLookups): CountView => ({
   assigneeName: nameOf(c.assignedTo, c.assigneeName, lookups),
   decidedByName: c.decidedBy ? nameOf(c.decidedBy, c.decidedByName, lookups) : null,
   // The value of the variance only comes back for those who see cost
-  varianceValue: c.varianceValue ?? 0,
+  varianceValue: c.varianceValue ?? null,
+  lineCount: c.lineCount,
+  countedLines: c.countedLines,
+  varianceLines: c.varianceLines ?? 0,
+  postedLines: c.postedLines ?? 0,
+  heldLines: c.heldLines ?? 0,
+  progress: c.progress ?? null,
+  adjustments: c.adjustments ?? [],
   lines: (c.lines ?? []).map((l) => ({
     id: l.id,
     batchId: l.batchId,
@@ -115,28 +132,36 @@ const toCount = (c: ApiSupervisorCount, lookups: OrderLookups): CountView => ({
     systemQty: l.systemQty ?? null,
     variance: l.variance ?? null,
     batchNumber: l.batchNumber,
+    lot: l.lot ?? null,
     expiryDate: l.expiryDate,
     itemName: l.itemName,
     uom: l.uom,
     precision: l.uomPrecision,
     value: l.varianceValue ?? 0,
+    heldReason: l.heldReason ?? null,
+    postedAt: l.postedAt ?? null,
   })),
 });
 
 /** One page of counts as the screen reads them (hooks/useSupervisorPages.ts). */
 export const toCounts = (rows: readonly ApiSupervisorCount[], lookups: OrderLookups = {}): CountView[] => rows.map((c) => toCount(c, lookups));
 
+export const toCountDetail = (c: ApiCountSheet, lookups: OrderLookups = {}): CountView & { total: number; capped: boolean } => ({ ...toCount(c, lookups), ...totalOf(c.pagination) });
+
+export const toSchedules = (rows: readonly ApiSchedule[], lookups: OrderLookups = {}): ScheduleView[] => rows.map((s) => toSchedule(s, lookups));
+
 export const toStockTake = (t: ApiStockTake, lookups: OrderLookups = {}): StockTakeView => ({
-  schedules: t.schedules.map((s) => toSchedule(s, lookups)).sort((a, b) => a.nextDue.localeCompare(b.nextDue)),
-  counts: t.counts.map((c) => toCount(c, lookups)),
-  groups: t.groups,
+  approving: t.approving.map((c) => toCount(c, lookups)),
+  held: t.held.map((c) => toCount(c, lookups)),
+  approvingCount: t.health.approving,
+  heldCount: t.health.heldCounts,
 });
 
 // ---------------------------------------------------------------- godowns
 
 export interface ManageGodownsView {
   company: { code: CompanyCode; name: string };
-  godowns: { id: string; companyId: string; code: string; name: string; address: string; pincode: string; active: boolean; tallyPosting: 'MAIN_LOCATION' | 'WM_ITEMS'; movedTo?: CompanyCode | null; blockers: string[] }[];
+  godowns: { id: string; companyId: string; code: string; name: string; address: string; pincode: string; active: boolean; tallyPosting: 'MAIN_LOCATION' | 'WM_ITEMS'; movedTo?: CompanyCode | null; blockers: string[]; zones: Zone[]; binCount: number }[];
 }
 export const toManageGodowns = (rows: ApiAdminGodown[], company: { code: CompanyCode; name: string }): ManageGodownsView => ({
   company,
@@ -151,6 +176,8 @@ export const toManageGodowns = (rows: ApiAdminGodown[], company: { code: Company
     tallyPosting: g.tallyPosting,
     movedTo: g.movedTo ?? null,
     blockers: g.blockers ?? [],
+    zones: (g.zones ?? []).filter(isZone),
+    binCount: g.binCount ?? 0,
   })),
 });
 
@@ -159,6 +186,8 @@ export const toManageGodowns = (rows: ApiAdminGodown[], company: { code: Company
 export interface PriceListsView {
   rows: PriceListRow[];
   total: number;
+  /** The columns, in their order: the book's active price lists. */
+  levels: { id: string; code: ListLevel; name: string }[];
   blank: Record<ListLevel, number>;
   date: string;
 }
@@ -178,10 +207,9 @@ const toPriceListRow = (r: ApiPriceListRow): PriceListRow => ({
     shortCode: r.item.shortCode ?? null,
   },
   levels: Object.fromEntries(
-    API_LEVELS.map((l) => {
-      const c = r.levels[l];
+    Object.entries(r.levels).map(([l, c]) => {
       const source = c.source === 'SEED' || c.source === 'SAMPLES' || c.source === 'MANUAL' || c.source === 'CSV' ? c.source : null;
-      return [listLevel(l), { price: c.price, effectiveFrom: c.effectiveFrom ?? null, source, sampledAt: c.sampledAt ?? null, scheduled: c.scheduled ?? null }];
+      return [l, { price: c.price, effectiveFrom: c.effectiveFrom ?? null, source, sampledAt: c.sampledAt ?? null, scheduled: c.scheduled ?? null }];
     }),
   ) as PriceListRow['levels'],
   customerPrices: r.customerPrices ?? 0,
@@ -190,7 +218,8 @@ const toPriceListRow = (r: ApiPriceListRow): PriceListRow => ({
 export const toPriceLists = (p: ApiPriceLists): PriceListsView => ({
   rows: p.rows.map(toPriceListRow),
   total: p.total,
-  blank: Object.fromEntries(API_LEVELS.map((l) => [listLevel(l), p.blank[l]])) as Record<ListLevel, number>,
+  levels: p.levels,
+  blank: p.blank,
   date: p.date,
 });
 
@@ -201,11 +230,11 @@ export interface PriceHistoryView {
 }
 export const toPriceHistory = (h: ApiPriceHistory, lookups: OrderLookups = {}): PriceHistoryView => ({
   item: h.item,
-  origins: h.origins.map((o) => ({ level: listLevel(o.level), price: o.price, source: o.source ?? null, sampledAt: o.sampledAt ?? null })),
+  origins: h.origins.map((o) => ({ level: o.level, price: o.price, source: o.source ?? null, sampledAt: o.sampledAt ?? null })),
   changes: h.items.map((c) => ({
     id: c.id,
     itemId: c.itemId,
-    priceLevel: c.priceLevel ? listLevel(c.priceLevel) : null,
+    priceLevel: c.priceLevel ?? null,
     customerId: c.customerId ?? null,
     oldPrice: c.oldPrice,
     newPrice: c.newPrice,
@@ -224,7 +253,7 @@ export const toPricePreview = (p: ApiPricePreview): PriceImportPreview => ({
   invalid: p.invalid,
   changes: p.changes,
   unchanged: p.unchanged,
-  rows: p.items.map((r) => ({ line: r.line, ok: r.ok, error: r.error ?? null, itemId: r.itemId ?? null, item: r.item, changes: r.changes.map((c) => ({ level: listLevel(c.level), old: c.old, price: c.price, effectiveFrom: c.effectiveFrom })) })),
+  rows: p.items.map((r) => ({ line: r.line, ok: r.ok, error: r.error ?? null, itemId: r.itemId ?? null, item: r.item, changes: r.changes.map((c) => ({ level: c.level, old: c.old, price: c.price, effectiveFrom: c.effectiveFrom })) })),
 });
 
 // ---------------------------------------------------------------- collection owners
@@ -237,7 +266,7 @@ export interface OwnerTotalsView {
   buckets?: number[] | null;
 }
 export interface OwnersView {
-  owners: { id: string; name: string; title: string | null; tallyGroup: string; staffUserId: string | null; staff: User | null; customerCount: number; totals: OwnerTotalsView }[];
+  owners: { id: string; name: string; title: string | null; tallyGroup: string; staffUserId: string | null; staff: User | null; active: boolean; deactivatedAt: string | null; deactivateReason: string | null; customerCount: number; totals: OwnerTotalsView }[];
   unassigned: { customerCount: number; totals: OwnerTotalsView | null };
 }
 export const toOwners = (o: ApiOwners, lookups: OrderLookups = {}): OwnersView => ({
@@ -248,6 +277,9 @@ export const toOwners = (o: ApiOwners, lookups: OrderLookups = {}): OwnersView =
     tallyGroup: r.tallyGroup,
     staffUserId: r.staffUserId ?? null,
     staff: r.staff ? (lookups.users?.get(r.staff.id) ?? { id: r.staff.id, username: r.staff.id, fullName: r.staff.fullName, roles: [] as UserRole[], phone: '' }) : null,
+    active: r.active,
+    deactivatedAt: r.deactivatedAt ?? null,
+    deactivateReason: r.deactivateReason ?? null,
     customerCount: r.customerCount,
     totals: r.totals,
   })),
@@ -267,6 +299,7 @@ export const toSettings = (s: ApiComplianceSettings & Partial<ApiPriceRules> & {
   companyStateCode: s.companyStateCode ?? '',
   invoicingCompanyCode: s.invoicingCompanyCode,
   nearExpiryDays: s.nearExpiryDays,
+  rateAlertPct: s.rateAlertPct ?? 10,
   changeFloat: s.changeFloat,
   poApprovalLimit: s.poApprovalLimit,
   rateCutHoldPct: s.rateCutHoldPct ?? PRICE_RULE_DEFAULTS.rateCutHoldPct,
@@ -307,3 +340,145 @@ export const toWmLinks = (w: ApiWmLinks, lookups: OrderLookups): WmLinksView => 
     return { ...rest, mainTallyName: r.mainTallyName ?? null, note: r.note ?? null, gstRate: gstRate ?? item?.gstRate ?? null, precision: uomPrecision ?? item?.uomPrecision ?? 3 };
   }),
 });
+
+// ---------------------------------------------------------------- release 0.1.0, step 3: the rate-change log (A9)
+
+/** One rate change as Supervisor > Rate changes reads it. Rates null with `ratesHidden` for a purchase cost read without cost. */
+export interface RateChangeRowView {
+  id: string;
+  /** The kind when this app knows it; else null and the service's own word in `kindRaw`. */
+  kind: RateChangeKind | null;
+  kindRaw: string;
+  itemId: string;
+  itemName: string;
+  /** The price list's name ("Cash & Carry"), when the change was to a list. */
+  priceLevel: string | null;
+  customerId: string | null;
+  customerName: string | null;
+  oldRate: number | null;
+  newRate: number | null;
+  ratesHidden: boolean;
+  pct: number | null;
+  reason: string | null;
+  effectiveFrom: string;
+  documentRef: string | null;
+  big: boolean;
+  at: string;
+  /** Who made the change, as the service names it (a service or an unknown id as given). */
+  byName: string;
+  seenAt: string | null;
+  /** Who marked it seen; null while unseen. */
+  seenByName: string | null;
+  /** PURCHASE_COST with pricing:cost_view: each list's price now and its margin at the new cost; null otherwise. */
+  margins: { level: string; price: number | null; marginPct: number | null }[] | null;
+}
+
+export interface RateChangePageView {
+  rows: RateChangeRowView[];
+  nextCursor: string | null;
+}
+
+export const toRateChange = (r: ApiRateChange): RateChangeRowView => ({
+  id: r.id,
+  kind: RATE_CHANGE_KINDS.find((k) => k === r.kind) ?? null,
+  kindRaw: r.kind,
+  itemId: r.itemId,
+  itemName: r.itemName,
+  priceLevel: r.priceLevel ?? null,
+  customerId: r.customerId ?? null,
+  customerName: r.customerName ?? null,
+  oldRate: r.oldRate,
+  newRate: r.newRate,
+  ratesHidden: r.ratesHidden,
+  pct: r.pct,
+  reason: r.reason ?? null,
+  effectiveFrom: r.effectiveFrom,
+  documentRef: r.documentRef ?? null,
+  big: r.big,
+  at: r.at,
+  byName: r.byName,
+  seenAt: r.seenAt ?? null,
+  seenByName: r.seenByName,
+  margins: r.margins ? r.margins.map((m) => ({ level: m.level, price: m.price, marginPct: m.marginPct })) : null,
+});
+
+export const toRateChangePage = (p: ApiRateChangePage): RateChangePageView => ({ rows: p.items.map(toRateChange), nextCursor: p.nextCursor });
+
+// ---------------------------------------------------------------- release 0.1.0: each service's background jobs
+
+/** A parked cursor, chunk, broadcast or notice, with the route that resumes it (null when none can from here). */
+export interface ParkedView {
+  kind: string;
+  key: string;
+  attempts: number;
+  errorCode: string | null;
+  parkedAt: string | null;
+  /** When the park alert went out; null while it is still being sent. */
+  alertedAt: string | null;
+  /** The book of a notification park (a broadcast or notice belongs to one). */
+  companyId: string | null;
+  resume: ResumeTarget | null;
+}
+
+export interface JobRunView {
+  id: string;
+  runKey: string;
+  status: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  /** Null where the job keeps no running total (notification's fan-out): shown as nothing, never 0. */
+  rows: number | null;
+  /** Cursors (partitions), and how many are done. */
+  cursors: number;
+  cursorsDone: number;
+  /** Chunks by status (PENDING, IN_PROGRESS, DONE, PARKED…), as the runner counts them. */
+  chunks: { status: string; count: number }[];
+  /** The largest lag of its open cursors, or the queue's own (notification); null when none is known. */
+  lagSeconds: number | null;
+  parked: ParkedView[];
+  parkedMore: boolean;
+}
+
+export interface JobsView {
+  service: JobService;
+  jobs: { job: string; runs: JobRunView[] }[];
+  /** Parked work in every job's runs shown. */
+  parkedCount: number;
+}
+
+const lagOf = (r: ApiJobRun): number | null => {
+  const lags = [r.lagSeconds, ...r.cursors.map((c) => c.lagSeconds)].filter((n): n is number => typeof n === 'number');
+  return lags.length ? Math.max(...lags) : null;
+};
+
+export function toJobsView(service: JobService, a: ApiJobs): JobsView {
+  const jobs = a.jobs.map((j) => ({
+    job: j.job,
+    runs: j.runs.map(
+      (r): JobRunView => ({
+        id: r.id,
+        runKey: r.runKey,
+        status: r.status,
+        startedAt: r.startedAt ?? null,
+        finishedAt: r.finishedAt ?? null,
+        rows: r.rows,
+        cursors: r.cursors.length,
+        cursorsDone: r.cursors.filter((c) => c.done).length,
+        chunks: Object.entries(r.chunks).map(([status, count]) => ({ status, count })),
+        lagSeconds: lagOf(r),
+        parked: r.parked.map((p) => ({
+          kind: p.kind,
+          key: String(p.key),
+          attempts: p.attempts,
+          errorCode: p.lastErrorCode ?? null,
+          parkedAt: p.parkedAt ?? null,
+          alertedAt: p.alertedAt ?? null,
+          companyId: p.companyId ?? null,
+          resume: resumeTargetOf(service, r.id, p),
+        })),
+        parkedMore: r.parkedMore === true,
+      }),
+    ),
+  }));
+  return { service, jobs, parkedCount: jobs.reduce((n, j) => n + j.runs.reduce((m, r) => m + r.parked.length, 0), 0) };
+}

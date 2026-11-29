@@ -6,13 +6,14 @@ import { useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SyncChip } from '../../components/Offline';
 import { countOf, plural, shortName } from '../../lib/format';
-import { Badge, Button, EmptyState, NumberInput, Segmented, StatusBadge, TripBadge, cx } from '../../components/ui';
+import { Badge, HeroStat, Button, EmptyState, NumberInput, Segmented, StatusBadge, TextArea, TripBadge, cx } from '../../components/ui';
 import { Pagination } from '../../components/Pagination';
 import { useActor } from '../../hooks/useActor';
 import { DESK_BY_NAME } from '../../auth/deskAccess';
 import { useTrip } from '../../hooks/useApi';
 import { usePager } from '../../hooks/usePager';
-import { formatDateTime, formatQty } from '../../lib/format';
+import { formatQty } from '../../lib/format';
+import { formatInstant } from '../../lib/time';
 import { shortGodown } from '../../lib/godown';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { ClaimBar } from '../staff/Handover';
@@ -22,6 +23,7 @@ import { toast } from '../../store/toast';
 import { ExpiryBadge } from '../inventory/PickVerify';
 import { PhoneReadProblem, PhoneSheetSkeleton, readProblem } from '../inventory/PhoneSkeletons';
 import { askNote } from '../../store/noteDialog';
+import { batchLabel } from '../../domain/inventory';
 
 const NO_ORDERS: OrderView[] = [];
 const ORDERS_PER_PAGE = 25;
@@ -177,12 +179,7 @@ export default function LoadCheck() {
         }
         title={trip.vehicle.regNumber}
         right={
-          <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="font-display text-2xl font-semibold leading-none">
-              {p.ticked}/{p.lines}
-            </div>
-            <div className="text-[11px] uppercase tracking-wider text-white/70">loaded</div>
-          </div>
+          <HeroStat label="loaded" value={<>{p.ticked}/{p.lines}</>} />
         }
       />
       <MobileSheet>
@@ -209,7 +206,7 @@ export default function LoadCheck() {
             )}
             {trip.status === 'LOAD_CHECKED' && (
               <p className="mt-2 text-xs text-violet-700">
-                Signed off by {trip.loadCheckedByUser ? shortName(trip.loadCheckedByUser.fullName) : 'security'} {trip.loadCheckedAt && formatDateTime(trip.loadCheckedAt)}. Billing releases the trip with its invoices next.
+                Signed off by {trip.loadCheckedByUser ? shortName(trip.loadCheckedByUser.fullName) : 'security'} {trip.loadCheckedAt && formatInstant(trip.loadCheckedAt)}. Billing releases the trip with its invoices next.
               </p>
             )}
           </section>
@@ -286,7 +283,7 @@ export default function LoadCheck() {
                             </div>
                             <div className="break-words text-sm text-slate-700">{l.item.name}</div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
-                              {l.batch && <Badge tone="slate">Batch {l.batch.batchNumber}</Badge>}
+                              {l.batch && <Badge tone="slate">Batch {batchLabel(l.batch)}</Badge>}
                               {l.batch && <ExpiryBadge iso={l.batch.expiryDate} />}
                               <span>{shortGodown(l.godown.name)}</span>
                               <SyncChip refKey={`line:${l.id}`} />
@@ -320,7 +317,7 @@ export default function LoadCheck() {
                             )}
                             <label className="block">
                               <span className="label text-rose-700">Reason for the godown</span>
-                              <textarea className="input text-base" rows={2} value={f.reason} onChange={(e) => setFlag({ ...f, reason: e.target.value })} placeholder="Only 18 cartons came out of the godown" />
+                              <TextArea large minRows={2} value={f.reason} onChange={(e) => setFlag({ ...f, reason: e.target.value })} placeholder="Only 18 cartons came out of the godown" />
                             </label>
                             <div className="grid grid-cols-2 gap-2">
                               <Button size="lg" variant="secondary" onClick={() => setFlag(null)}>

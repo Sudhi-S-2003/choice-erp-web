@@ -5,37 +5,14 @@
 // URL: /reports?report=SALES&from=YYYY-MM-DD&to=YYYY-MM-DD (/purchase/reports for purchase).
 // A2: the collections register and the receivables ageing take &owner=<id>|UNASSIGNED and show totals by owner.
 // A3: the margin report (&by=ITEM|BRAND|CUSTOMER) is for the supervisor, the MD and purchase; the service refuses anyone else.
-import { arrowFocus } from '../../components/arrowFocus';
-import {
-  AlertTriangle,
-  ArrowLeftRight,
-  BadgePercent,
-  Banknote,
-  Boxes,
-  CalendarRange,
-  CheckCircle2,
-  ClipboardList,
-  Coins,
-  Download,
-  Eraser,
-  FileCheck2,
-  FileMinus2,
-  FileSpreadsheet,
-  Hourglass,
-  Landmark,
-  PackageX,
-  ReceiptIndianRupee,
-  Scale,
-  Truck,
-  Wallet,
-} from 'lucide-react';
+import { AlertTriangle, CalendarRange, CheckCircle2, Download, FileSpreadsheet } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { ReportColumnView, ReportView } from '../../api/analyticsViews';
 import { PageLoadingIndicator, SkeletonMetricGrid, SkeletonTable } from '../../components/LoadingStates';
 import { Pagination } from '../../components/Pagination';
 import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
-import { Badge, Button, DateField, EmptyState, PageHeader, ResultsRegion, Segmented, cx, Table, TableScroll, TBody, TD, TFoot, TH, THead, TR } from '../../components/ui';
+import { Badge, Button, EmptyState, PageHeader, ResultsRegion, Segmented, cx, Table, TableScroll, TBody, TD, TFoot, TH, THead, TR } from '../../components/ui';
 import { VirtualList, tableSpacer } from '../../components/VirtualList';
 import { useAnalyticsActions } from '../../hooks/useAnalyticsActions';
 import { useAction, useOwners, useReportCatalog } from '../../hooks/useApi';
@@ -43,11 +20,12 @@ import { useReportPage } from '../../hooks/usePagedLists';
 import { useReceiptOpener } from '../../hooks/usePurchaseLists';
 import { LoadFailed } from '../../components/messages';
 import { usePageState } from '../../hooks/usePager';
-import { countOf, formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
-import { periodStart, type DashboardPeriod } from '../../domain/dashboard';
-import { localDate } from '../../domain/orders';
+import { countOf, formatINR, formatQty, countText } from '../../lib/format';
+import { businessToday, formatBusinessDate, formatInstant, nowIso } from '../../lib/time';
+import { periodStart } from '../../domain/dashboard';
+import { DATE_PRESET, DateRangeField } from '../../components/DateRangeField';
 import type { MarginBy } from '../../domain/pricing';
-import { ownerLabel, UNASSIGNED } from '../../domain/owners';
+import { ownerHistoryLabel, UNASSIGNED } from '../../domain/owners';
 import type { ColumnKind } from '../../domain/reports';
 import { toast } from '../../store/toast';
 import { CollectionReceiptModal } from '../billing/shared';
@@ -55,29 +33,68 @@ import { OrderDetailModal } from '../billing/OrderDetail';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { GstReturns } from './GstReturns';
+import ClaimsReport from './ClaimsReport';
+
+/** Possible claims (0.1.0, A10): listed by GET /reports for reports:claims_view, read from its own route. */
+const CLAIMS_REPORT_ID = 'CLAIMS';
 import { isNumericKind, reportCellLayout, reportColumnWidth } from './reportColumns';
+import { stepsOnly } from '../../api/paging';
+import { formatRateBare } from '../../lib/rate';
 
-const ICONS: Record<string, ReactNode> = {
-  SALES: <ReceiptIndianRupee className="h-4 w-4" />,
-  HSN: <Landmark className="h-4 w-4" />,
-  COLLECTIONS: <Wallet className="h-4 w-4" />,
-  AGEING: <Hourglass className="h-4 w-4" />,
-  STOCK: <Boxes className="h-4 w-4" />,
-  DAMAGE: <PackageX className="h-4 w-4" />,
-  PO_LEDGER: <ClipboardList className="h-4 w-4" />,
-  PURCHASES: <FileCheck2 className="h-4 w-4" />,
-  PAYABLES: <Truck className="h-4 w-4" />,
-  SUPPLIER_PAYMENTS: <Wallet className="h-4 w-4" />,
-  STOCK_VARIANCE: <Scale className="h-4 w-4" />,
-  MARGIN: <BadgePercent className="h-4 w-4" />,
-  INTERCOMPANY: <ArrowLeftRight className="h-4 w-4" />,
-  CREDIT_NOTES: <FileMinus2 className="h-4 w-4" />,
-  OFFICE_CASH: <Banknote className="h-4 w-4" />,
-  PETTY_CASH: <Coins className="h-4 w-4" />,
-  STOCK_DOCS: <Eraser className="h-4 w-4" />,
+// The report picker's groups (27 Nov 2026, owner's review: 21 report buttons filled half of the first screen). One picker with
+// the reports by area and a search replaces the wall of buttons; a report the list does not know goes under "Other".
+const GROUP_OF: Record<string, string> = {
+  SALES: 'Sales and tax',
+  HSN: 'Sales and tax',
+  CREDIT_NOTES: 'Sales and tax',
+  MARGIN: 'Sales and tax',
+  GST: 'Sales and tax',
+  COLLECTIONS: 'Money in and out',
+  AGEING: 'Money in and out',
+  PAYABLES: 'Money in and out',
+  SUPPLIER_PAYMENTS: 'Money in and out',
+  OFFICE_CASH: 'Money in and out',
+  PETTY_CASH: 'Money in and out',
+  STOCK: 'Stock',
+  DAMAGE: 'Stock',
+  STOCK_VARIANCE: 'Stock',
+  STOCK_DOCS: 'Stock',
+  PO_LEDGER: 'Purchase',
+  PURCHASES: 'Purchase',
+  INTERCOMPANY: 'Purchase',
+  CLAIMS: 'Checks',
 };
+const GROUP_ORDER = ['Sales and tax', 'Money in and out', 'Stock', 'Purchase', 'Checks', 'Other'];
+export const reportGroupOf = (id: string) => GROUP_OF[id] ?? 'Other';
 
-type Preset = DashboardPeriod | 'CUSTOM';
+/** The reports as the picker lists them: by area in GROUP_ORDER, the catalogue's own order kept inside each area. */
+export function reportOptions(available: readonly { id: string; title: string }[], gst: boolean): SelectOption[] {
+  const all = [...available.map((r) => ({ value: r.id, label: r.title, group: reportGroupOf(r.id) })), ...(gst ? [{ value: 'GST', label: 'GST returns', group: reportGroupOf('GST') }] : [])];
+  return all
+    .map((o, i) => ({ o, i }))
+    .sort((a, b) => GROUP_ORDER.indexOf(a.o.group) - GROUP_ORDER.indexOf(b.o.group) || a.i - b.i)
+    .map(({ o }) => o);
+}
+
+/**
+ * The top of the page: the eyebrow, the report picker as the title, the report's one line, and on the right the report's own
+ * controls (dates, owner, grouping) and Download CSV. One header instead of a page title, a wall of buttons and a filter card.
+ */
+function ReportHeader({ picker, description, children }: { picker: ReactNode; description?: string; children?: ReactNode }) {
+  return (
+    <header className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
+      <div className="min-w-0 flex-1 basis-[20rem] space-y-1.5">
+        <h1 className="text-label-md font-semibold uppercase tracking-wider text-brand-600">Reports</h1>
+        {picker}
+        {description && <p className="max-w-[75ch] text-sm text-slate-600">{description}</p>}
+      </div>
+      {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+    </header>
+  );
+}
+
+/** The report's quick ranges, as its own buttons were: today, the month to date, the last 30 days. */
+const REPORT_PRESETS = [DATE_PRESET.today, DATE_PRESET.thisMonth, DATE_PRESET.last30];
 
 const num = (n: number, digits = 2) => n.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
@@ -88,6 +105,8 @@ function cell(kind: ColumnKind | undefined, v: unknown, row: Row) {
   switch (kind) {
     case 'money':
       return <span className={cx(Number(v) < 0 && 'text-rose-700')}>{num(Number(v))}</span>;
+    case 'rate':
+      return <span className={cx(Number(v) < 0 && 'text-rose-700')}>{formatRateBare(Number(v))}</span>;
     case 'qty':
       return typeof row.precision === 'number' ? formatQty(Number(v), row.precision) : Number(v).toLocaleString('en-IN', { maximumFractionDigits: 3 });
     case 'int':
@@ -95,7 +114,7 @@ function cell(kind: ColumnKind | undefined, v: unknown, row: Row) {
     case 'pct':
       return `${v}%`;
     case 'date':
-      return <span className="whitespace-nowrap">{formatDate(String(v))}</span>;
+      return <span className="whitespace-nowrap">{formatBusinessDate(String(v))}</span>;
     default:
       return String(v);
   }
@@ -107,13 +126,17 @@ const EXPIRY_TONE = { Expired: 'rose', 'Near expiry': 'amber', OK: 'emerald' } a
 const expiryTone = (v: unknown) => (v === 'Expired' || v === 'Near expiry' || v === 'OK' ? EXPIRY_TONE[v] : 'slate');
 
 const PAGE_SIZES = [25, 50, 100] as const;
+/** Figures shown before "Show all": six fit one row at a laptop's width. */
+const FIGURES_SHOWN = 6;
+/** …and on a phone, where two fit a row. */
+const FIGURES_PHONE = 2;
 const HEADER = { eyebrow: 'Reports', title: 'Reports' };
 
 /** A report's cards and table while its first page is on the way. */
 function ReportSkeleton({ title }: { title: string }) {
   return (
     <div className="space-y-4">
-      <SkeletonMetricGrid count={4} />
+      <SkeletonMetricGrid count={5} className="grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] xl:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]" />
       <SkeletonTable columns={7} rows={10} widths={[1.2, 1.4, 2.2, 1, 1, 1, 1]} tableOnly label={`Loading ${title.toLowerCase()}…`} />
     </div>
   );
@@ -123,7 +146,7 @@ export default function Reports() {
   const analytics = useAnalyticsActions();
   const { data: available = [], isLoading: listLoading, error: listError, refetch: refetchList } = useReportCatalog();
   const [params, setParams] = useSearchParams();
-  const today = localDate();
+  const today = businessToday();
   const asked = params.get('report');
   // Stage 7: the GST returns (compliance-einvoice-service), a tab of their own for whoever holds reports:statutory_tax
   const actor = useActor();
@@ -133,21 +156,23 @@ export default function Reports() {
   const id = showGst ? '' : (meta?.id ?? '');
   const from = params.get('from') ?? periodStart('MTD');
   const to = params.get('to') ?? today;
-  const preset: Preset = to !== today ? 'CUSTOM' : from === periodStart('TODAY') ? 'TODAY' : from === periodStart('MTD') ? 'MTD' : from === periodStart('L30') ? 'L30' : 'CUSTOM';
   const byOwnerReport = id === 'AGEING' || id === 'COLLECTIONS';
   const owner = byOwnerReport ? (params.get('owner') ?? '') : '';
-  const { data: ownerData } = useOwners();
+  // History: deactivated owners too, marked
+  const { data: ownerData } = useOwners(true);
   const owners = ownerData?.owners ?? [];
   // "All collection owners" first, each owner, then "Unassigned" last, as before
   const ownerOptions = useMemo<SelectOption[]>(
-    () => [{ value: '', label: 'All collection owners' }, ...(ownerData?.owners ?? []).map((o) => ({ value: o.id, label: ownerLabel(o) })), { value: UNASSIGNED, label: 'Unassigned' }],
+    () => [{ value: '', label: 'All collection owners' }, ...(ownerData?.owners ?? []).map((o) => ({ value: o.id, label: ownerHistoryLabel(o) })), { value: UNASSIGNED, label: 'Unassigned' }],
     [ownerData],
   );
   const asBy = params.get('by');
   const marginBy: MarginBy = asBy === 'BRAND' || asBy === 'CUSTOMER' ? asBy : 'ITEM';
+  // 0.1.0 (A10): Possible claims is its own route and screen (ClaimsReport), so the registry's page is not asked for it
+  const claims = id === CLAIMS_REPORT_ID;
   const query = useMemo(
-    () => ({ report: id, from, to, ...(owner && { owner }), ...(id === 'MARGIN' && { marginBy }) }),
-    [id, from, to, owner, marginBy],
+    () => ({ report: claims ? '' : id, from, to, ...(owner && { owner }), ...(id === 'MARGIN' && { marginBy }) }),
+    [claims, id, from, to, owner, marginBy],
   );
   // Another report, range, owner or grouping: back to page 1
   const queryKey = JSON.stringify(query);
@@ -163,8 +188,26 @@ export default function Reports() {
     if (loaded && !isPlaceholderData) setReadFor(queryKey);
   }, [loaded, isPlaceholderData, queryKey]);
   const stale = refreshing && readFor !== queryKey;
+  // A report with a figure per godown or per head (stock position: a dozen) shows the first six; the rest on asking, so the
+  // table still starts near the top. Back to six for another report.
+  const [allFigures, setAllFigures] = useState(false);
+  useEffect(() => setAllFigures(false), [id]);
   const save = useAction(() => analytics.downloadReport(query, meta?.title ?? 'Report'));
   const fieldId = useId();
+  const options = useMemo(() => reportOptions(available, gstAllowed), [available, gstAllowed]);
+  // The report picker is the page's title: the report's name, a click (or a letter) opens every report by area, with a search
+  const picker = (
+    <SearchSelect
+      id={`${fieldId}-report`}
+      ariaLabel="Report"
+      value={showGst ? 'GST' : id}
+      options={options}
+      search
+      searchPlaceholder="Find a report…"
+      onChange={(v) => set({ report: v })}
+      className="h-auto min-h-[44px] w-full max-w-[28rem] rounded-xl border-slate-200 bg-white py-1.5 pl-3 pr-2.5 font-display text-title-lg font-bold text-slate-900 shadow-sm hover:border-slate-300"
+    />
+  );
 
   const set = (next: Record<string, string>) => {
     setParams(
@@ -176,53 +219,26 @@ export default function Reports() {
       { replace: true },
     );
   };
-  const choosePreset = (p: Preset) => p !== 'CUSTOM' && set({ from: periodStart(p), to: today });
 
   const download = () =>
     save.mutate(undefined, {
       onSuccess: (r) => toast.success(`${r.fileName} downloaded${r.rows != null ? `: ${countOf(r.rows, 'row')}` : ''}.`),
     });
 
-  const tabs = (
-    <div className="flex flex-wrap gap-2" role="tablist" aria-label="Reports" onKeyDown={(e) => arrowFocus(e)}>
-      {available.map((r) => (
-        <button
-          key={r.id}
-          type="button"
-          role="tab"
-          aria-selected={r.id === id}
-          onClick={() => set({ report: r.id })}
-          className={cx(
-            'inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold ring-1 ring-inset transition [@media(pointer:coarse)]:min-h-[48px]',
-            r.id === id ? 'bg-brand-600 text-white shadow-sm ring-brand-600' : 'bg-white text-slate-700 ring-slate-200 hover:text-slate-900 hover:ring-slate-300',
-          )}
-        >
-          {ICONS[r.id] ?? <FileSpreadsheet className="h-4 w-4" />} {r.title}
-        </button>
-      ))}
-      {gstAllowed && (
-        <button
-          type="button"
-          role="tab"
-          aria-selected={showGst}
-          onClick={() => set({ report: 'GST' })}
-          className={cx(
-            'inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold ring-1 ring-inset transition [@media(pointer:coarse)]:min-h-[48px]',
-            showGst ? 'bg-brand-600 text-white shadow-sm ring-brand-600' : 'bg-white text-slate-700 ring-slate-200 hover:text-slate-900 hover:ring-slate-300',
-          )}
-        >
-          <Landmark className="h-4 w-4" /> GST returns
-        </button>
-      )}
-    </div>
-  );
-
   if (showGst) {
     return (
       <div className="space-y-5">
-        <PageHeader eyebrow="Reports" title="Reports" subtitle="Live from the same books as the desks and the MD dashboard." />
-        {tabs}
+        <ReportHeader picker={picker} description="GSTR-1 and GSTR-3B from the e-invoices, credit notes and purchase bills of the period." />
         <GstReturns />
+      </div>
+    );
+  }
+
+  if (claims) {
+    return (
+      <div className="space-y-5">
+        <ReportHeader picker={picker} description={meta?.description} />
+        <ClaimsReport />
       </div>
     );
   }
@@ -231,11 +247,9 @@ export default function Reports() {
     return listLoading ? (
       <div className="space-y-5">
         <PageHeader {...HEADER} subtitle="Live from the same books as the desks and the MD dashboard." />
-        <div className="flex flex-wrap gap-2" role="status" aria-busy="true">
+        <div role="status" aria-busy="true">
           <span className="sr-only">Loading the reports…</span>
-          {[7, 9, 6, 8, 7].map((w, i) => (
-            <span key={i} aria-hidden className="block h-10 animate-pulse rounded-xl bg-slate-200/80 motion-reduce:animate-none" style={{ width: `${w}rem` }} />
-          ))}
+          <span aria-hidden className="block h-11 w-full max-w-[28rem] animate-pulse rounded-xl bg-slate-200/80 motion-reduce:animate-none" />
         </div>
         <ReportSkeleton title="the report" />
       </div>
@@ -258,23 +272,7 @@ export default function Reports() {
 
   return (
     <div className="space-y-5">
-      <PageHeader
-        {...HEADER}
-        subtitle="Live from the same books as the desks and the MD dashboard. Every report downloads as a CSV that opens in Excel."
-        actions={
-          <Button offline="pause" onClick={download} disabled={!report || !!error} busy={save.isPending} busyLabel="Downloading…">
-            <Download className="h-4 w-4" /> Download CSV
-          </Button>
-        }
-      />
-
-      {tabs}
-
-      <section className="card flex flex-wrap items-center justify-between gap-3 p-4">
-        <div className="min-w-0">
-          <h2 className="text-base font-semibold text-slate-900">{meta.title}</h2>
-          <p className="text-sm text-slate-600">{meta.description}</p>
-        </div>
+      <ReportHeader picker={picker} description={meta.description}>
         {byOwnerReport && owners.length > 0 && (
           <SearchSelect
             ariaLabel="Collection owner"
@@ -307,33 +305,31 @@ export default function Reports() {
         )}
         {meta.snapshot ? (
           <Badge tone="indigo">
-            <CalendarRange className="h-3 w-3" /> As of {formatDateTime(report?.asOf ?? new Date().toISOString())} · live position
+            <CalendarRange className="h-3 w-3" /> As of {formatInstant(report?.asOf ?? nowIso())} · live position
           </Badge>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-            <Segmented<Preset>
-              value={preset}
-              onChange={choosePreset}
-              options={[
-                { value: 'TODAY', label: 'Today' },
-                { value: 'MTD', label: 'Month to date' },
-                { value: 'L30', label: 'Last 30 days' },
-                { value: 'CUSTOM', label: 'Custom' },
-              ]}
+            {/* One range field with the report's quick ranges (today, month to date, the last 30 days). A report always has a
+                range: it cannot be cleared, and a side left empty keeps the day it had, as before */}
+            <label htmlFor={`${fieldId}-dates`} className="text-xs font-medium text-slate-600">
+              Dates
+            </label>
+            <DateRangeField
+              id={`${fieldId}-dates`}
+              label="Report dates"
+              value={{ from, to }}
+              max={today}
+              presets={REPORT_PRESETS}
+              clearable={false}
+              className="h-10 w-full text-sm sm:w-[15.5rem]"
+              onChange={(r) => set({ from: r.from || from, to: r.to || to })}
             />
-            {/* Each label beside its field (the shared date field reads 22 Nov 2026 on every PC); a cleared field keeps
-                the day it had, as before */}
-            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-              <label htmlFor={`${fieldId}-from`}>From</label>
-              <DateField id={`${fieldId}-from`} className="h-10 w-[9.5rem] py-0 text-sm" value={from} max={today} onChange={(d) => d && set({ from: d })} />
-            </div>
-            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-              <label htmlFor={`${fieldId}-to`}>To</label>
-              <DateField id={`${fieldId}-to`} className="h-10 w-[9.5rem] py-0 text-sm" value={to} max={today} onChange={(d) => d && set({ to: d })} />
-            </div>
           </div>
         )}
-      </section>
+        <Button offline="pause" onClick={download} disabled={!report || !!error} busy={save.isPending} busyLabel="Downloading…">
+          <Download className="h-4 w-4" /> Download CSV
+        </Button>
+      </ReportHeader>
 
       {/* The report keeps its place while another range, owner or grouping loads: a shorter answer never pulls the page up */}
       <ResultsRegion aria-busy={refreshing || undefined}>
@@ -343,15 +339,37 @@ export default function Reports() {
           </div>
         ) : report ? (
           <div className={cx('space-y-4 transition-opacity', stale && 'opacity-60')}>
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              {report.summary.map((s) => (
-                <div key={s.label} className="card p-4">
+            {/* The figures in one row where they fit (four to six at a laptop's width), two a row on a phone: the table starts on
+                the first screen */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]">
+              {(allFigures ? report.summary : report.summary.slice(0, FIGURES_SHOWN)).map((s, n) => (
+                // On a phone the first two only until "Show all" (29 Nov 2026: six tiles in three rows put the rows below the fold)
+                <div key={s.label} className={cx('card px-4 py-3', !allFigures && n >= FIGURES_PHONE && 'max-sm:hidden')}>
                   <div className="text-xs font-medium text-slate-600">{s.label}</div>
-                  <div className="mt-0.5 text-xl font-semibold tracking-tight text-slate-900 tabular-nums">{s.kind === 'money' ? formatINR(s.value) : s.value.toLocaleString('en-IN')}</div>
-                  {s.hint && <div className="mt-0.5 text-xs text-slate-600">{s.hint}</div>}
+                  <div className="mt-0.5 text-lg font-semibold tracking-tight text-slate-900 tabular-nums">{s.kind === 'money' ? formatINR(s.value) : s.value.toLocaleString('en-IN')}</div>
+                  {/* Two lines at most, so one long hint does not make the whole row of figures tall; the whole text is its title */}
+                  {s.hint && (
+                    <div className="mt-0.5 line-clamp-2 text-xs text-slate-600" title={s.hint}>
+                      {s.hint}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
+            {/* "Show all": on a phone past two figures, from 640 px past six */}
+            {report.summary.length > FIGURES_PHONE && (
+              <button
+                type="button"
+                onClick={() => setAllFigures((v) => !v)}
+                aria-expanded={allFigures}
+                className={cx(
+                  '-mt-1 inline-flex min-h-[36px] items-center px-1 text-sm font-semibold text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px]',
+                  !allFigures && report.summary.length <= FIGURES_SHOWN && 'sm:hidden',
+                )}
+              >
+                {allFigures ? 'Show fewer figures' : `Show all ${report.summary.length} figures`}
+              </button>
+            )}
             {report.reconciliation && (
               <p className={cx('flex items-center gap-1.5 text-xs', report.reconciliation.ok ? 'text-emerald-700' : 'font-semibold text-rose-700')}>
                 {report.reconciliation.ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <AlertTriangle className="h-3.5 w-3.5" />}
@@ -362,7 +380,7 @@ export default function Reports() {
               <PageLoadingIndicator active={refreshing} />
               {report.totalRows > pager.pageSize && (
                 <p className="mb-2 px-1 text-xs text-slate-600">
-                  {report.totalRows.toLocaleString('en-IN')} rows, a page at a time; the cards, the totals row and the CSV cover all of them.
+                  {countText(report.totalRows, report.capped)} rows, a page at a time; the cards, the totals row and the CSV cover all of them.
                 </p>
               )}
               <ReportTable report={report} page={pager.page} snapshot={!!meta.snapshot} />
@@ -370,6 +388,8 @@ export default function Reports() {
                 page={pager.page}
                 pageSize={pager.pageSize}
                 total={report.totalRows}
+                more={report.capped}
+                stepOnly={stepsOnly(report.totalRows)}
                 onPageChange={pager.setPage}
                 onPageSizeChange={pager.setPageSize}
                 pageSizeOptions={PAGE_SIZES}
@@ -377,6 +397,7 @@ export default function Reports() {
                 loading={refreshing}
               />
             </div>
+            {report.byOwner?.capped && <p className="px-1 text-xs text-slate-600">More collection owners than these: their totals are not listed.</p>}
             {report.byOwner && (
               <TableScroll label="Report rows" className="card">
                 <Table className="min-w-[600px]">

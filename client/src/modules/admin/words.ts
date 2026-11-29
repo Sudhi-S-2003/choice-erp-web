@@ -1,5 +1,7 @@
 // What the staff and role refusals mean, in the words of the people using the screens. CANNOT_MANAGE and CANNOT_GRANT are
-// rules, not faults, so they read as rules (the plan, Stage 3). A code not listed here shows the server's own message.
+// rules, not faults, so they read as rules (the plan, Stage 3). A code not listed here shows the server's own message: a role's
+// SYSTEM_ROLE, ROLE_IN_USE, ROLE_INACTIVE, PARENT_ROLE_INACTIVE and NAME_TAKEN come as sentences that name the role, its
+// people and its copies (auth-staff-service role-lifecycle.service.ts, role-rules.ts), so they are not replaced here.
 import { isApiError } from '../../api/errors';
 
 const WORDS: Record<string, string> = {
@@ -17,8 +19,10 @@ const WORDS: Record<string, string> = {
   USER_NOT_FOUND: 'This account no longer exists.',
   USER_DISABLED: 'This account is disabled. Enable it before resetting the password.',
   NOTHING_TO_CHANGE: 'Nothing was changed.',
+  INVALID_DATE: 'The licence date is not a real day.',
   TOO_MANY_RESET_CODES: 'Too many codes were sent to this person recently.',
-  ROLE_NAME_EXISTS: 'A role with that name or code already exists.',
+  CODE_TAKEN: 'Another role took that code just now. Please try again.',
+  ROLE_NOT_FOUND: 'This role no longer exists.',
   ROLE_NAME_REQUIRED: 'Give the role a name with at least one letter or digit.',
   ROLE_WILDCARD_LOCKED: "The supervisor's role holds every permission and can't be changed.",
   INVALID_PERMISSION_CODES: 'Some of those permissions no longer exist, or no role may hold them. Reload and choose again.',

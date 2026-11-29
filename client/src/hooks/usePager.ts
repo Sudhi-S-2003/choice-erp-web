@@ -4,7 +4,7 @@
 // - usePager: a bounded queue the screen already holds whole (today's picking queue, the trips loading now): it pages
 //   the rows it has.
 // Each goes back to page 1 when `resetKey` changes (a new filter or search), so a filter never opens on an empty page 7.
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DEFAULT_PAGE_SIZE } from '../components/Pagination';
 
 interface Place {
@@ -61,4 +61,19 @@ export function usePager<T>(all: readonly T[], resetKey = '', initialSize = DEFA
     total,
     bar: { page, pageSize: place.size, total, onPageChange: setPage, onPageSizeChange: setPageSize },
   };
+}
+
+/**
+ * The page to go back to when a server page comes back empty past page 1 (its rows were decided or picked meanwhile): the last
+ * page the total leaves, and always at least one page back, so a stale total can never hold the list on an empty page.
+ */
+export const pageBackTo = (page: number, total: number, pageSize: number) => Math.max(1, Math.min(page - 1, Math.ceil(total / Math.max(1, pageSize))));
+
+/** A server-paged queue whose rows leave it (approved, picked): an empty page past the first goes back to the last there is. */
+export function useStayOnLastPage(pages: Pick<PageState, 'page' | 'pageSize' | 'setPage'>, total: number, emptyPage: boolean) {
+  const { page, pageSize, setPage } = pages;
+  const past = emptyPage && page > 1;
+  useEffect(() => {
+    if (past) setPage(pageBackTo(page, total, pageSize));
+  }, [past, page, total, pageSize, setPage]);
 }

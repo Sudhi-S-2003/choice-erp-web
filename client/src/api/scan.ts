@@ -17,7 +17,9 @@
 import { z } from 'zod';
 import { download, request, upload } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { PageMetaSchema, totalOf } from './paging';
 import { OPEN_STATUSES } from './scanViews';
+import type { CostRule } from './procurement';
 
 const text = z.string().nullish();
 const amount = z.number().nullish();
@@ -64,7 +66,7 @@ export type ApiDocumentRow = z.infer<typeof DocumentRowSchema>;
 
 const DocumentPageSchema = z.object({
   items: z.array(DocumentRowSchema),
-  pagination: z.object({ totalItems: z.number().nullish(), limit: z.number() }),
+  pagination: PageMetaSchema,
   nextCursor: text,
 });
 
@@ -72,17 +74,25 @@ const DocumentPageSchema = z.object({
  * GET /documents (document:scan_view), one numbered page (Stage 8): the desk's documents newest first, `statuses`
  * narrowing (null: all). Each open row is analysed on the server for its review state, so pages stay small (25).
  */
-export async function listDocuments(type: ApiDeskType, statuses: readonly ApiDocumentStatus[] | null, page = 1, limit = 25, signal?: AbortSignal): Promise<{ rows: ApiDocumentRow[]; total: number; more: boolean }> {
+/** A scan list's date ranges: scanned (`from`, `to`, createdAt) and the document's own date (`invoiceFrom`, `invoiceTo`). */
+export interface ScanDates {
+  from?: string;
+  to?: string;
+  invoiceFrom?: string;
+  invoiceTo?: string;
+}
+
+// The document's own dates alone make the service list by that date; no sort is sent, so it always picks the one it can serve
+export async function listDocuments(type: ApiDeskType, statuses: readonly ApiDocumentStatus[] | null, page = 1, limit = 25, signal?: AbortSignal, dates: ScanDates = {}): Promise<{ rows: ApiDocumentRow[]; total: number; capped: boolean; more: boolean }> {
   const size = Math.min(Math.max(1, limit), 100);
-  const res = await request(ENDPOINTS.scan.documents, { query: { documentType: type, status: statuses?.length ? statuses.join(',') : undefined, page, limit: size }, signal, schema: DocumentPageSchema });
-  const total = res.pagination.totalItems ?? res.items.length;
-  return { rows: res.items, total, more: page * size < total };
+  const res = await request(ENDPOINTS.scan.documents, { query: { documentType: type, status: statuses?.length ? statuses.join(',') : undefined, page, limit: size, from: dates.from || undefined, to: dates.to || undefined, invoiceFrom: dates.invoiceFrom || undefined, invoiceTo: dates.invoiceTo || undefined }, signal, schema: DocumentPageSchema });
+  return { rows: res.items, ...totalOf(res.pagination), more: res.pagination.hasNextPage };
 }
 
 /** How many of the desk's documents are still open (the badge and the "to confirm" count). */
 export async function countOpenDocuments(type: ApiDeskType, signal?: AbortSignal): Promise<number> {
   const res = await request(ENDPOINTS.scan.documents, { query: { documentType: type, status: OPEN_STATUSES.join(','), page: 1, limit: 1 }, signal, schema: DocumentPageSchema });
-  return res.pagination.totalItems ?? res.items.length;
+  return res.pagination.totalItems;
 }
 
 // ---------------------------------------------------------------- one document
@@ -148,6 +158,8 @@ const DocumentSchema = z.object({
   verifiedAt: text,
   linkedBy: text,
   linkedAt: text,
+  /** What the document is linked to (convert, verify or link): ORDER, PURCHASE_BILL, TRIP, INVOICE… with the record's id. */
+  references: z.array(z.object({ referenceType: z.string(), referenceId: z.string() })).nullish(),
   createdAt: z.string(),
 });
 export type ApiDocument = z.infer<typeof DocumentSchema>;
@@ -185,11 +197,16 @@ const LineAnalysisSchema = z.object({
   suggestion: z
     .object({
       name: z.string(),
-      primaryUom: z.enum(['Kg', 'Ltr', 'Nos', 'Pack']),
+      /** Of inventory's unit list: null (and an empty code) when the document's unit is not on it. */
+      unitId: text,
+      primaryUom: z.string(),
       gstRate: amount,
       hsnCode: z.string(),
       shortCode: text,
+      /** Of inventory's group list; `groupIsNew` when `group` is a name the list does not have. */
+      groupId: text,
       group: z.string(),
+      groupIsNew: z.boolean().nullish(),
       purchaseRate: amount,
       sellingPrice: amount,
       taxFrom: z.string(),
@@ -284,7 +301,16 @@ export async function convertToOrder(id: string, body: ConvertOrderBody): Promis
 }
 
 export interface ConvertBillBody {
-  bill: { supplierId: string; supplierBillNo: string; billDate: string; grnIds: string[]; lines: { poLineId: string; qty: number; rate: number; gstRate: number }[]; supplierTotal?: number; note?: string };
+  /** S3 A6: `costRule` only on a line procurement's preview marks needsCostRule; `costRuleReason` (3 to 500 characters) beside any rule but AVERAGE. */
+  bill: {
+    supplierId: string;
+    supplierBillNo: string;
+    billDate: string;
+    grnIds: string[];
+    lines: { poLineId: string; qty: number; rate: number; gstRate: number; costRule?: CostRule; costRuleReason?: string }[];
+    supplierTotal?: number;
+    note?: string;
+  };
   lineMap: { lineNo: number; poLineId: string }[];
   skipped: { lineNo: number; reason: string }[];
 }
@@ -307,6 +333,8 @@ const ProductRequestSchema = z.object({
   gstRate: z.number(),
   hsnCode: z.string(),
   shortCode: text,
+  /** Null: the group it was asked for with is not on the list yet (`group` is its name). */
+  groupId: text,
   group: z.string(),
   sellingPrice: amount,
   mrp: amount,
@@ -330,37 +358,42 @@ const ProductRequestSchema = z.object({
 export type ApiProductRequest = z.infer<typeof ProductRequestSchema>;
 const ProductRequestPageSchema = z.object({
   items: z.array(ProductRequestSchema),
-  pagination: z.object({ totalItems: z.number(), totalPages: z.number(), currentPage: z.number(), limit: z.number(), hasNextPage: z.boolean(), hasPrevPage: z.boolean() }),
+  pagination: PageMetaSchema,
 });
 
-/** GET /products/requests (document:scan_view or product:approval_manage): newest first, up to 500. */
-export async function listProductRequests(signal?: AbortSignal): Promise<ApiProductRequest[]> {
-  const out: ApiProductRequest[] = [];
-  for (let page = 1; page <= 5; page++) {
-    const res = await request(ENDPOINTS.scan.productRequests, { query: { page, limit: 100, sortOrder: 'desc' }, signal, schema: ProductRequestPageSchema });
-    out.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return out;
-}
-
 /** GET /products/requests, one page, newest first, with one status (ListProductRequestsQueryDto: status, page, limit) and the total. */
-export async function listProductRequestPage(q: { page: number; limit: number; status?: 'PENDING' | 'APPROVED' | 'REJECTED' }, signal?: AbortSignal) {
-  const res = await request(ENDPOINTS.scan.productRequests, { query: { page: q.page, limit: q.limit, status: q.status, sortOrder: 'desc' }, signal, schema: ProductRequestPageSchema });
-  return { items: res.items, total: res.pagination.totalItems };
+// `from`, `to`: business days it was asked for (requestedAt, the one sort)
+export async function listProductRequestPage(q: { page: number; limit: number; status?: 'PENDING' | 'APPROVED' | 'REJECTED'; from?: string; to?: string }, signal?: AbortSignal) {
+  const res = await request(ENDPOINTS.scan.productRequests, { query: { page: q.page, limit: q.limit, status: q.status, sortOrder: 'desc', from: q.from || undefined, to: q.to || undefined }, signal, schema: ProductRequestPageSchema });
+  return { items: res.items, ...totalOf(res.pagination) };
 }
 
-/** GET /products/groups (document:scan_upload or product:approval_manage): the groups on the item master. */
-export const listProductGroups = (signal?: AbortSignal) => request(ENDPOINTS.scan.productGroups, { signal, schema: z.array(z.string()) });
+const GroupPageSchema = z.object({ items: z.array(z.object({ id: z.string(), name: z.string() })), pagination: PageMetaSchema });
+const ProductUnitPageSchema = z.object({ items: z.array(z.object({ id: z.string(), code: z.string(), name: z.string(), decimals: z.number() })), pagination: PageMetaSchema });
+export type ApiProductUnit = z.infer<typeof ProductUnitPageSchema>['items'][number];
+
+/** GET /products/groups (document:scan_upload or product:approval_manage): the first `limit` groups in use matching `search`, by name. */
+export async function searchProductGroups(search: string, limit: number, signal?: AbortSignal) {
+  const res = await request(ENDPOINTS.scan.productGroups, { query: { search: search.trim() || undefined, page: 1, limit }, signal, schema: GroupPageSchema });
+  return { items: res.items, ...totalOf(res.pagination) };
+}
+
+/** GET /products/units: the first `limit` units in use matching `search` (code or name), by code, with the decimals each allows. */
+export async function searchProductUnits(search: string, limit: number, signal?: AbortSignal) {
+  const res = await request(ENDPOINTS.scan.productUnits, { query: { search: search.trim() || undefined, page: 1, limit }, signal, schema: ProductUnitPageSchema });
+  return { items: res.items, ...totalOf(res.pagination) };
+}
 
 export interface ProductRequestBody {
   name: string;
-  primaryUom: 'Kg' | 'Ltr' | 'Nos' | 'Pack';
+  unitId: string;
   gstRate: number;
   hsnCode: string;
   /** Three letters, or null (never ""). */
   shortCode: string | null;
-  group: string;
+  /** A group of the list, or the name of one to be added: exactly one of the two. */
+  groupId?: string;
+  newGroup?: string;
   purchaseRate: number | null;
   sellingPrice: number | null;
   source: { documentId: string; lineNo: number };
@@ -371,12 +404,37 @@ export function requestProduct(body: ProductRequestBody) {
   return request(ENDPOINTS.scan.productRequests, { body, schema: ProductRequestSchema });
 }
 
-/** POST /products/requests/:id/approve (product:approval_manage, not by whoever asked): inventory creates the item. */
-export function approveProduct(id: string, body: { purchaseRate: number; sellingPrice: number; mrp: number | null; note?: string }) {
+/**
+ * POST /products/requests/:id/approve (product:approval_manage, not by whoever asked): inventory creates the item. `groupId`
+ * when the group is not the one asked for, or that one is not on the list (409 GROUP_NOT_ON_LIST without it).
+ */
+export function approveProduct(id: string, body: { purchaseRate: number; sellingPrice: number; mrp: number | null; groupId?: string; note?: string }) {
   return request(pathOf(ENDPOINTS.scan.productApprove, { id }), { body, schema: ProductRequestSchema });
 }
 
 /** POST /products/requests/:id/reject (product:approval_manage): with a note of 3 to 500 characters. */
 export function rejectProduct(id: string, note: string) {
   return request(pathOf(ENDPOINTS.scan.productReject, { id }), { body: { note: note.trim() }, schema: ProductRequestSchema });
+}
+
+// ---------------------------------------------------------------- web 0.1.0: link a scan to an entry made already
+// documents.controller.ts verify and link (document:ocr_approve), read 26 Nov 2026. A scan whose order or bill was keyed in by
+// hand is not converted again: it is verified (POST /documents/:id/verify, no body: the service checks the fields it already
+// holds, the person's corrections included; 422 VERIFICATION_INCOMPLETE names what is missing, 409 DUPLICATE_INVOICE a bill
+// already verified from another scan), then linked (POST /documents/:id/link) to that record, LINKED_TO_TRANSACTION. The
+// link creates nothing and does not look the record up, so the screen offers only records it has just found by search.
+
+export type LinkTarget = { referenceType: 'ORDER' | 'PURCHASE_BILL'; referenceId: string };
+
+/** POST /documents/:id/verify: approve what was read (and corrected) as it stands. */
+export const verifyDocument = (id: string) => request(pathOf(ENDPOINTS.screens010.scanVerify, { id }), { body: {}, schema: DocumentSchema });
+
+/** POST /documents/:id/link: a verified document to the record it belongs to. */
+export const linkDocument = (id: string, target: LinkTarget) =>
+  request(pathOf(ENDPOINTS.screens010.scanLink, { id }), { body: { references: [target] }, schema: DocumentSchema });
+
+/** Verify (unless it is already) and link, in that order: a link failure after the verify leaves the scan VERIFIED, to link again. */
+export async function linkToExisting(id: string, verified: boolean, target: LinkTarget): Promise<ApiDocument> {
+  if (!verified) await verifyDocument(id);
+  return linkDocument(id, target);
 }

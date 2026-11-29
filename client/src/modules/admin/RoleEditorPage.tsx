@@ -1,24 +1,31 @@
-// Make a custom role, or change which permissions a role holds (POST /admin/roles, PUT /admin/roles/:id). The list comes
+// Make a custom role, or change which permissions a role holds (POST /admin/roles, PUT /admin/roles/:id); its name and
+// whether it is in use change here too, each with a reason (0.1.0 M5). The list comes
 // from GET /admin/permissions, the live catalogue, with what the supervisor may grant; a permission they may not grant
 // shows, ticked or not, but cannot change. Saving replaces the role's whole list. Ctrl+A saves; leaving with changes asks.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ChevronDown, SearchX } from 'lucide-react';
+import { ArrowLeft, ChevronDown, MoreHorizontal, SearchX } from 'lucide-react';
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { isApiError, type ApiError } from '../../api/errors';
 import { rolesApi, type CatalogueItem } from '../../api/staff';
 import { ACCESS } from '../../auth/access';
+import { useSession } from '../../auth/session';
 import { useAllows } from '../../auth/useAccess';
+import { Menu, MENU_BUTTON, type MenuItem } from '../../components/Menu';
 import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
-import { Badge, Button, EmptyState, ErrorBox, Notice, PageHeader, ResultsRegion, Segmented, Select, SkeletonRows, cx, type Tone } from '../../components/ui';
+import { Badge, Button, ButtonKey, Field, EmptyState, ErrorBox, Notice, PageHeader, ResultsRegion, Segmented, Select, SkeletonRows, cx, type Tone } from '../../components/ui';
 import { useAction } from '../../hooks/useAction';
+import { countOf } from '../../lib/format';
 import { scrollIntoViewSmart } from '../../lib/scroll';
+import { formatInstant } from '../../lib/time';
 import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
 import { confirm } from '../../store/confirm';
+import { askReason } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
-import { Field } from './CreateStaffDialog';
+import { canGive } from './RolePicker';
+import { RoleNameDialog } from './RoleNameDialog';
 import { withStaffWords } from './words';
 
 const ACTION_WORD: Record<string, string> = { CREATE: 'Create', READ: 'View', UPDATE: 'Change', EXECUTE: 'Do', OVERRIDE: 'Override' };
@@ -56,7 +63,9 @@ export function RoleEditorPage() {
 
   const info = catalogue.data?.role;
   // Saving is the backend's PUT /admin/roles/:id (or POST for a new role): its rule, and the API's own "editable" for this role
-  const mayEdit = useAllows()(isNew ? ACCESS.roleCreate : ACCESS.roleEdit);
+  const may = useAllows();
+  const held = useSession((s) => s.permissions);
+  const mayEdit = may(isNew ? ACCESS.roleCreate : ACCESS.roleEdit);
   const editable = mayEdit && (isNew || (info?.editable ?? false));
   const unknown = catalogue.data?.unknownCodes ?? [];
 
@@ -137,6 +146,8 @@ export function RoleEditorPage() {
 
   const createRole = useMutation({ mutationFn: () => rolesApi.create({ name: name.trim(), description: description.trim() || undefined, permissionCodes: [...current] }) });
   const saveRole = useMutation({ mutationFn: () => rolesApi.setPermissions(id!, [...current]) });
+  const retire = useMutation({ mutationFn: (v: { on: boolean; reason: string }) => (v.on ? rolesApi.reactivate(id!, v.reason) : rolesApi.deactivate(id!, v.reason)) });
+  const [renaming, setRenaming] = useState(false);
 
   const failed = (e: unknown) => {
     if (isApiError(e)) setApiError(withStaffWords(e));
@@ -181,6 +192,32 @@ export function RoleEditorPage() {
     }
   });
 
+  // 0.1.0 (M5): the name, and whether it is in use
+  const refreshRole = () => {
+    void queryClient.invalidateQueries({ queryKey: ['permissions', id] });
+    return queryClient.invalidateQueries({ queryKey: ['roles'] });
+  };
+  const setInUse = async (on: boolean) => {
+    const it = role.data;
+    if (!it) return;
+    const reason = await askReason({
+      title: on ? `Bring ${it.name} back?` : `Deactivate ${it.name}?`,
+      message: on ? 'It can be given to people again, with the permissions it has.' : 'It leaves the role lists and cannot be given to anyone. You can bring it back later.',
+      label: 'Reason, for the record',
+      confirmLabel: on ? 'Bring back' : 'Deactivate role',
+      tone: on ? 'primary' : 'danger',
+    });
+    if (!reason) return;
+    setApiError(null);
+    try {
+      await retire.mutateAsync({ on, reason });
+      await refreshRole();
+      toast.success(on ? `${it.name} is in use again.` : `${it.name} is deactivated.`, { key: 'role-saved' });
+    } catch (e) {
+      failed(e);
+    }
+  };
+
   useKeys('Role', [{ id: 'save', run: () => void save() }], editable);
 
   const submit = (e: FormEvent) => {
@@ -197,9 +234,36 @@ export function RoleEditorPage() {
   if (role.error || catalogue.error) return <ErrorBox error={withStaffWords(role.error ?? catalogue.error)} />;
 
   const title = isNew ? 'New role' : (role.data?.name ?? 'Role');
+  const r = role.data;
+  const people = r?.userCount ?? 0;
+  const copies = r?.cloneCount ?? 0;
+  // A role above this person's own access is not theirs to rename or retire; a standard role is never deactivated
+  const actions: MenuItem[] =
+    !r || !canGive(r, held)
+      ? []
+      : [
+          ...(may(ACCESS.roleRename) ? [{ key: 'rename', label: 'Rename', text: 'Rename', onSelect: () => setRenaming(true) }] : []),
+          ...(may(ACCESS.roleRetire) && r.active && !r.isSystemRole
+            ? [
+                {
+                  key: 'deactivate',
+                  label: 'Deactivate role',
+                  text: 'Deactivate role',
+                  tone: 'danger' as const,
+                  disabled: people > 0 || copies > 0 || retire.isPending,
+                  reason: people > 0 ? 'Give the people who hold it another role first' : copies > 0 ? 'Deactivate the roles copied from it first' : 'Saving',
+                  onSelect: () => void setInUse(false),
+                },
+              ]
+            : []),
+          ...(may(ACCESS.roleRetire) && !r.active
+            ? [{ key: 'reactivate', label: 'Bring back into use', text: 'Bring back into use', disabled: retire.isPending, reason: 'Saving', onSelect: () => void setInUse(true) }]
+            : []),
+        ];
 
   return (
-    // The app's own checks say what is missing ("Give the role a name."), never the browser's bubble
+    <>
+    {/* The app's own checks say what is missing ("Give the role a name."), never the browser's bubble */}
     <form noValidate onSubmit={submit}>
       <Link to="/admin/roles" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800 [@media(pointer:coarse)]:min-h-[44px]">
         <ArrowLeft className="h-4 w-4" /> Roles
@@ -213,21 +277,45 @@ export function RoleEditorPage() {
             <span className="inline-flex flex-wrap items-center gap-2">
               <span className="font-mono">{role.data?.code}</span>
               {role.data?.isCustom ? <Badge tone="violet">Custom</Badge> : <Badge>Standard</Badge>}
+              {r && !r.active && <Badge tone="slate">Deactivated</Badge>}
               <span>
                 {current.size} of {catalogue.data?.items.length ?? 0} permissions · {role.data?.userCount ?? 0} {role.data?.userCount === 1 ? 'person' : 'people'}
+                {copies > 0 && ` · copied as ${countOf(copies, 'role', 'roles')}`}
               </span>
             </span>
           )
         }
         actions={
-          editable && (
-            <Button type="submit" busy={busy} busyLabel="Saving…" disabled={!isNew && !changed}>
-              {isNew ? 'Make role' : 'Save'} <kbd className="kbd ml-1 bg-white/15 text-white ring-white/30">{keyHint('save')}</kbd>
-            </Button>
-          )
+          <>
+            {editable && (
+              <Button type="submit" busy={busy} busyLabel="Saving…" disabled={!isNew && !changed}>
+                {isNew ? 'Make role' : 'Save'} <ButtonKey>{keyHint('save')}</ButtonKey>
+              </Button>
+            )}
+            {actions.length > 0 && (
+              <Menu
+                label={
+                  <span className="inline-flex items-center gap-1.5">
+                    <MoreHorizontal className="h-4 w-4" /> Actions
+                  </span>
+                }
+                buttonClassName={MENU_BUTTON}
+                items={actions}
+              />
+            )}
+          </>
         }
       />
 
+      {r && !r.active && (
+        <div className="mb-4">
+          <Notice>
+            Deactivated{r.deactivatedAt ? ` ${formatInstant(r.deactivatedAt)}` : ''}
+            {r.deactivatedBy?.name ? ` by ${r.deactivatedBy.name}` : ''}
+            {r.deactivateReason ? `: ${r.deactivateReason}` : ''}. Nobody can be given this role until it is brought back.
+          </Notice>
+        </div>
+      )}
       {!editable && info && (
         <div className="mb-4">
           <Notice>{info.hasWildcard ? "This is the supervisor's role: it holds every permission and can't be changed." : 'This role holds access you do not have, so you can see it but not change it.'}</Notice>
@@ -293,11 +381,11 @@ export function RoleEditorPage() {
           <span className="flex items-center gap-3">
             {filtering && (
               <button type="button" className="font-semibold text-brand-700 hover:underline" onClick={clearFilters}>
-                Clear the filters
+                Clear filters
               </button>
             )}
             {modules.length > 1 && (
-              <button type="button" className="font-semibold text-brand-700 hover:underline" onClick={() => setFolded(allFolded ? new Set() : new Set(modules.map(([m]) => m)))}>
+              <button type="button" className="inline-flex min-h-[32px] items-center rounded px-1 font-semibold text-brand-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[44px]" onClick={() => setFolded(allFolded ? new Set() : new Set(modules.map(([m]) => m)))}>
                 {allFolded ? 'Open every area' : 'Fold every area'}
               </button>
             )}
@@ -413,7 +501,7 @@ export function RoleEditorPage() {
             icon={SearchX}
             title="No permission matches"
             description={filter.trim() ? `Nothing is named or described like "${filter.trim()}" with these filters.` : 'No permission fits these filters.'}
-            actionLabel="Clear the filters"
+            actionLabel="Clear filters"
             onAction={clearFilters}
           />
         )}
@@ -436,6 +524,8 @@ export function RoleEditorPage() {
         </div>
       )}
     </form>
+    {renaming && r && <RoleNameDialog role={r} onClose={() => setRenaming(false)} onSaved={() => void refreshRole()} />}
+    </>
   );
 }
 

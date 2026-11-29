@@ -3,6 +3,7 @@ import { allows as rulePasses, canAny, heldByName as nameHeld } from '../auth/ca
 import type { Permission } from '../auth/permissions.generated';
 import { useSession } from '../auth/session';
 import type { User } from '../types';
+import { useTimeZones } from './useTimeZones';
 
 /**
  * The person signed in and the role they act as (C2): the person is stamped on every write for traceability. Everything
@@ -22,6 +23,7 @@ import type { User } from '../types';
 export function useActor() {
   const me = useSession((s) => s.me);
   const held = useSession((s) => s.permissions);
+  const zones = useTimeZones();
   return useMemo(() => {
     const role = me?.actingRole ?? '';
     const user: User | undefined = me ? { id: me.id, username: me.username, fullName: me.fullName, roles: [], phone: me.phone ?? '' } : undefined;
@@ -38,6 +40,11 @@ export function useActor() {
       everyRoleCan: can,
       canByName: byName,
       heldByName: byName,
+      // P9: the company's business zone (decides the day) and the person's display zone (shows the times); hooks/useTimeZones.ts
+      businessTimeZone: zones.businessZone,
+      displayTimeZone: zones.displayZone,
+      /** The person chose a display zone (false: it follows the company's). */
+      displayTimeZoneSet: !zones.followsCompany,
     };
-  }, [me, held]);
+  }, [me, held, zones]);
 }

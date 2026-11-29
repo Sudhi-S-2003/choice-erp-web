@@ -17,7 +17,7 @@
 // Name it with <label htmlFor={id}> beside it (or ariaLabel), not a <label> wrapped round it.
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Check, ChevronDown, Loader2, Search } from 'lucide-react';
-import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { Fragment, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { useDebouncedValue } from '../hooks/useDebounce';
 import { tokenMatch } from './Combobox';
 import { placePopover, supportsPopover } from './popoverPlace';
@@ -34,6 +34,9 @@ export interface SelectOption {
   /** A second line (a code, a role, a count). Searched too. */
   hint?: string;
   disabled?: boolean;
+  /** A heading the option sits under (27 Nov 2026: the report picker groups its reports). Options of one group come together;
+   *  a heading is drawn before the first option of each group (not in a long, virtualised list). */
+  group?: string;
 }
 
 export interface SearchSelectProps {
@@ -74,8 +77,8 @@ export interface SearchSelectProps {
 export const filterOptions = <T extends SelectOption>(options: readonly T[], text: string): readonly T[] => (text.trim() ? options.filter((o) => tokenMatch(text, o.label, o.hint)) : options);
 
 /** Server search's footer: "Showing 50 of 1,240: type to narrow" when the server holds more matches than it sent. */
-export const moreMatches = (shown: number, total: number | undefined) =>
-  total !== undefined && total > shown ? `Showing ${shown.toLocaleString('en-IN')} of ${total.toLocaleString('en-IN')}: type to narrow` : undefined;
+export const moreMatches = (shown: number, total: number | undefined, capped = false) =>
+  total !== undefined && (total > shown || capped) ? `Showing ${shown.toLocaleString('en-IN')} of ${total.toLocaleString('en-IN')}${capped ? '+' : ''}: type to narrow` : undefined;
 
 const POPOVER_AUTO = { popover: 'auto' } as Record<string, string>;
 const coarse = () => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
@@ -315,7 +318,11 @@ export function SearchSelect({
         // `border`: the forms plugin gives a border width to real inputs only, and this is a button
         className={cx(large ? 'input-lg' : 'input', 'flex items-center gap-2 border text-left disabled:cursor-not-allowed', className)}
       >
-        <span className={cx('min-w-0 flex-1 break-words', !selected && 'text-slate-400')}>{selected?.label ?? placeholder}</span>
+        {/* One line, as a native select: a long choice ends in "…" inside the field's fixed height (it wrapped over the label
+            above before, 26 Nov 2026), and the whole text is in the tooltip and in the open list, which wraps */}
+        <span className={cx('min-w-0 flex-1 truncate', !selected && 'text-slate-500')} title={selected?.label ?? undefined}>
+          {selected?.label ?? placeholder}
+        </span>
         <ChevronDown className={cx('h-4 w-4 shrink-0 text-slate-500 transition-transform', open && 'rotate-180')} aria-hidden />
       </button>
       <div
@@ -351,7 +358,7 @@ export function SearchSelect({
               autoCapitalize="off"
               spellCheck={false}
               // 16 px on phones, so the page does not zoom in when the box takes focus
-              className="h-10 min-w-0 flex-1 border-0 bg-transparent px-0 text-base text-slate-900 placeholder:text-slate-400 focus:ring-0 sm:text-sm [@media(pointer:coarse)]:h-12"
+              className="h-10 min-w-0 flex-1 border-0 bg-transparent px-0 text-base text-slate-900 placeholder:text-slate-500 focus:ring-0 sm:text-sm [@media(pointer:coarse)]:h-12"
             />
             {loading && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-slate-400" aria-label="Searching" />}
           </div>
@@ -377,7 +384,19 @@ export function SearchSelect({
               )}
             </div>
           ) : (
-            results.map((o, i) => option(o, i))
+            results.map((o, i) =>
+              o.group && o.group !== results[i - 1]?.group ? (
+                <Fragment key={`${o.group}:${o.value}`}>
+                  {/* A heading, not an option: arrow keys skip it, and each option still says its own name */}
+                  <div aria-hidden="true" className={cx('select-none px-2.5 pb-1 text-label-sm font-semibold uppercase tracking-wider text-slate-500', i === 0 ? 'pt-1.5' : 'pt-3')}>
+                    {o.group}
+                  </div>
+                  {option(o, i)}
+                </Fragment>
+              ) : (
+                option(o, i)
+              ),
+            )
           )}
         </div>
         {searchable && results.length > 0 && query.trim() && !onSearch && (

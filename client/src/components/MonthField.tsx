@@ -3,7 +3,7 @@
 // (19 Nov 2026). Two of the app's own Selects, month and year: the same on every browser, keyboard and touch included
 // (each Select is the phone's own picker on a touch screen).
 import { useId } from 'react';
-import { MONTHS } from '../lib/dates';
+import { businessToday, MONTHS } from '../lib/time';
 import { Select } from './Select';
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
@@ -36,8 +36,9 @@ export function clampMonth(year: number, month: number, min: { year: number; mon
 
 export function MonthField({ value, onChange, min, max, ariaLabel = 'Month', disabled, className }: MonthFieldProps) {
   const id = useId();
-  const now = new Date();
-  const hi = parse(max) ?? { year: now.getFullYear() + 1, month: 12 };
+  // This year in the business zone (never the PC's clock): the latest year offered when no max is given
+  const thisYear = Number(businessToday().slice(0, 4));
+  const hi = parse(max) ?? { year: thisYear + 1, month: 12 };
   const lo = parse(min) ?? { year: hi.year - 5, month: 1 };
   const cur = parse(value) ?? hi;
   const years = Array.from({ length: hi.year - lo.year + 1 }, (_, i) => hi.year - i);

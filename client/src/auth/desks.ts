@@ -61,6 +61,15 @@ export const allowedDesk = (held: ReadonlySet<string>, key: DeskKey) => {
  * The home screen: the person's own desk, else the supervisor screens if they may open them, else the overview. `entryOf`
  * picks where a desk opens for them (layouts/deskNav.tsx homeEntry passes the first page they may read).
  */
+/** The person's own desk (the first in HOME_ORDER whose own work and gate they hold), or null: homeFor's desk, by key. */
+export function homeDeskKey(held: ReadonlySet<string>): DeskKey | null {
+  for (const key of HOME_ORDER) {
+    const desk = DESKS.find((d) => d.key === key)!;
+    if (allows(held, desk.home) && allows(held, desk.rule)) return key;
+  }
+  return null;
+}
+
 export function homeFor(held: ReadonlySet<string>, entryOf: (desk: Desk) => string = (d) => d.entry): string {
   for (const key of HOME_ORDER) {
     const desk = DESKS.find((d) => d.key === key)!;

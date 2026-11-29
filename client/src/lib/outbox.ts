@@ -4,6 +4,7 @@
 // meanwhile and the service refused it) the item stays with its error as "Couldn't sync" and the replay
 // stops there, so nothing behind it runs out of order; Retry runs it again, Discard drops it and the
 // queue carries on. Nothing is dropped silently. Pure: the app wires it to the API (store/outbox.ts).
+import { now as clockNow } from './time';
 
 export type OutboxStatus = 'PENDING' | 'FAILED';
 
@@ -70,7 +71,7 @@ export function createOutbox(opts: OutboxOptions) {
   const { storage, key, run } = opts;
   const canRun = opts.canRun ?? (() => true);
   const lock = opts.lock ?? (<T>(fn: () => Promise<T>) => fn());
-  const now = opts.now ?? (() => new Date());
+  const now = opts.now ?? clockNow;
   const owns = opts.owns ?? (() => true);
   const listeners = new Set<() => void>();
   let items: OutboxItem[] = read();

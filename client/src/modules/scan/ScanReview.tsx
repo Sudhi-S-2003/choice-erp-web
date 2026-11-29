@@ -7,21 +7,27 @@
 // Live, document-scan-service reads the upload by itself: the screen waits while it is being read, and offers to read it
 // again when it could not be read.
 import { useKeys } from '../../keyboard/useKeys';
-import { AlertTriangle, ArrowLeft, Ban, CheckCircle2, ExternalLink, FilePlus2, FileCheck2, Info, Loader2, PackagePlus, RefreshCw, Trash2, Undo2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Ban, CheckCircle2, ExternalLink, FilePlus2, FileCheck2, Info, Link2, Loader2, PackagePlus, RefreshCw, Trash2, Undo2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import type { ScanDetailView } from '../../api/scanViews';
 import { Combobox, tokenMatch } from '../../components/Combobox';
-import { Badge, MappedBadge, Button, CodeChip, DateField, EmptyState, Modal, NumberInput, PageHeader, Segmented, Select, SkeletonTable, SuggestInput, Table, TBody, TD, TH, THead, TR, cx, type Tone, TableScroll } from '../../components/ui';
+import { SearchedSelect } from '../../components/MasterPicker';
+import { moreMatches, SearchSelect } from '../../components/SearchSelect';
+import { rankedItemChoices } from '../../components/ItemSearchField';
+import { Badge, MappedBadge, Button, DateField, EmptyState, ErrorBox, Modal, NumberInput, PageHeader, Segmented, Select, SkeletonTable, Table, TBody, TD, TextArea, TH, THead, TR, cx, type Tone, TableScroll } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useBillPreview, useCustomer, useCustomerPicker, useGodowns, useItems, useProductGroups, useScan, type BillCheckView } from '../../hooks/useApi';
+import { useAction, useBillPreview, useCustomer, useCustomerPicker, useGodowns, useItemPicker, useItemViews, useScan, type BillCheckView } from '../../hooks/useApi';
+import { useAppMutation } from '../../hooks/useAppMutation';
 import { useDebouncedValue } from '../../hooks/useDebounce';
+import { useProductGroupOptions, useProductUnitOptions } from '../../hooks/useProductLists';
 import { useSupplierRecord, useSupplierSearch } from '../../hooks/usePurchaseLists';
 import { useScanActions } from '../../hooks/useScanActions';
-import { countOf, formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { countOf, formatINR, formatQty } from '../../lib/format';
+import { formatRate, PURCHASE_RATE_STEP, purchaseRateOf, purchaseRateProblem, rateOf, rateProblem, RATE_STEP } from '../../lib/rate';
+import { formatBusinessDate, formatInstant } from '../../lib/time';
 import { shortGodown, usableGodowns } from '../../lib/godown';
-import { rankItems } from '../../domain/lookups';
 import { LINE_STATE_LABEL, SCAN_DESK, type LineAnalysis, type LineState, type ProductSuggestion, type ScanOverrides } from '../../domain/scan';
 import { GST_RATES } from '../../domain/schemas';
 import type { ItemView } from '../../domain/views';
@@ -30,11 +36,18 @@ import { toast } from '../../store/toast';
 import type { PaymentMode, PriceLevel, ScanKind } from '../../types';
 import { loadDraftIntoEntry } from '../billing/OrderDetail';
 import { ScanStatusBadge } from './ScanDesk';
+import { LinkExistingDialog } from './LinkExisting';
+import { DESK_ACCESS } from '../../auth/deskAccess';
+import { CostRuleQuestions } from '../purchase/CostRuleQuestions';
+import { costRuleRefusal, costRulesReady, mergeQuestions, type BillCostQuestion, type CostChoice, type CostChoices } from '../../domain/costRule';
+import { useLevelName, usePriceLevels } from '../../hooks/usePriceLevels';
+
+/** No cost-rule question yet: a stable empty list. */
+const NO_QUESTIONS: BillCostQuestion[] = [];
+/** No item ids: a stable empty list. */
+const NO_IDS: string[] = [];
 
 const STATE_TONE: Record<LineState, Tone> = { MATCHED: 'emerald', NEEDS_CHOICE: 'amber', UNMATCHED: 'rose', PENDING_PRODUCT: 'violet', QTY_PROBLEM: 'amber', NOT_ON_PO: 'rose' };
-const PRICE_LEVELS: PriceLevel[] = ['Cash & Carry', 'INSTITUTIONAL', 'Retail'];
-const PRICE_LEVEL_OPTIONS = PRICE_LEVELS.map((p) => ({ value: p, label: p === 'INSTITUTIONAL' ? 'Institutional' : p }));
-const UNIT_OPTIONS = ['Nos', 'Pack', 'Kg', 'Ltr'].map((u) => ({ value: u, label: u }));
 /** "Choose…" first (no rate yet), then every GST rate. */
 const GST_OPTIONS = [{ value: '', label: 'Choose…' }, ...GST_RATES.map((r) => ({ value: String(r), label: `${r}%` }))];
 const BASE: Record<ScanKind, string> = { CUSTOMER_ORDER: '/billing/scan', SUPPLIER_BILL: '/purchase/scan' };
@@ -49,31 +62,35 @@ function Confidence({ value, how }: { value: number; how: LineAnalysis['how'] })
   return <Badge tone={tone}>{pct(value)}</Badge>;
 }
 
-/** The product picker: the engine's candidates first, then the whole catalogue by code / name / SKU. */
-function ProductPicker({ items, line, value, onPick }: { items: ItemView[]; line: LineAnalysis; value: string | null; onPick: (id: string) => void }) {
-  const cand = new Map(line.candidates.map((c) => [c.itemId, c.score]));
-  const ordered = useMemo(() => [...items].sort((a, b) => (cand.get(b.id) ?? -1) - (cand.get(a.id) ?? -1)), [items, line]); // eslint-disable-line react-hooks/exhaustive-deps
+/**
+ * The product picker: the engine's candidates first (each read by id once the list opens), then the catalogue searched on
+ * the server by code, name or SKU as you type (29 Nov 2026: it filtered the whole catalogue, read into the browser).
+ */
+function ProductPicker({ line, value, name, onPick }: { line: LineAnalysis; value: string | null; name?: string; onPick: (id: string) => void }) {
+  // null until the list first opens: nothing is asked before someone looks
+  const [text, setText] = useState<string | null>(null);
+  const term = (text ?? '').trim();
+  const found = useItemPicker(term, {}, term !== '');
+  const candidateIds = useMemo(() => (text === null ? NO_IDS : line.candidates.map((c) => c.itemId)), [text, line.candidates]);
+  const candidates = useItemViews(candidateIds);
+  const options = useMemo(() => {
+    const rows = term ? (found.data?.rows ?? []) : line.candidates.flatMap((c) => candidates.items.get(c.itemId) ?? []);
+    return rankedItemChoices(rows, line.candidates);
+  }, [term, found.data, line.candidates, candidates.items]);
   return (
-    <Combobox<ItemView>
-      options={ordered}
-      value={items.find((i) => i.id === value) ?? null}
-      getKey={(i) => i.id}
-      getLabel={(i) => `${i.shortCode ? `${i.shortCode} · ` : ''}${i.name}`}
-      filter={(i, q) => tokenMatch(q, i.name, i.sku, i.shortCode)}
-      search={(opts, q) => (q.trim() ? rankItems(opts, q) : opts)}
+    <SearchSelect
+      value={value ?? ''}
+      onChange={onPick}
+      options={options}
+      search
+      onSearch={setText}
+      loading={term ? found.isFetching : candidates.loading}
+      more={term ? moreMatches(found.data?.rows.length ?? 0, found.data?.total, found.data?.capped) : undefined}
+      selectedLabel={name}
+      ariaLabel={`Product for line ${line.line.lineNo}`}
       placeholder="Search code, name or SKU…"
+      searchPlaceholder="Code, name or SKU"
       className="min-w-[240px] flex-1"
-      inputClassName="w-full"
-      onSelect={(i) => onPick(i.id)}
-      renderOption={(i) => (
-        <span className="flex items-center justify-between gap-2">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <CodeChip code={i.shortCode} />
-            <span className="min-w-0 break-words">{i.name}</span>
-          </span>
-          {cand.has(i.id) && <span className="shrink-0 text-[11px] font-semibold text-slate-500">{pct(cand.get(i.id)!)}</span>}
-        </span>
-      )}
     />
   );
 }
@@ -174,6 +191,9 @@ function ScanReview({ kind }: { kind: ScanKind }) {
   const actor = useActor();
   const scanActions = useScanActions();
   const isOrder = kind === 'CUSTOMER_ORDER';
+  const { data: levels } = usePriceLevels(isOrder);
+  const levelName = useLevelName();
+  const levelOptions = useMemo(() => (levels ?? []).filter((l) => l.active).map((l) => ({ value: l.code, label: l.name })), [levels]);
   const fieldId = useId();
   // A person's choices: sent to the engine, which re-matches with them.
   const [partyId, setPartyId] = useState<string | null | undefined>(undefined);
@@ -196,7 +216,10 @@ function ScanReview({ kind }: { kind: ScanKind }) {
     if (scan && !head) setHead({ no: scan.extraction.docNo ?? '', date: scan.extraction.docDate ?? '', checkTotal: scan.extraction.totals?.total != null, note: '' });
   }, [scan, head]);
 
-  const { data: items = [] } = useItems('');
+  // The names of the products the lines and the outcome hold, each read by id (29 Nov 2026: the whole catalogue and every batch
+  // were read for them before)
+  const labelIds = useMemo(() => [...(scan?.analysis?.lines ?? []).flatMap((l) => (l.itemId ? [l.itemId] : [])), ...(scan?.conversion ?? []).flatMap((c) => (c.itemId ? [c.itemId] : []))], [scan]);
+  const { items } = useItemViews(labelIds);
   const { data: godowns = [] } = useGodowns();
   const a = scan?.analysis;
   // The party picker searches the server as the person types (issue 11: it loaded every customer or supplier); the chosen
@@ -204,7 +227,8 @@ function ScanReview({ kind }: { kind: ScanKind }) {
   const [partyText, setPartyText] = useState('');
   const partyQuery = useDebouncedValue(partyText);
   const { data: customerMatches } = useCustomerPicker(partyQuery, isOrder);
-  const supplierMatches = useSupplierSearch(partyQuery, !isOrder);
+  // A supplier's last bill is still entered: deactivated ones are offered too, marked
+  const supplierMatches = useSupplierSearch(partyQuery, !isOrder, true);
   const matchedPartyId = a?.party.partyId ?? null;
   const { data: customerRecord } = useCustomer(isOrder ? matchedPartyId : null);
   const { data: supplierRecord } = useSupplierRecord(isOrder ? null : matchedPartyId);
@@ -212,6 +236,9 @@ function ScanReview({ kind }: { kind: ScanKind }) {
   // again or discarded.
   const open = !!scan && (scan.status === 'READ' || scan.status === 'NEEDS_REVIEW' || scan.status === 'UNREADABLE');
   const canAct = open && actor.heldCan(SCAN_DESK[kind]);
+  // Web 0.1.0: link the scan to an order or bill keyed in already (POST /documents/:id/verify and /link)
+  const [linking, setLinking] = useState(false);
+  const mayLink = canAct && actor.can(DESK_ACCESS.scanVerifyLink);
   const customer = isOrder && matchedPartyId && customerRecord?.id === matchedPartyId ? customerRecord : undefined;
   useEffect(() => {
     if (customer && customer.creditLimit <= 0) setPaymentMode((m) => (m === 'CREDIT' ? 'CASH' : m));
@@ -228,10 +255,11 @@ function ScanReview({ kind }: { kind: ScanKind }) {
       (a?.lines ?? []).map((l) => {
         const e = edits[l.line.lineNo] ?? {};
         const qty = e.qty !== undefined ? num(e.qty) : l.qty;
-        const rate = e.rate !== undefined ? num(e.rate) : l.rate;
+        const rateWrong = e.rate === undefined ? null : isOrder ? rateProblem(e.rate) : purchaseRateProblem(e.rate);
+        const rate = e.rate !== undefined ? (isOrder ? rateOf(e.rate) : purchaseRateOf(e.rate)) : l.rate;
         const godownId = e.godownId ?? l.godownId;
         const skip = skipped[l.line.lineNo];
-        const item = items.find((i) => i.id === l.itemId);
+        const item = l.itemId ? items.get(l.itemId) : undefined;
         let block: string | null = null;
         if (!skip && open) {
           if (l.state === 'PENDING_PRODUCT') block = `waits for ${l.request?.requestNo} to be approved — or leave it off`;
@@ -240,6 +268,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
           else if (l.state === 'NOT_ON_PO') block = 'not on the receiving note: leave it off';
           else if (qty == null || !(qty > 0)) block = 'enter the quantity';
           else if (item && Math.abs(Math.round(qty * 10 ** item.uomPrecision) - qty * 10 ** item.uomPrecision) > 1e-6) block = `quantity is in whole ${item.primaryUom}`;
+          else if (rateWrong) block = rateWrong;
           else if (rate == null || rate < 0) block = 'enter the rate';
           else if (isOrder && !godownId) block = 'choose the godown';
         }
@@ -267,6 +296,11 @@ function ScanReview({ kind }: { kind: ScanKind }) {
   );
   // The 3-way check (POST /payables/bills/preview): the same check the bill will go through, nothing saved
   const { data: check, error: checkError } = useBillPreview(bill && bill.lines.length > 0 && bill.grnIds.length > 0 && bill.billDate ? { ...bill, supplierBillNo: bill.supplierBillNo || '—' } : null);
+  // S3 A6: the lines the preview asks the cost rule of, with any the last check before converting added; AVERAGE until changed
+  const [costChoices, setCostChoices] = useState<CostChoices>({});
+  const [lateQuestions, setLateQuestions] = useState<BillCostQuestion[]>(NO_QUESTIONS);
+  const costQuestions = useMemo(() => mergeQuestions(check?.costQuestions ?? NO_QUESTIONS, lateQuestions), [check, lateQuestions]);
+  const lineName = (poLineId: string) => used.find((r) => r.l.poLineId === poLineId)?.item?.name ?? rows.find((r) => r.l.poLineId === poLineId)?.l.line.description ?? 'This line';
 
   const leftOff = rows.filter((r) => r.skip).map((r) => ({ lineNo: r.l.line.lineNo, reason: r.skip }));
   const toOrder = useAction(() =>
@@ -283,11 +317,15 @@ function ScanReview({ kind }: { kind: ScanKind }) {
       actor.id,
     ),
   );
-  const toBill = useAction(() => scanActions.toBill(id!, { bill: bill!, lineMap: used.map((r) => ({ lineNo: r.l.line.lineNo, poLineId: r.l.poLineId! })), skipped: leftOff }, actor.id));
+  // The bill goes through procurement's preview once more, then with each asked line's cost rule (hooks/useScanActions.ts)
+  const toBill = useAction(
+    () => scanActions.toBill(id!, { bill: bill!, lineMap: used.map((r) => ({ lineNo: r.l.line.lineNo, poLineId: r.l.poLineId! })), skipped: leftOff }, actor.id, { shown: costQuestions, choices: costChoices }),
+    costRuleRefusal,
+  );
   const discard = useAction((note: string) => scanActions.discard(id!, note, actor.id));
   const readAgain = useAction(() => scanActions.readAgain(id!));
 
-  const blocked = !canAct || partyMissing || blockers.length > 0 || used.length === 0 || (!isOrder && (!head?.no.trim() || !head?.date || !!a?.duplicateOf || !check || !!checkError));
+  const blocked = !canAct || partyMissing || blockers.length > 0 || used.length === 0 || (!isOrder && (!head?.no.trim() || !head?.date || !!a?.duplicateOf || !check || !!checkError || !costRulesReady(costQuestions, costChoices)));
   const scanNo = scan?.scanNo ?? '';
   const confirm = useCallback(() => {
     // F4 on a scan already confirmed or discarded: say so, rather than nothing happening
@@ -311,13 +349,21 @@ function ScanReview({ kind }: { kind: ScanKind }) {
       });
     else
       toBill.mutate(undefined, {
-        onSuccess: (r) => {
+        onSuccess: (round) => {
+          // The last check named a line that asks the cost rule: shown now, nothing entered
+          if (round.kind === 'ask') {
+            setLateQuestions(round.questions);
+            toast.info("Say how this bill's rate applies to the lots below, then confirm again.", { key: 'scan-cost-rule' });
+            return;
+          }
+          const r = round.result;
           toast[r.billStatus === 'AWAITING_ACCEPTANCE' ? 'warning' : 'success'](
             `${scanNo} confirmed: ${r.billRef} entered${r.billStatus === 'AWAITING_ACCEPTANCE' ? '; differences wait for the supervisor' : r.billStatus === 'NOTED' ? ' with your note on the differences' : ': matches the PO and receipts'}.`,
           );
         },
       });
   }, [open, blocked, isOrder, toOrder, toBill, navigate, scanActions, scanNo]);
+  const setCostChoice = useCallback((poLineId: string, c: CostChoice) => setCostChoices((xs) => ({ ...xs, [poLineId]: c })), []);
 
   // Keyboard-first: F4 confirms, as in order entry (keyboard/keys.ts scanConfirm). Through the key engine, so it wins over
   // the shell's F4 (Contra) here and an open dialog blocks it.
@@ -349,7 +395,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
   };
 
   const customerParty = (c: { id: string; name: string; code: string; area: string; phone: string }) => ({ id: c.id, label: c.name, sub: `${c.code} · ${c.area} · ${c.phone}` });
-  const supplierParty = (s: { id: string; name: string; code: string; gstin: string }) => ({ id: s.id, label: s.name, sub: `${s.code} · ${s.gstin}` });
+  const supplierParty = (s: { id: string; name: string; code: string; gstin: string; active: boolean }) => ({ id: s.id, label: `${s.name}${s.active ? '' : ' (inactive)'}`, sub: `${s.code} · ${s.gstin}` });
   const parties = isOrder ? (customerMatches?.rows ?? []).map(customerParty) : supplierMatches.rows.map(supplierParty);
   const party = !matchedPartyId ? null : isOrder ? (customer ? customerParty(customer) : null) : supplierRecord?.id === matchedPartyId ? supplierParty(supplierRecord) : null;
 
@@ -446,7 +492,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
                   <label htmlFor={`${fieldId}-price-level`} className="label">
                     Price level
                   </label>
-                  <Select id={`${fieldId}-price-level`} className="w-44" value={a.priceLevel ?? 'Cash & Carry'} onChange={(v) => setPriceLevel(v as PriceLevel)} options={PRICE_LEVEL_OPTIONS} />
+                  <Select id={`${fieldId}-price-level`} className="w-44" value={a.priceLevel ?? 'CASH_AND_CARRY'} onChange={(v) => setPriceLevel(v as PriceLevel)} options={levelOptions} />
                 </div>
                 <div>
                   <span className="label">Fulfilment</span>
@@ -466,7 +512,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
               <div className="mt-4 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-3">
                 <label>
                   <span className="label">Supplier bill no.</span>
-                  <input className="input font-mono" value={head.no} onChange={(e) => setHead({ ...head, no: e.target.value })} />
+                  <input className="input font-mono" value={head.no} maxLength={100} onChange={(e) => setHead({ ...head, no: e.target.value })} />
                 </label>
                 <div>
                   <label htmlFor={`${fieldId}-bill-date`} className="label">
@@ -530,7 +576,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
                           <div className="space-y-1.5">
                             {canAct && l.state !== 'PENDING_PRODUCT' ? (
                               <div className="flex items-center gap-1.5">
-                                <ProductPicker items={items} line={l} value={l.itemId} onPick={(itemId) => pick(lineNo, itemId)} />
+                                <ProductPicker line={l} value={l.itemId} name={item?.name} onPick={(itemId) => pick(lineNo, itemId)} />
                                 {l.state === 'NEEDS_CHOICE' && l.itemId && (
                                   <Button size="sm" variant="secondary" offline="ok" onClick={() => pick(lineNo, l.itemId)}>
                                     Confirm
@@ -604,18 +650,18 @@ function ScanReview({ kind }: { kind: ScanKind }) {
                             {canAct ? (
                               <NumberInput
                                 min={0}
-                                step="0.01"
+                                step={isOrder ? RATE_STEP : PURCHASE_RATE_STEP}
                                 className={cx('w-24 text-right', l.rateNote ? 'border-amber-400 bg-amber-50' : '')}
                                 value={e.rate ?? (l.rate ?? '')}
                                 onChange={(x) => setEdit({ rate: x.target.value })}
                                 aria-label={`Line ${lineNo} rate`}
                               />
                             ) : (
-                              <span className="tabular-nums">{rate != null ? formatINR(rate) : '—'}</span>
+                              <span className="tabular-nums">{rate != null ? formatRate(rate) : '—'}</span>
                             )}
-                            {!isOrder && l.expectedRate != null && <div className="text-xs text-slate-500">PO {formatINR(l.expectedRate)} · {l.gstRate}%</div>}
+                            {!isOrder && l.expectedRate != null && <div className="text-xs text-slate-500">PO {formatRate(l.expectedRate)} · {l.gstRate}%</div>}
                             {open && l.rateNote && <div className="ml-auto max-w-[220px] text-xs text-amber-700">{l.rateNote}</div>}
-                            {isOrder && l.line.rate != null && !l.rateNote && <div className="text-xs text-slate-500">written {formatINR(l.line.rate)}</div>}
+                            {isOrder && l.line.rate != null && !l.rateNote && <div className="text-xs text-slate-500">written {formatRate(l.line.rate)}</div>}
                           </>
                         )}
                       </TD>
@@ -646,7 +692,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
           </TableScroll>
 
           {!isOrder && open && (
-            <BillCheck scan={scan} check={check} error={checkError as Error | null} head={head} setHead={setHead} canAct={canAct} />
+            <BillCheck scan={scan} check={check} error={checkError as Error | null} head={head} setHead={setHead} canAct={canAct} costRules={{ questions: costQuestions, choices: costChoices, onChange: setCostChoice, nameOf: lineName }} />
           )}
 
           {canAct && (
@@ -667,11 +713,16 @@ function ScanReview({ kind }: { kind: ScanKind }) {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-slate-500">
                   {isOrder
-                    ? `${countOf(used.length, 'line')} go on a draft order at ${a.priceLevel} prices; ${rows.filter((r) => r.skip).length} left off. Nothing is reserved until you submit the draft.`
+                    ? `${countOf(used.length, 'line')} go on a draft order at ${levelName(a.priceLevel)} prices; ${rows.filter((r) => r.skip).length} left off. Nothing is reserved until you submit the draft.`
                     : `${countOf(used.length, 'line')} billed against ${a.grn?.nos.join(', ') || '—'}; ${rows.filter((r) => r.skip).length} left off.`}{' '}
                   <span className="kbd">F4</span> confirms.
                 </p>
                 <div className="flex flex-wrap justify-end gap-2">
+                  {mayLink && (
+                    <Button variant="secondary" offline="pause" disabled={toOrder.isPending || toBill.isPending || discard.isPending} onClick={() => setLinking(true)}>
+                      <Link2 className="h-4 w-4" /> Entered already? Link it
+                    </Button>
+                  )}
                   <Button variant="secondary" offline="pause" disabled={toOrder.isPending || toBill.isPending} busy={discard.isPending} busyLabel="Discarding…" onClick={() => void askDiscard()}>
                     <Ban className="h-4 w-4" /> Discard
                   </Button>
@@ -685,6 +736,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
             </section>
           )}
           {open && !canAct && <p className="text-sm text-slate-500">Read only: {isOrder ? 'billing' : 'purchase'} or the supervisor confirms scanned documents.</p>}
+          {mayLink && <LinkExistingDialog scan={scan} open={linking} onClose={() => setLinking(false)} />}
         </div>
       </div>
 
@@ -700,6 +752,7 @@ function BillCheck({
   head,
   setHead,
   canAct,
+  costRules,
 }: {
   scan: ScanDetailView;
   check: BillCheckView | undefined;
@@ -707,10 +760,14 @@ function BillCheck({
   head: { no: string; date: string; checkTotal: boolean; note: string };
   setHead: (h: { no: string; date: string; checkTotal: boolean; note: string }) => void;
   canAct: boolean;
+  /** S3 A6: the lines that ask the cost rule (procurement's preview), the answers, and each line's name. */
+  costRules: { questions: readonly BillCostQuestion[]; choices: CostChoices; onChange: (poLineId: string, c: CostChoice) => void; nameOf: (poLineId: string) => string };
 }) {
-  const { data: items = [] } = useItems('');
+  // The flagged lines' products, each read by id (the review's own lines read the same ones: one answer each)
+  const flagIds = useMemo(() => (check?.flags ?? []).flatMap((f) => (f.itemId ? [f.itemId] : [])), [check]);
+  const { items } = useItemViews(flagIds);
   const printed = scan.extraction.totals?.total;
-  const name = (id: string | null) => items.find((i) => i.id === id)?.name ?? '';
+  const name = (id: string | null) => (id ? items.get(id)?.name : undefined) ?? '';
   return (
     <section className="card p-4">
       <div className="grid gap-4 md:grid-cols-[1fr_260px]">
@@ -722,7 +779,7 @@ function BillCheck({
             </label>
           )}
           {error ? (
-            <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{error.message}</p>
+            <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{costRuleRefusal(error) ?? error.message}</p>
           ) : check && check.flags.length > 0 ? (
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <div className="flex items-center gap-2 font-semibold">
@@ -731,8 +788,8 @@ function BillCheck({
               <ul className="mt-1 list-disc pl-5 text-xs">
                 {check.flags.map((f, i) => (
                   <li key={i}>
-                    {f.kind === 'TOTAL' ? 'Bill total (printed)' : `${{ QTY: 'Quantity', RATE: 'Rate', TAX: 'GST rate' }[f.kind]} · ${name(f.itemId)}`}: expected {f.kind === 'TAX' ? `${f.expected}%` : f.kind === 'QTY' ? f.expected : formatINR(f.expected)}, billed{' '}
-                    {f.kind === 'TAX' ? `${f.billed}%` : f.kind === 'QTY' ? f.billed : formatINR(f.billed)} ({f.amount >= 0 ? '+' : '−'}
+                    {f.kind === 'TOTAL' ? 'Bill total (printed)' : `${{ QTY: 'Quantity', RATE: 'Rate', TAX: 'GST rate' }[f.kind]} · ${name(f.itemId)}`}: expected {f.kind === 'TAX' ? `${f.expected}%` : f.kind === 'QTY' ? f.expected : (f.kind === 'RATE' ? formatRate : formatINR)(f.expected)}, billed{' '}
+                    {f.kind === 'TAX' ? `${f.billed}%` : f.kind === 'QTY' ? f.billed : (f.kind === 'RATE' ? formatRate : formatINR)(f.billed)} ({f.amount >= 0 ? '+' : '−'}
                     {formatINR(Math.abs(f.amount))})
                   </li>
                 ))}
@@ -740,7 +797,7 @@ function BillCheck({
               {canAct && (
                 <label className="mt-2 block">
                   <span className="label text-amber-800">Your note on the differences (or leave it for the supervisor to accept)</span>
-                  <textarea className="input" rows={2} value={head.note} onChange={(e) => setHead({ ...head, note: e.target.value })} placeholder="Price rise agreed by phone; drumsticks not ordered, returned" />
+                  <TextArea minRows={2} value={head.note} onChange={(e) => setHead({ ...head, note: e.target.value })} placeholder="Price rise agreed by phone; drumsticks not ordered, returned" />
                 </label>
               )}
             </div>
@@ -772,13 +829,15 @@ function BillCheck({
           </div>
         )}
       </div>
+      {/* S3 A6: the cost-rule question, the same as Enter supplier bill; asked only of the lines procurement's preview marks */}
+      {canAct && <CostRuleQuestions questions={costRules.questions} nameOf={costRules.nameOf} choices={costRules.choices} onChange={costRules.onChange} dim={false} />}
     </section>
   );
 }
 
 /** What was created from a converted scan (or why it was discarded), line by line. */
-function Outcome({ scan, items }: { scan: ScanDetailView; items: ItemView[] }) {
-  const name = (id: string | null) => items.find((i) => i.id === id)?.name ?? '—';
+function Outcome({ scan, items }: { scan: ScanDetailView; items: ReadonlyMap<string, ItemView> }) {
+  const name = (id: string | null) => (id ? items.get(id)?.name : undefined) ?? '—';
   const HOW: Record<string, { label: string; tone: Tone }> = { AUTO: { label: 'as read', tone: 'emerald' }, PERSON: { label: 'chosen on review', tone: 'indigo' }, SKIPPED: { label: 'left off', tone: 'slate' } };
   return (
     <section className={cx('card p-4', scan.status === 'DISCARDED' ? '' : 'tint-order')}>
@@ -790,7 +849,7 @@ function Outcome({ scan, items }: { scan: ScanDetailView; items: ItemView[] }) {
         <>
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <span>
-              Confirmed{scan.confirmedBy && <> by <b>{scan.confirmedBy}</b></>} {scan.confirmedAt && `on ${formatDateTime(scan.confirmedAt)}`}; scanned{scan.scannedBy && ` by ${scan.scannedBy}`} on {formatDate(scan.scannedAt)}.
+              Confirmed{scan.confirmedBy && <> by <b>{scan.confirmedBy}</b></>} {scan.confirmedAt && `on ${formatInstant(scan.confirmedAt)}`}; scanned{scan.scannedBy && ` by ${scan.scannedBy}`} on {formatBusinessDate(scan.scannedAt)}.
             </span>
             {scan.created && (
               <Link to={scan.created.kind === 'ORDER' ? `/billing/orders?open=${scan.created.id}` : `/purchase/bills?bill=${scan.created.id}`} className="inline-flex items-center gap-1 font-mono text-sm font-semibold text-brand-700 hover:underline">
@@ -803,7 +862,7 @@ function Outcome({ scan, items }: { scan: ScanDetailView; items: ItemView[] }) {
               <li key={c.lineNo} className="flex flex-wrap items-center gap-2">
                 <span className="font-mono">#{c.lineNo}</span>
                 <MappedBadge map={HOW} value={c.how} />
-                {c.how === 'SKIPPED' ? <span className="text-slate-500">{c.note}</span> : <span>{name(c.itemId)} · {c.qty} @ {formatINR(c.rate ?? 0)}</span>}
+                {c.how === 'SKIPPED' ? <span className="text-slate-500">{c.note}</span> : <span>{name(c.itemId)} · {c.qty} @ {formatRate(c.rate ?? 0)}</span>}
               </li>
             ))}
           </ul>
@@ -816,37 +875,47 @@ function Outcome({ scan, items }: { scan: ScanDetailView; items: ItemView[] }) {
 /** Create an unmatched line as a new product: pre-filled, editable, and it exists only once approved. */
 function NewProductModal({ scanId, line, kind, onClose }: { scanId: string; line: LineAnalysis; kind: ScanKind; onClose: () => void }) {
   const actor = useActor();
-  const { data: groups = [] } = useProductGroups();
   const s: ProductSuggestion | null = line.suggestion;
   const [f, setF] = useState({
     name: s?.name ?? line.line.description,
-    primaryUom: s?.primaryUom ?? 'Nos',
+    unitId: s?.unitId ?? '',
     gstRate: String(s?.gstRate ?? ''),
     hsnCode: s?.hsnCode ?? '',
     shortCode: s?.shortCode ?? '',
-    group: s?.group ?? '',
+    groupId: s?.groupId ?? '',
+    newGroup: s?.groupIsNew ? s.group : '',
     purchaseRate: s?.purchaseRate != null ? String(s.purchaseRate) : '',
     sellingPrice: s?.sellingPrice != null ? String(s.sellingPrice) : '',
   });
+  // A group the list does not have is asked for by its name (whoever keeps the lists adds it, or the approver chooses another)
+  const [groupIsNew, setGroupIsNew] = useState(!!s?.groupIsNew);
+  const [groupText, setGroupText] = useState<string | null>(null);
+  const [unitText, setUnitText] = useState<string | null>(null);
+  const groups = useProductGroupOptions(groupText ?? '', groupText !== null);
+  const units = useProductUnitOptions(unitText ?? '', unitText !== null);
   const scanActions = useScanActions();
-  const request = useAction(() =>
-    scanActions.requestProduct(
-      {
-        name: f.name.trim(),
-        primaryUom: f.primaryUom,
-        gstRate: Number(f.gstRate),
-        hsnCode: f.hsnCode.trim(),
-        shortCode: f.shortCode.trim() || null,
-        group: f.group.trim(),
-        purchaseRate: num(f.purchaseRate),
-        sellingPrice: num(f.sellingPrice),
-        source: { documentId: scanId, lineNo: line.line.lineNo },
-      },
-      actor.id,
-    ),
+  const request = useAppMutation(
+    () =>
+      scanActions.requestProduct(
+        {
+          name: f.name.trim(),
+          unitId: f.unitId,
+          gstRate: Number(f.gstRate),
+          hsnCode: f.hsnCode.trim(),
+          shortCode: f.shortCode.trim() || null,
+          ...(groupIsNew ? { newGroup: f.newGroup.trim() } : { groupId: f.groupId }),
+          purchaseRate: purchaseRateOf(f.purchaseRate),
+          sellingPrice: rateOf(f.sellingPrice),
+          source: { documentId: scanId, lineNo: line.line.lineNo },
+        },
+        actor.id,
+      ),
+    { quietError: true, success: (r) => `${r.requestNo} sent for approval: ${r.name}.`, onSuccess: onClose },
   );
-  // What the service checks first: a name of 3 or more letters, a GST rate, an HSN of 4, 6 or 8 digits, and a group
-  const incomplete = f.name.trim().length < 3 || f.gstRate === '' || !/^(\d{4}|\d{6}|\d{8})$/.test(f.hsnCode.trim()) || !f.group.trim() || (f.shortCode.trim() !== '' && !/^[A-Za-z]{3}$/.test(f.shortCode.trim()));
+  // A supplier bill asks for the purchase rate, an order for the selling price
+  const rateWrong = kind === 'SUPPLIER_BILL' ? purchaseRateProblem(f.purchaseRate) : rateProblem(f.sellingPrice);
+  // What the service checks first: a name of 3 or more letters, a unit, a GST rate, an HSN of 4, 6 or 8 digits, and a group
+  const incomplete = f.name.trim().length < 3 || !!rateWrong || !f.unitId || f.gstRate === '' || !/^(\d{4}|\d{6}|\d{8})$/.test(f.hsnCode.trim()) || !(groupIsNew ? f.newGroup.trim() : f.groupId) || (f.shortCode.trim() !== '' && !/^[A-Za-z]{3}$/.test(f.shortCode.trim()));
   const ids = useId();
   // A field round its control; a dropdown or a suggestion box (htmlFor) has its label beside it instead, so a click in its
   // open list never reaches the field again
@@ -882,8 +951,8 @@ function NewProductModal({ scanId, line, kind, onClose }: { scanId: string; line
             disabled={incomplete}
             busy={request.isPending}
             busyLabel="Sending…"
-            tooltip={incomplete ? 'Name, GST rate, HSN code (4, 6 or 8 digits) and group are needed' : undefined}
-            onClick={() => request.mutate(undefined, { onSuccess: (r) => (toast.success(`${r.requestNo} sent for approval: ${r.name}.`), onClose()) })}
+            tooltip={rateWrong ?? (incomplete ? 'Name, unit, GST rate, HSN code (4, 6 or 8 digits) and group are needed' : undefined)}
+            onClick={() => request.mutate()}
           >
             <PackagePlus className="h-4 w-4" /> Ask for approval
           </Button>
@@ -894,17 +963,24 @@ function NewProductModal({ scanId, line, kind, onClose }: { scanId: string; line
         <div className="sm:col-span-2">{field('Product name', <input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} autoFocus />)}</div>
         {field(
           'Unit',
-          <Select id={`${ids}-unit`} value={f.primaryUom} onChange={(v) => setF({ ...f, primaryUom: v as typeof f.primaryUom })} options={UNIT_OPTIONS} />,
-          'Kg and Ltr allow 3 decimals; Nos and Pack are whole units.',
+          <SearchedSelect id={`${ids}-unit`} value={f.unitId} onChange={(unitId) => setF({ ...f, unitId })} found={units} onSearch={setUnitText} name={s?.unitId === f.unitId ? s.primaryUom : undefined} />,
+          s && !s.unitId && line.line.unit ? `The document says “${line.line.unit}”, which is not on the unit list: choose one.` : undefined,
           `${ids}-unit`,
         )}
-        {field(
-          'Group',
-          // Any group may be typed; the ones already used are offered as you type
-          <SuggestInput id={`${ids}-group`} value={f.group} onChange={(group) => setF({ ...f, group })} suggestions={groups} />,
-          undefined,
-          `${ids}-group`,
-        )}
+        <div>
+          {groupIsNew
+            ? field('Group to be added', <input className="input" value={f.newGroup} maxLength={60} onChange={(e) => setF({ ...f, newGroup: e.target.value })} />, 'Not on the list yet: the product waits until it is added, or the approver chooses another.')
+            : field(
+                'Group',
+                <SearchedSelect id={`${ids}-group`} value={f.groupId} onChange={(groupId) => setF({ ...f, groupId })} found={groups} onSearch={setGroupText} name={s?.groupId === f.groupId ? s.group : undefined} />,
+                undefined,
+                `${ids}-group`,
+              )}
+          <label className="mt-1 flex items-center gap-2 text-xs text-slate-700 [@media(pointer:coarse)]:min-h-[48px]">
+            <input type="checkbox" className="h-4 w-4" checked={groupIsNew} onChange={(e) => setGroupIsNew(e.target.checked)} />
+            The group is not on the list
+          </label>
+        </div>
         {field(
           'GST rate',
           <Select id={`${ids}-gst`} value={f.gstRate} onChange={(gstRate) => setF({ ...f, gstRate })} options={GST_OPTIONS} />,
@@ -914,8 +990,13 @@ function NewProductModal({ scanId, line, kind, onClose }: { scanId: string; line
         {field('HSN code', <input className="input font-mono" inputMode="numeric" value={f.hsnCode} onChange={(e) => setF({ ...f, hsnCode: e.target.value })} placeholder="4, 6 or 8 digits" />)}
         {field('3-letter code (optional)', <input className="input font-mono uppercase" maxLength={3} value={f.shortCode} onChange={(e) => setF({ ...f, shortCode: e.target.value.toUpperCase() })} />, 'Must be unused.')}
         {kind === 'SUPPLIER_BILL'
-          ? field('Purchase rate (₹)', <NumberInput min={0} step="0.01" className="text-right" value={f.purchaseRate} onChange={(e) => setF({ ...f, purchaseRate: e.target.value })} />)
-          : field('Selling price (₹, optional)', <NumberInput min={0} step="0.01" className="text-right" value={f.sellingPrice} onChange={(e) => setF({ ...f, sellingPrice: e.target.value })} />, 'The approver sets the cost and the Cash & Carry price.')}
+          ? field('Purchase rate (₹)', <NumberInput min={0} step={PURCHASE_RATE_STEP} className="text-right" value={f.purchaseRate} onChange={(e) => setF({ ...f, purchaseRate: e.target.value })} />, rateWrong ?? undefined)
+          : field('Selling price (₹, optional)', <NumberInput min={0} step={RATE_STEP} className="text-right" value={f.sellingPrice} onChange={(e) => setF({ ...f, sellingPrice: e.target.value })} />, rateWrong ?? 'The approver sets the cost and the Cash & Carry price.')}
+        {request.error && (
+          <div className="sm:col-span-2">
+            <ErrorBox error={request.error} />
+          </div>
+        )}
       </div>
     </Modal>
   );

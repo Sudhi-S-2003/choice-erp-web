@@ -2,9 +2,10 @@
 // kept in localStorage is not secret either: the book last used per person, whether "Keep me signed in" was ticked, and
 // when another tab last renewed.
 import { create } from 'zustand';
-import { authApi, type DeviceType, type Me } from '../api/auth';
+import { authApi, type DeviceType, type Me, type TimeZonePreference } from '../api/auth';
 import { configureClient } from '../api/client';
 import { isApiError } from '../api/errors';
+import { setTimeZones } from '../lib/time';
 import { broadcast, configureRefresh, onAuthMessage, refreshSession } from './refresh';
 
 export type SessionStatus = 'checking' | 'signed-in' | 'signed-out';
@@ -31,6 +32,8 @@ interface SessionState {
   setActingRole(code: string): Promise<void>;
   /** Read `/auth/me` again without leaving the screen (another tab changed the acting role). */
   reloadMe(): Promise<void>;
+  /** The person's zones changed (PATCH /auth/me/preferences answers them): taken as given, the cache kept. */
+  setTimeZonePreference(p: TimeZonePreference): void;
   /** The server already ended the session (the person changed their password): forget it here and in every tab. */
   forgetEnded(): void;
 }
@@ -112,6 +115,8 @@ function scheduleRenewal(expiresAt: string | null) {
 function forget(endReason: EndReason) {
   scheduleRenewal(null);
   rememberExpiry(null);
+  // The time zones go back to the default (Asia/Kolkata) until the next person's are read
+  setTimeZones();
   useSession.setState({ status: 'signed-out', me: null, permissions: new Set(), activeCompany: null, accessExpiresAt: null, unreachable: false, endReason });
   onBookChange();
 }
@@ -120,6 +125,8 @@ function apply(me: Me) {
   const activeCompany = chooseCompany(me, local.get(companyKey(me.id)));
   // No time known (another browser profile, cleared storage): no early renewal; the first 401 refreshes instead
   const accessExpiresAt = knownExpiry(me);
+  // P9: the company's business zone decides "today"; the person's display zone shows the times (lib/time.ts)
+  setTimeZones({ business: me.businessTimeZone, display: me.displayTimeZone });
   useSession.setState({ status: 'signed-in', me, permissions: new Set(me.permissions), activeCompany, accessExpiresAt, unreachable: false, endReason: null });
   scheduleRenewal(accessExpiresAt);
 }
@@ -192,6 +199,13 @@ export const useSession = create<SessionState>((set, get) => ({
     local.set(REMEMBER_KEY, null);
     forget('signed-out');
     broadcast({ type: 'signed-out', reason: 'signed-out' });
+  },
+
+  setTimeZonePreference(p) {
+    const { me } = get();
+    if (!me) return;
+    setTimeZones({ business: p.businessTimeZone, display: p.displayTimeZone });
+    set({ me: { ...me, ...p } });
   },
 
   async reloadMe() {

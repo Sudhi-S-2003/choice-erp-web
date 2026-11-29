@@ -12,10 +12,12 @@ import type { StockDocView } from '../domain/stockDocs';
 import type { TransferLineView, TransferView } from '../domain/transfers';
 import type { ItemView, OrderView } from '../domain/views';
 import type { YardRow } from '../domain/yards';
-import type { DiscrepancyReason, Godown, OrderStatus, StockDocReason, User, UserRole, WmLink } from '../types';
+import type { DiscrepancyReason, Godown, ItemBatch, OrderStatus, StockDocReason, User, UserRole, WmLink } from '../types';
 import { companyOf, toOrderView, type OrderLookups } from './billingViews';
-import type { ApiAlerts, ApiCountSheet, ApiDamageRow, ApiPickedTask, ApiPickTask, ApiReturnInspection, ApiStockDoc, ApiTransfer, ApiTransferListItem, ApiTransferVehicle, ApiYard } from './inventory';
+import type { ApiAlerts, ApiBatchRow, ApiCountSheet, ApiDamageRow, ApiPickedTask, ApiPickTask, ApiReturnInspection, ApiStockDoc, ApiTransfer, ApiTransferListItem, ApiTransferVehicle, ApiYard } from './inventory';
 import type { ApiOrder } from './orders';
+import { EXPIRY_STAGES, type ApiNearExpiryPage, type ExpiryStage } from './billingStock';
+import { totalOf } from './paging';
 
 const userStub = (id: string | null | undefined, lookups: OrderLookups, fullName?: string | null): User | null =>
   id ? (lookups.users?.get(id) ?? { id, username: id, fullName: fullName || id, roles: [] as UserRole[], phone: '' }) : null;
@@ -89,6 +91,7 @@ export function pickTaskToOrderView(t: ApiPickTask, lookups: OrderLookups = {}):
     creditApprovedAmount: null,
     receiptNo: null,
     invoicedAt: null,
+    invoiceDate: null,
     dueDate: null,
     discrepancyNote: t.discrepancyNote ?? null,
     discrepancyFlaggedAt: null,
@@ -156,6 +159,7 @@ export function pickTaskToOrderView(t: ApiPickTask, lookups: OrderLookups = {}):
         itemId: l.itemId,
         godownId: l.godownId,
         batchNumber: l.batchNumber,
+        lot: l.lot,
         expiryDate: l.expiryDate,
         qtyPhysical: 0,
         qtyReservedInProgress: l.reservedQty,
@@ -196,7 +200,10 @@ export const toCountSheet = (s: ApiCountSheet) => ({
   assignedTo: s.assignedTo,
   assigneeName: s.assigneeName ?? null,
   submittedAt: s.submittedAt ?? null,
-  lines: s.lines.map((l) => ({ id: l.batchId, batchNumber: l.batchNumber, expiryDate: l.expiryDate, itemName: l.itemName, sku: l.sku, uom: l.uom, precision: l.uomPrecision, countedQty: l.countedQty })),
+  lineCount: s.lineCount,
+  countedLines: s.countedLines,
+  lines: s.lines.map((l) => ({ id: l.batchId, lineNo: l.lineNo, batchNumber: l.batchNumber, lot: l.lot ?? null, expiryDate: l.expiryDate, binCode: l.binCode ?? null, itemName: l.itemName, sku: l.sku, uom: l.uom, precision: l.uomPrecision, countedQty: l.countedQty })),
+  ...totalOf(s.pagination),
 });
 
 // ---------------------------------------------------------------- alerts, damage
@@ -222,6 +229,7 @@ export function toAlerts(a: ApiAlerts): { nearExpiryDays: number; count: number;
   const expiring: ExpiryAlert[] = (a.nearExpiry?.items ?? []).map((n) => ({
     batchId: n.batchId,
     batchNumber: n.batchNumber,
+    lot: n.lot ?? null,
     itemId: n.itemId,
     sku: n.sku,
     name: n.itemName,
@@ -252,6 +260,7 @@ export interface AlertsPage {
   expiring: ExpiryAlertRow[];
   /** Every row of the list asked for, across the pages (the other list's is 0: it was not asked). */
   total: number;
+  capped: boolean;
 }
 
 /** A paged alerts answer: like toAlerts, but cost stays null where the service left it out instead of turning into 0. */
@@ -263,6 +272,7 @@ export function toAlertsPage(a: ApiAlerts): AlertsPage {
     lowStock,
     expiring: expiring.map((e) => ({ ...e, valueAtCost: values.get(e.batchId) ?? null })),
     total: (a.lowStock?.pagination.totalItems ?? 0) + (a.nearExpiry?.pagination.totalItems ?? 0),
+    capped: a.lowStock?.pagination.totalCapped === true || a.nearExpiry?.pagination.totalCapped === true,
   };
 }
 
@@ -278,7 +288,7 @@ export const toDamageLog = (d: ApiDamageRow, lookups: OrderLookups = {}): Damage
   loggedAt: d.loggedAt,
   item: { id: d.itemId, sku: d.sku, name: d.itemName, primaryUom: d.uom, uomPrecision: lookups.items?.get(d.itemId)?.uomPrecision ?? 3, lastPurchaseRate: lookups.items?.get(d.itemId)?.lastPurchaseRate ?? 0 },
   godown: { id: d.godownId, name: d.godownName },
-  batch: { id: d.batchId, batchNumber: d.batchNumber },
+  batch: { id: d.batchId, batchNumber: d.batchNumber, lot: d.lot ?? undefined },
   user: userStub(d.loggedBy, lookups),
 });
 
@@ -330,6 +340,7 @@ export function toStockDoc(d: ApiStockDoc): StockDocView {
     uom: l.uom,
     precision: l.uomPrecision,
     batchNumber: l.batchNumber,
+    lot: l.lot ?? null,
     expiryDate: l.expiryDate,
     quarantinedNow: l.quarantinedNow,
   });
@@ -360,7 +371,7 @@ export function toTransferView(t: ApiTransferListItem | ApiTransfer, lookups: Or
       item: known
         ? { ...known, lastPurchaseRate: rate }
         : { id: l.itemId, sku: l.sku, name: l.itemName, primaryUom: l.uom, uomPrecision: 3, hsnCode: '', gstRate: 0, mrp: 0, lastPurchaseRate: rate, reorderLevel: 0, shortCode: null, group: '' },
-      batch: { id: l.batchId, itemId: l.itemId, godownId: t.fromGodownId, batchNumber: l.batchNumber, expiryDate: l.expiryDate, qtyPhysical: 0, qtyReservedInProgress: 0, qtyQuarantinedDamaged: 0 },
+      batch: { id: l.batchId, itemId: l.itemId, godownId: t.fromGodownId, batchNumber: l.batchNumber, lot: l.lot ?? undefined, expiryDate: l.expiryDate, qtyPhysical: 0, qtyReservedInProgress: 0, qtyQuarantinedDamaged: 0 },
     };
   });
   const ewb = one?.ewayBill;
@@ -454,6 +465,7 @@ export const toReturnView = (r: ApiReturnInspection): ReturnView => ({
     tallyStockItem: l.tallyStockItem ?? null,
     item: { ...l.item, wmLink: isWmLink(l.item.wmLink) ? l.item.wmLink : null },
     batchNumber: l.batchNumber ?? null,
+    lot: l.lot ?? null,
     batches: l.batches,
   })),
 });
@@ -485,3 +497,95 @@ export function lowStockItemView(a: LowStockAlert, known?: ItemView): ItemView {
     nextExpiry: null,
   };
 }
+
+// ---------------------------------------------------------------- the pick's wrong batch (S3 A7)
+
+/** One batch the godown may name as picked instead of the line's (WRONG_BATCH): no cost, the lot shown when more than 1. */
+export interface LineBatch {
+  id: string;
+  batchNumber: string;
+  lot: number;
+  expiryDate: string;
+  /** Days from today's business date; 0 or below is expired. Null when an older answer leaves it out. */
+  daysLeft: number | null;
+  /** On the shelf, reserved and quarantined included: what could have been picked. */
+  physical: number;
+}
+
+/** GET /inventory/batches rows for one item at one godown, as the wrong-batch choice lists them. */
+/** A batch of GET /inventory/batches as the stock screens hold it (damage, stock documents, transfers, scan review). */
+export const toItemBatch = (b: ApiBatchRow): ItemBatch => ({
+  id: b.id,
+  itemId: b.item.id,
+  godownId: b.godown.id,
+  batchNumber: b.batchNumber,
+  ...(b.lot !== undefined ? { lot: b.lot } : {}),
+  expiryDate: b.expiryDate,
+  qtyPhysical: b.physical,
+  qtyReservedInProgress: b.reserved,
+  qtyQuarantinedDamaged: b.quarantined,
+});
+
+export const toLineBatch = (b: ApiBatchRow): LineBatch => ({
+  id: b.id,
+  batchNumber: b.batchNumber,
+  lot: b.lot ?? 1,
+  expiryDate: b.expiryDate,
+  daysLeft: b.daysToExpiry ?? null,
+  physical: b.physical,
+});
+
+// ---------------------------------------------------------------- the near-expiry list (A8)
+
+/** One batch of the near-expiry list as the godown's alerts read it: no cost; the stage as the service gave it. */
+export interface NearExpiryRowView {
+  batchId: string;
+  batchNumber: string;
+  lot: number;
+  itemId: string;
+  sku: string;
+  itemName: string;
+  uom: string;
+  precision: number;
+  godownId: string;
+  godownName: string;
+  binCode: string | null;
+  expiryDate: string;
+  /** 0 or below: expired (from the expiry day itself). */
+  daysLeft: number;
+  stage: ExpiryStage | null;
+  qtyFree: number;
+}
+
+export interface NearExpiryPageView {
+  /** The business date the days were counted from, and the book's near-expiry window. */
+  businessDate: string;
+  nearExpiryDays: number;
+  rows: NearExpiryRowView[];
+  /** The next page's cursor; null on the last page (keyset, no total). */
+  nextCursor: string | null;
+}
+
+/** GET /inventory/near-expiry's page: a stage this app does not know reads as none (shown by its days alone). */
+export const toNearExpiryPage = (p: ApiNearExpiryPage): NearExpiryPageView => ({
+  businessDate: p.businessDate,
+  nearExpiryDays: p.nearExpiryDays,
+  nextCursor: p.nextCursor,
+  rows: p.items.map((r) => ({
+    batchId: r.batchId,
+    batchNumber: r.batchNumber,
+    lot: r.lot,
+    itemId: r.itemId,
+    sku: r.sku,
+    itemName: r.itemName,
+    uom: r.uom,
+    precision: r.uomPrecision,
+    godownId: r.godownId,
+    godownName: r.godownName,
+    binCode: r.binCode,
+    expiryDate: r.expiryDate,
+    daysLeft: r.daysLeft,
+    stage: EXPIRY_STAGES.find((s) => s === r.stage) ?? null,
+    qtyFree: r.qtyFree,
+  })),
+});

@@ -4,7 +4,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
 import { interruptedSale, orderBody, paymentBody, type OrderForm } from '../hooks/useBillingActions';
-import { fromApiLevel, invoiceSeries, summaryToOrderView, toApiLevel, toCreditAssessment, toPriceCheck } from './billingViews';
+import { levelOf, levelWords } from '../domain/priceLevels';
+import { invoiceSeries, summaryToOrderView, toCreditAssessment, toPriceCheck } from './billingViews';
 import { configureClient } from './client';
 import { createOrder, previewPrice, type ApiOrderSummary, type ApiPriceCheck } from './orders';
 import { closeCounter, type ApiCustomerCreditCheck } from './receivables';
@@ -36,10 +37,10 @@ const form: OrderForm = {
 
 describe('price levels', () => {
   it('spells the screens’ levels as the API does, and back', () => {
-    expect(toApiLevel('Cash & Carry')).toBe('CASH_AND_CARRY');
-    expect(toApiLevel('Lulu')).toBe('LULU');
-    expect(fromApiLevel('RETAIL')).toBe('Retail');
-    expect(fromApiLevel('SOMETHING_NEW')).toBe('INSTITUTIONAL');
+    // P6e: a level is its code; the channel's level stands in for a customer without one
+    expect(levelOf({ priceLevelCode: null }, 'RETAIL')).toBe('CASH_AND_CARRY');
+    expect(levelOf({ priceLevelCode: 'HOTEL_CHAIN' }, 'LULU')).toBe('HOTEL_CHAIN');
+    expect(levelWords('HOTEL_CHAIN')).toBe('Hotel chain');
   });
 
   it('names each book’s invoice series by channel', () => {
@@ -51,23 +52,27 @@ describe('price levels', () => {
 describe('POST /orders', () => {
   it('sends items and submitToInventory with the API’s level, and nothing the API would refuse', async () => {
     fetchMock.mockResolvedValueOnce(new Response('{}', { status: 400 }));
-    await createOrder(orderBody({ ...form, priceLevel: 'Cash & Carry' })).catch(() => undefined);
+    await createOrder(orderBody({ ...form, priceLevel: 'CASH_AND_CARRY' })).catch(() => undefined);
     const body = sent();
     expect(urlOf().pathname).toBe('/api/orders');
     expect(body.priceLevel).toBe('CASH_AND_CARRY');
     expect(body.submitToInventory).toBe(true);
-    expect(body.items).toEqual([{ itemId: 'item-mcc9mm', godownId: 'gdn-chk', quantity: 2, unitPrice: 135, rateReason: null, rateNote: null }]);
+    // 0.1.0 (A7): the batch choice always travels (null: earliest expiry), the shelf note only with a chosen batch
+    expect(body.items).toEqual([{ itemId: 'item-mcc9mm', godownId: 'gdn-chk', quantity: 2, unitPrice: 135, rateReason: null, rateNote: null, chosenBatchId: null, shelfNote: null }]);
     const allowed = ['orderId', 'customerId', 'priceLevel', 'channel', 'channelReason', 'deliveryRequired', 'paymentMode', 'priority', 'wantedBy', 'creditRequestNote', 'submitToInventory', 'discountAmount', 'discountReason', 'discountNote', 'items'];
     expect(Object.keys(body).filter((k) => !allowed.includes(k))).toEqual([]);
     expect(body).not.toHaveProperty('lines');
     expect(body).not.toHaveProperty('isDraft');
   });
 
-  it('a price preview line carries no godown', async () => {
+  it('a price preview line carries its godown only when it has one (0.1.0, A6: the route takes it now)', async () => {
     fetchMock.mockResolvedValueOnce(new Response('{}', { status: 400 }));
     await previewPrice({ customerId: 'cust-002', priceLevel: 'INSTITUTIONAL', items: [{ itemId: 'item-mcc9mm', quantity: 1, unitPrice: 130 }] }).catch(() => undefined);
     expect(urlOf().pathname).toBe('/api/orders/price-preview');
     expect(sent().items[0]).not.toHaveProperty('godownId');
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 400 }));
+    await previewPrice({ customerId: 'cust-002', priceLevel: 'INSTITUTIONAL', items: [{ itemId: 'item-mcc9mm', godownId: 'gdn-chk', quantity: 1, unitPrice: 130 }] }).catch(() => undefined);
+    expect(sent(1).items[0].godownId).toBe('gdn-chk');
   });
 });
 
@@ -99,7 +104,7 @@ describe('the counter', () => {
 describe('answers in the screens’ shapes', () => {
   it('a register row reads as an order with its line count', () => {
     const row: ApiOrderSummary = {
-      id: 'ord-1', companyId: 'CTL', orderNo: 'ORD-2026-0075', invoiceNo: null, invoicedAt: null, channel: 'INSTITUTIONAL', channelReason: null, seriesPrefix: 'CW',
+      id: 'ord-1', companyId: 'CTL', orderNo: 'ORD-2026-0075', invoiceNo: null, invoicedAt: null, invoiceDate: null, channel: 'INSTITUTIONAL', channelReason: null, seriesPrefix: 'CW',
       customerId: 'cust-002', customerName: 'ABC Food Services', status: 'CREDIT_HOLD', priority: 'STANDARD', paymentMode: 'CREDIT', deliveryRequired: true, wantedBy: '2026-11-17',
       discountAmount: 0, grandTotal: 1200, amountReceived: 0, creditAmount: 0, priceHoldReasons: [], creditStatus: 'BLOCKED', creditReasons: ['Exceeds credit limit by ₹26.00'],
       creditRequestNote: null, discrepancyNote: null, discrepancyReasons: [], recheckReason: null, deliveryTripId: null, tripNumber: null, vehicleReg: null, itemCount: 3,

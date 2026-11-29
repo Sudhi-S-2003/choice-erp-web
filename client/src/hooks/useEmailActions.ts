@@ -1,52 +1,64 @@
-// The customer e-mail writes, on notification-email-service (Stage 7). Each answers in the narrow shape the screens read.
-// A body keeps only the fields the service takes (api/email.ts), and a refused template comes back with the service's own
-// list of problems as its message.
+// The e-mail writes (P8 phase 3) on notification-email-service, and a customer's address on customer-receivables-service.
+// Each refreshes only the live answers that show what it changed (hooks/liveCache.ts), after a refusal too: a refusal
+// such as DRAFT_CHANGED or INVALID_MESSAGE_STATE means what is on screen is out of date. Screens call these, never
+// api/email.ts directly. A body keeps only the fields the service takes (api/email.ts).
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import type { EmailSettingsBody, NoticeBody } from '../api/email';
-import { ApiError } from '../api/errors';
-import type { EmailEvent } from '../types';
-import { LIVE } from './useApi';
+import type { ContentBody, EmailSettingsBody, LayoutContentBody, NewTemplateBody, NoticeBody, TemplatePatch } from '../api/email';
+import { invalidateLive, type LiveScope } from './liveCache';
 
-const loadLive = () => import('../api/billingLive');
+const loadEmail = () => import('../api/email');
+type EmailApi = Awaited<ReturnType<typeof loadEmail>>;
 
-export interface EmailActions {
-  requeue: (ids: string[], actorId: string) => Promise<{ requeued: number }>;
-  runScheduled: () => Promise<{ overdue: number; statements: number; skipped: number }>;
-  updateCustomerEmail: (customerId: string, value: string, actorId: string) => Promise<{ email: string | null }>;
-  updateSettings: (body: EmailSettingsBody, actorId: string) => Promise<unknown>;
-  saveTemplate: (event: EmailEvent, draft: { subject: string; body: string }, actorId: string) => Promise<unknown>;
-  resetTemplate: (event: EmailEvent, actorId: string) => Promise<unknown>;
-  sendNotice: (input: NoticeBody, actorId: string) => Promise<{ noticeNo: string; queued: number; skipped: number }>;
-}
-
-/** 422 TEMPLATE_INVALID lists its problems in `details.errors`: those are the message the person needs. */
-function templateProblems(e: unknown): never {
-  if (e instanceof ApiError && e.code === 'TEMPLATE_INVALID') {
-    const errors = (e.details as { errors?: unknown } | null)?.errors;
-    if (Array.isArray(errors) && errors.length) throw new ApiError({ status: e.status, code: e.code, message: errors.map(String).join('; '), details: e.details, requestId: e.requestId });
-  }
-  throw e;
-}
-
-function liveActions(refresh: () => void): EmailActions {
-  const after = async <T>(p: Promise<T>) => {
-    const r = await p;
-    refresh();
-    return r;
-  };
-  return {
-    requeue: async (ids) => after((await loadLive()).requeueEmails(ids)),
-    runScheduled: async () => after((await loadLive()).runScheduledEmails()),
-    updateCustomerEmail: async (customerId, value) => after((await loadLive()).updateCustomerEmail(customerId, value)),
-    updateSettings: async (body) => after((await loadLive()).updateEmailSettings(body)),
-    saveTemplate: async (event, draft) => after((await loadLive()).saveEmailTemplate(event, draft).catch(templateProblems)),
-    resetTemplate: async (event) => after((await loadLive()).resetEmailTemplate(event)),
-    sendNotice: async (input) => after((await loadLive()).sendNotice(input)),
-  };
-}
-
-export function useEmailActions(): EmailActions {
+export function useEmailActions() {
   const qc = useQueryClient();
-  return useMemo(() => liveActions(() => void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE })), [qc]);
+  return useMemo(() => {
+    const write =
+      (...scopes: LiveScope[]) =>
+      async <T>(run: (m: EmailApi) => Promise<T>): Promise<T> => {
+        try {
+          return await run(await loadEmail());
+        } finally {
+          void invalidateLive(qc, ...scopes);
+        }
+      };
+    const messages = write('emailMessages');
+    const templates = write('emailTemplates');
+    return {
+      // The outbox
+      resend: (id: string) => messages((m) => m.resendMessage(id)),
+      cancel: (id: string, reason: string) => messages((m) => m.cancelMessage(id, reason)),
+      requeue: (ids: readonly string[]) => messages((m) => m.requeueMessages(ids)),
+      runScheduled: () => messages((m) => m.runScheduled()),
+      // A customer's address: the customer's screens and the outbox's list of customers without one
+      updateCustomerEmail: (customerId: string, value: string) => write('customers', 'emailMessages')((m) => m.updateCustomerEmail(customerId, value)),
+      // Settings
+      updateSettings: (body: EmailSettingsBody) => write('emailSettings')((m) => m.updateEmailSettings(body)),
+      pause: (reason: string) => write('emailSettings')((m) => m.pauseSending(reason)),
+      resume: () => write('emailSettings', 'emailMessages')((m) => m.resumeSending()),
+      // Templates, drafts and versions
+      createTemplate: (body: NewTemplateBody) => templates((m) => m.createTemplate(body)),
+      updateTemplate: (key: string, patch: TemplatePatch) => templates((m) => m.updateTemplate(key, patch)),
+      deleteTemplate: (key: string) => templates((m) => m.deleteTemplate(key)),
+      saveDraft: (key: string, revision: number, content: ContentBody) => templates((m) => m.saveDraft(key, revision, content)),
+      discardDraft: (key: string) => templates((m) => m.discardDraft(key)),
+      resetDraft: (key: string) => templates((m) => m.resetDraft(key)),
+      publish: (key: string, revision: number, changeNote: string) => templates((m) => m.publishTemplate(key, revision, changeNote)),
+      restore: (key: string, n: number, revision: number) => templates((m) => m.restoreVersion(key, n, revision)),
+      // A test is a message in the outbox too
+      sendTest: (key: string) => write('emailMessages')((m) => m.sendTestEmail(key)),
+      // Layouts: a template list names its layout
+      createLayout: (key: string, name: string, content: LayoutContentBody, isDefault: boolean) => write('emailLayouts')((m) => m.createLayout(key, name, content, isDefault)),
+      updateLayout: (key: string, patch: { name?: string; content?: LayoutContentBody; isDefault?: true }) => write('emailLayouts', 'emailTemplates')((m) => m.updateLayout(key, patch)),
+      deleteLayout: (key: string) => write('emailLayouts', 'emailTemplates')((m) => m.deleteLayout(key)),
+      // Who does not get e-mail
+      removeSuppression: (id: string, reason: string) => write('emailBlocked')((m) => m.removeSuppression(id, reason)),
+      setOptOut: (customerId: string, optedOut: boolean, reason: string) => write('emailBlocked')((m) => m.setOptOut(customerId, optedOut, reason)),
+      // Notices: each one writes its e-mails into the outbox
+      sendNotice: (input: NoticeBody) => write('notices', 'emailMessages')((m) => m.sendNotice(input)),
+      resumeNotice: (id: string) => write('notices')((m) => m.resumeNotice(id)),
+    };
+  }, [qc]);
 }
+
+export type EmailActions = ReturnType<typeof useEmailActions>;

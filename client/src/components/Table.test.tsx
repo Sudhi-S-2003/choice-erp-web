@@ -2,7 +2,7 @@
 // readers, rows that open by keyboard, one empty row and one loading row across every column, and the two densities.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { nextSort, ownTextSize, Table, TableEmpty, TableLoading, TBody, TD, TFoot, TH, THead, TR } from './Table';
+import { fixedTableMin, nextSort, ownTextSize, Table, TableEmpty, TableLoading, TBody, TD, TFoot, TH, THead, TR } from './Table';
 
 const html = (node: React.ReactNode) => renderToStaticMarkup(<>{node}</>);
 /** The class attribute of the first element with this tag (`th` does not match `<thead`). React writes `colSpan` as is. */
@@ -328,5 +328,27 @@ describe('joined rows', () => {
       </table>,
     );
     expect(markup).toContain('!border-t-0');
+  });
+});
+
+describe('a fixed-layout table works out its own minimum width (27 Nov 2026: long names painted over the next column)', () => {
+  it('adds the fixed columns and 12rem for each column without a width', () => {
+    expect(fixedTableMin(['10rem', undefined, '8rem'], '12rem')).toBe('calc(10rem + 8rem + 12rem)');
+  });
+
+  it('never goes under the min-w the screen gives', () => {
+    expect(fixedTableMin(['10rem', undefined], '12rem', 'min-w-[940px]')).toBe('max(940px, calc(10rem + 12rem))');
+  });
+
+  it('puts the minimum on the table, and keeps a larger one passed in style', () => {
+    const html = renderToStaticMarkup(
+      <Table style={{ minWidth: '70rem' }}>
+        <THead>
+          <TH>Item</TH>
+          <TH width="10rem">Batch</TH>
+        </THead>
+      </Table>,
+    );
+    expect(html).toContain('min-width:max(70rem, calc(10rem + 12rem))');
   });
 });

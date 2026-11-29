@@ -1,8 +1,8 @@
 // The seven desks' routes, each under its own layout, mounted by real/Desks.tsx.
-import { lazy, useEffect } from 'react';
-import { Navigate, Route, useLocation } from 'react-router-dom';
+import { lazy } from 'react';
+import { Navigate, Route } from 'react-router-dom';
 import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout, PurchaseLayout, SecurityLayout } from '../layouts/Layouts';
-import { scrollIntoViewSmart } from '../lib/scroll';
+import { useScrollMemory } from '../lib/scrollMemory';
 
 // Every screen loads the first time it opens, so a desk downloads only the screens it uses (a driver on a phone does not
 // fetch the billing and supervisor screens). layouts/Layouts.tsx wraps each screen in ScreenBoundary, which shows a
@@ -10,6 +10,7 @@ import { scrollIntoViewSmart } from '../lib/scroll';
 const CashLists = lazy(() => import('../modules/admin/CashLists'));
 const CashStockApprovals = lazy(() => import('../modules/admin/CashStockApprovals'));
 const CreditOverrides = lazy(() => import('../modules/admin/CreditOverrides'));
+const CreditAllowances = lazy(() => import('../modules/admin/CreditAllowances'));
 const CompanyMaster = lazy(() => import('../modules/admin/CompanyMaster'));
 const Godowns = lazy(() => import('../modules/admin/Godowns'));
 const OpeningBalances = lazy(() => import('../modules/admin/OpeningBalances'));
@@ -25,6 +26,7 @@ const SettingsPage = lazy(() => import('../modules/admin/SettingsPage'));
 const PriceLists = lazy(() => import('../modules/admin/PriceLists'));
 const PriceApprovals = lazy(() => import('../modules/admin/PriceApprovals'));
 const TallySync = lazy(() => import('../modules/admin/TallySync'));
+const ExternalApps = lazy(() => import('../modules/admin/ExternalApps'));
 const CounterClosing = lazy(() => import('../modules/billing/CounterClosing'));
 const CreditNotes = lazy(() => import('../modules/billing/CreditNotes'));
 const NewCreditNote = lazy(() => import('../modules/billing/CreditNotes').then((m) => ({ default: m.NewCreditNote })));
@@ -38,6 +40,10 @@ const DispatchBoard = lazy(() => import('../modules/billing/DispatchBoard'));
 const OrderEntry = lazy(() => import('../modules/billing/OrderEntry'));
 const OrderList = lazy(() => import('../modules/billing/OrderList'));
 const ProductCodes = lazy(() => import('../modules/billing/ProductCodes'));
+// 0.1.0 step 3 (W1, A8): billing's near-expiry list
+const NearExpiry = lazy(() => import('../modules/billing/NearExpiry'));
+// Web 0.1.0 (26 Nov 2026): billing's e-Invoices & e-Way Bills (the statutory registers and the retry queues)
+const StatutoryRegister = lazy(() => import('../modules/billing/StatutoryRegister'));
 const CrewBoard = lazy(() => import('../modules/staff/CrewBoard'));
 const RunSheet = lazy(() => import('../modules/driver/RunSheet'));
 const StopDelivery = lazy(() => import('../modules/driver/StopDelivery'));
@@ -56,8 +62,16 @@ const Receiving = lazy(() => import('../modules/purchase/Receiving'));
 const SupplierLedger = lazy(() => import('../modules/purchase/SupplierLedger'));
 const Suppliers = lazy(() => import('../modules/purchase/Suppliers'));
 const Items = lazy(() => import('../modules/purchase/Items'));
+const ItemLists = lazy(() => import('../modules/purchase/ItemLists'));
 const DamageLogger = lazy(() => import('../modules/inventory/DamageLogger'));
-const EmailAdmin = lazy(() => import('../modules/email/EmailAdmin'));
+// P8 phase 3: the e-mail screens (templates, layouts, settings, the outbox and its frozen messages)
+const EmailArea = lazy(() => import('../modules/email/EmailArea'));
+const EmailSettings = lazy(() => import('../modules/email/EmailSettings'));
+const EmailLayoutEditor = lazy(() => import('../modules/email/LayoutEditor'));
+const EmailLayouts = lazy(() => import('../modules/email/LayoutList'));
+const EmailMessage = lazy(() => import('../modules/email/MessagePage'));
+const EmailTemplateEditor = lazy(() => import('../modules/email/TemplateEditor'));
+const EmailTemplates = lazy(() => import('../modules/email/TemplateList'));
 const Outbox = lazy(() => import('../modules/email/Outbox'));
 const NewProducts = lazy(() => import('../modules/scan/NewProducts'));
 const ScanDesk = lazy(() => import('../modules/scan/ScanDesk'));
@@ -74,19 +88,27 @@ const Returns = lazy(() => import('../modules/inventory/Returns'));
 const InspectReturn = lazy(() => import('../modules/inventory/Returns').then((m) => ({ default: m.InspectReturn })));
 const StockDocs = lazy(() => import('../modules/inventory/StockDocs'));
 const StockView = lazy(() => import('../modules/inventory/StockView'));
+// 0.1.0 step 3 (W2): the neutral near-expiry link, Supervisor > Rate changes and Supervisor > Jobs
+const NearExpiryRedirect = lazy(() => import('./NearExpiryRedirect'));
+const LicenceRedirect = lazy(() => import('./LicenceRedirect'));
+const RateChanges = lazy(() => import('../modules/admin/RateChanges'));
+const Jobs = lazy(() => import('../modules/admin/Jobs'));
+// Web 0.1.0 (26 Nov 2026): the screens for routes the web had none for
+const StaffAudit = lazy(() => import('../modules/management/StaffAudit'));
+const StaffAnnouncements = lazy(() => import('../modules/notifications/StaffAnnouncements'));
+const DayEndFigures = lazy(() => import('../modules/management/DayEndFigures'));
+// Web 0.1.0 (support-service): Help's manage pages
+const GuideList = lazy(() => import('../modules/admin/guides/GuideList'));
+const GuideEditor = lazy(() => import('../modules/admin/guides/GuideEditor'));
+const ReaderGroups = lazy(() => import('../modules/admin/guides/ReaderGroups'));
+const ReaderGroupPage = lazy(() => import('../modules/admin/guides/ReaderGroups').then((m) => ({ default: m.ReaderGroupPage })));
+const GuideTags = lazy(() => import('../modules/admin/guides/GuideTags'));
 
-/** Drill-downs jump between long pages: start each new screen at the top (or at its #anchor). */
-export function useScrollReset() {
-  const { pathname, hash } = useLocation();
-  useEffect(() => {
-    if (!hash) {
-      window.scrollTo(0, 0);
-      return;
-    }
-    const t = setTimeout(() => scrollIntoViewSmart(document.getElementById(hash.slice(1))), 100); // after the data renders
-    return () => clearTimeout(t);
-  }, [pathname, hash]);
-}
+/**
+ * Drill-downs jump between long pages: each new screen starts at the top (or at its #anchor), and Back returns to where the
+ * list was left (lib/scrollMemory.ts; 29 Nov 2026, it used to go to the top on Back too).
+ */
+export const useScrollReset = useScrollMemory;
 
 /**
  * The desks' routes, to put inside a <Routes>. Staff and roles are main screens (/admin/staff, /admin/roles in
@@ -111,11 +133,14 @@ export function deskRoutes() {
         <Route path="/billing/credit-notes/new" element={<NewCreditNote />} />
         <Route path="/billing/office-cash" element={<OfficeCash />} />
         <Route path="/billing/codes" element={<ProductCodes />} />
+        <Route path="/billing/near-expiry" element={<NearExpiry />} />
+        <Route path="/billing/statutory" element={<StatutoryRegister />} />
         <Route path="/billing/crew" element={<CrewBoard desktop />} />
         {/* F: scan customer orders; the customer e-mail outbox (billing, the supervisor, the MD read-only). */}
         <Route path="/billing/scan" element={<ScanDesk kind="CUSTOMER_ORDER" />} />
         <Route path="/billing/scan/:id" element={<ScanReviewPage kind="CUSTOMER_ORDER" />} />
         <Route path="/billing/email" element={<Outbox />} />
+        <Route path="/billing/email/:id" element={<EmailMessage />} />
         {/* Billing, the supervisor and the MD; the page offers each role its own reports. */}
         <Route path="/reports" element={<Reports />} />
       </Route>
@@ -131,6 +156,7 @@ export function deskRoutes() {
         <Route path="/purchase/bills" element={<Bills />} />
         <Route path="/purchase/payments" element={<Payments />} />
         <Route path="/purchase/items" element={<Items />} />
+        <Route path="/purchase/item-lists" element={<ItemLists />} />
         <Route path="/purchase/suppliers" element={<Suppliers />} />
         <Route path="/purchase/suppliers/:id" element={<SupplierLedger />} />
         <Route path="/purchase/reports" element={<Reports />} />
@@ -143,6 +169,8 @@ export function deskRoutes() {
       <Route element={<ManagementLayout />}>
         <Route path="/management" element={<Navigate to="/management/dashboard" replace />} />
         <Route path="/management/dashboard" element={<Dashboard />} />
+        {/* Web 0.1.0: day-end figures (GET /analytics/snapshots) */}
+        <Route path="/management/day-end" element={<DayEndFigures />} />
       </Route>
       <Route element={<InventoryLayout />}>
         <Route path="/inventory" element={<Navigate to="/inventory/queue" replace />} />
@@ -178,11 +206,14 @@ export function deskRoutes() {
       <Route element={<AdminLayout />}>
         <Route path="/admin" element={<Navigate to="/admin/overrides" replace />} />
         <Route path="/admin/overrides" element={<CreditOverrides />} />
+        {/* 0.1.0 (S2): the supervisor's credit allowances (the MD reads them) */}
+        <Route path="/admin/credit-allowances" element={<CreditAllowances />} />
         <Route path="/admin/purchase-approvals" element={<PurchaseApprovals />} />
         <Route path="/admin/stocktake" element={<StockTake />} />
         <Route path="/admin/cash-stock-approvals" element={<CashStockApprovals />} />
         <Route path="/admin/settings/cash" element={<CashLists />} />
         <Route path="/admin/settings/tally" element={<TallySync />} />
+        <Route path="/admin/settings/external-apps" element={<ExternalApps />} />
         <Route path="/admin/stock" element={<StockView desktop />} />
         <Route path="/admin/settings" element={<SettingsPage />} />
         <Route path="/admin/settings/company" element={<CompanyMaster />} />
@@ -197,9 +228,34 @@ export function deskRoutes() {
         <Route path="/admin/fleet" element={<FleetBoard />} />
         <Route path="/admin/vehicles" element={<Vehicles />} />
         <Route path="/admin/vehicles/:id" element={<VehiclePage />} />
-        <Route path="/admin/email" element={<EmailAdmin />} />
-        <Route path="/admin/email/:tab" element={<EmailAdmin />} />
+        {/* P8 phase 3: E-mail. The service's own alerts link to /admin/email/settings, /templates and /outbox */}
+        <Route path="/admin/email" element={<EmailArea />} />
+        <Route path="/admin/email/templates" element={<EmailTemplates />} />
+        <Route path="/admin/email/templates/:key" element={<EmailTemplateEditor />} />
+        <Route path="/admin/email/layouts" element={<EmailLayouts />} />
+        <Route path="/admin/email/layouts/:key" element={<EmailLayoutEditor />} />
+        <Route path="/admin/email/settings" element={<EmailSettings />} />
+        <Route path="/admin/email/outbox" element={<Outbox />} />
+        <Route path="/admin/email/outbox/:id" element={<EmailMessage />} />
+        {/* 0.1.0 step 3 (A9, jobs): the rate-change log and each service's background jobs */}
+        <Route path="/admin/rate-changes" element={<RateChanges />} />
+        <Route path="/admin/jobs" element={<Jobs />} />
+        {/* Web 0.1.0: the staff audit log (GET /staff/audit) */}
+        <Route path="/admin/staff-audit" element={<StaffAudit />} />
+        {/* Web 0.1.0: staff announcements (GET and POST /notifications), off the notifications page */}
+        <Route path="/admin/announcements" element={<StaffAnnouncements />} />
+        {/* Web 0.1.0 (support-service): Help's manage pages: the guides, their editor, the reader groups and the tags (blog:post_manage) */}
+        <Route path="/admin/blogs" element={<GuideList />} />
+        <Route path="/admin/blogs/new" element={<GuideEditor />} />
+        <Route path="/admin/blogs/groups" element={<ReaderGroups />} />
+        <Route path="/admin/blogs/groups/:id" element={<ReaderGroupPage />} />
+        <Route path="/admin/blogs/tags" element={<GuideTags />} />
+        <Route path="/admin/blogs/:id" element={<GuideEditor />} />
       </Route>
+      {/* 0.1.0 (A8): the stock notes' and "Push these" link, resolved per person to billing's or the godown's list */}
+      <Route path="/near-expiry" element={<NearExpiryRedirect />} />
+      {/* 0.1.0 (M13): the licence reminder's link, to the person's staff page for whoever manages staff */}
+      <Route path="/licence" element={<LicenceRedirect />} />
     </>
   );
 }

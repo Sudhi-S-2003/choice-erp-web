@@ -1,22 +1,28 @@
 // D: the fleet board (supervisor and MD). Each yard with the vehicles parked there and their state,
 // what is on the road (trips and G2G transfers), and per vehicle the location history: date, journey,
 // person, taken from → parked at, with location mismatches highlighted. The supervisor also manages
-// the yard master here (add, rename, remove an empty yard) and corrects a vehicle's yard with a reason.
-import { AlertTriangle, ArrowRight, CarFront, History, MapPin, Pencil, Plus, Trash2, Truck, Wrench } from 'lucide-react';
+// the yard master here (modules/admin/Yards.tsx: yards and staging bays) and corrects a vehicle's yard with a reason.
+import { AlertTriangle, ArrowRight, CarFront, History, MapPin, Truck, Wrench } from 'lucide-react';
 import { useId, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { LoadFailed } from '../../components/messages';
-import { Badge, Button, EmptyState, Modal, PageHeader, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, Tooltip, TR, confirm, cx, type Tone } from '../../components/ui';
+import { Badge, Button, EmptyState, Modal, PageHeader, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, Tooltip, TR, cx, type Tone } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useFleetBoard, useVehicleHistory, useYards } from '../../hooks/useApi';
-import { countOf, formatDateTime, formatKm } from '../../lib/format';
+import { countOf, formatKm } from '../../lib/format';
+import { businessToday, formatInstant } from '../../lib/time';
+import { isRangeSet } from '../../components/DateRangeField';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { withParam } from '../../domain/listParams';
+import { range, useListFilters } from '../../hooks/useListFilters';
 import type { BoardVehicleView } from '../../api/logisticsViews';
 import { useLogisticsActions } from '../../hooks/useLogisticsActions';
 import type { VehicleState, VehicleStatusView } from '../../domain/yards';
-import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
+import { YardMaster } from './Yards';
 
 const STATE_TONE: Record<VehicleState, Tone> = {
   FREE: 'emerald',
@@ -28,20 +34,15 @@ const STATE_TONE: Record<VehicleState, Tone> = {
 };
 
 export default function FleetBoard() {
-  const { can, id: actorId } = useActor();
+  const { can } = useActor();
   // Yards are the supervisor's to manage; the MD views the board.
   const supervisor = can(DESK_ACCESS.yardManage);
   const { data: board, error, refetch } = useFleetBoard();
   const [params, setParams] = useSearchParams();
   const selected = params.get('vehicle');
-  const select = (id: string | null) => setParams(id ? { vehicle: id } : {}, { replace: true });
+  // The vehicle beside the history's days and the yard list's filters, which stay as they are (27 Nov 2026)
+  const select = (id: string | null) => setParams((p) => withParam(p, 'vehicle', id), { replace: true });
   const [correcting, setCorrecting] = useState<VehicleStatusView | null>(null);
-  const [newYard, setNewYard] = useState('');
-
-  const logistics = useLogisticsActions();
-  const add = useAction(() => logistics.createYard(newYard, actorId));
-  const rename = useAction((v: { id: string; name: string }) => logistics.renameYard(v.id, v.name, actorId));
-  const remove = useAction((id: string) => logistics.removeYard(id, actorId));
 
   const header = (
     <PageHeader
@@ -51,7 +52,7 @@ export default function FleetBoard() {
       actions={
         board && board.mismatches > 0 ? (
           <Badge tone="rose" className="px-3 py-1 text-xs">
-            <AlertTriangle className="h-3.5 w-3.5" /> {countOf(board.mismatches, 'location mismatch', 'location mismatches')}
+            <AlertTriangle className="h-3.5 w-3.5" /> {countOf(board.mismatches, 'location mismatch', 'location mismatches', board.mismatchesCapped)}
           </Badge>
         ) : undefined
       }
@@ -66,20 +67,6 @@ export default function FleetBoard() {
       </div>
     );
   }
-
-  const onRename = async (id: string, current: string) => {
-    const name = await askNote({ title: `Rename ${current}`, label: 'New name', initial: current, confirmLabel: 'Rename' });
-    if (name && name.trim() !== current) rename.mutate({ id, name: name.trim() }, { onSuccess: (y) => toast.success(`${current} is now ${y.name}.`) });
-  };
-  const onRemove = async (id: string, name: string) => {
-    const ok = await confirm({
-      title: `Remove ${name}?`,
-      message: 'It leaves the list of yards; journeys already recorded there keep its name. It cannot be brought back from here: add a new yard instead.',
-      confirmLabel: 'Remove yard',
-      tone: 'danger',
-    });
-    if (ok) remove.mutate(id, { onSuccess: () => toast.info(`${name} removed.`) });
-  };
 
   const VehicleRow = ({ v }: { v: BoardVehicleView }) => (
     <li className={cx('flex flex-wrap items-center gap-2 px-3 py-2.5', selected === v.id && 'bg-trip-100')}>
@@ -128,36 +115,6 @@ export default function FleetBoard() {
                 <span className="min-w-0 break-words font-semibold text-slate-900">{y.name}</span>
                 <span className="whitespace-nowrap text-xs text-slate-600">{countOf(y.vehicles.length, 'vehicle')}</span>
               </div>
-              {supervisor && (
-                <div className="flex shrink-0 gap-1">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    offline="pause"
-                   
-                    busy={rename.isPending && rename.variables?.id === y.id}
-                    busyLabel={<span className="sr-only">Renaming…</span>}
-                    onClick={() => onRename(y.id, y.name)}
-                    aria-label={`Rename ${y.name}`}
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    offline="pause"
-                    className="text-rose-700"
-                    disabled={y.vehicles.length > 0 || board.vehicles.some((v) => v.yardId === y.id)}
-                    busy={remove.isPending && remove.variables === y.id}
-                    busyLabel={<span className="sr-only">Removing…</span>}
-                    tooltip={board.vehicles.some((v) => v.yardId === y.id) ? 'A yard with vehicles recorded there cannot be removed' : `Remove ${y.name}`}
-                    onClick={() => void onRemove(y.id, y.name)}
-                    aria-label={`Remove ${y.name}`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              )}
             </div>
             {y.vehicles.length === 0 ? (
               <p className="px-4 py-5 text-center text-sm text-slate-400">No vehicle parked here.</p>
@@ -199,40 +156,20 @@ export default function FleetBoard() {
           </section>
         )}
 
-        {supervisor && (
-          <section className="card flex flex-col justify-center gap-2 p-4">
-            <span className="label">Add a yard</span>
-            <div className="flex gap-2">
-              <input className="input" aria-label="New yard name" value={newYard} onChange={(e) => setNewYard(e.target.value)} placeholder="e.g. Chackai back yard" maxLength={40} />
-              <Button
-                disabled={!newYard.trim()}
-                busy={add.isPending}
-                busyLabel="Adding…"
-                onClick={() =>
-                  add.mutate(undefined, {
-                    onSuccess: (y) => {
-                      toast.success(`${y.name} added.`);
-                      setNewYard('');
-                    },
-                  })
-                }
-              >
-                <Plus className="h-4 w-4" /> Add
-              </Button>
-            </div>
-            <p className="text-xs text-slate-600">Only the supervisor adds, renames and removes yards. A yard can be removed once no vehicle is recorded there.</p>
-          </section>
-        )}
       </div>
 
       <LocationHistory vehicleId={selected} vehicles={board.vehicles} onSelect={select} />
+      {supervisor && <YardMaster />}
       <CorrectYardModal vehicle={correcting} onClose={() => setCorrecting(null)} />
     </div>
   );
 }
 
 function LocationHistory({ vehicleId, vehicles, onSelect }: { vehicleId: string | null; vehicles: VehicleStatusView[]; onSelect: (id: string | null) => void }) {
-  const { data } = useVehicleHistory(vehicleId);
+  // The journeys begun between two business days, asked of the server; in the address (27 Nov 2026)
+  const f = useListFilters({ began: range('beganFrom', 'beganTo') });
+  const began = f.values.began;
+  const { data } = useVehicleHistory(vehicleId, began);
   return (
     <section id="history" className="mt-6">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -246,19 +183,27 @@ function LocationHistory({ vehicleId, vehicles, onSelect }: { vehicleId: string 
               type="button"
               aria-pressed={v.id === vehicleId}
               onClick={() => onSelect(v.id)}
-              className={cx('rounded-lg px-2.5 py-1 font-mono text-xs font-semibold ring-1 ring-inset', v.id === vehicleId ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-slate-700 ring-slate-300 hover:bg-slate-50')}
+              className={cx('inline-flex min-h-[32px] items-center rounded-lg px-2.5 py-1 font-mono text-xs font-semibold ring-1 ring-inset focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[48px]', v.id === vehicleId ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-slate-700 ring-slate-300 hover:bg-slate-50')}
             >
               {v.regNumber}
             </button>
           ))}
         </div>
       </div>
+      {vehicleId && (
+        <SearchFilterBar
+          className="mb-3"
+          dates={[{ id: 'began', label: 'Journey began', placeholder: 'Began any day', value: began, onChange: (r) => f.set('began', r), max: businessToday() }]}
+          onClear={f.clear}
+          keysName="Location history"
+        />
+      )}
       {/* The vehicle chips pick whose journeys show: the rows keep their place and their columns as the choice changes */}
       <ResultsRegion>
         {!vehicleId || !data ? (
           <EmptyState icon={<CarFront className="h-7 w-7" />} title="Pick a vehicle" hint="Its journeys appear here: who took it from which yard, and where it was parked." />
         ) : data.rows.length === 0 ? (
-          <EmptyState icon={<CarFront className="h-7 w-7" />} title={`${data.vehicle.regNumber} has no journeys yet`} />
+          <FilteredEmpty filtered={isRangeSet(began)} noun="journeys" onClear={f.clear} empty={{ icon: <CarFront className="h-7 w-7" />, title: `${data.vehicle.regNumber} has no journeys yet` }} />
         ) : (
           <TableScroll label="Fleet" className="card" floatingHeader>
             <Table className="min-w-[54rem]">
@@ -273,7 +218,7 @@ function LocationHistory({ vehicleId, vehicles, onSelect }: { vehicleId: string 
                 {data.rows.map((r) => (
                   <TR key={r.id} hover={false} className={cx(r.mismatch && 'bg-alert-50')}>
                     <TD nowrap className="text-slate-600">
-                      {formatDateTime(r.at)}
+                      {formatInstant(r.at)}
                     </TD>
                     <TD>
                       {r.kind === 'CORRECTION' ? <Badge tone="violet">Correction</Badge> : <span className="font-mono text-xs font-semibold">{r.journey}</span>}

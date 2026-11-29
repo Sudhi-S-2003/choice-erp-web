@@ -1,41 +1,72 @@
-// Customer e-mail on notification-email-service (port 4009): the outbox and what happened to each message, the sender and
-// the event switches, the templates, and notices to customers. A customer's address is on customer-receivables-service.
-// Shapes are the real answers (the staging traces and the service's DTOs). Paths come from ./endpoints.ts.
+// Customer and staff e-mail on notification-email-service (port 4009), release 0.1.0 (P8, the template engine): the
+// outbox of frozen messages, templates with drafts and versions, layouts, the settings, suppressed addresses, notice
+// opt-outs and notices to customers. A customer's own address is on customer-receivables-service.
 //
-// Where the service differs from 07-CROSS-CUTTING-SERVICES.md (the service is the truth):
-// - There is no POST /email/send and no email:send permission. Document e-mails (order confirmation, invoice, receipt,
-//   credit warning and hold, delivery) queue themselves once per document; overdue reminders and statements come from the
-//   sweep. A one-off message to a customer is a notice to that one customer; sending a stored e-mail again is a requeue.
-// - The outbox filters on a CSV of eleven statuses, one event, a customer, a subject search and a date range. It pages by
-//   offset, where page 1 also carries the whole book's count per status, or by cursor (`nextCursor`).
-// - Merge fields are {{field}}. Single braces are literal text and would be mailed as they are.
-// - Neither a requeue nor a notice takes an idempotency key: a repeated requeue is refused (409 INVALID_MESSAGE_STATE),
-//   and a repeated notice is a second notice with its own number. The screens hold the button while a call is out.
-// - Every body is checked strictly (an unknown key is a 400), so each body below names exactly the fields the service takes.
+// Shapes are the service's own, read from the working tree on 23 Nov 2026 (choice-notification-email-service
+// src/modules/email: email.controller.ts, dto/email.dto.ts, dto/email-management.dto.ts, email-admin.service.ts,
+// email-templates.service.ts, email-layouts.service.ts, email-messages.service.ts, email-preferences.service.ts; the
+// Prisma schema for the stored rows). Paths come from ./endpoints.ts; the routes' permissions from auth/routes.generated.ts.
+//
+// | Route | Permission |
+// | :--- | :--- |
+// | GET /email/messages, GET /email/messages/:id, GET /email/customers-without-email | email:outbox_view |
+// | POST /email/messages/:id/resend, /:id/cancel, /requeue, /run-scheduled | email:outbox_manage |
+// | GET, PUT /email/settings; POST /email/settings/pause, /resume | email:settings_manage |
+// | /email/templates…, /email/layouts…, GET /email/variables | email:template_manage |
+// | POST /email/templates/:key/publish, DELETE /email/templates/:key | email:template_publish |
+// | GET /email/suppressions | email:outbox_view or email:outbox_manage; DELETE needs email:outbox_manage |
+// | GET /email/opt-outs, PUT /email/opt-outs/:customerId | customer:manage or email:outbox_manage |
+// | GET /notices | email:notice_send or email:outbox_view; POST /notices, /preview, /:id/resume need email:notice_send |
+//
+// What the service does that the screens must respect:
+// - A template's draft is saved with `If-Match: <revision>` (0 when there is none): a draft changed by someone else in
+//   between is refused (409 DRAFT_CHANGED), never overwritten. Publishing names the revision reviewed the same way.
+// - Every body is checked strictly (an unknown key is a 400), so each body below names exactly the fields the service
+//   takes, and a version's content only its six parts.
+// - The send API (POST /email/messages) and its dry run take a service token only; no screen calls them.
 import { z } from 'zod';
-import type { EmailEvent, EmailStatus } from '../types';
-import { LIVE_EMAIL_EVENTS, LIVE_EMAIL_STATUSES } from './emailViews';
-import { request } from './client';
+import { TEMPLATE_CATEGORIES, type TemplateCategory } from '../domain/email';
+import { buildUrl, request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { PageMetaSchema } from './paging';
+import { isApiError } from './errors';
+import { growingSearch } from '../lib/search';
 
 const text = z.string().nullish();
 
-const EventSchema = z.enum(LIVE_EMAIL_EVENTS);
+const pageOf = <T extends z.ZodTypeAny>(item: T) => z.object({ items: z.array(item), pagination: PageMetaSchema });
 
-const StatusSchema = z.enum(LIVE_EMAIL_STATUSES);
+/** The page and size a list sends: page 1 or more, 1 to 100 rows (the platform's cap). */
+export const pageQuery = (page: number, limit: number) => ({ page: Math.max(1, Math.floor(page)), limit: Math.min(Math.max(1, Math.floor(limit)), 100) });
 
-const PageMetaSchema = z.object({
-  totalItems: z.number(),
-  totalPages: z.number(),
-  currentPage: z.number(),
-  limit: z.number(),
-  hasNextPage: z.boolean(),
-  hasPrevPage: z.boolean(),
-});
+/** One rule a draft or a send breaks, at a JSON path of the version ("blocks[2].rows[1].value"). Never a value. */
+export const IssueSchema = z.object({ path: z.string(), rule: z.string(), message: z.string(), position: z.number().nullish() });
+export type TemplateIssue = z.infer<typeof IssueSchema>;
+const ValidationSchema = z.object({ ok: z.boolean(), errors: z.array(IssueSchema), warnings: z.array(IssueSchema) });
+export type TemplateValidation = z.infer<typeof ValidationSchema>;
 
-// ---------------------------------------------------------------- the outbox
+/**
+ * Where an e-mail is shown (P8, the frame route): a path the service gives with each answer that shows an e-mail,
+ * `/email/frame/<token>`, the token 256 bits, for this person and this one thing, for 5 minutes. Null when the service
+ * could not make one (its cache is down) or there is nothing to draw. The frame route serves the HTML with a policy of its
+ * own, so the web page's policy never has to allow an e-mail's inline styles. The web never shows e-mail HTML itself.
+ */
+const FrameUrlSchema = z.string().nullable();
 
-/** The mail provider this server sends through. `allowList` is set on a test server that only mails a few addresses. */
+/** The token in a frame path the service gave; null for anything else, so the frame never loads another address. */
+const FRAME_PATH = /^\/email\/frame\/([A-Za-z0-9_-]{43})$/;
+
+/**
+ * The address the sandboxed frame loads: the frame route under the API's base, `?view=dark` for the dark view (the service
+ * turns the layout's dark colours on). Null when there is no frame to show.
+ */
+export function frameSrc(frameUrl: string | null | undefined, dark = false): string | null {
+  const token = frameUrl ? FRAME_PATH.exec(frameUrl)?.[1] : undefined;
+  if (!token) return null;
+  return buildUrl(pathOf(ENDPOINTS.email.frame, { token }), dark ? { view: 'dark' } : undefined);
+}
+
+/** What a test server mails, when it mails only a few: counts only, never the addresses or domains themselves. */
 const SenderSchema = z.object({
   name: z.string(),
   configured: z.boolean(),
@@ -43,146 +74,157 @@ const SenderSchema = z.object({
 });
 export type ApiEmailSender = z.infer<typeof SenderSchema>;
 
-const AttachmentSchema = z.object({
-  kind: z.enum(['INVOICE_PDF', 'RECEIPT_PDF', 'STATEMENT_PDF', 'POD_PHOTO']),
-  name: z.string(),
-  refId: text,
-  month: text,
-  url: text,
-});
-export type ApiEmailAttachment = z.infer<typeof AttachmentSchema>;
+// ---------------------------------------------------------------- the outbox: frozen messages
 
-/** One outbox row. Staff alerts are in the same list, with no customer and a `recipientUserId`. */
-const OutboxRowSchema = z.object({
+/** What to attach, never the bytes: each is drawn or fetched when the e-mail goes out. */
+const AttachmentSchema = z.object({ kind: z.string(), name: z.string(), refId: text, month: text, url: text });
+export type ApiEmailAttachment = z.infer<typeof AttachmentSchema>;
+/** What a send carried: each file's name, size and SHA-256, or why a best-effort one was left out. */
+const AttachmentSentSchema = z.object({ kind: z.string(), name: z.string(), size: z.number().nullish(), sha256: text, skipped: text });
+export type ApiAttachmentSent = z.infer<typeof AttachmentSentSchema>;
+
+/**
+ * One outbox row (email-admin.service.ts OUTBOX_ROW), with the names the service reads for the page. The status stays a
+ * string: a delivery state the service adds later shows in its own words (lookOf) instead of refusing the page.
+ */
+export const MessageRowSchema = z.object({
   id: z.string(),
   messageNo: z.string(),
-  event: EventSchema,
+  templateKey: z.string(),
+  /** The version it was rendered from; 0 for a test of a draft. */
+  templateVersion: z.number(),
   customerId: text,
   recipientUserId: text,
   /** Null when it was skipped for having no address. */
   to: text,
   subject: z.string(),
   attachments: z.array(AttachmentSchema),
-  status: StatusSchema,
+  status: z.string(),
   reason: text,
   attempts: z.number(),
   nextAttemptAt: text,
   sentAt: text,
   deliveredAt: text,
   bouncedAt: text,
+  deliveryUpdatedAt: text,
+  deliveryDetails: text,
   triggeredBy: z.string(),
   createdAt: z.string(),
   customerName: text,
-  /** "System (scheduled)" for the sweep, else the person's name (or their id when the name is not found). */
+  /** "System (scheduled)" for the sweep, else the person's name (their id when the directory has none). */
   triggeredByName: text,
 });
-export type ApiOutboxRow = z.infer<typeof OutboxRowSchema>;
+export type ApiMessageRow = z.infer<typeof MessageRowSchema>;
 
-const OutboxPageSchema = z.object({
-  items: z.array(OutboxRowSchema),
-  /** Offset pages: the filtered total. Cursor pages: `totalItems` is null. */
-  pagination: z.object({ totalItems: z.number().nullish(), limit: z.number() }),
+const MessagePageSchema = z.object({
+  items: z.array(MessageRowSchema),
+  pagination: z.object({ totalItems: z.number().nullable(), limit: z.number(), totalCapped: z.boolean().optional() }),
   nextCursor: text,
-  /** Page 1 only: the whole book's count per status, filters ignored, and a status with no mail left out. */
+  /** Page 1 only (kept on the later ones): the whole book's count per status, filters ignored, each counted up to 1,000. */
   counts: z.record(z.string(), z.number()).nullish(),
-  /** Page 1 only: every message in the book. */
+  /** The statuses with more than was counted. */
+  countsCapped: z.array(z.string()).nullish(),
+  /** Page 1 only: every message of the book. */
   allMessages: z.number().nullish(),
+  allMessagesCapped: z.boolean().nullish(),
   sender: SenderSchema,
 });
+export type ApiMessagePage = z.infer<typeof MessagePageSchema>;
 
-export interface ApiOutboxFilter {
-  event?: EmailEvent | '';
-  customerId?: string;
-  /** One or more statuses (sent comma-joined). */
-  status?: readonly EmailStatus[];
+export interface MessageFilters {
   /** Words in the subject. */
   search?: string;
+  statuses?: readonly string[];
+  /** One template's e-mails, by key. */
+  template?: string;
+  customerId?: string;
+  /** Business days the e-mail was made on, inclusive (YYYY-MM-DD). */
+  from?: string;
+  to?: string;
 }
 
-export interface ApiOutbox {
-  rows: ApiOutboxRow[];
-  counts: Record<string, number>;
-  allMessages: number;
-  /** The rows matching the filter, across every page. */
-  matched: number;
-  /** More rows than these exist (ask for more pages). */
-  more: boolean;
-  sender: ApiEmailSender;
-}
-
-const filterQuery = (f: ApiOutboxFilter) => ({
-  event: f.event || undefined,
+/** What one page of the outbox sends: only the filters given, newest first. */
+export const messagePageQuery = (f: MessageFilters, page: number, limit: number) => ({
+  ...pageQuery(page, limit),
+  search: growingSearch(f.search),
+  status: f.statuses?.length ? [...new Set(f.statuses)].join(',') : undefined,
+  template: f.template || undefined,
   customerId: f.customerId || undefined,
-  status: f.status?.length ? f.status.join(',') : undefined,
-  search: f.search?.trim() || undefined,
+  from: f.from || undefined,
+  to: f.to || undefined,
+  sortBy: 'createdAt',
+  sortOrder: 'desc',
 });
 
+/** GET /email/messages: one page, newest first, with the filtered total; page 1 also carries the book's counts. */
+export const listMessages = (f: MessageFilters, page: number, limit: number, signal?: AbortSignal) =>
+  request(ENDPOINTS.email.messages, { query: messagePageQuery(f, page, limit), signal, schema: MessagePageSchema });
+
+/** The values a message was rendered from: the caller's data and the system values, a secret masked as ********. */
+const ValuesSchema = z.object({
+  data: z.record(z.string(), z.unknown()).nullish(),
+  system: z.record(z.string(), z.record(z.string(), z.unknown())).nullish(),
+});
+
+const HistorySchema = z.object({ at: z.string(), status: z.string(), note: text });
+
 /**
- * GET /email/outbox (email:outbox_view): newest first. Page 1 (with the counts) and then `pages - 1` further pages by
- * cursor, 100 rows each, the filter sent again with each cursor.
+ * One message whole, as it was frozen when queued (section 8 of the engine plan): the template version it came from, the
+ * values, the subject, preview line, text and HTML exactly as rendered. The HTML is shown only in the sandboxed frame, from
+ * `frameUrl` (the answer's `html` is not read). After 24 months the bodies are removed (`bodiesPrunedAt`): text and values are
+ * null and there is no frame; the row stays.
  */
-export async function getOutbox(filter: ApiOutboxFilter, pages = 1, signal?: AbortSignal): Promise<ApiOutbox> {
-  const query = filterQuery(filter);
-  const first = await request(ENDPOINTS.email.outbox, { query: { ...query, page: 1, limit: 100 }, signal, schema: OutboxPageSchema });
-  const rows = [...first.items];
-  let cursor = first.nextCursor ?? null;
-  for (let i = 1; i < pages && cursor; i++) {
-    const next = await request(ENDPOINTS.email.outbox, { query: { ...query, cursor, limit: 100 }, signal, schema: OutboxPageSchema });
-    rows.push(...next.items);
-    cursor = next.nextCursor ?? null;
-  }
-  return {
-    rows,
-    counts: first.counts ?? {},
-    allMessages: first.allMessages ?? first.pagination.totalItems ?? rows.length,
-    matched: first.pagination.totalItems ?? rows.length,
-    more: cursor !== null,
-    sender: first.sender,
-  };
-}
-
-const HistorySchema = z.object({ at: z.string(), status: StatusSchema, note: text });
-
-/** One message whole: the text as it was rendered, who it went from and to, and every status it passed through. */
-const MessageSchema = OutboxRowSchema.extend({
+export const MessageSchema = MessageRowSchema.extend({
+  templateId: z.string(),
+  templateVersionId: z.string(),
+  layoutId: z.string(),
+  category: z.string(),
   fromName: z.string(),
   fromAddress: z.string(),
-  replyTo: text,
-  body: z.string(),
-  /** The merge fields it was rendered from (`{}` on old rows); a staff alert's has `staffName`. */
-  context: z.record(z.string(), z.unknown()).nullish(),
+  replyTo: z.string(),
+  preheader: z.string(),
+  frameUrl: FrameUrlSchema,
+  text: text,
+  attachmentsSent: z.array(AttachmentSentSchema),
+  values: ValuesSchema.nullish(),
+  listUnsubscribe: text,
+  bodiesPrunedAt: text,
   lastAttemptAt: text,
-  /** SENDING is never written here: the dispatcher claims a message without a history line. */
   history: z.array(HistorySchema),
   refs: z.record(z.string(), z.unknown()).nullish(),
   podPhotoUrl: text,
   orderNo: text,
   invoiceNo: text,
 });
-export type ApiEmailMessage = z.infer<typeof MessageSchema>;
+export type ApiMessage = z.infer<typeof MessageSchema>;
 
-/** GET /email/outbox/:id (email:outbox_view). There is no attempt ceiling in the answer (the server's own setting). */
-export function getEmailMessage(id: string, signal?: AbortSignal): Promise<ApiEmailMessage> {
-  return request(pathOf(ENDPOINTS.email.message, { id }), { signal, schema: MessageSchema });
-}
+/** GET /email/messages/:id. */
+export const getMessage = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.email.message, { id }), { signal, schema: MessageSchema });
+
+const QueuedSchema = z.object({ id: z.string(), messageNo: z.string(), status: z.string() });
+
+/** POST /email/messages/:id/resend: the stored copy again as a new message with its own number (only one that went out). */
+export const resendMessage = (id: string) =>
+  request(pathOf(ENDPOINTS.email.messageResend, { id }), { method: 'POST', schema: QueuedSchema.extend({ resentFrom: z.string() }) });
+
+/** POST /email/messages/:id/cancel: a message still queued is stopped; it can be queued again later. */
+export const cancelMessage = (id: string, reason: string) =>
+  request(pathOf(ENDPOINTS.email.messageCancel, { id }), { body: reason.trim() ? { reason: reason.trim() } : {}, schema: QueuedSchema });
 
 /**
- * POST /email/outbox/requeue (email:outbox_manage): not sent, failed, bounced, delivery-failed or skipped mail back in the
- * queue, all or nothing (one refused id leaves every other untouched). The stored text goes out again; only a skipped,
- * bounced or delivery-failed message picks up the customer's current address.
+ * POST /email/messages/requeue: not sent, failed, bounced, cancelled or skipped mail back in the queue, all or nothing.
+ * The stored copy goes out again exactly as rendered; a skipped or bounced one picks up the customer's address now.
  */
-export async function requeueEmails(ids: readonly string[]): Promise<{ requeued: number }> {
+export async function requeueMessages(ids: readonly string[]): Promise<{ requeued: number }> {
   const res = await request(ENDPOINTS.email.requeue, { body: { ids: [...new Set(ids)] }, schema: z.object({ requeued: z.number() }) });
   return { requeued: res.requeued };
 }
 
-/**
- * POST /email/outbox/run-scheduled (email:outbox_manage): the overdue-reminder and statement sweep the server also runs
- * every 15 minutes. It sweeps both books, whatever book is open; a second run queues nothing new.
- */
-export function runScheduledEmails(): Promise<{ overdue: number; statements: number; skipped: number }> {
-  return request(ENDPOINTS.email.runScheduled, { method: 'POST', schema: z.object({ overdue: z.number(), statements: z.number(), skipped: z.number() }) });
-}
+const SweepSchema = z.object({ overdue: z.number(), paymentDay: z.number(), statements: z.number(), skipped: z.number(), notes: z.number() });
+export type ApiSweep = z.infer<typeof SweepSchema>;
+
+/** POST /email/messages/run-scheduled: the overdue, payment-day and statement sweep now, for both books. Safe to repeat. */
+export const runScheduled = () => request(ENDPOINTS.email.runScheduled, { method: 'POST', schema: SweepSchema });
 
 const WithoutEmailSchema = z.object({
   customerId: z.string(),
@@ -190,29 +232,19 @@ const WithoutEmailSchema = z.object({
   name: z.string(),
   customerType: text,
   phone: text,
-  /** E-mails skipped for this customer because there was no address. */
+  /** E-mails skipped for this customer for want of an address, counted up to 100. */
   skipped: z.number(),
+  skippedCapped: z.boolean().optional(),
 });
 export type ApiCustomerWithoutEmail = z.infer<typeof WithoutEmailSchema>;
-const WithoutEmailPageSchema = z.object({ items: z.array(WithoutEmailSchema), pagination: PageMetaSchema });
+const WithoutEmailPageSchema = pageOf(WithoutEmailSchema);
+export type ApiWithoutEmailPage = z.infer<typeof WithoutEmailPageSchema>;
 
-/** GET /email/customers-without-email (email:outbox_view): the book's customers with no address, up to 1000. */
-export async function listCustomersWithoutEmail(signal?: AbortSignal): Promise<{ rows: ApiCustomerWithoutEmail[]; total: number }> {
-  const rows: ApiCustomerWithoutEmail[] = [];
-  let total = 0;
-  for (let page = 1; page <= 10; page++) {
-    const res = await request(ENDPOINTS.email.withoutEmail, { query: { page, limit: 100 }, signal, schema: WithoutEmailPageSchema });
-    rows.push(...res.items);
-    total = res.pagination.totalItems;
-    if (!res.pagination.hasNextPage) break;
-  }
-  return { rows, total };
-}
+/** GET /email/customers-without-email: one page of the book's customers with no address. */
+export const listCustomersWithoutEmail = (page: number, limit: number, signal?: AbortSignal) =>
+  request(ENDPOINTS.email.withoutEmail, { query: pageQuery(page, limit), signal, schema: WithoutEmailPageSchema });
 
-/**
- * PUT /customers/:id/email (customer:manage, customer-receivables-service): the customer's address; blank clears it. The
- * outbox reads addresses fresh, so the customers-without-email list and a requeue see the change at once.
- */
+/** PUT /customers/:id/email (customer:manage, customer-receivables-service): the customer's address; blank clears it. */
 export async function updateCustomerEmail(customerId: string, email: string): Promise<{ email: string | null }> {
   const res = await request(pathOf(ENDPOINTS.email.customerEmail, { id: customerId }), {
     method: 'PUT',
@@ -224,117 +256,454 @@ export async function updateCustomerEmail(customerId: string, email: string): Pr
 
 // ---------------------------------------------------------------- settings
 
+/** The settings with what the screen needs around them (email-admin.service.ts settingsView). */
 const SettingsSchema = z.object({
   senderName: z.string(),
   senderAddress: z.string(),
-  /** Can come back "" (the server's default when only a sender address is set up); the service refuses "" on save. */
-  replyTo: text,
-  footer: text,
-  /** A switch left out is on. */
-  events: z.record(z.string(), z.boolean()),
+  /** "" for none. */
+  replyTo: z.string(),
   creditWarnPct: z.number(),
   overdueDays: z.array(z.number()),
+  /** The hosts template links may point to, besides the app's own. */
+  linkHosts: z.array(z.string()),
+  sendingPaused: z.boolean(),
+  pausedReason: text,
+  pausedBy: text,
+  pausedAt: text,
+  updatedBy: text,
   updatedAt: text,
+  /** The app's own address host, always allowed for links. */
+  appLinkHost: text,
+  /** From the deployment: the domains the sender may be on, and the reply-to. Empty: not checked (a developer's machine). */
+  allowedSenderDomains: z.array(z.string()),
+  allowedReplyToDomains: z.array(z.string()),
+  /** The deployment's switch for every company (EMAIL_SENDING_PAUSED). */
+  sendingPausedGlobally: z.boolean(),
   sender: SenderSchema,
 });
 export type ApiEmailSettings = z.infer<typeof SettingsSchema>;
 
-/** GET /email/settings (email:template_manage). The first read in a book saves the defaults. */
-export function getEmailSettings(signal?: AbortSignal): Promise<ApiEmailSettings> {
-  return request(ENDPOINTS.email.settings, { signal, schema: SettingsSchema });
-}
+/** GET /email/settings. The first read in a book saves the defaults. */
+export const getEmailSettings = (signal?: AbortSignal) => request(ENDPOINTS.email.settings, { signal, schema: SettingsSchema });
 
-/** The seven fields PUT /email/settings takes, all of them every time (nothing the GET adds goes back). */
+/** The six fields PUT /email/settings takes, all of them every time (EmailSettingsDto). */
 export interface EmailSettingsBody {
   senderName: string;
   senderAddress: string;
+  /** "" for none. */
   replyTo: string;
-  footer: string;
-  /** Merged into the stored switches: an event left out keeps its setting. */
-  events: Partial<Record<EmailEvent, boolean>>;
+  linkHosts: string[];
   creditWarnPct: number;
   /** One to three days, going up. */
   overdueDays: number[];
 }
 
-/** PUT /email/settings (email:template_manage). Only mail queued after the save carries the new sender and footer. */
-export function updateEmailSettings(body: EmailSettingsBody): Promise<ApiEmailSettings> {
-  const events = Object.fromEntries(LIVE_EMAIL_EVENTS.filter((e) => typeof body.events[e] === 'boolean').map((e) => [e, body.events[e]]));
-  return request(ENDPOINTS.email.settings, {
-    method: 'PUT',
-    body: {
-      senderName: body.senderName.trim(),
-      senderAddress: body.senderAddress.trim(),
-      replyTo: body.replyTo.trim(),
-      footer: body.footer.trim(),
-      events,
-      creditWarnPct: body.creditWarnPct,
-      overdueDays: body.overdueDays,
-    },
-    schema: SettingsSchema,
-  });
-}
+/** The body as the service takes it: trimmed, host names in lower case and once each. */
+export const settingsBody = (b: EmailSettingsBody): EmailSettingsBody => ({
+  senderName: b.senderName.trim(),
+  senderAddress: b.senderAddress.trim().toLowerCase(),
+  replyTo: b.replyTo.trim().toLowerCase(),
+  linkHosts: [...new Set(b.linkHosts.map((h) => h.trim().toLowerCase()).filter(Boolean))],
+  creditWarnPct: b.creditWarnPct,
+  overdueDays: b.overdueDays,
+});
+
+/** PUT /email/settings: audited, and told to every holder of email:settings_manage, old and new values alike. */
+export const updateEmailSettings = (body: EmailSettingsBody) => request(ENDPOINTS.email.settings, { method: 'PUT', body: settingsBody(body), schema: SettingsSchema });
+
+/** POST /email/settings/pause: e-mails stay queued until sending is resumed. */
+export const pauseSending = (reason: string) => request(ENDPOINTS.email.settingsPause, { body: { reason: reason.trim() }, schema: SettingsSchema });
+
+/** POST /email/settings/resume: queued e-mails go out. */
+export const resumeSending = () => request(ENDPOINTS.email.settingsResume, { method: 'POST', schema: SettingsSchema });
 
 // ---------------------------------------------------------------- templates
 
-const TemplateSchema = z.object({
-  event: EventSchema,
-  label: z.string(),
-  when: z.string(),
-  enabled: z.boolean(),
-  fields: z.array(z.object({ key: z.string(), label: z.string() })),
-  subject: z.string(),
-  body: z.string(),
-  /** No edited copy is stored (a seeded copy reads as edited even when its text is the default). */
-  isDefault: z.boolean(),
-  /** A user id or "seed", never a name. */
-  updatedBy: text,
-  updatedAt: text,
-  defaults: z.object({ subject: z.string(), body: z.string() }),
-});
-export type ApiEmailTemplate = z.infer<typeof TemplateSchema>;
+// The categories are the e-mail domain's list (domain/email.ts), so a screen asks isSecurityCategory() instead of comparing
+export { TEMPLATE_CATEGORIES, type TemplateCategory };
+export const TEMPLATE_AUDIENCES = ['CUSTOMER', 'STAFF'] as const;
+export const TEMPLATE_ORIGINS = ['SYSTEM', 'CUSTOM'] as const;
+export const RECORD_STATUSES = ['ACTIVE', 'ARCHIVED'] as const;
+export type TemplateAudience = (typeof TEMPLATE_AUDIENCES)[number];
+export type TemplateOrigin = (typeof TEMPLATE_ORIGINS)[number];
+export type RecordStatus = (typeof RECORD_STATUSES)[number];
 
-/** GET /email/templates (email:template_manage): one per event, all ten, not paged. */
-export function listEmailTemplates(signal?: AbortSignal): Promise<ApiEmailTemplate[]> {
-  return request(ENDPOINTS.email.templates, { signal, schema: z.array(TemplateSchema) });
+/** A template's identity and rules (email-templates.service.ts view). Its content is in the draft and the versions. */
+export const TemplateSchema = z.object({
+  key: z.string(),
+  name: z.string(),
+  description: z.string(),
+  category: z.enum(TEMPLATE_CATEGORIES),
+  audience: z.enum(TEMPLATE_AUDIENCES),
+  origin: z.enum(TEMPLATE_ORIGINS),
+  /** Off: its e-mails are recorded as skipped. */
+  enabled: z.boolean(),
+  status: z.enum(RECORD_STATUSES),
+  /** Set when API sends passed the hourly limit: API sends are refused until someone resumes it. */
+  paused: z.object({ at: z.string(), reason: text }).nullable(),
+  layoutKey: z.string(),
+  allowedCallers: z.array(z.string()),
+  /** The live version's number; null before the first publish. */
+  liveVersion: z.number().nullable(),
+  draft: z.object({ revision: z.number(), savedAt: z.string(), savedBy: z.string(), savedByName: text }).nullable(),
+  /** A system template whose release default moved on while the company kept its own edit. */
+  newerDefault: z.boolean(),
+  createdBy: z.string(),
+  /** The staff member's name, "System" for the system's own work, the id when nobody has it. */
+  createdByName: text,
+  createdAt: z.string(),
+  updatedBy: z.string(),
+  updatedByName: text,
+  updatedAt: z.string(),
+});
+export type ApiTemplate = z.infer<typeof TemplateSchema>;
+const TemplatePageSchema = pageOf(TemplateSchema);
+export type ApiTemplatePage = z.infer<typeof TemplatePageSchema>;
+
+export interface TemplateFilters {
+  /** The list filters on these two only: security templates live in code and are never listed. */
+  category?: 'TRANSACTIONAL' | 'BROADCAST';
+  audience?: TemplateAudience;
+  origin?: TemplateOrigin;
+  status?: RecordStatus;
+  /** Name or key contains. */
+  q?: string;
 }
 
-const SavedTemplateSchema = z.object({ event: EventSchema, subject: z.string(), body: z.string(), isDefault: z.boolean() });
+export const templatePageQuery = (f: TemplateFilters, page: number, limit: number) => ({
+  ...pageQuery(page, limit),
+  category: f.category || undefined,
+  audience: f.audience || undefined,
+  origin: f.origin || undefined,
+  status: f.status || undefined,
+  q: f.q?.trim() || undefined,
+});
+
+/** GET /email/templates: one page, by key. */
+export const listTemplates = (f: TemplateFilters, page: number, limit: number, signal?: AbortSignal) =>
+  request(ENDPOINTS.email.templates, { query: templatePageQuery(f, page, limit), signal, schema: TemplatePageSchema });
+
+/** GET /email/templates/:key. */
+export const getTemplate = (key: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.email.template, { key }), { signal, schema: TemplateSchema });
 
 /**
- * PUT /email/templates/:event (email:template_manage). Merge fields are checked first (422 TEMPLATE_INVALID with
- * `details.errors`), then the subject must be one line. Saving the default text drops the edited copy.
+ * A version's content as stored (section 5.3). Blocks and variables are read loosely: a draft may be saved while it still
+ * breaks rules, and the editor reads what it knows of each; a system template's variables go back exactly as they came.
  */
-export function saveEmailTemplate(event: EmailEvent, draft: { subject: string; body: string }) {
-  return request(pathOf(ENDPOINTS.email.template, { event }), { method: 'PUT', body: { subject: draft.subject.trim(), body: draft.body.trim() }, schema: SavedTemplateSchema });
+export const ContentSchema = z.object({
+  subject: z.string(),
+  preheader: z.string().nullish(),
+  header: z.object({ text: z.string() }).nullish(),
+  blocks: z.array(z.record(z.string(), z.unknown())),
+  footer: z.string().nullish(),
+  variables: z.array(z.record(z.string(), z.unknown())),
+});
+export type ApiContent = z.infer<typeof ContentSchema>;
+
+/** The six parts a version holds, exactly as the service stores them: nothing else is sent. */
+export interface ContentBody {
+  subject: string;
+  preheader: string | null;
+  header: { text: string } | null;
+  blocks: Record<string, unknown>[];
+  footer: string | null;
+  variables: Record<string, unknown>[];
 }
 
-/** POST /email/templates/:event/reset (email:template_manage): back to the built-in text. */
-export function resetEmailTemplate(event: EmailEvent) {
-  return request(pathOf(ENDPOINTS.email.templateReset, { event }), { method: 'POST', schema: SavedTemplateSchema });
+export interface NewTemplateBody {
+  /** custom.<name>, lower case. */
+  key: string;
+  name: string;
+  description?: string;
+  audience: TemplateAudience;
+  /** The default layout when left out. */
+  layoutKey?: string;
+  /** The services allowed to send it through the send API, by name. */
+  allowedCallers?: string[];
 }
 
-const TemplatePreviewSchema = z.object({
-  renderedSubject: z.string(),
-  renderedBody: z.string(),
-  /** The whole e-mail as HTML (escaped by the server): shown in a sandboxed frame. */
-  renderedHtml: text,
-  /** The same problems a save would refuse with 422; a preview always answers. */
-  errors: z.array(z.string()),
-  /** What the preview was filled from: "order ORD-2026-0064", or "sample data". */
-  source: z.string(),
-  to: text,
+/** The body POST /email/templates takes: trimmed, and the optional parts only when given. */
+export const newTemplateBody = (b: NewTemplateBody): NewTemplateBody => ({
+  key: b.key.trim(),
+  name: b.name.trim(),
+  ...(b.description?.trim() ? { description: b.description.trim() } : {}),
+  audience: b.audience,
+  ...(b.layoutKey ? { layoutKey: b.layoutKey } : {}),
+  ...(b.allowedCallers?.length ? { allowedCallers: [...new Set(b.allowedCallers.map((c) => c.trim()).filter(Boolean))] } : {}),
+});
+
+/** POST /email/templates: a custom template with its first draft (a short starting draft). Nothing sends until published. */
+export const createTemplate = (body: NewTemplateBody) =>
+  request(ENDPOINTS.email.templates, { body: newTemplateBody(body), schema: TemplateSchema.extend({ validation: ValidationSchema }) });
+
+export interface TemplatePatch {
+  name?: string;
+  description?: string;
+  layoutKey?: string;
+  enabled?: boolean;
+  /** Custom templates only. */
+  allowedCallers?: string[];
+  /** Lift the pause the hourly limit put on it. */
+  resume?: true;
+}
+
+/** PATCH /email/templates/:key: name, description, layout, on or off, allowed callers, resume after a pause. */
+export const updateTemplate = (key: string, patch: TemplatePatch) => request(pathOf(ENDPOINTS.email.template, { key }), { method: 'PATCH', body: patch, schema: TemplateSchema });
+
+/** DELETE /email/templates/:key: a custom template is archived when anything was sent from it, deleted otherwise. */
+export const deleteTemplate = (key: string) =>
+  request(pathOf(ENDPOINTS.email.template, { key }), { method: 'DELETE', schema: z.object({ key: z.string(), archived: z.boolean(), deleted: z.boolean() }) });
+
+const DraftSchema = z.object({
+  /** False: no draft yet; the content is the live version's, to start from, and the revision is 0. */
+  exists: z.boolean(),
+  revision: z.number(),
+  content: ContentSchema.nullable(),
+  savedAt: text,
+  savedBy: text,
+  savedByName: text,
+  validation: ValidationSchema.nullable(),
+});
+export type ApiDraft = z.infer<typeof DraftSchema>;
+
+/** GET /email/templates/:key/draft: the draft and its revision, with its check against the publish rules. */
+export const getDraft = (key: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.email.templateDraft, { key }), { signal, schema: DraftSchema });
+
+/** PUT /email/templates/:key/draft (If-Match: the revision edited): saved even with errors, which the answer lists. */
+export const saveDraft = (key: string, revision: number, content: ContentBody) =>
+  request(pathOf(ENDPOINTS.email.templateDraft, { key }), { method: 'PUT', ifMatch: revision, body: { content }, schema: z.object({ revision: z.number(), validation: ValidationSchema }) });
+
+/** DELETE /email/templates/:key/draft: the live version stays as it is. */
+export const discardDraft = (key: string) =>
+  request(pathOf(ENDPOINTS.email.templateDraft, { key }), { method: 'DELETE', schema: z.object({ key: z.string(), discarded: z.boolean() }) });
+
+/** POST /email/templates/:key/draft/reset: a system template's release default goes into the draft. */
+export const resetDraft = (key: string) => request(pathOf(ENDPOINTS.email.templateDraftReset, { key }), { method: 'POST', schema: z.object({ revision: z.number() }) });
+
+/** POST /email/templates/:key/validate with the content being edited: errors and warnings, nothing saved. */
+export const validateContent = (key: string, content: ContentBody, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.email.templateValidate, { key }), { body: { content }, signal, schema: ValidationSchema });
+
+/** One e-mail drawn for a preview: its subject, preview line and text part, and the frame that shows its HTML. */
+const RenderedSchema = z.object({ subject: z.string(), preheader: z.string(), text: z.string(), frameUrl: FrameUrlSchema, warnings: z.array(IssueSchema) });
+export type ApiRendered = z.infer<typeof RenderedSchema>;
+const PreviewSchema = RenderedSchema.extend({
+  /** What was drawn: the content sent, a version, the draft, or the live version. */
+  source: z.object({ kind: z.enum(['content', 'version', 'draft', 'live']), version: z.number().nullish() }),
+});
+export type ApiPreview = z.infer<typeof PreviewSchema>;
+
+/** What a preview draws: unsaved content, or a published version, with the examples or a real message's values. */
+export type PreviewRequest = { content: ContentBody } | { version: number } | { messageId: string } | Record<string, never>;
+
+/**
+ * POST /email/templates/:key/preview: one e-mail rendered and saved nowhere. A real message's values (`messageId`) also need
+ * email:outbox_view, and render that message with today's live version.
+ */
+export const previewTemplate = (key: string, body: PreviewRequest, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.email.templatePreview, { key }), { body, signal, schema: PreviewSchema });
+
+/** POST /email/templates/:key/publish (If-Match: the revision reviewed): the draft becomes the next version and goes live. */
+export const publishTemplate = (key: string, revision: number, changeNote: string) =>
+  request(pathOf(ENDPOINTS.email.templatePublish, { key }), {
+    ifMatch: revision,
+    body: { changeNote: changeNote.trim() },
+    schema: z.object({ key: z.string(), version: z.number(), warnings: z.array(IssueSchema), changes: z.array(z.string()) }),
+  });
+
+/** POST /email/templates/:key/test: the draft, with its examples, to the signed-in person's own address only. */
+export const sendTestEmail = (key: string) =>
+  request(pathOf(ENDPOINTS.email.templateTest, { key }), {
+    body: {},
+    schema: z.object({ id: z.string(), messageNo: z.string(), status: z.string(), reason: text, to: z.string(), warnings: z.array(IssueSchema) }),
+  });
+
+const VersionSchema = z.object({
+  number: z.number(),
+  state: z.string(),
+  live: z.boolean(),
+  changeNote: text,
+  contentHash: z.string(),
+  /** Who drafted it, and who published it (the checker): names from the staff directory. */
+  createdBy: z.string(),
+  createdByName: text,
+  createdAt: z.string(),
+  publishedBy: text,
+  publishedByName: text,
+  publishedAt: text,
+});
+export type ApiVersion = z.infer<typeof VersionSchema>;
+const VersionPageSchema = pageOf(VersionSchema);
+export type ApiVersionPage = z.infer<typeof VersionPageSchema>;
+
+/** GET /email/templates/:key/versions: the published versions, newest first. */
+export const listVersions = (key: string, page: number, limit: number, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.email.templateVersions, { key }), { query: pageQuery(page, limit), signal, schema: VersionPageSchema });
+
+const VersionDetailSchema = VersionSchema.extend({ content: ContentSchema, warnings: z.array(IssueSchema) });
+export type ApiVersionDetail = z.infer<typeof VersionDetailSchema>;
+
+/** GET /email/templates/:key/versions/:n: one version with its content. */
+export const getVersion = (key: string, n: number, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.email.templateVersion, { key, n: String(n) }), { signal, schema: VersionDetailSchema });
+
+/** POST /email/templates/:key/versions/:n/restore (If-Match: the draft's revision, 0 when none): the version into the draft. */
+export const restoreVersion = (key: string, n: number, revision: number) =>
+  request(pathOf(ENDPOINTS.email.templateRestore, { key, n: String(n) }), { method: 'POST', ifMatch: revision, schema: z.object({ revision: z.number(), restoredFrom: z.number() }) });
+
+const VariablesSchema = z.object({
+  providers: z.array(
+    z.object({
+      root: z.string(),
+      description: z.string(),
+      audiences: z.array(z.enum(TEMPLATE_AUDIENCES)),
+      fields: z.array(z.object({ name: z.string(), path: z.string(), type: z.string(), required: z.boolean(), description: z.string(), example: z.string() })),
+    }),
+  ),
+  dataTypes: z.array(z.object({ type: z.string(), formats: z.array(z.string()) })),
+});
+export type ApiVariables = z.infer<typeof VariablesSchema>;
+
+/** GET /email/template-callers (email:template_manage): the services a custom template may name in allowedCallers, a code list. */
+export const getTemplateCallers = async (signal?: AbortSignal) =>
+  (await request(ENDPOINTS.email.templateCallers, { signal, schema: z.object({ items: z.array(z.object({ name: z.string() })) }) })).items.map((s) => s.name);
+
+/** GET /email/variables: the system values a template may use, by root, and the data types with their formats. */
+export const getVariables = (signal?: AbortSignal) => request(ENDPOINTS.email.variables, { signal, schema: VariablesSchema });
+
+// ---------------------------------------------------------------- layouts
+
+const LayoutBrandSchema = z.object({ wordmark: z.string(), accent: z.string().nullable() });
+const LayoutFooterSchema = z.object({ customer: z.array(z.string()), staff: z.array(z.string()) });
+export const LayoutSchema = z.object({
+  key: z.string(),
+  name: z.string(),
+  isDefault: z.boolean(),
+  status: z.enum(RECORD_STATUSES),
+  brand: LayoutBrandSchema,
+  footer: LayoutFooterSchema,
+  /** How many templates use it. */
+  templates: z.number(),
+  updatedBy: z.string(),
+  /** Read when the service sends it (being added): the name of whoever changed it last. */
+  updatedByName: text,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ApiLayout = z.infer<typeof LayoutSchema>;
+const LayoutPageSchema = pageOf(LayoutSchema);
+export type ApiLayoutPage = z.infer<typeof LayoutPageSchema>;
+
+/** GET /email/layouts: one page, by key; `status` narrows it. */
+export const listLayouts = (status: RecordStatus | undefined, page: number, limit: number, signal?: AbortSignal) =>
+  request(ENDPOINTS.email.layouts, { query: { ...pageQuery(page, limit), status }, signal, schema: LayoutPageSchema });
+
+/** GET /email/layouts/:key. */
+export const getLayout = (key: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.email.layout, { key }), { signal, schema: LayoutSchema });
+
+export interface LayoutContentBody {
+  /** The company name at the top of every e-mail. */
+  brand: { wordmark: string; accent?: string };
+  /** The small print, for customer and for staff e-mails: at most six lines each. */
+  footer: { customer: string[]; staff: string[] };
+}
+
+/** The brand and footer as the service takes them: trimmed, the colour in lower case and only when given, no blank lines. */
+export const layoutContentBody = (c: LayoutContentBody): LayoutContentBody => {
+  const accent = c.brand.accent?.trim().toLowerCase();
+  const lines = (l: string[]) => l.map((x) => x.trim()).filter(Boolean);
+  return { brand: { wordmark: c.brand.wordmark.trim(), ...(accent ? { accent } : {}) }, footer: { customer: lines(c.footer.customer), staff: lines(c.footer.staff) } };
+};
+
+/** POST /email/layouts: a layout; `isDefault` makes it the company's default (the old one stops being it). */
+export const createLayout = (key: string, name: string, content: LayoutContentBody, isDefault: boolean) =>
+  request(ENDPOINTS.email.layouts, { body: { key: key.trim(), name: name.trim(), ...layoutContentBody(content), ...(isDefault ? { isDefault: true } : {}) }, schema: LayoutSchema });
+
+/** PATCH /email/layouts/:key: the name, the brand, the footer, or made the default. */
+export const updateLayout = (key: string, patch: { name?: string; content?: LayoutContentBody; isDefault?: true }) =>
+  request(pathOf(ENDPOINTS.email.layout, { key }), {
+    method: 'PATCH',
+    body: { ...(patch.name !== undefined ? { name: patch.name.trim() } : {}), ...(patch.content ? layoutContentBody(patch.content) : {}), ...(patch.isDefault ? { isDefault: true } : {}) },
+    schema: LayoutSchema,
+  });
+
+/** DELETE /email/layouts/:key: archived when templates use it, deleted otherwise; the default cannot go. */
+export const deleteLayout = (key: string) =>
+  request(pathOf(ENDPOINTS.email.layout, { key }), { method: 'DELETE', schema: z.object({ key: z.string(), archived: z.boolean(), deleted: z.boolean(), templates: z.number() }) });
+
+const LayoutPreviewSchema = z.object({ customer: RenderedSchema, staff: RenderedSchema });
+export type ApiLayoutPreview = z.infer<typeof LayoutPreviewSchema>;
+
+/**
+ * POST /email/layouts/:key/preview: a sample customer e-mail and a sample staff e-mail in the layout, as saved or with the
+ * brand and footer being edited. The key names the saved layout whose parts fill what the body leaves out.
+ */
+export const previewLayout = (key: string, content: LayoutContentBody | null, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.email.layoutPreview, { key }), { body: content ? layoutContentBody(content) : {}, signal, schema: LayoutPreviewSchema });
+
+// ---------------------------------------------------------------- suppressed addresses and notice opt-outs
+
+export const SUPPRESSION_REASONS = ['BOUNCE', 'COMPLAINT'] as const;
+export type SuppressionReason = (typeof SUPPRESSION_REASONS)[number];
+
+/** An address that bounced or complained: no more e-mail to it until it is allowed again or changed on the record. */
+const SuppressionSchema = z.object({
+  id: z.string(),
+  address: z.string(),
+  reason: z.enum(SUPPRESSION_REASONS),
+  details: text,
+  /** The e-mail that bounced. */
+  sourceMessageId: text,
+  at: z.string(),
+});
+export type ApiSuppression = z.infer<typeof SuppressionSchema>;
+const SuppressionPageSchema = pageOf(SuppressionSchema);
+export type ApiSuppressionPage = z.infer<typeof SuppressionPageSchema>;
+
+export interface SuppressionFilters {
+  reason?: SuppressionReason;
+  /** Address contains. */
+  search?: string;
+  from?: string;
+  to?: string;
+}
+
+/** GET /email/suppressions: newest first. */
+export const listSuppressions = (f: SuppressionFilters, page: number, limit: number, signal?: AbortSignal) =>
+  request(ENDPOINTS.email.suppressions, {
+    query: { ...pageQuery(page, limit), reason: f.reason || undefined, search: growingSearch(f.search), from: f.from || undefined, to: f.to || undefined },
+    signal,
+    schema: SuppressionPageSchema,
+  });
+
+/** DELETE /email/suppressions/:id with the reason: the address may get e-mail again. */
+export const removeSuppression = (id: string, reason: string) =>
+  request(pathOf(ENDPOINTS.email.suppression, { id }), { method: 'DELETE', body: { reason: reason.trim() }, schema: z.object({ id: z.string(), removed: z.boolean() }) });
+
+/** A customer's notice choice, with its last change: by the one-click link in a notice, or by staff on the customer's word. */
+const OptOutSchema = z.object({
+  id: z.string(),
+  customerId: z.string(),
+  noticesOptOut: z.boolean(),
+  changedVia: z.enum(['UNSUBSCRIBE_LINK', 'STAFF']),
+  /** A staff id, or "customer" for the link. */
+  changedBy: z.string(),
+  reason: text,
+  changedAt: z.string(),
   customerName: text,
 });
-export type ApiTemplatePreview = z.infer<typeof TemplatePreviewSchema>;
+export type ApiOptOut = z.infer<typeof OptOutSchema>;
+const OptOutPageSchema = pageOf(OptOutSchema);
+export type ApiOptOutPage = z.infer<typeof OptOutPageSchema>;
 
-/**
- * POST /email/templates/:event/preview (email:template_manage): the draft filled from the latest e-mail of the event
- * (sample data for someone without email:outbox_view), with the footer. Saves and sends nothing.
- */
-export function previewEmailTemplate(event: EmailEvent, draft: { subject: string; body: string }, signal?: AbortSignal): Promise<ApiTemplatePreview> {
-  return request(pathOf(ENDPOINTS.email.templatePreview, { event }), { body: { subject: draft.subject.trim(), body: draft.body.trim() }, signal, schema: TemplatePreviewSchema });
-}
+/** GET /email/opt-outs: the customers whose notice choice was ever changed, newest change first; `optedOut` narrows it. */
+// `changed`: business days of the change (changedAt), both included
+export const listOptOuts = (optedOut: boolean | undefined, page: number, limit: number, signal?: AbortSignal, changed: { from?: string; to?: string } = {}) =>
+  request(ENDPOINTS.email.optOuts, { query: { ...pageQuery(page, limit), optedOut, from: changed.from || undefined, to: changed.to || undefined }, signal, schema: OptOutPageSchema });
+
+/** PUT /email/opt-outs/:customerId: stop or restart a customer's notices, with the reason. Invoices and receipts still go. */
+export const setOptOut = (customerId: string, noticesOptOut: boolean, reason: string) =>
+  request(pathOf(ENDPOINTS.email.optOut, { customerId }), { method: 'PUT', body: { noticesOptOut, reason: reason.trim() }, schema: OptOutSchema });
 
 // ---------------------------------------------------------------- notices
 
@@ -344,30 +713,34 @@ const AudienceSchema = z.object({
   customerIds: z.array(z.string()).nullish(),
 });
 
-/** A notice. Its counters fill in while the background worker writes one e-mail per customer (PENDING → DELIVERING). */
+export const NOTICE_STATUSES = ['PENDING', 'DELIVERING', 'COMPLETED', 'FAILED'] as const;
+
+/** A notice. Its counters fill in while the background worker writes one e-mail per customer; FAILED is parked. */
 const NoticeSchema = z.object({
   id: z.string(),
   noticeNo: z.string(),
   title: z.string(),
   body: z.string(),
   audience: AudienceSchema,
-  status: z.enum(['PENDING', 'DELIVERING', 'COMPLETED', 'FAILED']),
+  status: z.enum(NOTICE_STATUSES),
   recipients: z.number(),
   queued: z.number(),
   skipped: z.number(),
+  lastErrorCode: text,
+  parkedAt: text,
   /** A user id; the service keeps no name. */
   createdBy: z.string(),
   createdAt: z.string(),
   completedAt: text,
 });
 export type ApiNotice = z.infer<typeof NoticeSchema>;
-const NoticePageSchema = z.object({ items: z.array(NoticeSchema), pagination: PageMetaSchema });
+const NoticePageSchema = pageOf(NoticeSchema);
+export type ApiNoticePage = z.infer<typeof NoticePageSchema>;
 
-/** GET /notices (email:notice_send or email:outbox_view): the newest 100. */
-export async function listNotices(signal?: AbortSignal): Promise<ApiNotice[]> {
-  const res = await request(ENDPOINTS.email.notices, { query: { page: 1, limit: 100, sortOrder: 'desc' }, signal, schema: NoticePageSchema });
-  return res.items;
-}
+/** GET /notices: one page, newest first. */
+// `sent`: business days the notice was made (createdAt, its one sort), both included
+export const listNotices = (page: number, limit: number, signal?: AbortSignal, sent: { from?: string; to?: string } = {}) =>
+  request(ENDPOINTS.email.notices, { query: { ...pageQuery(page, limit), sortBy: 'createdAt', sortOrder: 'desc', from: sent.from || undefined, to: sent.to || undefined }, signal, schema: NoticePageSchema });
 
 export type NoticeAudienceBody = { kind: 'ALL' } | { kind: 'TYPES'; types: string[] } | { kind: 'CUSTOMERS'; customerIds: string[] };
 export interface NoticeBody {
@@ -387,34 +760,86 @@ const NoticePreviewSchema = z.object({
   matchingCustomerCount: z.number(),
   withEmailCount: z.number(),
   subject: z.string(),
+  preheader: z.string(),
+  /** The text part. */
   body: z.string(),
+  /** The whole e-mail as the first matching customer gets it, in the sandboxed frame. */
+  frameUrl: FrameUrlSchema,
   /** At most 20 of the customers, with no code or address: only whether they have one. */
   sample: z.array(z.object({ customerId: z.string(), name: z.string(), hasEmail: z.boolean() })),
 });
 export type ApiNoticePreview = z.infer<typeof NoticePreviewSchema>;
 
-/**
- * POST /notices/preview (email:notice_send): how many it reaches and how it reads. It neither refuses an unknown customer
- * (counted as none) nor checks the NOTICE switch: the send does both.
- */
-export function previewNotice(input: NoticeBody, signal?: AbortSignal): Promise<ApiNoticePreview> {
-  return request(ENDPOINTS.email.noticePreview, { body: noticeBody(input), signal, schema: NoticePreviewSchema });
-}
+/** POST /notices/preview: how many it reaches and how it reads, through the live notice template. Saves nothing. */
+export const previewNotice = (input: NoticeBody, signal?: AbortSignal) => request(ENDPOINTS.email.noticePreview, { body: noticeBody(input), signal, schema: NoticePreviewSchema });
 
 const SentNoticeSchema = z.object({
   id: z.string(),
   noticeNo: z.string(),
   status: z.string(),
-  /** Estimates taken when the notice was saved; the notices list has the real counts as the worker goes. */
+  /** Estimates taken when the notice was saved; the list has the real counts as the worker goes. */
   queued: z.number(),
   skipped: z.number(),
+  /** Customers of the audience who stopped notices. */
+  unsubscribed: z.number(),
 });
 
-/**
- * POST /notices (email:notice_send): saves the notice (PENDING) and answers 201; the e-mails are written in the
- * background. Not idempotent: each call is a new notice.
- */
-export async function sendNotice(input: NoticeBody): Promise<{ noticeNo: string; queued: number; skipped: number }> {
+/** POST /notices: the notice is saved and its e-mails written in the background. Each call is a new notice. */
+export async function sendNotice(input: NoticeBody): Promise<{ noticeNo: string; queued: number; skipped: number; unsubscribed: number }> {
   const res = await request(ENDPOINTS.email.notices, { body: noticeBody(input), schema: SentNoticeSchema });
-  return { noticeNo: res.noticeNo, queued: res.queued, skipped: res.skipped };
+  return { noticeNo: res.noticeNo, queued: res.queued, skipped: res.skipped, unsubscribed: res.unsubscribed };
+}
+
+/** POST /notices/:id/resume: a parked notice back to work from where it stopped, after the fix. */
+export const resumeNotice = (id: string) => request(pathOf(ENDPOINTS.email.noticeResume, { id }), { method: 'POST', schema: z.object({ id: z.string(), status: z.string() }) });
+
+// ---------------------------------------------------------------- refusals in plain words
+
+/** The rules a refused draft, layout or preview breaks, when the service lists them (`details`). */
+export function issuesOf(e: unknown): TemplateIssue[] {
+  if (!isApiError(e)) return [];
+  const parsed = z.array(IssueSchema).safeParse(e.details);
+  return parsed.success ? parsed.data : [];
+}
+
+/** A refusal said in plain words where the service's code has a clearer one for a person; null keeps the service's sentence. */
+export function emailRefusal(e: unknown): string | null {
+  if (!isApiError(e)) return null;
+  switch (e.code) {
+    case 'DRAFT_CHANGED':
+      return 'Someone else saved this draft after you opened it. Reload the draft to see their change, then make yours again.';
+    case 'IF_MATCH_REQUIRED':
+      return 'The draft could not be matched to the one you opened. Reload it and try again.';
+    case 'TEMPLATE_ARCHIVED':
+      return 'This template is archived: it can be read, not changed.';
+    case 'SYSTEM_TEMPLATE':
+      return 'A built-in template cannot be deleted. Switch it off instead.';
+    case 'SYSTEM_VARIABLES_FIXED':
+      return "A built-in template's values come from its event and cannot change.";
+    case 'RATE_LIMITED':
+      return 'Too many previews or test e-mails in a short time. Wait a minute and try again.';
+    case 'NO_ADDRESS':
+      return 'Your staff record has no e-mail address, so a test cannot be sent to you. Ask for your address to be added.';
+    case 'LAYOUT_IS_DEFAULT':
+      return 'The default layout cannot be archived or deleted. Make another layout the default first.';
+    default:
+      return null;
+  }
+}
+
+// ---------------------------------------------------------------- web 0.1.0: a real recipient's system values
+/**
+ * POST /email/variables/resolve (email:outbox_view, throttled), read 26 Nov 2026: the system values (`customer.`, `company.`,
+ * `staff.`…) a real customer or staff member would give a template, as strings, with a warning for each that would be
+ * empty or refused. A customer template takes a customer, a staff one a staff member (422 RECIPIENT_NOT_ALLOWED otherwise).
+ * Nothing is drawn or sent: the template editor shows what the values would be.
+ */
+const ResolvedSchema = z.object({ values: z.record(z.string(), z.record(z.string(), z.unknown())), warnings: z.array(IssueSchema) });
+export type ApiResolvedValues = z.infer<typeof ResolvedSchema>;
+export const resolveVariables = (audience: TemplateAudience, recipientId: string, signal?: AbortSignal) =>
+  request(ENDPOINTS.screens010.emailResolveVariables, { body: { audience, to: audience === 'CUSTOMER' ? { customerId: recipientId } : { userId: recipientId } }, signal, schema: ResolvedSchema });
+
+/** The values as rows to show: `root.field` and its text, in the order given; an empty value shows as empty. */
+export function resolvedRows(r: ApiResolvedValues): { path: string; value: string }[] {
+  return Object.entries(r.values).flatMap(([root, fields]) => Object.entries(fields).map(([field, v]) => ({ path: `${root}.${field}`, value: v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v) })));
 }

@@ -4,7 +4,6 @@
 import type { Permission } from '../auth/permissions.generated';
 import { DESK_ACCESS } from '../auth/deskAccess';
 import type { ExtractedLine, PriceLevel, ProductRequest, ScanKind, ScanStatus } from '../types';
-import type { PRODUCT_UOMS } from './schemas';
 
 export const SCAN_STATUS_LABEL: Record<ScanStatus, string> = { READ: 'Read', NEEDS_REVIEW: 'Needs review', CONVERTED: 'Converted', DISCARDED: 'Discarded' };
 
@@ -46,11 +45,16 @@ export const LINE_STATE_LABEL: Record<LineState, string> = {
 
 export interface ProductSuggestion {
   name: string;
-  primaryUom: keyof typeof PRODUCT_UOMS;
+  /** A unit of inventory's list, and its code; null and '' when the document's unit is not on it. */
+  unitId: string | null;
+  primaryUom: string;
   gstRate: number | null;
   hsnCode: string;
   shortCode: string | null;
+  /** A group of inventory's list, or (`groupIsNew`) a name to be added there. */
+  groupId: string | null;
   group: string;
+  groupIsNew: boolean;
   purchaseRate: number | null;
   sellingPrice: number | null;
   /** Where the GST / HSN came from, so the person knows what to check. */

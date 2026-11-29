@@ -15,9 +15,13 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { PageMetaSchema } from './paging';
 import { isApiError } from './errors';
+import { growingSearch } from '../lib/search';
 
-export const NOTIFICATION_CATEGORIES = ['DISPATCH', 'CREDIT_ALERT', 'APPROVAL', 'SYSTEM', 'ANNOUNCEMENT'] as const;
+/** The service's NotificationCategory. 0.1.0 (A8, A9): STOCK (batches near expiry, on their last day, expired) and PRICING (big rate
+ * changes); SYSTEM also carries the job-parked alert. */
+export const NOTIFICATION_CATEGORIES = ['DISPATCH', 'CREDIT_ALERT', 'APPROVAL', 'SYSTEM', 'ANNOUNCEMENT', 'STOCK', 'PRICING'] as const;
 export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];
 export const NOTIFICATION_CHANNELS = ['IN_APP', 'EMAIL'] as const;
 export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
@@ -27,14 +31,6 @@ export type FanoutStatus = (typeof FANOUT_STATUSES)[number];
 /** A category this client does not know yet reads as SYSTEM rather than failing the whole inbox. */
 export const toCategory = (c: string): NotificationCategory => ((NOTIFICATION_CATEGORIES as readonly string[]).includes(c) ? (c as NotificationCategory) : 'SYSTEM');
 
-const PageMetaSchema = z.object({
-  totalItems: z.number(),
-  totalPages: z.number(),
-  currentPage: z.number(),
-  limit: z.number(),
-  hasNextPage: z.boolean(),
-  hasPrevPage: z.boolean(),
-});
 export type NotificationPageMeta = z.infer<typeof PageMetaSchema>;
 
 // ---------------------------------------------------------------- my inbox
@@ -62,6 +58,9 @@ export interface ApiInboxPage {
 export interface InboxQuery {
   /** true: read ones only; false: unread only; left out: both. */
   isRead?: boolean;
+  /** Business days it came (createdAt), both included. */
+  from?: string;
+  to?: string;
   category?: readonly NotificationCategory[];
   page?: number;
   /** 1–100 (the service's limit). */
@@ -77,6 +76,8 @@ export async function listMyNotifications(q: InboxQuery, signal?: AbortSignal): 
       sortOrder: 'desc',
       ...(q.isRead !== undefined && { isRead: q.isRead }),
       ...(q.category?.length && { category: q.category.join(',') }),
+      ...(q.from && { from: q.from }),
+      ...(q.to && { to: q.to }),
     },
     signal,
     schema: InboxPageSchema,
@@ -162,7 +163,8 @@ const SentSchema = z.object({
   actionUrl: z.string().nullish(),
   channels: z.array(z.string()),
   audienceType: z.string(),
-  audiencePermission: z.string().nullish(),
+  /** Every permission the audience names (release 0.1.0: an alert can reach several). */
+  audiencePermissions: z.array(z.string()),
   sourceEvent: z.string().nullish(),
   status: z.enum(FANOUT_STATUSES),
   lastErrorCode: z.string().nullish(),
@@ -183,9 +185,21 @@ export interface ApiSentPage {
 }
 
 /** GET /notifications (notification:view_all): every announcement and alert of this book, with its delivery counts. */
-export async function listSentNotifications(q: { page?: number; limit?: number; search?: string; category?: NotificationCategory }, signal?: AbortSignal): Promise<ApiSentPage> {
+// `from`, `to`: business days it was sent (createdAt, the one sort), both included
+export interface SentQuery {
+  page?: number;
+  limit?: number;
+  /** Words of the title (the service's growing search: sent from 3 characters). */
+  search?: string;
+  category?: NotificationCategory;
+  status?: FanoutStatus;
+  from?: string;
+  to?: string;
+}
+
+export async function listSentNotifications(q: SentQuery, signal?: AbortSignal): Promise<ApiSentPage> {
   const res = await request(ENDPOINTS.notifications.all, {
-    query: { page: q.page ?? 1, limit: Math.min(q.limit ?? 25, 100), sortOrder: 'desc', ...(q.search?.trim() && { search: q.search.trim() }), ...(q.category && { category: q.category }) },
+    query: { page: q.page ?? 1, limit: Math.min(q.limit ?? 25, 100), sortOrder: 'desc', ...(growingSearch(q.search) && { search: growingSearch(q.search) }), ...(q.category && { category: q.category }), ...(q.status && { status: q.status }), ...(q.from && { from: q.from }), ...(q.to && { to: q.to }) },
     signal,
     schema: SentPageSchema,
   });

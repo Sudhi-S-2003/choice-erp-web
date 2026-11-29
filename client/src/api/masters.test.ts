@@ -39,8 +39,8 @@ const customer = (id: string, extra: Partial<LiveCustomer> = {}): LiveCustomer =
   currentOutstanding: 493023,
   availableCredit: 6977,
   isOverdue: true,
-  creditDays: 30,
-  defaultPriceLevel: 'CASH_AND_CARRY',
+  creditDays: 30, creditCycle: null, active: true,
+  priceLevelId: null, priceLevelCode: null,
   email: 'accounts@abcfoods.com',
   standing: {
     stage: 'WARN',
@@ -247,12 +247,29 @@ describe('items, godowns and numbering', () => {
     expect(rows[0].batches.map((b) => b.batchNumber)).toEqual(['B1']);
     expect(rows[0].nextExpiry).toBe('2027-01-31');
   });
+
+  // 0.1.0: a batch is expired from its expiry date (today's date in India), and allocation never takes it
+  it('the next expiry skips a batch expiring today and shows the one expiring tomorrow', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // 22 Nov 2026 00:00 in India, still 21 Nov in UTC
+    vi.setSystemTime(new Date('2026-11-21T18:30:00.000Z'));
+    try {
+      const today = { id: 'bat-t', item: { id: item.id }, godown: { id: 'gdn-chk' }, batchNumber: 'T', expiryDate: '2026-11-22', physical: 5, reserved: 0, quarantined: 0, available: 5 };
+      const tomorrow = { ...today, id: 'bat-n', batchNumber: 'N', expiryDate: '2026-11-23' };
+      fetchMock.mockImplementation(async (url: string) => (String(url).includes('/inventory/batches') ? ok(page([today, tomorrow], 1, false)) : ok(page([item], 1, false))));
+      const rows = await liveMasters.items('');
+      expect(rows[0].batches.map((b) => b.batchNumber)).toEqual(['T', 'N']);
+      expect(rows[0].nextExpiry).toBe('2026-11-23');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('the views the desk screens read', () => {
   it('a customer: price level, owner, and the bills its credit standing ages', () => {
     const v = toCustomerView(customer('cust-002'));
-    expect(v.defaultPriceLevel).toBe('Cash & Carry');
+    expect(v.priceLevelCode).toBeNull();
     expect(v.channel).toBe('INSTITUTIONAL');
     expect(v.owner?.name).toBe('Lekha');
     expect(v.standing.stage).toBe('WARN');
@@ -260,15 +277,15 @@ describe('the views the desk screens read', () => {
   });
 
   it('a customer with an unknown type or level still reads', () => {
-    const v = toCustomerView(customer('x', { customerType: 'NEW_KIND', defaultPriceLevel: 'SPECIAL', address: null }));
+    const v = toCustomerView(customer('x', { customerType: 'NEW_KIND', priceLevelId: null, priceLevelCode: null, address: null }));
     expect(v.customerType).toBe('HORECA');
-    expect(v.defaultPriceLevel).toBe('INSTITUTIONAL');
+    expect(v.priceLevelCode).toBeNull();
     expect(v.address).toBe('');
   });
 
   it('an item: prices by the screens’ level names, stock per godown, no cost for billing', () => {
     const v = toItemView(item);
-    expect(v.prices).toEqual({ MRP: 290, INSTITUTIONAL: 245, 'Cash & Carry': 257.14, Retail: 275, Lulu: 250 });
+    expect(v.prices).toEqual({ MRP: 290, INSTITUTIONAL: 245, CASH_AND_CARRY: 257.14, RETAIL: 275, LULU: 250 });
     expect(v.stock).toEqual([{ godownId: 'gdn-chk', physical: 35, reserved: 0, quarantined: 0, available: 35 }]);
     expect(v.totalAvailable).toBe(55);
     expect(v.lastPurchaseRate).toBe(0);

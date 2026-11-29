@@ -4,7 +4,7 @@
 //
 // Where the API differs from 01-BILLING-DESK.md (the spec was written before the service; the service is the truth):
 // - POST /orders takes `items` and `submitToInventory` (false = draft), not `lines` / `isDraft`; paymentMode is CASH, UPI or
-//   CREDIT; channel is INSTITUTIONAL, RETAIL or LULU; priceLevel is INSTITUTIONAL, CASH_AND_CARRY, RETAIL, LULU or MRP.
+//   CREDIT; channel is INSTITUTIONAL, RETAIL or LULU; priceLevel is a level's code (P6e).
 // - A price hold or a credit hold is not an error: POST /orders answers 201 with status PRICE_HOLD or CREDIT_HOLD.
 // - The price check answers needsApproval / holdReasons / missing, and per line listPrice and cutHold (no floor price:
 //   approval is needed past a % cut, rules.rateCutHoldPct). cost and marginPct come only with pricing:cost_view.
@@ -12,10 +12,15 @@
 //   with the same payment, never enter the sale again.
 // - Real error codes: PRICE_REASON 400, ORDER_INSUFFICIENT_STOCK 422, CREDIT_BLOCKED 409, NO_CREDIT 400,
 //   PRICE_APPROVAL_NEEDED 409, UNBALANCED / CASH_SHORT / REFERENCE_REQUIRED 400.
+// - Release 0.1.0: preview lines carry their godown (A6); order, adjust, counter and preview lines carry the batch choice and
+//   shelf note (A7); a counter sale with a short batch is 409 SHELF_LIFE_SHORT; the discrepancy queue's two wrong-batch
+//   actions (A7) and the claim tags with their prefill (A10) are at the end of this file.
 import { z } from 'zod';
 import { request, type Query } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { refusesParam } from './errors';
+import { PageMetaSchema, totalOf } from './paging';
+import { isApiError, refusesParam } from './errors';
+import { isRealDate } from '../lib/time';
 
 const text = z.string().nullish();
 
@@ -39,19 +44,12 @@ export const ORDER_STATUSES = [
 const OrderStatusSchema = z.enum(ORDER_STATUSES);
 
 /** The API's price levels (the screens name them INSTITUTIONAL, Cash & Carry, Retail, Lulu, MRP). */
-export type ApiPriceLevel = 'INSTITUTIONAL' | 'CASH_AND_CARRY' | 'RETAIL' | 'LULU' | 'MRP';
+/** A price level's code (0.1.0, P6e: levels are data of each book). */
+export type ApiPriceLevel = string;
 export type ApiChannel = 'INSTITUTIONAL' | 'RETAIL' | 'LULU';
 export type TenderMode = 'CASH' | 'UPI' | 'CARD' | 'BANK' | 'CHEQUE';
 
 // The page path (no cursor sent) and the cursor path answer different pagination objects.
-const PageMetaSchema = z.object({
-  totalItems: z.number(),
-  totalPages: z.number(),
-  currentPage: z.number(),
-  limit: z.number(),
-  hasNextPage: z.boolean(),
-  hasPrevPage: z.boolean(),
-});
 const ListPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]);
 
 // ---------------------------------------------------------------- shared pieces
@@ -78,6 +76,30 @@ export type ApiCreditCheck = z.infer<typeof CreditCheckSchema>;
 
 const WarningSchema = z.object({ code: z.string(), orderId: z.string(), orderNo: z.string(), status: z.string(), at: z.string() });
 export type OrderWarning = z.infer<typeof WarningSchema>;
+
+/**
+ * Release 0.1.0 (A7): what the godown picked on a WRONG_BATCH line (order-view.mapper.ts toItemView `pickedBatch`), offered as
+ * "Use the picked batch". `label` is the service's own "B-125 (lot 2)"; null on any other line.
+ */
+const PickedBatchSchema = z.object({ batchId: z.string(), batchNumber: z.string().nullable(), lot: z.number().nullable(), label: z.string().nullable() });
+export type ApiPickedBatch = z.infer<typeof PickedBatchSchema>;
+
+/**
+ * Release 0.1.0 (A10): a claim tag on an invoiced sale or one of its lines (order-view.mapper.ts toClaimView). `by` is the
+ * person's id, `at` an instant. No cost.
+ */
+export const ClaimSchema = z.object({
+  /** The brand by its id in the brands list (M6), and its name as it was tagged. */
+  brandId: z.string().nullable(),
+  brand: z.string().nullable(),
+  supplierId: z.string().nullable(),
+  supplierName: z.string().nullable(),
+  expectedAmount: z.number(),
+  note: z.string().nullable(),
+  by: z.string(),
+  at: z.string(),
+});
+export type ApiClaim = z.infer<typeof ClaimSchema>;
 
 const OrderLineSchema = z.object({
   id: z.string(),
@@ -106,6 +128,13 @@ const OrderLineSchema = z.object({
   discrepancyReason: text,
   discrepancyNotes: text,
   loaded: z.boolean(),
+  // Release 0.1.0 (A7): the batch chosen for the line (null: earliest expiry), the reason a short one is sold anyway, and on a
+  // WRONG_BATCH line what the godown picked. Optional: an older service leaves them out
+  chosenBatchId: text,
+  shelfNote: text,
+  pickedBatch: PickedBatchSchema.nullish(),
+  // Release 0.1.0 (A10): the line's claim tag (GET /orders/:id only)
+  claim: ClaimSchema.nullish(),
 });
 
 const PriceApprovalSchema = z.object({
@@ -114,6 +143,8 @@ const PriceApprovalSchema = z.object({
   note: z.string(),
   lines: z.array(z.object({ itemId: z.string(), rate: z.number() })),
   discount: z.number(),
+  // Release 0.1.0 (A7): the short-shelf batches the approval covers, so those lines are not held again
+  shortShelf: z.array(z.object({ orderItemId: z.string(), batchId: z.string() })).nullish(),
 });
 
 /** The full order, as POST /orders, the counter sale and GET /orders/:id give it. */
@@ -169,6 +200,8 @@ export const ApiOrderSchema = z.object({
   creditApprovedAmount: z.number().nullish(),
   receiptNo: text,
   invoicedAt: text,
+  // P9: the invoice's business date (YYYY-MM-DD), stored with invoicedAt; null until the order is invoiced
+  invoiceDate: z.string().refine(isRealDate, 'a business date, YYYY-MM-DD').nullable(),
   dueDate: text,
   discrepancyNote: text,
   discrepancyFlaggedAt: text,
@@ -189,6 +222,10 @@ export const ApiOrderSchema = z.object({
   items: z.array(OrderLineSchema),
   createdAt: z.string(),
   updatedAt: z.string(),
+  // Release 0.1.0 (A7): the customer's minimum shelf life the order was submitted with (0: none)
+  minShelfLifeDays: z.number().nullish(),
+  // Release 0.1.0 (A10): the claim tag on the whole sale (GET /orders/:id only)
+  claim: ClaimSchema.nullish(),
 });
 export type ApiOrder = z.infer<typeof ApiOrderSchema>;
 
@@ -201,7 +238,30 @@ const ReceiptOnOrderSchema = z.object({
   components: z.array(z.object({ mode: z.string(), amount: z.number() })),
 });
 
-const OrderDetailSchema = ApiOrderSchema.extend({ receipts: z.array(ReceiptOnOrderSchema), ewayBillRequired: z.boolean() });
+/**
+ * Release 0.1.0 (S2): the supervisor's allowance an order passed under (credit-allowance.service.ts orderAllowance): which
+ * one, in the service's words, its status now, what this order counted against it (net of a same-day give-back), the credit
+ * it covers on the order, and what it has left today.
+ */
+const OrderAllowanceSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['TODAY', 'STANDING']),
+  label: z.string(),
+  status: z.enum(['ACTIVE', 'ENDED', 'REVOKED']),
+  counted: z.number(),
+  coveredUpTo: z.number(),
+  leftToday: z.number(),
+});
+export type ApiOrderAllowance = z.infer<typeof OrderAllowanceSchema>;
+
+const OrderDetailSchema = ApiOrderSchema.extend({
+  receipts: z.array(ReceiptOnOrderSchema),
+  ewayBillRequired: z.boolean(),
+  // Release 0.1.0 (S2), always sent on GET /orders/:id: the allowance the order passed under (null: none), and the credit it covers
+  creditAllowanceId: z.string().nullable(),
+  creditAllowanceAmount: z.number(),
+  allowance: OrderAllowanceSchema.nullable(),
+});
 export type ApiOrderDetail = z.infer<typeof OrderDetailSchema>;
 
 const CreateOrderResultSchema = ApiOrderSchema.extend({
@@ -219,6 +279,8 @@ export const OrderSummarySchema = z.object({
   orderNo: z.string(),
   invoiceNo: text,
   invoicedAt: text,
+  // P9: the invoice's business date (YYYY-MM-DD); null until the order is invoiced
+  invoiceDate: z.string().refine(isRealDate, 'a business date, YYYY-MM-DD').nullable(),
   channel: z.string(),
   channelReason: text,
   seriesPrefix: z.string(),
@@ -309,6 +371,8 @@ const OverviewSchema = z.object({
   todayTotalValue: z.number(),
   /** Only the statuses that have orders. */
   byStatus: z.record(z.number()),
+  /** The statuses with more than the 1,000 counted. */
+  byStatusCapped: z.array(z.string()).optional(),
   salesToday: z.number(),
   invoicesToday: z.number(),
   creditToday: z.number(),
@@ -352,7 +416,8 @@ const AuditPageSchema = z.object({
       detail: z.string(),
     }),
   ),
-  pagination: PageMetaSchema,
+  pagination: ListPaginationSchema,
+  nextCursor: z.string().nullish(),
 });
 export type ApiAuditEntry = z.infer<typeof AuditPageSchema>['items'][number];
 
@@ -401,7 +466,13 @@ export const PriceCheckSchema = z.object({
       name: z.string(),
       rate: z.number(),
       listPrice: z.number().nullable(),
-      source: z.enum(['CUSTOMER', 'LEVEL', 'NONE']),
+      source: z.enum(['CUSTOMER', 'CUSTOMER_RULE', 'LEVEL', 'NONE']),
+      // 0.1.0 (P6e): where the price comes from in words, the level it was read at (`fallback`: not the order's own), and
+      // whether the saved customer price is being worked out again (the price here is the one that applies now)
+      priceLabel: text,
+      priceLevelCode: text,
+      fallback: z.boolean().nullish(),
+      priceState: z.enum(['CURRENT', 'UPDATING', 'STOPPED']).nullish(),
       customer: z.object({ source: text, sampleCount: z.number().nullish(), lastDate: text, levelLabel: text }).nullish(),
       deviationPct: z.number().nullable(),
       needsReason: z.boolean(),
@@ -412,6 +483,12 @@ export const PriceCheckSchema = z.object({
       above: z.boolean(),
       belowCost: z.boolean(),
       belowMinMargin: z.boolean(),
+      // Release 0.1.0 (A7): the batch chosen for the line as the service read it (null when it is not this item's stock at
+      // this godown), the shelf note, and whether it is short of the customer's minimum. Never a cost
+      chosenBatchId: text,
+      chosenBatch: z.object({ batchId: z.string(), label: z.string(), expiryDate: z.string(), daysLeft: z.number() }).nullish(),
+      shelfNote: text,
+      shortShelf: z.boolean().nullish(),
       cost: z.number().optional(),
       marginPct: z.number().nullable().optional(),
     }),
@@ -472,6 +549,13 @@ export interface OrderLineBody {
   unitPrice: number;
   rateReason?: string | null;
   rateNote?: string | null;
+  /**
+   * Release 0.1.0 (A7): the batch chosen from GET /inventory/order-batches, taken first and topped up from the next-earliest.
+   * Absent or null: earliest expiry first. An edit must send a kept line's choice again, or the choice is removed.
+   */
+  chosenBatchId?: string | null;
+  /** A chosen batch with fewer days left than the customer's minimum: why it is sold anyway (at least 3 characters). */
+  shelfNote?: string | null;
 }
 
 export interface CreateOrderBody {
@@ -496,14 +580,29 @@ export interface CreateOrderBody {
 
 export interface PricePreviewBody {
   customerId: string;
+  /** 0.1.0 (M3): the order being edited, when there is one. */
+  orderId?: string;
   priceLevel?: ApiPriceLevel;
   channel?: ApiChannel;
   extraCharges?: number;
   discountAmount?: number;
   discountReason?: string | null;
   discountNote?: string | null;
-  /** No godownId on a preview line (the API refuses it). */
-  items: { lineId?: string; itemId: string; quantity: number; unitPrice: number; rateReason?: string | null; rateNote?: string | null }[];
+  /**
+   * Release 0.1.0: a line's godown (A6), so the price guard walks the same godown's batches as the order will, and its batch
+   * choice and shelf note (A7), so a short or expired choice shows before the order is sent.
+   */
+  items: {
+    lineId?: string;
+    itemId: string;
+    godownId?: string | null;
+    quantity: number;
+    unitPrice: number;
+    rateReason?: string | null;
+    rateNote?: string | null;
+    chosenBatchId?: string | null;
+    shelfNote?: string | null;
+  }[];
 }
 
 export interface CounterPaymentBody {
@@ -515,8 +614,11 @@ export interface CounterPaymentBody {
 }
 
 export interface CounterSaleBody {
-  /** A counter sale is always a pickup: deliveryRequired is accepted but ignored, so it is not sent. */
-  order: Omit<CreateOrderBody, 'orderId' | 'submitToInventory' | 'wantedBy' | 'creditRequestNote' | 'deliveryRequired'>;
+  /**
+   * A counter sale is always a pickup: deliveryRequired is accepted but ignored, so it is not sent. `orderId` is the saved draft
+   * the sale is made from: it becomes the sale.
+   */
+  order: Omit<CreateOrderBody, 'submitToInventory' | 'wantedBy' | 'creditRequestNote' | 'deliveryRequired'>;
   payment: CounterPaymentBody;
 }
 
@@ -536,10 +638,10 @@ export const ORDER_PEOPLE_FILTERS = ['checkedBy', 'driverId', 'deliveredFrom', '
  * delivered an order, or on late delivery: the screen then says the drill-down comes with the update instead of an empty
  * list. Any other refusal (late without delivered dates: 400 DELIVERED_DATES_REQUIRED) is thrown with the service's sentence.
  */
-export async function listOrdersFor(params: ListOrdersParams, signal?: AbortSignal): Promise<{ items: ApiOrderSummary[]; total: number; unsupported: boolean }> {
+export async function listOrdersFor(params: ListOrdersParams, signal?: AbortSignal): Promise<{ items: ApiOrderSummary[]; total: number; capped?: boolean; unsupported: boolean }> {
   try {
     const r = await listOrders(params, signal);
-    return { items: r.items, total: r.pagination.totalItems ?? r.items.length, unsupported: false };
+    return { items: r.items, ...totalOf(r.pagination), unsupported: false };
   } catch (e) {
     if (refusesParam(e, ...ORDER_PEOPLE_FILTERS)) return { items: [], total: 0, unsupported: true };
     throw e;
@@ -615,10 +717,124 @@ export const cancelOrder = (orderId: string, reason?: string) =>
 export const recheckOrder = (orderId: string, reason: string) =>
   request(pathOf(ENDPOINTS.orders.recheck, id(orderId)), { body: { reason }, schema: OrderStatusResultSchema });
 
-export const getOrderAudit = (orderId: string, signal?: AbortSignal) =>
-  request(pathOf(ENDPOINTS.orders.audit, id(orderId)), { query: { limit: 100 }, signal, schema: AuditPageSchema });
+export async function getOrderAudit(orderId: string, signal?: AbortSignal) {
+  const read = (cursor?: string) => request(pathOf(ENDPOINTS.orders.audit, id(orderId)), { query: { limit: 100, cursor }, signal, schema: AuditPageSchema });
+  const first = await read();
+  const items = [...first.items];
+  for (let next = first.nextCursor ?? null, n = 1; next && n < AUDIT_PAGES; n++) {
+    const page = await read(next);
+    items.push(...page.items);
+    next = page.nextCursor ?? null;
+  }
+  return { ...first, items };
+}
+/** The most pages of 100 an order's trail is read. */
+const AUDIT_PAGES = 10;
 
 export const listCounterReceipts = (params: Query = {}, signal?: AbortSignal) =>
   request(ENDPOINTS.orders.receipts, { query: { limit: 100, ...params }, signal, schema: CounterReceiptPageSchema });
 
 export const getPriceSettings = (signal?: AbortSignal) => request(ENDPOINTS.orders.priceSettings, { signal, schema: PriceSettingsSchema });
+
+/** Why a deactivated customer (M3) cannot be billed, in plain words: no new order, no change of customer on a draft, no counter sale. */
+export const customerInactiveWords = (name?: string | null) =>
+  `${name?.trim() || 'This customer'} is deactivated, so no new order or counter sale can be made for them. Someone who manages customers can reactivate them on the customer's page.`;
+
+/** 409 CUSTOMER_INACTIVE (release 0.1.0, M3) in plain words (orders already placed for the customer go on); null for any other error. */
+export function customerInactiveMessage(e: unknown, name?: string | null): string | null {
+  return isApiError(e) && e.code === 'CUSTOMER_INACTIVE' ? customerInactiveWords(name) : null;
+}
+
+// ---------------------------------------------------------------- release 0.1.0 (A7): a wrong batch in the discrepancy queue
+
+const lineParams = (orderId: string, lineId: string) => ({ id: orderId, lineId });
+
+/**
+ * POST /orders/:id/lines/:lineId/use-picked-batch (order:update): on a WRONG_BATCH line of a DISCREPANCY_FLAGGED order, the
+ * line takes the batch the godown picked and the order goes back to the godown, as an edit (it re-prices, re-checks credit
+ * and re-routes). A batch with fewer days left than the customer's minimum needs `shelfNote` (at least 3 characters) and
+ * waits for the supervisor's price approval. Refusals: 422 BATCH_EXPIRED, 400 SHELF_NOTE_REQUIRED (details: daysLeft,
+ * minShelfLifeDays), 409 CHOSEN_BATCH_GONE, 409 NOT_WRONG_BATCH. Answers the edit's slim summary.
+ */
+export const takePickedBatch = (orderId: string, lineId: string, shelfNote?: string) =>
+  request(pathOf(ENDPOINTS.orders.usePickedBatch, lineParams(orderId, lineId)), { body: shelfNote?.trim() ? { shelfNote: shelfNote.trim() } : {}, schema: AdjustResultSchema });
+
+/** POST /orders/:id/lines/:lineId/pick-again (order:update): the line keeps its choice and goes back to the godown to be picked again. */
+export const pickLineAgain = (orderId: string, lineId: string) =>
+  request(pathOf(ENDPOINTS.orders.pickAgain, lineParams(orderId, lineId)), { body: {}, schema: AdjustResultSchema });
+
+// ---------------------------------------------------------------- release 0.1.0 (A10): claim tags on an invoiced sale
+
+/** POST /orders/:id/claim and /orders/:id/lines/:lineId/claim: a second tag replaces the first. No cost. */
+export interface ClaimTagBody {
+  /** One of the brands list, in use (422 TAXON_NOT_FOUND, TAXON_INACTIVE, TAXON_MERGED). */
+  brandId?: string;
+  supplierId?: string;
+  /** Above 0, two decimals at most. */
+  expectedAmount: number;
+  note?: string;
+}
+
+const ClaimTagResultSchema = z.object({ orderId: z.string(), orderItemId: z.string().nullable(), claim: ClaimSchema.nullable() });
+export type ApiClaimTagResult = z.infer<typeof ClaimTagResultSchema>;
+
+/** The tag's path: the whole sale (lineId null) or one line. */
+const claimPath = (orderId: string, lineId: string | null) =>
+  lineId === null ? pathOf(ENDPOINTS.orders.claim, { id: orderId }) : pathOf(ENDPOINTS.orders.lineClaim, lineParams(orderId, lineId));
+
+/**
+ * Tags the whole sale (lineId null) or one line for a claim (order:claim_tag), audited on the order. Refusals: 409
+ * ORDER_NOT_INVOICED, 404 LINE_NOT_FOUND, 422 SUPPLIER_NOT_FOUND or SUPPLIER_INACTIVE. Only the fields with a value are sent.
+ */
+export const tagClaim = (orderId: string, lineId: string | null, body: ClaimTagBody) =>
+  request(claimPath(orderId, lineId), {
+    body: {
+      ...(body.brandId ? { brandId: body.brandId } : {}),
+      ...(body.supplierId ? { supplierId: body.supplierId } : {}),
+      expectedAmount: body.expectedAmount,
+      ...(body.note?.trim() ? { note: body.note.trim() } : {}),
+    },
+    schema: ClaimTagResultSchema,
+  });
+
+/** Untags the whole sale or one line (order:claim_tag): 404 CLAIM_NOT_FOUND when there is no tag. */
+export const untagClaim = (orderId: string, lineId: string | null) => request(claimPath(orderId, lineId), { method: 'DELETE', schema: ClaimTagResultSchema });
+
+const ClaimSuggestionSchema = z.object({
+  orderId: z.string(),
+  orderItemId: z.string(),
+  itemId: z.string(),
+  itemName: z.string(),
+  /** The item master's brand, null when it has none. */
+  brandId: z.string().nullable(),
+  brand: z.string().nullable(),
+  /** Exactly one supplier found: that one; otherwise null and the person chooses from `suppliers`. */
+  supplier: z.object({ supplierId: z.string(), supplierName: z.string() }).nullable(),
+  /** Every supplier the line's lots lead to, latest receipt first, each with its receiving notes (latest first). */
+  suppliers: z.array(
+    z.object({
+      supplierId: z.string(),
+      supplierName: z.string(),
+      receipts: z.array(z.object({ grnId: z.string(), grnNo: z.string(), receivedOn: z.string() })),
+    }),
+  ),
+  /** The lots the line was sold from, and how many lead to no receiving note (opening stock, a Tally bring-in). */
+  lots: z.number(),
+  lotsWithoutReceipt: z.number(),
+});
+export type ApiClaimSuggestion = z.infer<typeof ClaimSuggestionSchema>;
+
+/** GET /orders/:id/lines/:lineId/claim-suggestion (order:claim_tag): the supplier and brand prefill for a line's tag. */
+export const getClaimSuggestion = (orderId: string, lineId: string, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.orders.claimSuggestion, lineParams(orderId, lineId)), { signal, schema: ClaimSuggestionSchema });
+
+/**
+ * The whole sale's prefill (GET /orders/:id/claim-suggestion): the line's shape with the line fields null. `brand` only when
+ * every line's item has the same brand, `supplier` only when there is exactly one, `suppliers` across every line (latest
+ * receipt first). 409 ORDER_NOT_INVOICED; 404 for another company's or an unknown order.
+ */
+const OrderClaimSuggestionSchema = ClaimSuggestionSchema.extend({ orderItemId: z.null(), itemId: z.null(), itemName: z.null() });
+export type ApiOrderClaimSuggestion = z.infer<typeof OrderClaimSuggestionSchema>;
+
+export const getOrderClaimSuggestion = (orderId: string, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.orders.orderClaimSuggestion, { id: orderId }), { signal, schema: OrderClaimSuggestionSchema });

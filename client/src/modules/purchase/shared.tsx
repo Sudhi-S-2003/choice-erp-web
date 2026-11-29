@@ -10,7 +10,9 @@ import type { ReactNode } from 'react';
 import { Badge, MappedBadge, type StatusLook, type Tone } from '../../components/ui';
 import { shortName } from '../../lib/format';
 import { amountInWords } from '../../lib/calc';
-import { formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { formatINR, formatQty } from '../../lib/format';
+import { formatRateBare } from '../../lib/rate';
+import { businessZone, formatBusinessDate, formatInstant } from '../../lib/time';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
 import type { PaymentView } from '../../domain/payables';
 import { BILL_STATUS_LABEL, PAY_MODE_LABEL } from '../../domain/payables';
@@ -63,7 +65,7 @@ export function PoSheet({ po }: { po: PoView }) {
   const tax = po.cgstAmount + po.sgstAmount + po.igstAmount;
   return (
     <div className="bg-white text-[12px] text-slate-900">
-      <CompanyHeader company={po.company} title="PURCHASE ORDER" number={po.poNo} date={formatDate(po.sentAt ?? po.createdAt)} />
+      <CompanyHeader company={po.company} title="PURCHASE ORDER" number={po.poNo} date={formatBusinessDate(po.sentAt ?? po.createdAt)} />
       <div className="grid grid-cols-3 gap-4 border-b border-slate-200 py-3">
         <div>
           <Label>Supplier</Label>
@@ -87,7 +89,7 @@ export function PoSheet({ po }: { po: PoView }) {
         </div>
         <div>
           <Label>Terms</Label>
-          <div>Expected by {formatDate(po.expectedDate)}</div>
+          <div>Expected by {formatBusinessDate(po.expectedDate)}</div>
           <div>Payment {po.supplier.paymentTermsDays} days from bill date</div>
           <div>{po.isInterState ? 'Inter-state supply: IGST' : 'Intra-state supply: CGST + SGST'}</div>
         </div>
@@ -117,7 +119,7 @@ export function PoSheet({ po }: { po: PoView }) {
               <td className="text-right tabular-nums">
                 {formatQty(l.qty, l.item.uomPrecision)} {l.item.primaryUom}
               </td>
-              <td className="text-right tabular-nums">{money(l.rate)}</td>
+              <td className="text-right tabular-nums">{formatRateBare(l.rate)}</td>
               <td className="text-right tabular-nums">{money(l.taxableAmount)}</td>
               <td className="text-right tabular-nums">{l.gstRate}%</td>
               <td className="pr-1 text-right tabular-nums">{money(l.lineTotal)}</td>
@@ -167,7 +169,7 @@ export function PoSheet({ po }: { po: PoView }) {
       </div>
       <div className="mt-10 grid grid-cols-3 gap-6 text-center text-[11px]">
         <div className="border-t border-slate-400 pt-1">Raised by {po.createdByUser ? shortName(po.createdByUser.fullName) : ''}</div>
-        <div className="border-t border-slate-400 pt-1">{po.approvedByUser ? `Approved by ${shortName(po.approvedByUser.fullName)}${po.approvalAt ? `, ${formatDate(po.approvalAt)}` : ''}` : 'Within the approval limit'}</div>
+        <div className="border-t border-slate-400 pt-1">{po.approvedByUser ? `Approved by ${shortName(po.approvedByUser.fullName)}${po.approvalAt ? `, ${formatBusinessDate(po.approvalAt)}` : ''}` : 'Within the approval limit'}</div>
         <div className="border-t border-slate-400 pt-1">For {po.company.name}</div>
       </div>
     </div>
@@ -178,7 +180,7 @@ export function PoSheet({ po }: { po: PoView }) {
 export function PaymentVoucherSheet({ payment: p }: { payment: PaymentView }) {
   return (
     <div className="bg-white text-[12px] text-slate-900">
-      <CompanyHeader company={p.company} title="PAYMENT VOUCHER" number={p.voucherNo} date={formatDateTime(p.createdAt)} />
+      <CompanyHeader company={p.company} title="PAYMENT VOUCHER" number={p.voucherNo} date={formatInstant(p.createdAt, businessZone(), 'dateTimeYear')} />
       <div className="grid grid-cols-2 gap-4 border-b border-slate-200 py-3">
         <div>
           <Label>Paid to</Label>
@@ -197,7 +199,7 @@ export function PaymentVoucherSheet({ payment: p }: { payment: PaymentView }) {
             <div>
               Cheque no. <span className="font-mono">{p.reference}</span>
               {p.bankName ? ` · ${p.bankName}` : ''}
-              {p.chequeDate ? ` · dated ${formatDate(p.chequeDate)}` : ''}
+              {p.chequeDate ? ` · dated ${formatBusinessDate(p.chequeDate)}` : ''}
             </div>
           )}
           {p.mode === 'BANK' && (
@@ -222,7 +224,7 @@ export function PaymentVoucherSheet({ payment: p }: { payment: PaymentView }) {
             <tr key={a.billId} className="border-b border-slate-100">
               <td className="py-1.5 pl-1 font-mono">{a.ref}</td>
               <td>{a.supplierBillNo}</td>
-              <td>{a.billDate ? formatDate(a.billDate) : ''}</td>
+              <td>{a.billDate ? formatBusinessDate(a.billDate) : ''}</td>
               <td className="pr-1 text-right tabular-nums">{money(a.amount)}</td>
             </tr>
           ))}

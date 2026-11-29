@@ -38,7 +38,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('order-sales: who checked or delivered an order, and late delivery (B2)', () => {
   const row: ApiOrderSummary = {
-    id: 'ord-1', companyId: 'CTL', orderNo: 'ORD-2026-0075', invoiceNo: 'CW-00412/26-27', invoicedAt: '2026-11-18T05:00:00Z', channel: 'INSTITUTIONAL', channelReason: null, seriesPrefix: 'CW',
+    id: 'ord-1', companyId: 'CTL', orderNo: 'ORD-2026-0075', invoiceNo: 'CW-00412/26-27', invoicedAt: '2026-11-18T05:00:00Z', invoiceDate: '2026-11-18', channel: 'INSTITUTIONAL', channelReason: null, seriesPrefix: 'CW',
     customerId: 'cust-002', customerName: 'ABC Food Services', status: 'DELIVERED', priority: 'STANDARD', paymentMode: 'CREDIT', deliveryRequired: true, wantedBy: '2026-11-17',
     discountAmount: 0, grandTotal: 1200, amountReceived: 0, creditAmount: 1200, priceHoldReasons: [], creditStatus: 'APPROVED', creditReasons: [],
     creditRequestNote: null, discrepancyNote: null, discrepancyReasons: [], recheckReason: null, deliveryTripId: 'trip-9', tripNumber: 'TRP-2026-0031', vehicleReg: 'KL-01-AB-1234', itemCount: 3,
@@ -90,7 +90,7 @@ describe('customer-receivables', () => {
     answer({ items: [], pagination: meta(7), nextCursor: null, summary: { count: 7, total: 15400.5 } });
     const r = await listCreditNotePage({ page: 1, limit: 10, flag: 'OPEN' });
     expect(queryOf()).toEqual({ limit: '10', page: '1', flag: 'OPEN' });
-    expect(r).toEqual({ items: [], total: 7, summary: { count: 7, total: 15400.5 }, unsupported: false });
+    expect(r).toEqual({ items: [], total: 7, capped: false, summary: { count: 7, total: 15400.5 }, unsupported: false });
     // An older service: no summary in the answer, and no flag filter
     answer({ items: [], pagination: meta(3), nextCursor: null });
     expect((await listCreditNotePage({ page: 1, limit: 1, status: 'ISSUED' })).summary).toBeNull();
@@ -114,7 +114,7 @@ describe('customer-receivables', () => {
   const customer = {
     id: 'cust-002', companyId: 'CTL', code: 'CUST-002', name: 'ABC Food Services', customerType: 'HORECA', channel: 'INSTITUTIONAL', channelSource: 'DEFAULT', seriesPrefix: 'CW',
     sisterCompany: null, ownerId: null, owner: null, tallyName: null, tallyGroup: null, tallyGroupPending: null, gstin: null, address: null, area: null, pincode: null, distanceKm: null,
-    phone: null, stateCode: '32', creditLimit: 0, currentOutstanding: 300, availableCredit: 0, isOverdue: false, creditDays: 30, defaultPriceLevel: 'INSTITUTIONAL', email: null,
+    phone: null, stateCode: '32', creditLimit: 0, currentOutstanding: 300, availableCredit: 0, isOverdue: false, creditDays: 30, creditCycle: null, active: true, priceLevelId: null, priceLevelCode: null, email: null,
     standing: { stage: 'GOOD', reasons: [], applies: false, limit: 0, outstanding: 300, overdueAmount: 0, oldestOverdueDays: 0, available: 0, orderAmount: 0, projected: 300, availableAfter: 0, utilisationPct: 0, bills: [] },
     updatedAt: null,
   };

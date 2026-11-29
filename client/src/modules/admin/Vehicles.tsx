@@ -2,9 +2,12 @@
 // out soon, and adding a vehicle. A vehicle opens its own page (VehiclePage.tsx) for editing, retiring, the workshop and
 // its papers. Writes need logistics:vehicle_manage (the supervisor's); the MD and dispatch read it.
 import { AlertTriangle, CarFront, Plus } from 'lucide-react';
-import { useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Badge, Button, Dialog, EmptyState, ErrorBox, NumberInput, PageHeader, ResultsRegion, Segmented, Select, cx } from '../../components/ui';
+import { Badge, Button, ButtonKey, Field, Dialog, ErrorBox, NumberInput, PageHeader, ResultsRegion, Segmented, Select } from '../../components/ui';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { oneOf, text, useListFilters } from '../../hooks/useListFilters';
 import { KeyTable, type Column } from '../../components/KeyTable';
 import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { Pagination } from '../../components/Pagination';
@@ -16,11 +19,14 @@ import { usePageState } from '../../hooks/usePager';
 import { useExpiringPapers, useVehicleActions, useVehiclePage } from '../../hooks/useVehicles';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
-import { countOf, formatDate, formatKm } from '../../lib/format';
+import { countOf, formatKm, countText } from '../../lib/format';
+import { businessToday, daysBetween, formatBusinessDate } from '../../lib/time';
 import { toast } from '../../store/toast';
 import { FUEL_LABEL, FUEL_TYPES, PAPER_LABEL, regNumberOf, type FuelType, type PaperInForce, type VehicleActiveFilter, type VehicleDetail, type VehicleOwnership, type VehicleRow } from '../../api/vehicles';
 
 type Show = 'IN_SERVICE' | 'WORKSHOP' | 'RETIRED' | 'ALL';
+/** Beside the default "In service" (the address leaves it out). */
+const SHOWN = ['WORKSHOP', 'RETIRED', 'ALL'] as const satisfies readonly Show[];
 const SHOW: Record<Show, { active: VehicleActiveFilter; status?: string; label: string }> = {
   IN_SERVICE: { active: 'true', label: 'In service' },
   WORKSHOP: { active: 'true', status: 'MAINTENANCE', label: 'In the workshop' },
@@ -30,9 +36,8 @@ const SHOW: Record<Show, { active: VehicleActiveFilter; status?: string; label: 
 
 /** Days before a paper runs out that it counts as due. */
 export const DUE_DAYS = 30;
-/** Today in India as YYYY-MM-DD: the papers' dates are calendar days there. */
-export const todayIso = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-const daysTo = (iso: string) => Math.round((Date.parse(`${iso.slice(0, 10)}T00:00:00Z`) - Date.parse(`${todayIso()}T00:00:00Z`)) / 86_400_000);
+/** Whole days from today in the business zone to a paper's day (its dates are calendar days there). */
+const daysTo = (iso: string) => daysBetween(businessToday(), iso.slice(0, 10));
 
 /** The vehicle's state in words, from its status and whether it is in service. */
 export function VehicleStateBadge({ v }: { v: Pick<VehicleRow, 'active' | 'status'> }) {
@@ -46,9 +51,9 @@ export function VehicleStateBadge({ v }: { v: Pick<VehicleRow, 'active' | 'statu
 export function PaperDue({ paper, empty = 'No papers on record' }: { paper: PaperInForce | null | undefined; empty?: string }) {
   if (!paper) return <span className="text-xs text-amber-700">{empty}</span>;
   const label = PAPER_LABEL[paper.kind];
-  if (paper.expired) return <Badge tone="rose">{`${label} ran out ${formatDate(paper.validUntil)}`}</Badge>;
-  if (daysTo(paper.validUntil) <= DUE_DAYS) return <Badge tone="amber">{`${label} due ${formatDate(paper.validUntil)}`}</Badge>;
-  return <span className="text-xs text-slate-600">{`Next: ${label}, ${formatDate(paper.validUntil)}`}</span>;
+  if (paper.expired) return <Badge tone="rose">{`${label} ran out ${formatBusinessDate(paper.validUntil)}`}</Badge>;
+  if (daysTo(paper.validUntil) <= DUE_DAYS) return <Badge tone="amber">{`${label} due ${formatBusinessDate(paper.validUntil)}`}</Badge>;
+  return <span className="text-xs text-slate-600">{`Next: ${label}, ${formatBusinessDate(paper.validUntil)}`}</span>;
 }
 
 const rowKey = (v: VehicleRow) => v.id;
@@ -59,16 +64,17 @@ const FUEL_OPTIONS = [{ value: '', label: 'Not recorded' }, ...FUEL_TYPES.map((f
 export default function Vehicles() {
   const navigate = useNavigate();
   const canManage = useActor().can(DESK_ACCESS.vehicleManage);
-  const [show, setShow] = useState<Show>('IN_SERVICE');
-  const [q, setQ] = useState('');
-  const searchRef = useRef<HTMLInputElement>(null);
+  // Which vehicles and the search in the address (27 Nov 2026: lost on refresh and Back from a vehicle before)
+  const f = useListFilters({ q: text(undefined, 60), show: oneOf(SHOWN, 'show') });
+  const show: Show = f.values.show || 'IN_SERVICE';
+  const q = f.values.q;
   const tableWrap = useRef<HTMLDivElement>(null);
   const search = useDebouncedValue(q.trim(), SEARCH_DEBOUNCE_MS);
   const pages = usePageState(`${show}|${search}`);
   const paged = useVehiclePage({ page: pages.page, limit: pages.pageSize, search, ...SHOW[show] });
   const [adding, setAdding] = useState(false);
+  // Ctrl+F to the search is the filter bar's own
   useKeys('Vehicles', [
-    { id: 'filter', run: () => searchRef.current?.focus() },
     ...(canManage ? [{ id: 'create' as const, run: () => setAdding(true) }] : []),
   ]);
 
@@ -103,38 +109,42 @@ export default function Vehicles() {
       <PageHeader
         eyebrow="Supervisor"
         title="Vehicles"
-        subtitle={paged.data ? `${countOf(total, 'vehicle')}, ${SHOW[show].label.toLowerCase()}${search ? ', matching the search' : ''}` : 'Every vehicle of the fleet, the workshop and their papers.'}
+        subtitle={paged.data ? `${countOf(total, 'vehicle', 'vehicles', paged.data?.capped)}, ${SHOW[show].label.toLowerCase()}${search ? ', matching the search' : ''}` : 'Every vehicle of the fleet, the workshop and their papers.'}
         actions={
           canManage && (
             <Button onClick={() => setAdding(true)} offline="ok">
-              <Plus className="h-4 w-4" /> Add vehicle <kbd className="kbd ml-1 bg-white/15 text-white ring-white/30">{keyHint('create')}</kbd>
+              <Plus className="h-4 w-4" /> Add vehicle <ButtonKey>{keyHint('create')}</ButtonKey>
             </Button>
           )
         }
       />
       <ExpiringPapers />
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="min-w-[14rem] max-w-md flex-1">
-          <span className="label">
-            Search <kbd className="kbd ml-1">{keyHint('filter')}</kbd>
-          </span>
-          <input
-            ref={searchRef}
-            className="input"
-            type="search"
-            placeholder="Registration or model"
-            value={q}
-            maxLength={60}
-            onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                tableWrap.current?.querySelector<HTMLElement>('table, [data-row]')?.focus();
-              }
-            }}
-          />
-        </label>
-        <Segmented<Show> ariaLabel="Which vehicles" value={show} onChange={setShow} options={(Object.keys(SHOW) as Show[]).map((k) => ({ value: k, label: SHOW[k].label }))} />
+      {/* The shared filter bar (27 Nov 2026): which vehicles as chips ("In service" first), the count under it. Down from the
+          search still goes into the list */}
+      <div
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' && (e.target as HTMLElement).matches('input[type="search"]')) {
+            e.preventDefault();
+            tableWrap.current?.querySelector<HTMLElement>('table, [data-row]')?.focus();
+          }
+        }}
+      >
+        <SearchFilterBar
+          search={{ value: q, onChange: (v) => f.set('q', v.slice(0, 60)), placeholder: 'Registration or model', label: 'Search vehicles' }}
+          chips={{
+            id: 'show',
+            label: 'Which vehicles',
+            // "All" first; the list opens on "In service" (left out of the address), which is not a filter
+            value: show,
+            allValue: 'ALL',
+            defaultValue: 'IN_SERVICE',
+            onChange: (v) => f.set('show', v === 'IN_SERVICE' ? '' : (v as (typeof SHOWN)[number])),
+            options: (Object.keys(SHOW) as Show[]).filter((k) => k !== 'ALL').map((k) => ({ value: k, label: SHOW[k].label })),
+          }}
+          count={paged.data ? { total, capped: paged.data.capped, noun: ['vehicle', 'vehicles'] } : undefined}
+          onClear={f.clear}
+          keysName="Vehicles"
+        />
       </div>
       {/* Everything the list shows takes this place, so a shorter answer never pulls the search up while someone types */}
       <ResultsRegion className="space-y-5" aria-busy={paged.isFetching || undefined}>
@@ -151,23 +161,27 @@ export default function Vehicles() {
             empty={
               !paged.isLoading &&
               !paged.error && (
-                <EmptyState
-                  icon={CarFront}
-                  title={search ? 'No vehicle matches the search.' : show === 'RETIRED' ? 'No retired vehicles.' : show === 'WORKSHOP' ? 'No vehicle is in the workshop.' : 'No vehicles yet.'}
-                  description={search ? 'Search looks at the registration and the model.' : undefined}
-                  action={
-                    canManage && !search && show === 'IN_SERVICE' ? (
-                      <Button onClick={() => setAdding(true)} offline="ok">
-                        Add vehicle
-                      </Button>
-                    ) : undefined
-                  }
+                <FilteredEmpty
+                  filtered={!!search}
+                  noun="vehicles"
+                  onClear={f.clear}
+                  hint="Search looks at the registration and the model. Clear the filters to see every vehicle in service."
+                  empty={{
+                    icon: CarFront,
+                    title: show === 'RETIRED' ? 'No retired vehicles.' : show === 'WORKSHOP' ? 'No vehicle is in the workshop.' : 'No vehicles yet.',
+                    action:
+                      canManage && show === 'IN_SERVICE' ? (
+                        <Button onClick={() => setAdding(true)} offline="ok">
+                          Add vehicle
+                        </Button>
+                      ) : undefined,
+                  }}
                 />
               )
             }
           />
         </div>
-        <Pagination page={pages.page} pageSize={pages.pageSize} total={total} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="vehicles" loading={paged.isFetching} />
+        <Pagination page={pages.page} pageSize={pages.pageSize} total={total} more={paged.data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="vehicles" loading={paged.isFetching} />
       </ResultsRegion>
       {adding && <VehicleForm onClose={() => setAdding(false)} onSaved={(v) => navigate(`/admin/vehicles/${v.id}`)} />}
     </div>
@@ -181,7 +195,7 @@ function ExpiringPapers() {
   return (
     <section className="card tint-alert p-4" aria-label="Papers running out">
       <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-900">
-        <AlertTriangle className="h-4 w-4 text-rose-600" aria-hidden /> {countOf(data.total, 'paper')} run out within {DUE_DAYS} days or already have
+        <AlertTriangle className="h-4 w-4 text-rose-600" aria-hidden /> {countOf(data.total, 'paper', 'papers', data.capped)} run out within {DUE_DAYS} days or already have
       </h2>
       <ul className="space-y-1 text-sm">
         {data.rows.map((p) => (
@@ -191,42 +205,16 @@ function ExpiringPapers() {
             </Link>
             <span className="text-slate-700">{PAPER_LABEL[p.kind]}</span>
             <span className="text-slate-500">{p.number}</span>
-            <Badge tone={p.expired ? 'rose' : 'amber'}>{p.expired ? `ran out ${formatDate(p.validUntil)}` : `due ${formatDate(p.validUntil)}`}</Badge>
+            <Badge tone={p.expired ? 'rose' : 'amber'}>{p.expired ? `ran out ${formatBusinessDate(p.validUntil)}` : `due ${formatBusinessDate(p.validUntil)}`}</Badge>
           </li>
         ))}
       </ul>
-      {data.total > data.rows.length && <p className="mt-2 text-xs text-slate-600">{`${countOf(data.total - data.rows.length, 'more')} show on each vehicle's row below.`}</p>}
+      {data.total > data.rows.length && <p className="mt-2 text-xs text-slate-600">{`${countText(data.total - data.rows.length, data.capped)} more show on each vehicle's row below.`}</p>}
     </section>
   );
 }
 
 // ---------------------------------------------------------------- add and edit
-
-/**
- * A field with its label and its message. `htmlFor` (the field's id): the label sits beside the field instead of round it,
- * for a list (Select, SearchSelect) or a date (DateField), so a click in the open list or the calendar never reaches the
- * field again.
- */
-export function Field({ label, hint, problem, children, wide, htmlFor }: { label: string; hint?: string; problem?: string; children: ReactNode; wide?: boolean; htmlFor?: string }) {
-  const note = problem ? <span className="mt-1 block text-xs text-rose-700">{problem}</span> : hint ? <span className="mt-1 block text-xs text-slate-500">{hint}</span> : null;
-  if (htmlFor)
-    return (
-      <div className={cx('block', wide && 'sm:col-span-2')}>
-        <label htmlFor={htmlFor} className="label">
-          {label}
-        </label>
-        {children}
-        {note}
-      </div>
-    );
-  return (
-    <label className={cx('block', wide && 'sm:col-span-2')}>
-      <span className="label">{label}</span>
-      {children}
-      {note}
-    </label>
-  );
-}
 
 /** Add a vehicle (no `vehicle`), or edit one. */
 export function VehicleForm({ vehicle, onClose, onSaved }: { vehicle?: VehicleDetail; onClose: () => void; onSaved?: (v: VehicleDetail) => void }) {
@@ -309,7 +297,7 @@ export function VehicleForm({ vehicle, onClose, onSaved }: { vehicle?: VehicleDe
             Cancel
           </Button>
           <Button type="submit" form="vehicle-form" busy={save.isPending} busyLabel="Saving…" data-primary>
-            {vehicle ? 'Save' : 'Add vehicle'} <kbd className="kbd ml-1 bg-white/15 text-white ring-white/30">{keyHint('save')}</kbd>
+            {vehicle ? 'Save' : 'Add vehicle'} <ButtonKey>{keyHint('save')}</ButtonKey>
           </Button>
         </>
       }

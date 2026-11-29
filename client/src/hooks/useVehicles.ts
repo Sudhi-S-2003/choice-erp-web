@@ -3,24 +3,25 @@
 // service and refresh the live answers that show vehicles (liveCache.ts: the lists, the board, dispatch and transfers).
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import type { ExpiringPaper, MaintenanceStay, PaperBody, PaperKind, VehicleActiveFilter, VehicleBody, VehicleDetail, VehiclePaper, VehicleRow } from '../api/vehicles';
+import type { ExpiringPaper, MaintenanceStay, PaperBody, PaperKind, VehicleActiveFilter, VehicleBody, VehicleDetail, VehicleHistoryEntry, VehicleHistoryFilters, VehiclePaper, VehicleRow } from '../api/vehicles';
 import { invalidateLive } from './liveCache';
 import { useSourced } from './useApi';
 import type { PageOf } from './usePagedLists';
+import { totalOf } from '../api/paging';
 
 const loadVehicles = () => import('../api/vehicles');
 const limitOf = (n: number) => Math.min(Math.max(1, n), 100);
 
 /** GET /fleet/vehicles: one page, searched on the server. */
 export const useVehiclePage = (q: { page: number; limit: number; search: string; active: VehicleActiveFilter; status?: string }) =>
-  useSourced<PageOf<VehicleRow>, { items: VehicleRow[]; total: number }>({
+  useSourced<PageOf<VehicleRow>, { items: VehicleRow[]; total: number; capped?: boolean }>({
     route: 'GET /fleet/vehicles',
     key: ['vehicles-page', q.active, q.status ?? '', q.search.trim(), q.page, q.limit],
     live: async (b, signal) => {
       const r = await b.listVehicles({ ...q, limit: limitOf(q.limit) }, signal);
-      return { items: r.items, total: r.pagination.totalItems };
+      return { items: r.items, ...totalOf(r.pagination) };
     },
-    adapt: (r) => ({ rows: r.items, total: r.total }),
+    adapt: (r) => ({ rows: r.items, total: r.total, capped: r.capped }),
     keepPrevious: true,
   });
 
@@ -42,29 +43,29 @@ export const useVehiclePapers = (id: string | undefined) =>
     enabled: !!id,
   });
 
-export const useVehicleMaintenance = (id: string | undefined, page: number, limit: number) =>
-  useSourced<PageOf<MaintenanceStay>, { items: MaintenanceStay[]; total: number }>({
+export const useVehicleMaintenance = (id: string | undefined, page: number, limit: number, began: { from: string; to: string } = { from: '', to: '' }) =>
+  useSourced<PageOf<MaintenanceStay>, { items: MaintenanceStay[]; total: number; capped?: boolean }>({
     route: 'GET /fleet/vehicles/:id/maintenance',
-    key: ['vehicle-maintenance', id, page, limit],
+    key: ['vehicle-maintenance', id, began.from, began.to, page, limit],
     live: async (b, signal) => {
-      const r = await b.listMaintenance(id!, { page, limit: limitOf(limit) }, signal);
-      return { items: r.items, total: r.pagination.totalItems };
+      const r = await b.listMaintenance(id!, { page, limit: limitOf(limit), from: began.from, to: began.to }, signal);
+      return { items: r.items, ...totalOf(r.pagination) };
     },
-    adapt: (r) => ({ rows: r.items, total: r.total }),
+    adapt: (r) => ({ rows: r.items, total: r.total, capped: r.capped }),
     enabled: !!id,
     keepPrevious: true,
   });
 
 /** Papers in force running out within `withinDays` (and those run out), across the vehicles in service. */
 export const useExpiringPapers = (page: number, limit: number, withinDays = 30) =>
-  useSourced<PageOf<ExpiringPaper>, { items: ExpiringPaper[]; total: number }>({
+  useSourced<PageOf<ExpiringPaper>, { items: ExpiringPaper[]; total: number; capped?: boolean }>({
     route: 'GET /fleet/documents/expiring',
     key: ['expiring-papers', withinDays, page, limit],
     live: async (b, signal) => {
       const r = await b.listExpiringPapers({ page, limit: limitOf(limit), withinDays }, signal);
-      return { items: r.items, total: r.pagination.totalItems };
+      return { items: r.items, ...totalOf(r.pagination) };
     },
-    adapt: (r) => ({ rows: r.items, total: r.total }),
+    adapt: (r) => ({ rows: r.items, total: r.total, capped: r.capped }),
     keepPrevious: true,
   });
 
@@ -91,3 +92,17 @@ export function useVehicleActions() {
     };
   }, [qc]);
 }
+
+/** Web 0.1.0: GET /fleet/vehicles/:id/history, one page with the section's filters ('vehicle-history' in liveCache's vehicles scope). */
+export const useVehicleHistory = (id: string | undefined, f: VehicleHistoryFilters, page: number, limit: number) =>
+  useSourced<PageOf<VehicleHistoryEntry>, { items: VehicleHistoryEntry[]; total: number; capped?: boolean }>({
+    route: 'GET /fleet/vehicles/:id/history',
+    key: ['vehicle-history', id, f.eventType ?? '', f.from ?? '', f.to ?? '', page, limit],
+    live: async (_b, signal) => {
+      const r = await (await loadVehicles()).listVehicleHistory(id!, f, { page, limit: limitOf(limit) }, signal);
+      return { items: r.items, ...totalOf(r.pagination) };
+    },
+    adapt: (r) => ({ rows: r.items, total: r.total, capped: r.capped }),
+    enabled: !!id,
+    keepPrevious: true,
+  });

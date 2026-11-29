@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
 import { companyBody, numberingBody, scheduleBody, settingsBodies } from '../hooks/useAdminActions';
 import type { Company } from '../types';
-import { grossMargin, toPriceLists, toStockTake } from './adminViews';
+import { grossMargin, toCounts, toPriceLists } from './adminViews';
 import { approveCreditNote, approvePrice, decisionKey, rejectCount } from './approvals';
 import { configureClient } from './client';
 import type { ApiPriceLists } from './settings';
@@ -69,11 +69,11 @@ describe('settings bodies', () => {
   });
 
   it('a schedule names items only for an ITEMS count and a group only for a GROUP count', () => {
-    expect(scheduleBody({ name: ' Oils ', godownId: 'g', scope: 'GROUP', group: 'Oils', itemIds: ['x'], frequency: 'WEEKLY', startDate: '2026-11-20', assignedTo: 'usr-manoj' })).toEqual({
+    expect(scheduleBody({ name: ' Oils ', godownId: 'g', scope: 'GROUP', groupId: 'grp-oils', itemIds: ['x'], frequency: 'WEEKLY', startDate: '2026-11-20', assignedTo: 'usr-manoj' })).toEqual({
       name: 'Oils',
       godownId: 'g',
       scope: 'GROUP',
-      group: 'Oils',
+      groupId: 'grp-oils',
       frequency: 'WEEKLY',
       startDate: '2026-11-20',
       assignedTo: 'usr-manoj',
@@ -87,6 +87,7 @@ describe('answers read as the screens views', () => {
     const p: ApiPriceLists = {
       date: '2026-11-17',
       total: 1,
+      levels: [{ id: 'l1', code: 'INSTITUTIONAL', name: 'Institutional' }],
       blank: { INSTITUTIONAL: 0, CASH_AND_CARRY: 1, RETAIL: 0, LULU: 0 },
       rows: [
         {
@@ -97,9 +98,9 @@ describe('answers read as the screens views', () => {
       ],
     };
     const v = toPriceLists(p);
-    expect(v.blank['Cash & Carry']).toBe(1);
+    expect(v.blank.CASH_AND_CARRY).toBe(1);
     expect(v.rows[0].levels.INSTITUTIONAL).toMatchObject({ price: 245, source: 'SEED', scheduled: { price: 250 } });
-    expect(v.rows[0].levels['Cash & Carry'].price).toBeNull();
+    expect(v.rows[0].levels.CASH_AND_CARRY.price).toBeNull();
     expect(v.rows[0].customerPrices).toBe(0);
   });
 
@@ -109,19 +110,14 @@ describe('answers read as the screens views', () => {
   });
 
   it('a count waiting for approval keeps its variance lines; the value only when it came back', () => {
-    const v = toStockTake({
-      schedules: [],
-      groups: ['Oils'],
-      counts: [
-        {
-          id: 'c1', countNo: 'SC-00004/26-27', scheduleId: 's1', name: 'Oils', scopeText: 'Oils at Main', godown: { id: 'gdn-chk', name: 'Main' }, dueDate: '2026-11-12', status: 'AWAITING_APPROVAL',
-          assignedTo: 'usr-manoj', startedAt: '2026-11-12T06:00:00Z', submittedBy: 'usr-manoj', submittedAt: '2026-11-12T07:00:00Z', assigneeName: 'Manoj K',
-          lines: [{ id: 'l1', batchId: 'b1', batchNumber: 'MC-881', expiryDate: '2027-10-31', itemId: 'i1', itemName: 'Fries', uom: 'Kg', uomPrecision: 3, countedQty: 102, systemQty: 101, variance: 1 }],
-        },
-      ],
-    });
-    expect(v.counts[0]).toMatchObject({ godown: 'Main', scope: 'Oils at Main', assigneeName: 'Manoj K', varianceValue: 0 });
-    expect(v.counts[0].lines[0]).toMatchObject({ variance: 1, precision: 3, value: 0 });
-    expect(v.groups).toEqual(['Oils']);
+    const [v] = toCounts([
+      {
+        id: 'c1', countNo: 'SC-00004/26-27', scheduleId: 's1', name: 'Oils', scopeText: 'Oils at Main', godown: { id: 'gdn-chk', code: 'MAIN', name: 'Main' }, dueDate: '2026-11-12', status: 'AWAITING_APPROVAL',
+        assignedTo: 'usr-manoj', startedAt: '2026-11-12T06:00:00Z', submittedBy: 'usr-manoj', submittedAt: '2026-11-12T07:00:00Z', assigneeName: 'Manoj K', blind: false, lineCount: 3, countedLines: 3, varianceLines: 1, postedLines: 0, heldLines: 0,
+        lines: [{ id: 'l1', lineNo: 1, sku: 'S1', batchId: 'b1', batchNumber: 'MC-881', expiryDate: '2027-10-31', itemId: 'i1', itemName: 'Fries', uom: 'Kg', uomPrecision: 3, countedQty: 102, systemQty: 101, variance: 1 }],
+      },
+    ]);
+    expect(v).toMatchObject({ godown: 'Main', scope: 'Oils at Main', assigneeName: 'Manoj K', varianceValue: null, varianceLines: 1, progress: null, adjustments: [] });
+    expect(v.lines[0]).toMatchObject({ variance: 1, precision: 3, value: 0, heldReason: null });
   });
 });

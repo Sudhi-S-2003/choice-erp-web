@@ -1,29 +1,50 @@
 // A4: the office cash book. Counter closing moves the counted cash in; cash to the MD, Contra, petty cash and credit note refunds draw
 // on it, and nothing may take it below zero. Billing and the supervisor record vouchers; billing raises petty cash; the MD views.
-import { ArrowDownToLine, ArrowRightLeft, Banknote, Coins, FileSpreadsheet, HandCoins, Landmark, ReceiptText } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+// Web 0.1.0: the supervisor reverses a cash-to-MD, contra or paid petty voucher with a reason (POST /office-cash/:id/reverse).
+import { ArrowDownToLine, ArrowRightLeft, Banknote, Coins, FileSpreadsheet, HandCoins, Landmark, ReceiptText, Undo2 } from 'lucide-react';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useKeys } from '../../keyboard/useKeys';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { SearchSelect } from '../../components/SearchSelect';
-import { Badge, Button, KpiTile, NumberInput, PageHeader, ResultsRegion, SectionTitle, Segmented, Table, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
+import { Badge, Button, KpiTile, NumberInput, PageHeader, ResultsRegion, SectionTitle, Table, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
 import { TableScroll } from '../../components/TableScroll';
 import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useBillingActions } from '../../hooks/useBillingActions';
 import { useAction, useOfficeCash } from '../../hooks/useApi';
-import { useOfficeCashBook } from '../../hooks/usePagedLists';
+import { useOfficeCashBook, useOfficeCashRange } from '../../hooks/usePagedLists';
 import { usePager } from '../../hooks/usePager';
 import { SkeletonMetricGrid, SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
-import { formatDate, formatDateTime, formatINR } from '../../lib/format';
+import { formatINR } from '../../lib/format';
+import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { SectionNav } from '../../components/SectionNav';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { range, useListFilters } from '../../hooks/useListFilters';
 import { CONTRA_TYPE_LABEL } from '../../domain/officeCash';
 import { toast } from '../../store/toast';
+import { askReason } from '../../store/noteDialog';
 import type { ContraType, PettyVoucherStatus } from '../../types';
 import { TallyChip } from '../../components/TallyChip';
 import { CASH_BOOK_COLUMNS, CONTRA_COLUMNS, MD_COLUMNS, PETTY_COLUMNS } from './columns';
 
 type Tab = 'BOOK' | 'PETTY' | 'MD' | 'CONTRA';
+
+/** The lists under the forms and the word for each in the address (`?part=`); the cash book has none (the page's first). */
+const PARTS: readonly { tab: Tab; part: string; label: string }[] = [
+  { tab: 'BOOK', part: '', label: 'Cash book' },
+  { tab: 'PETTY', part: 'petty', label: 'Petty cash' },
+  { tab: 'MD', part: 'md', label: 'Cash to MD' },
+  { tab: 'CONTRA', part: 'contra', label: 'Contra' },
+];
+
+/** The list the address names; anything else is the cash book. */
+export const officeCashPart = (part: string | null): Tab => PARTS.find((p) => p.part && p.part === part)?.tab ?? 'BOOK';
+
+/** The lists as section links on this page. */
+export const officeCashSections = (pathname: string) => PARTS.map((p) => ({ to: p.part ? `${pathname}?part=${p.part}` : pathname, label: p.label }));
 
 const PETTY_TONE: Record<PettyVoucherStatus, Tone> = { AWAITING_APPROVAL: 'amber', PAID: 'emerald', REJECTED: 'rose' };
 
@@ -220,14 +241,25 @@ export default function OfficeCash() {
   const { data, error, refetch } = useOfficeCash();
   const actor = useActor();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<Tab>('BOOK');
+  // The list shown, in the address (?part=petty|md|contra; none is the cash book)
+  const { pathname } = useLocation();
+  const [params] = useSearchParams();
+  const tab = officeCashPart(params.get('part'));
+  const sections = useMemo(() => officeCashSections(pathname), [pathname]);
   // The book: the summary's newest lines, then older ones by cursor (hooks/usePagedLists.ts). The voucher lists hold at
   // most 100 each and page here.
   const [bookSize, setBookSize] = useState(25);
-  const book = useOfficeCashBook(data, bookSize);
+  const newest = useOfficeCashBook(data, bookSize);
+  // Posted between two business days: the book read from the entries with the dates instead (the balances stay the book's own)
+  // In the address (?from=&to=; 27 Nov 2026), so a refresh keeps the dates
+  const bookFilters = useListFilters({ posted: range('from', 'to') });
+  const posted = bookFilters.values.posted;
+  const dated = useOfficeCashRange(posted, bookSize);
+  const book = dated.on ? dated : newest;
   const petty = usePager(data?.petty ?? NO_ROWS, 'petty');
   const md = usePager(data?.mdVouchers ?? NO_ROWS, 'md');
   const contras = usePager(data?.contras ?? NO_ROWS, 'contra');
+  const reverser = useVoucherReverser();
   const header = (
     <PageHeader
       eyebrow="Sales desk"
@@ -278,22 +310,28 @@ export default function OfficeCash() {
         </div>
       )}
 
-      <Segmented<Tab>
-        value={tab}
-        onChange={setTab}
-        options={[
-          { value: 'BOOK', label: 'Cash book' },
-          { value: 'PETTY', label: 'Petty cash' },
-          { value: 'MD', label: 'Cash to MD' },
-          { value: 'CONTRA', label: 'Contra' },
-        ]}
-      />
+      {/* The four lists as tabs in the address (?part=; 29 Nov 2026, a switch held in memory before): a refresh or Back keeps
+          the list, and the page opens on the cash book */}
+      <SectionNav label="Office cash lists" sections={sections} className="" />
 
       {/* Each tab's list takes the same place under the tabs, so a shorter one never pulls the page up. The columns of
           each list keep their widths whatever page is shown (./columns.ts); the column without one takes the rest. */}
       <ResultsRegion>
       {tab === 'BOOK' && (
         <div>
+        <SearchFilterBar
+        onClear={bookFilters.clear}
+          className="mb-3"
+          dates={[{ id: 'posted', label: 'Posted', placeholder: 'Posted any day', value: posted, onChange: (r) => bookFilters.set('posted', r), max: businessToday() }]}
+          actions={dated.on && <span className="text-xs text-slate-500">Balances are the book's own, after each line.</span>}
+          keysName="Office cash"
+        />
+        {dated.on && dated.error && !dated.rows.length ? (
+          <LoadFailed error={dated.error} onRetry={() => void dated.refetch()} what="the cash book for these dates" />
+        ) : dated.on && !dated.firstLoad && !dated.rows.length ? (
+          <FilteredEmpty filtered noun="cash book lines" onClear={bookFilters.clear} hint="Choose other dates, or clear the filters for the newest lines." empty={{ icon: Banknote, title: 'No cash book lines' }} />
+        ) : (
+        <>
         <TableScroll label="Office cash book" className="card" floatingHeader>
           <Table className={cx(CASH_BOOK_COLUMNS.min, 'tabular-nums')}>
             <THead tint="cash">
@@ -316,7 +354,7 @@ export default function OfficeCash() {
               {book.rows.map((r) => (
                 <TR key={r.id} hover={false}>
                   <TD nowrap className="text-xs text-slate-500">
-                    {formatDate(r.date)}
+                    {formatBusinessDate(r.date)}
                   </TD>
                   <TD nowrap className="font-mono text-xs font-semibold">
                     {r.ref}
@@ -341,6 +379,8 @@ export default function OfficeCash() {
           </Table>
         </TableScroll>
         <Pagination page={book.page} pageSize={bookSize} total={book.total} more={book.more} loading={book.loading} onPageChange={book.setPage} onPageSizeChange={setBookSize} noun="book lines" />
+        </>
+        )}
         </div>
       )}
 
@@ -366,10 +406,11 @@ export default function OfficeCash() {
                     {v.voucherNo}
                     <div>
                       <TallyChip kind="PETTY_CASH" docId={v.id} />
+                      <VoucherReversalCell v={v} what={`Petty cash to ${v.paidTo}`} eligible={v.status === 'PAID'} reverser={reverser} />
                     </div>
                   </TD>
                   <TD nowrap className="text-xs text-slate-500">
-                    {formatDateTime(v.createdAt)}
+                    {formatInstant(v.createdAt)}
                   </TD>
                   <TD className="break-words">{v.head.name}</TD>
                   <TD className="break-words">
@@ -413,10 +454,11 @@ export default function OfficeCash() {
                     {v.voucherNo}
                     <div>
                       <TallyChip kind="CASH_TO_MD" docId={v.id} />
+                      <VoucherReversalCell v={v} what="Cash to the MD" eligible reverser={reverser} />
                     </div>
                   </TD>
                   <TD nowrap className="text-xs text-slate-500">
-                    {formatDateTime(v.createdAt)}
+                    {formatInstant(v.createdAt)}
                   </TD>
                   <TD className="break-words text-xs text-slate-600">
                     Payment: {v.debitLedger}, from {v.creditLedger}
@@ -461,10 +503,11 @@ export default function OfficeCash() {
                       {v.voucherNo}
                       <div>
                         <TallyChip kind="CONTRA" docId={v.id} />
+                        <VoucherReversalCell v={v} what={v.typeLabel} eligible reverser={reverser} />
                       </div>
                     </TD>
                     <TD nowrap className="text-xs text-slate-500">
-                      {formatDateTime(v.createdAt)}
+                      {formatInstant(v.createdAt)}
                     </TD>
                     <TD className="break-words text-xs">{v.typeLabel}</TD>
                     <TD className="break-words text-xs text-slate-600">
@@ -485,5 +528,77 @@ export default function OfficeCash() {
         ))}
       </ResultsRegion>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- reversing a voucher (web 0.1.0)
+// POST /office-cash/:id/reverse (office_cash:reverse, the supervisor's): a cash-to-MD, contra or paid petty voucher is undone
+// with a reason. The book gets the opposite line under the same number; the voucher shows who reversed it, when and why.
+// The reason dialog is the confirmation (it names the voucher, the amount and that it cannot be undone). The refusals the
+// service gives are said in words (already reversed, petty not paid, the cash would go below zero).
+
+interface Reversible {
+  id: string;
+  voucherNo: string;
+  amount: number;
+  reversedAt?: string | null;
+  reversalReason?: string | null;
+}
+
+/** A refusal of the reversal in words; anything else keeps the service's own sentence. */
+export function reverseRefusal(e: Error): string | null {
+  const err = e as { status?: number; code?: string };
+  if (err.code === 'ALREADY_REVERSED') return 'Not reversed: it was reversed already. Read the list again to see it.';
+  if (err.code === 'INVALID_STATE') return 'Not reversed: only a paid petty cash voucher can be reversed.';
+  if (err.code === 'OFFICE_CASH_SHORT') return 'Not reversed: undoing it would take the office cash below zero.';
+  if (err.status === 404) return 'Not reversed: that voucher is no longer there.';
+  return null;
+}
+
+/** One reverse action for the whole page: the button of the voucher on its way turns, the others wait. */
+function useVoucherReverser() {
+  const actor = useActor();
+  const billing = useBillingActions();
+  const reverse = useAction((v: { id: string; reason: string }) => billing.reverseOfficeVoucher(v.id, v.reason), reverseRefusal);
+  const may = actor.can(DESK_ACCESS.officeCashReverse);
+  const { mutate, isPending, variables } = reverse;
+  const ask = useCallback(
+    async (v: Reversible, what: string) => {
+      const reason = await askReason({
+        title: `Reverse ${v.voucherNo}?`,
+        message: `${what}, ${formatINR(v.amount)}. Its cash book line is undone by an opposite line under the same number (a bank-to-bank contra has none and is only marked), and the voucher shows it was reversed. This cannot be undone.`,
+        confirmLabel: 'Reverse voucher',
+        tone: 'danger',
+      });
+      if (reason === null) return;
+      mutate({ id: v.id, reason }, { onSuccess: (r) => toast.success(`${r.voucherNo} reversed: the opposite line is in the cash book.`) });
+    },
+    [mutate],
+  );
+  return { may, ask, busyId: isPending ? (variables?.id ?? null) : null };
+}
+
+function VoucherReversalCell({ v, what, eligible, reverser }: { v: Reversible; what: string; eligible: boolean; reverser: ReturnType<typeof useVoucherReverser> }) {
+  if (v.reversedAt)
+    return (
+      <div className="mt-1 whitespace-normal font-sans text-[11px] font-normal text-rose-700">
+        <Badge tone="rose">Reversed</Badge> <span className="text-slate-600">{formatInstant(v.reversedAt)}</span>
+        {v.reversalReason && <span className="block break-words text-slate-600">{v.reversalReason}</span>}
+      </div>
+    );
+  if (!reverser.may || !eligible) return null;
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      offline="pause"
+      className="mt-1 px-1.5 font-sans text-xs text-rose-700"
+      disabled={reverser.busyId !== null && reverser.busyId !== v.id}
+      busy={reverser.busyId === v.id}
+      busyLabel="Reversing…"
+      onClick={() => void reverser.ask(v, what)}
+    >
+      <Undo2 className="h-3.5 w-3.5" aria-hidden /> Reverse<span className="sr-only"> {v.voucherNo}</span>
+    </Button>
   );
 }

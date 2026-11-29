@@ -1,14 +1,19 @@
 // A2: the customer's channel (invoice series and default price level) and collection owner, on the customer ledger.
 // Billing or the supervisor changes the default channel (with a reason); the supervisor changes the owner (with a
-// reason). Both are audited; an owner change is a Tally group change that A5's sync applies later.
+// reason). Both are audited; an owner change is a Tally group change that A5's sync applies later. 0.1.0 (M3): whoever
+// manages the settings marks the sister company's own ledger, or takes the mark off, with a reason.
 import { useQueryClient } from '@tanstack/react-query';
-import { Hash, UserRound } from 'lucide-react';
+import { Building2, Hash, UserRound } from 'lucide-react';
 import { useState } from 'react';
-import { SearchSelect } from '../../components/SearchSelect';
-import { Badge, Button, Modal, Segmented } from '../../components/ui';
+import { moreMatches, SearchSelect } from '../../components/SearchSelect';
+import { Badge, Button, ErrorBox, Modal, Segmented } from '../../components/ui';
+import { useSession } from '../../auth/session';
+import { useCustomerMasterActions } from '../../hooks/useCustomerMaster';
+import { useOwnerSearch } from '../../hooks/useOwners';
+import { COMPANIES, companyName } from '../../real/companies';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { LIVE, useOwners } from '../../hooks/useApi';
+import { LIVE } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { CHANNEL_LABEL, CHANNEL_SOURCE_LABEL, CHANNELS } from '../../domain/channels';
 import { ownerLabel, UNASSIGNED, UNASSIGNED_GROUP } from '../../domain/owners';
@@ -19,11 +24,17 @@ const loadLive = () => import('../../api/billingLive');
 
 export function CustomerMasterPanel({ customer: c }: { customer: CustomerView }) {
   const actor = useActor();
-  const { data: ownerData } = useOwners();
-  const owners = ownerData?.owners ?? [];
+  const book = useSession((s) => s.activeCompany);
   const canChannel = actor.can(DESK_ACCESS.customerManage);
   const canOwner = actor.can(DESK_ACCESS.ownerAssign);
-  const [edit, setEdit] = useState<'channel' | 'owner' | null>(null);
+  const canSister = actor.can(DESK_ACCESS.customerSister);
+  const [edit, setEdit] = useState<'channel' | 'owner' | 'sister' | null>(null);
+  // Owners in use, searched on the server, only while the dialog is open
+  const [ownerText, setOwnerText] = useState('');
+  const { data: ownerPage, isFetching: ownersLoading } = useOwnerSearch(ownerText, edit === 'owner');
+  const owners = ownerPage?.rows ?? [];
+  const [sister, setSister] = useState<string>(c.sisterCompany ?? '');
+  const master = useCustomerMasterActions();
   const [channel, setChannel] = useState<Channel>(c.channel);
   const [owner, setOwner] = useState(c.ownerId ?? UNASSIGNED);
   const [reason, setReason] = useState('');
@@ -45,7 +56,15 @@ export function CustomerMasterPanel({ customer: c }: { customer: CustomerView })
     failure: 'Owner not changed',
     onSuccess: saved,
   });
-  const open = (what: 'channel' | 'owner') => {
+  // PUT /customers/:id/sister-company: SISTER_CUSTOMER_TAKEN, CUSTOMER_INACTIVE come as sentences, shown in the dialog
+  const saveSister = useAppMutation(() => master.setSisterCompany(c.id, sister || null, reason), {
+    success: (r) => (r.sisterCompany ? `${r.name} is marked as ${companyName(r.sisterCompany)}'s ledger.` : `${r.name} is no longer marked as a sister company's ledger.`),
+    quietError: true,
+    onSuccess: saved,
+  });
+  const open = (what: 'channel' | 'owner' | 'sister') => {
+    setSister(c.sisterCompany ?? '');
+    saveSister.reset();
     setChannel(c.channel);
     setOwner(c.ownerId ?? UNASSIGNED);
     setReason('');
@@ -80,7 +99,7 @@ export function CustomerMasterPanel({ customer: c }: { customer: CustomerView })
           <>
             <div className="flex flex-wrap items-center gap-2">
               <span className={c.owner ? 'text-sm font-semibold text-slate-900' : 'text-sm text-slate-500'}>{ownerLabel(c.owner)}</span>
-              {canOwner && owners.length > 0 && (
+              {canOwner && (
                 <Button size="sm" variant="ghost" onClick={() => open('owner')}>
                   Change
                 </Button>
@@ -97,6 +116,52 @@ export function CustomerMasterPanel({ customer: c }: { customer: CustomerView })
           </>
         )}
       </div>
+      {(c.sisterCompany || canSister) && (
+        <div className="sm:col-span-2">
+          <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            <Building2 className="h-3.5 w-3.5" /> Sister company
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={c.sisterCompany ? 'text-sm font-semibold text-slate-900' : 'text-sm text-slate-500'}>{c.sisterCompany ? `${companyName(c.sisterCompany)}'s ledger` : 'An ordinary customer'}</span>
+            {canSister && (
+              <Button size="sm" variant="ghost" onClick={() => open('sister')}>
+                Change
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <Modal
+        open={edit === 'sister'}
+        onClose={() => setEdit(null)}
+        title={`Sister company mark of ${c.name}`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setEdit(null)}>
+              Cancel
+            </Button>
+            <Button disabled={sister === (c.sisterCompany ?? '') || reason.trim().length < 3} busy={saveSister.isPending} busyLabel="Saving…" onClick={() => saveSister.mutate()}>
+              Save the mark
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm">
+          <Segmented<string>
+            ariaLabel="Sister company"
+            value={sister}
+            onChange={setSister}
+            options={[{ value: '', label: 'Not a sister company' }, ...Object.entries(COMPANIES).filter(([code]) => code !== book).map(([code, co]) => ({ value: code, label: co.name }))]}
+          />
+          <input className="input" aria-label="Reason" placeholder="Reason (audited)" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+          {sister && !c.sisterCompany && (
+            <p className="text-xs text-slate-600">The sister company&apos;s ledger has no collection owner and no minimum shelf life, and is billed on the Institutional channel: those change with the mark. One customer a book.</p>
+          )}
+          <ErrorBox error={saveSister.error} />
+        </div>
+      </Modal>
 
       <Modal
         open={edit === 'channel'}
@@ -147,6 +212,10 @@ export function CustomerMasterPanel({ customer: c }: { customer: CustomerView })
             ariaLabel="Owner"
             value={owner}
             onChange={setOwner}
+            onSearch={setOwnerText}
+            loading={ownersLoading}
+            more={moreMatches(owners.length, ownerPage?.total ?? 0, ownerPage?.capped)}
+            selectedLabel={owner === c.ownerId ? ownerLabel(c.owner) : undefined}
             // Each with the Tally group the ledger moves to
             options={[...owners.map((o) => ({ value: o.id, label: ownerLabel(o), hint: o.tallyGroup })), { value: UNASSIGNED, label: 'Unassigned', hint: UNASSIGNED_GROUP }]}
           />

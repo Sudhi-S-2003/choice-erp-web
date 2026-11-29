@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import { andList, countOf, shortName } from '../../lib/format';
 import { Badge, Button, EmptyState, Modal, NumberInput, PageHeader, PriorityBadge, SkeletonRows, StatusBadge, TripBadge, cx, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
 import { SkeletonTable } from '../../components/LoadingStates';
-import { SearchSelect } from '../../components/SearchSelect';
+import { moreMatches, SearchSelect } from '../../components/SearchSelect';
 import { Pagination } from '../../components/Pagination';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { LoadFailed } from '../../components/messages';
@@ -14,7 +14,8 @@ import { useActor } from '../../hooks/useActor';
 import { LIVE, useAction, useDispatchStaging, useFleet, useTrips } from '../../hooks/useApi';
 import { usePager } from '../../hooks/usePager';
 import { useLogisticsActions } from '../../hooks/useLogisticsActions';
-import { formatDate, formatINR, formatQty } from '../../lib/format';
+import { formatINR, formatQty } from '../../lib/format';
+import { businessToday, formatBusinessDate } from '../../lib/time';
 import { unitsSummary } from '../../lib/units';
 import type { OrderView, TripView } from '../../domain/views';
 import { toast } from '../../store/toast';
@@ -24,7 +25,10 @@ import { askNote } from '../../store/noteDialog';
 import { confirm } from '../../store/confirm';
 import { PAPER_LABEL, type PaperKind } from '../../api/vehicles';
 import { TripsOnRoad } from './TripOverrides';
+import { StopOrderButton } from './StopOrder';
+import { ManifestPdfButton } from './ManifestPdf';
 import { tripDocumentCounts } from '../../api/logisticsViews';
+import { useStagingBays } from '../../hooks/useYards';
 
 /** "Pollution (PUC) and Insurance": the vehicle's papers that have run out, in words. */
 const papersOut = (papers: readonly { kind: string }[]) => andList(papers.map((p) => PAPER_LABEL[p.kind as PaperKind] ?? p.kind));
@@ -52,6 +56,9 @@ export default function DispatchBoard() {
   const [vehicleId, setVehicleId] = useState('');
   const [driverId, setDriverId] = useState('');
   const [collectorId, setCollectorId] = useState('');
+  const [stagingBayId, setStagingBayId] = useState('');
+  const [bayText, setBayText] = useState('');
+  const bays = useStagingBays(bayText);
   const [routeName, setRouteName] = useState('');
   const [routeTouched, setRouteTouched] = useState(false);
   const [manifestTrip, setManifestTrip] = useState<string | null>(null);
@@ -85,6 +92,7 @@ export default function DispatchBoard() {
         vehicleId,
         driverId,
         collectorId: collectorId || null,
+        stagingBayId: stagingBayId || undefined,
         routeName,
         stops: chosen.map((o) => ({ orderId: o.id, priority: Number(selected[o.id].priority), extraCharges: Number(selected[o.id].extraCharges) || 0 })),
       },
@@ -110,6 +118,7 @@ export default function DispatchBoard() {
         setVehicleId('');
         setDriverId('');
         setCollectorId('');
+        setStagingBayId('');
         setRouteTouched(false);
       },
     });
@@ -242,7 +251,7 @@ export default function DispatchBoard() {
           </div>
           {vehicle && vehicle.expiredPapers.length > 0 && (
             <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-800 ring-1 ring-inset ring-rose-200" role="status">
-              {`${vehicle.regNumber}: ${andList(vehicle.expiredPapers.map((p) => `${PAPER_LABEL[p.kind as PaperKind] ?? p.kind} ran out ${formatDate(p.validUntil)}`))}. The supervisor renews it on the Vehicles page; you are asked before the trip goes on this vehicle.`}
+              {`${vehicle.regNumber}: ${andList(vehicle.expiredPapers.map((p) => `${PAPER_LABEL[p.kind as PaperKind] ?? p.kind} ran out ${formatBusinessDate(p.validUntil)}`))}. The supervisor renews it on the Vehicles page; you are asked before the trip goes on this vehicle.`}
             </p>
           )}
           <div>
@@ -277,6 +286,23 @@ export default function DispatchBoard() {
               ]}
             />
           </div>
+          {/* Only where the business has staging bays: the trip's loading place, optional */}
+          {((bays.data?.total ?? 0) > 0 || bayText !== '' || stagingBayId !== '') && (
+            <div>
+              <label htmlFor="dispatch-bay" className="label">
+                Staging bay (optional)
+              </label>
+              <SearchSelect
+                id="dispatch-bay"
+                value={stagingBayId}
+                onChange={setStagingBayId}
+                onSearch={setBayText}
+                loading={bays.isFetching}
+                options={[{ value: '', label: 'No bay' }, ...(bays.data?.rows ?? []).map((b) => ({ value: b.id, label: b.name }))]}
+                more={moreMatches(bays.data?.rows.length ?? 0, bays.data?.total, bays.data?.capped)}
+              />
+            </div>
+          )}
           <label className="block">
             <span className="label">Route name</span>
             <input
@@ -516,6 +542,9 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
                       Security: {ticked}/{countOf(lines.length, 'line')} ticked
                     </span>
                   )}
+                  <div className="mt-1.5 empty:hidden">
+                    <StopOrderButton trip={t} />
+                  </div>
                 </div>
               </div>
               <ul className="divide-y divide-slate-100">
@@ -612,6 +641,7 @@ export function ManifestModal({ trip, onClose }: { trip: TripView | null; onClos
           <Button variant="secondary" onClick={onClose}>
             Close
           </Button>
+          {trip && trip.status !== 'CANCELLED' && <ManifestPdfButton tripId={trip.id} tripNumber={trip.tripNumber} />}
           <Button offline="ok" onClick={() => window.print()}>
             <Printer className="h-4 w-4" /> Print manifest
           </Button>
@@ -685,7 +715,7 @@ function StopDocumentStates({ trip }: { trip: TripView }) {
 }
 
 function WantedBy({ iso }: { iso: string }) {
-  const today = new Date().toLocaleDateString('en-CA');
-  const label = iso < today ? 'late' : iso === today ? 'due today' : `wanted ${formatDate(iso)}`;
+  const today = businessToday();
+  const label = iso < today ? 'late' : iso === today ? 'due today' : `wanted ${formatBusinessDate(iso)}`;
   return <span className={cx(iso <= today ? 'font-semibold text-rose-600' : 'text-slate-500')}>{label}</span>;
 }

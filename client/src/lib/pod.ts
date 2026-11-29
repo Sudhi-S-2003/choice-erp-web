@@ -1,5 +1,6 @@
 // Proof-of-delivery media helpers (claude.md §6.4). Without cloud storage the photo is kept as
 // a compressed JPEG data URL with a timestamp + GPS strip burned in, like a field camera app.
+import { businessZone, formatInstant, now } from './time';
 
 /** What the strip says when the phone gave no position: never a made-up place. */
 export const NO_LOCATION = 'Location unavailable';
@@ -41,11 +42,11 @@ function stamp(ctx: CanvasRenderingContext2D, w: number, h: number, lines: strin
   lines.forEach((t, i) => ctx.fillText(t, pad, h - boxH + pad + fs * (i + 1) * 1.25 - fs * 0.2));
 }
 
-/** When the photo was taken, with the year: proof is read long after the day ("19 Nov 2026, 03:04 pm"). */
-const stampTime = (at: Date) => at.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+/** When the photo was taken, in the business zone and with the year: proof is read long after the day ("19 Nov 2026, 3:04 pm"). */
+const stampTime = (at: Date) => formatInstant(at, businessZone(), 'dateTimeYear');
 
 /** The two lines burned into the photo: what it is and when, then the position or "Location unavailable". */
-export const stampLines = (title: string, geo: string | null, at: Date = new Date()) => [`${title} · ${stampTime(at)}`, geo ? `GPS ${geo}` : NO_LOCATION];
+export const stampLines = (title: string, geo: string | null, at: Date = now()) => [`${title} · ${stampTime(at)}`, geo ? `GPS ${geo}` : NO_LOCATION];
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {

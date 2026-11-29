@@ -6,6 +6,8 @@ import { useEffect, useMemo, useRef } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { useSession } from '../auth/session';
 import { useAppBar } from '../lib/appTop';
+import { useScrollMemory } from '../lib/scrollMemory';
+import { focusMain, pageTitle } from '../lib/pageTitle';
 import { BrandMark } from '../components/BrandMark';
 import { ScreenBoundary } from '../components/ErrorScreen';
 import { Menu } from '../components/Menu';
@@ -23,8 +25,20 @@ export function AppShell() {
   const navigate = useNavigate();
   const location = useLocation();
   const shell = useShellCommands();
+  // A new screen starts at the top, Back returns to where it was (29 Nov 2026: the main screens never reset)
+  useScrollMemory();
 
   const screens = useMemo(() => screensFor(permissions), [permissions]);
+  // The browser tab names the main screen open (29 Nov 2026: this frame set none, so a role's page kept "Suppliers" from the
+  // page before): the longest route the address starts with. A blog post names itself (readerParts.tsx), so not under /blogs/.
+  const screenName = useMemo(() => {
+    const p = location.pathname;
+    if (p.startsWith('/blogs/')) return undefined;
+    return screens.filter((s) => p === s.route || p.startsWith(`${s.route}/`)).sort((a, b) => b.route.length - a.route.length)[0]?.label ?? null;
+  }, [screens, location.pathname]);
+  useEffect(() => {
+    if (screenName !== undefined) document.title = pageTitle(screenName);
+  }, [screenName]);
   const desks = useMemo(() => desksFor(permissions), [permissions]);
   const entryOf = useDeskEntry();
   const main = useRef<HTMLElement>(null);
@@ -37,13 +51,13 @@ export function AppShell() {
   // fresh page load or Back/Forward (POP).
   const arrival = useNavigationType();
   useEffect(() => {
-    if (arrival !== 'POP' && (!document.activeElement || document.activeElement === document.body)) main.current?.focus({ preventScroll: true });
+    if (arrival !== 'POP' && (!document.activeElement || document.activeElement === document.body)) focusMain(main.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the frame opens
   }, []);
   useEffect(() => {
     if (location.pathname === firstPath.current) return;
     firstPath.current = '';
-    main.current?.focus({ preventScroll: true });
+    focusMain(main.current);
   }, [location.pathname]);
 
   if (!me) return null;
@@ -51,7 +65,7 @@ export function AppShell() {
   const phoneItems = [
     ...screens.map((s) => ({ key: s.key, label: s.label, text: s.label, onSelect: () => navigate(s.route) })),
     ...(desks.length ? [{ key: 'desks-h', kind: 'heading' as const, label: 'Desks' }] : []),
-    ...desks.map((d) => ({ key: `desk-${d.key}`, label: d.label, text: d.label, onSelect: () => navigate(entryOf(d)) })),
+    ...desks.map((d) => ({ key: `desk-${d.key}`, label: d.label, text: d.label, onSelect: () => navigate(entryOf(d), { state: { desk: d.key } }) })),
   ];
 
   return (
@@ -108,7 +122,7 @@ const linkClass = ({ isActive }: { isActive: boolean }) =>
 function Nav({ screens, desks }: { screens: readonly Screen[]; desks: readonly Desk[] }) {
   const entryOf = useDeskEntry();
   const groups = useMemo(() => {
-    const order: Screen['group'][] = ['Supervisor', 'You', 'Help'];
+    const order: Screen['group'][] = ['Supervisor', 'You', 'Blog', 'Help'];
     return order.map((g) => ({ group: g, items: screens.filter((s) => s.group === g) })).filter((g) => g.items.length);
   }, [screens]);
   return (

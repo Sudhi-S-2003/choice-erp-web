@@ -24,7 +24,7 @@ const customer = {
   id: 'c1', companyId: 'CTL', code: 'DBC-001', name: 'Hotel Sea Pearl', customerType: 'HORECA', channel: 'INSTITUTIONAL', channelSource: 'DEFAULT', seriesPrefix: 'CW',
   sisterCompany: null, ownerId: null, owner: null, tallyName: null, tallyGroup: null, tallyGroupPending: null, gstin: null, address: 'Beach Road', area: 'Kovalam',
   pincode: '695527', distanceKm: 18, phone: '+91 98470 12345', stateCode: '32', creditLimit: 75000, currentOutstanding: 0, availableCredit: 75000, isOverdue: false,
-  creditDays: 15, defaultPriceLevel: 'INSTITUTIONAL', email: null, updatedAt: null,
+  creditDays: 15, creditCycle: null, active: true, priceLevelId: null, priceLevelCode: null, email: null, updatedAt: null,
   standing: { stage: 'GOOD', reasons: [], applies: true, limit: 75000, outstanding: 0, overdueAmount: 0, oldestOverdueDays: 0, available: 75000, orderAmount: 0, projected: 0, availableAfter: 75000, utilisationPct: 0, bills: [] },
 };
 

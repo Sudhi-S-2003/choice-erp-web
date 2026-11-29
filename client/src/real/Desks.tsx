@@ -11,7 +11,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
-import { deskOf, desksFor } from '../auth/desks';
+import { DESKS, desksFor } from '../auth/desks';
+import { useShownDesk } from '../lib/currentDesk';
+import { focusMain } from '../lib/pageTitle';
 import { useDeskEntry } from '../layouts/deskNav';
 import { useSession } from '../auth/session';
 import { BrandMark } from '../components/BrandMark';
@@ -51,7 +53,7 @@ export default function Desks() {
   useEffect(() => {
     if (arrival === 'POP' || (document.activeElement && document.activeElement !== document.body)) return;
     const main = document.getElementById('main');
-    if (main) main.focus({ preventScroll: true });
+    if (main) focusMain(main);
     else focusMainWhenReady();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the desks open
   }, []);
@@ -59,7 +61,7 @@ export default function Desks() {
     if (pathname === firstPath.current) return;
     firstPath.current = '';
     const main = document.getElementById('main');
-    if (main && !main.contains(document.activeElement) && !document.querySelector('dialog[open]')) main.focus({ preventScroll: true });
+    if (main && !main.contains(document.activeElement) && !document.querySelector('dialog[open]')) focusMain(main);
   }, [pathname]);
 
   return (
@@ -89,8 +91,9 @@ function DeskTopBar({ shell }: { shell: ReturnType<typeof useShellCommands> }) {
   const desks = useMemo(() => desksFor(permissions), [permissions]);
   const entryOf = useDeskEntry();
   const navigate = useNavigate();
-  const { pathname } = useLocation();
-  const current = deskOf(pathname);
+  // The desk you are in stays while its menu offers this page (lib/currentDesk.ts)
+  const shownKey = useShownDesk();
+  const current = DESKS.find((d) => d.key === shownKey);
   // Pinned at the top of every desk: screens keep clear of it (lib/appTop.ts)
   const appBar = useAppBar();
 
@@ -115,7 +118,7 @@ function DeskTopBar({ shell }: { shell: ReturnType<typeof useShellCommands> }) {
           buttonClassName="inline-flex h-8 min-w-0 items-center rounded-lg px-2 hover:bg-slate-100 [@media(pointer:coarse)]:h-12"
           items={[
             { key: 'h', kind: 'heading', label: 'Desks' },
-            ...desks.map((d) => ({ key: d.key, label: d.label, text: d.label, hint: d.key === current?.key ? 'Open now' : undefined, onSelect: () => navigate(entryOf(d)) })),
+            ...desks.map((d) => ({ key: d.key, label: d.label, text: d.label, hint: d.key === current?.key ? 'Open now' : undefined, onSelect: () => navigate(entryOf(d), { state: { desk: d.key } }) })),
             { key: 'sep', kind: 'separator', label: '' },
             { key: 'main', label: 'Main screens', text: 'Main screens', hint: 'Overview, staff, roles, your account', onSelect: () => navigate('/') },
           ]}

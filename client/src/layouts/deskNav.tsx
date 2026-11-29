@@ -8,18 +8,24 @@ import {
   BadgePercent,
   Banknote,
   BarChart3,
+  BookOpen,
   BookUser,
   Building2,
   CalendarCheck,
+  CalendarClock,
+  CalendarX2,
   CarFront,
   ClipboardList,
   FileCheck2,
   FileMinus2,
+  FilePen,
   FilePlus2,
   FileSpreadsheet,
+  HandCoins,
   History,
   Keyboard,
   LayoutDashboard,
+  ListTree,
   Mail,
   MailPlus,
   Package,
@@ -32,12 +38,16 @@ import {
   Settings2,
   ShieldCheck,
   Tags,
+  TrendingUp,
   Truck,
+  UserCog,
   Users,
   UsersRound,
   Vault,
   Wallet,
   Warehouse,
+  Cog,
+  Megaphone,
 } from 'lucide-react';
 import { useCallback, type ReactNode } from 'react';
 import type { Permission } from '../auth/permissions.generated';
@@ -66,11 +76,16 @@ export interface NavItem {
   byName?: Rule;
   count?: number;
   tone?: 'rose' | 'amber';
+  /**
+   * Left out of the menu when the person may also open this other item, which holds the same screen (29 Nov 2026: the sales
+   * desk's "E-mail outbox" is the supervisor's "E-mail" > Outbox; a supervisor saw both). The page itself stays at its address.
+   */
+  notWith?: string;
 }
 
 export interface NavGroup {
-  /** The desk the group's pages belong to: the open desk's group comes first. */
-  desk: DeskKey;
+  /** The desk the group's pages belong to: the open desk's group comes first. 'blog' (web 0.1.0): the Blog group, always last. */
+  desk: DeskKey | 'blog';
   title: string;
   /** The whole group is hidden without it. */
   rule: Rule;
@@ -100,6 +115,8 @@ export interface NavCounts {
   cashStockWaiting: number;
   /** Tally jobs waiting to be sent, and those that failed and need a person (that count shows first, in rose). */
   tally: { count: number; needsPerson: number };
+  /** 0.1.0 (A9): rate changes nobody has marked seen (GET /inventory/rate-changes/unseen-count). */
+  rateChangesUnseen?: number;
 }
 
 /** The groups after the open desk's own, in this order. */
@@ -126,11 +143,18 @@ function groups(checks: NavChecks, c: NavCounts): NavGroup[] {
         { to: '/billing/customers', label: 'Customers & dues', icon: <BookUser className={icon} />, reads: ['GET /receivables'], rule: DESK_ACCESS.billingDesk },
         { to: '/billing/counter', label: 'Counter closing', icon: <Vault className={icon} />, reads: ['GET /counter/day'], rule: DESK_ACCESS.billingDesk },
         { to: '/billing/credit-notes', label: 'Credit notes', icon: <FileMinus2 className={icon} />, reads: ['GET /receivables/credit-notes'], rule: DESK_ACCESS.billingDesk, count: c.creditNoteFlags, tone: 'amber' },
+        // Web 0.1.0 (26 Nov 2026): the statutory registers and retry queues (compliance:einvoice_view or compliance:eway_bill_view)
+        { to: '/billing/statutory', label: 'e-Invoices & e-Way Bills', icon: <FileCheck2 className={icon} />, reads: ['GET /compliance/einvoices', 'GET /compliance/eway-bills'], rule: DESK_ACCESS.billingDesk },
         { to: '/billing/office-cash', label: 'Office cash', icon: <Banknote className={icon} />, reads: ['GET /office-cash'], rule: DESK_ACCESS.billingDesk },
         { to: '/billing/codes', label: 'Product codes', icon: <Keyboard className={icon} />, reads: ['GET /inventory/items'], rule: DESK_ACCESS.billingDesk },
+        // 0.1.0 (A8): batches near expiry, on their last day or expired, to sell first
+        { to: '/billing/near-expiry', label: 'Near expiry', icon: <CalendarX2 className={icon} />, reads: ['GET /inventory/near-expiry'], rule: DESK_ACCESS.billingDesk },
         { to: '/billing/crew', label: 'Crew board', icon: <UsersRound className={icon} />, reads: ['GET /staff/crew-board'], rule: DESK_ACCESS.billingDesk },
-        { to: '/billing/email', label: 'E-mail outbox', icon: <Mail className={icon} />, reads: ['GET /email/outbox'], rule: DESK_ACCESS.billingDesk },
+        // P8 phase 3: the outbox and its tabs (blocked addresses, notice opt-outs, notices), each by its own read
+        { to: '/billing/email', label: 'E-mail outbox', icon: <Mail className={icon} />, reads: ['GET /email/messages', 'GET /email/suppressions', 'GET /email/opt-outs', 'GET /notices'], rule: DESK_ACCESS.billingDesk, notWith: '/admin/email' },
         { to: '/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} />, rule: DESK_ACCESS.billingDesk, byName: DESK_BY_NAME.billingWork },
+        // 0.1.0 (A10): a role holding only reports:claims_view reaches the sales desk for Possible claims (DESK_ACCESS.billingDesk)
+        { to: '/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} />, reads: ['GET /reports/CLAIMS'], rule: DESK_ACCESS.claimsView },
       ],
     },
     {
@@ -139,6 +163,8 @@ function groups(checks: NavChecks, c: NavCounts): NavGroup[] {
       rule: DESK_ACCESS.supervisorDesk,
       items: [
         { to: '/admin/overrides', label: 'Credit approvals', icon: <ShieldCheck className={icon} />, reads: ['GET /orders/credit-overrides'], rule: DESK_ACCESS.supervisorDesk, count: c.creditHolds },
+        // 0.1.0 (S2): the supervisor manages them (order:credit_override), the MD reads them (order:credit_allowance_view)
+        { to: '/admin/credit-allowances', label: 'Credit allowances', icon: <HandCoins className={icon} />, reads: ['GET /orders/credit-allowances'], rule: DESK_ACCESS.supervisorDesk },
         { to: '/admin/price-approvals', label: 'Price approvals', icon: <BadgePercent className={icon} />, reads: ['GET /orders'], rule: DESK_ACCESS.supervisorDesk, count: c.priceHolds },
         { to: '/admin/cash-stock-approvals', label: 'Cash & stock approvals', icon: <Scale className={icon} />, reads: ['GET /receivables/credit-notes', 'GET /office-cash', 'GET /stock-docs'], rule: DESK_ACCESS.supervisorDesk, count: c.cashStockWaiting, tone: 'amber' },
         // The vehicle master: the supervisor adds and edits (logistics:vehicle_manage), the MD reads it
@@ -150,7 +176,13 @@ function groups(checks: NavChecks, c: NavCounts): NavGroup[] {
         { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} />, reads: ['GET /inventory/items'], rule: DESK_ACCESS.supervisorMenu },
         { to: '/admin/settings', label: 'Rules & settings', icon: <Settings2 className={icon} />, rule: DESK_ACCESS.supervisorMenu },
         { to: '/admin/settings/tally', label: 'Tally sync', icon: <RefreshCw className={icon} />, reads: ['GET /tally/console'], rule: DESK_ACCESS.supervisorMenu, count: tallyCount, tone: tallyTone },
-        { to: '/admin/email', label: 'Customer e-mail', icon: <MailPlus className={icon} />, reads: ['GET /email/settings'], rule: DESK_ACCESS.supervisorMenu },
+        // P8 phase 3: templates and layouts (email:template_manage), the outbox, the settings (email:settings_manage)
+        { to: '/admin/email', label: 'E-mail', icon: <MailPlus className={icon} />, reads: ['GET /email/templates', 'GET /email/messages', 'GET /email/settings'], rule: DESK_ACCESS.supervisorDesk },
+        // 0.1.0 step 3: the rate-change log (pricing:rate_changes_view; the MD too) and each service's jobs (admin:settings:manage or :view)
+        { to: '/admin/rate-changes', label: 'Rate changes', icon: <TrendingUp className={icon} />, reads: ['GET /inventory/rate-changes'], rule: DESK_ACCESS.supervisorDesk, count: c.rateChangesUnseen, tone: 'amber' },
+        { to: '/admin/jobs', label: 'Jobs', icon: <Cog className={icon} />, reads: ['GET /inventory/jobs', 'GET /analytics/jobs', 'GET /notifications/jobs', 'GET /customer-price-jobs'], rule: DESK_ACCESS.supervisorDesk },
+        // Web 0.1.0: staff announcements, off the notifications page (send: notification:broadcast; the sent list: notification:view_all)
+        { to: '/admin/announcements', label: 'Staff announcements', icon: <Megaphone className={icon} />, reads: ['GET /notifications', 'POST /notifications'], rule: DESK_ACCESS.supervisorDesk },
         // The MD's own items on this menu (the rules' screens they view, not edit)
         { to: '/admin/stock', label: 'Stock ledger', icon: <Warehouse className={icon} />, reads: ['GET /inventory/items'], rule: DESK_ACCESS.supervisorDesk, byName: DESK_BY_NAME.mdOwn },
         { to: '/admin/settings/company', label: 'Company master', icon: <Building2 className={icon} />, reads: ['GET /compliance/companies'], rule: DESK_ACCESS.supervisorDesk, byName: DESK_BY_NAME.mdOwn },
@@ -171,6 +203,8 @@ function groups(checks: NavChecks, c: NavCounts): NavGroup[] {
         { to: '/purchase/new-products', label: 'New products', icon: <PackagePlus className={icon} />, reads: ['GET /products/requests'], rule: DESK_ACCESS.purchaseDesk, count: c.pendingProducts, tone: 'amber' },
         // The item master: purchase and the supervisor edit it (product:master_manage), anyone who reads stock sees it
         { to: '/purchase/items', label: 'Items', icon: <Package className={icon} />, reads: ['GET /inventory/items'], rule: DESK_ACCESS.purchaseDesk },
+        // 0.1.0 (M6, M7): brands, categories, groups and units, for those who keep the item master
+        { to: '/purchase/item-lists', label: 'Brands, groups & units', icon: <ListTree className={icon} />, reads: ['POST /inventory/taxa'], rule: DESK_ACCESS.purchaseDesk },
         { to: '/purchase/prices', label: 'Price lists', icon: <Tags className={icon} />, reads: ['GET /inventory/price-lists'], rule: DESK_ACCESS.purchaseDesk },
         { to: '/purchase/payments', label: 'Supplier payments', icon: <Wallet className={icon} />, reads: ['GET /payables/payments'], rule: DESK_ACCESS.purchaseDesk },
         { to: '/purchase/suppliers', label: 'Suppliers', icon: <Truck className={icon} />, reads: ['GET /purchase/suppliers'], rule: DESK_ACCESS.purchaseDesk },
@@ -186,7 +220,23 @@ function groups(checks: NavChecks, c: NavCounts): NavGroup[] {
         // Reports sits behind the sales desk's gate; the activity log and the fleet board behind the supervisor's
         { to: '/reports', label: 'Reports', icon: <FileSpreadsheet className={icon} />, rule: DESK_ACCESS.billingDesk },
         { to: '/admin/activity', label: 'Activity log', icon: <History className={icon} />, reads: ['GET /activity'], rule: DESK_ACCESS.supervisorDesk },
+        // Web 0.1.0: the staff audit log and the day-end figures
+        { to: '/admin/staff-audit', label: 'Staff audit', icon: <UserCog className={icon} />, reads: ['GET /staff/audit'], rule: DESK_ACCESS.supervisorDesk },
+        { to: '/management/day-end', label: 'Day-end figures', icon: <CalendarClock className={icon} />, reads: ['GET /analytics/snapshots'], rule: DESK_ACCESS.managementDesk },
         { to: '/admin/fleet', label: 'Fleet board', icon: <CarFront className={icon} />, reads: ['GET /fleet/board'], rule: DESK_ACCESS.supervisorDesk },
+      ],
+    },
+    // Web 0.1.0 (support-service): Blog, last on every desk's menu (owner 27 Nov 2026: posts, not help). The blog for everyone signed in (a main screen, /blogs);
+    // its manage list, the reader groups and the tags for whoever holds blog:post_manage (supervisor pages under /admin)
+    {
+      desk: 'blog',
+      title: 'Blog',
+      rule: [],
+      items: [
+        { to: '/blogs', label: 'Posts', icon: <BookOpen className={icon} />, rule: [] },
+        { to: '/admin/blogs', label: 'Manage posts', icon: <FilePen className={icon} />, reads: ['GET /blogs/manage'], rule: DESK_ACCESS.guidesManage },
+        { to: '/admin/blogs/groups', label: 'Reader groups', icon: <UsersRound className={icon} />, reads: ['GET /blogs/groups'], rule: DESK_ACCESS.guidesManage },
+        { to: '/admin/blogs/tags', label: 'Tags', icon: <Tags className={icon} />, reads: ['GET /blogs/manage/tags'], rule: DESK_ACCESS.guidesManage },
       ],
     },
   ];
@@ -209,6 +259,27 @@ export const NO_COUNTS: NavCounts = {
   tally: { count: 0, needsPerson: 0 },
 };
 
+const ANY_CHECKS: NavChecks = { allows: () => true, byName: () => true, reads: () => true };
+
+/**
+ * Whether a desk's own menu group offers this page (owner's report, 27 Nov 2026: Reports, the activity log, the staff audit and
+ * the fleet board sit in the MD dashboard's menu but belong to other desks, so opening one from there switched the desk).
+ * Permissions are not checked here: the page's own gate still decides who may open it.
+ */
+export const menuOffers = (desk: DeskKey, pathname: string) => everyGroup().some((g) => g.desk === desk && g.items.some((i) => onPage(i.to, pathname)));
+
+/**
+ * Whether the desktop menu offers this page in any of its groups (it shows every group the person may open, the open desk's
+ * first). 29 Nov 2026: a click on another group's item (the supervisor's Purchase > Suppliers) switched the desk and moved
+ * that group to the top, out from under the pointer; the desk now stays for any page the menu shows (lib/currentDesk.ts).
+ */
+export const sidebarOffers = (pathname: string) => everyGroup().some((g) => g.items.some((i) => onPage(i.to, pathname)));
+
+const onPage = (to: string, pathname: string) => pathname === to || pathname.startsWith(`${to}/`);
+// Built once: every group with every item, no permission checked and no count (menuOffers and pageReads ask it on each render)
+let all: NavGroup[] | null = null;
+const everyGroup = () => (all ??= groups(ANY_CHECKS, NO_COUNTS));
+
 export type PhoneDesk = 'inventory' | 'security' | 'driver';
 
 /**
@@ -229,7 +300,8 @@ export const PHONE_NAV: Record<PhoneDesk, readonly PhonePage[]> = {
     { to: '/inventory/receiving', label: 'Receive', reads: ['GET /purchase/receiving/inspection-queue'] },
     { to: '/inventory/returns', label: 'Returns', reads: ['GET /inventory/returns'] },
     { to: '/inventory/counts', label: 'Counts', reads: ['GET /inventory/stocktake/counts-due'] },
-    { to: '/inventory/alerts', label: 'Alerts', reads: ['GET /inventory/alerts'] },
+    // 0.1.0 (A8): the near-expiry part reads GET /inventory/near-expiry, which the godown's pick_verify also opens
+    { to: '/inventory/alerts', label: 'Alerts', reads: ['GET /inventory/alerts', 'GET /inventory/near-expiry'] },
     { to: '/inventory/transfers', label: 'Transfers', reads: ['GET /inventory/transfers'] },
     { to: '/inventory/damaged', label: 'Damage', reads: ['GET /inventory/damage-log'] },
     { to: '/inventory/stock-docs', label: 'Write-offs', reads: ['GET /stock-docs'] },
@@ -268,9 +340,12 @@ export function pageReads(path: string): readonly RouteKey[] | undefined {
  */
 export function deskEntry(desk: Desk, checks: NavChecks): string {
   if (desk.phone) return PHONE_NAV[desk.key as PhoneDesk].find((p) => pageReadable(p, checks))?.to ?? desk.entry;
-  const group = groups(checks, NO_COUNTS).find((g) => g.desk === desk.key);
-  const first = group?.items.find((i) => checks.allows(i.rule) && (!i.byName || checks.byName(i.byName)) && pageReadable(i, checks));
-  return first?.to ?? desk.entry;
+  const all = groups(checks, NO_COUNTS);
+  const opens = (i: NavItem) => checks.allows(i.rule) && (!i.byName || checks.byName(i.byName)) && pageReadable(i, checks);
+  const first = all.find((g) => g.desk === desk.key)?.items.find(opens);
+  // Web 0.1.0: a role given only the blog's manage permission opens the supervisor desk on its manage pages (Blog, under /admin)
+  const blog = desk.key === 'admin' ? all.find((g) => g.desk === 'blog')?.items.find((i) => i.to.startsWith('/admin/') && opens(i)) : undefined;
+  return first?.to ?? blog?.to ?? desk.entry;
 }
 
 /**
@@ -281,19 +356,28 @@ export function deskNav(desk: DeskKey, checks: NavChecks, counts: NavCounts): Na
   const seen = new Set<string>();
   const visible = (item: NavItem) => checks.allows(item.rule) && (!item.byName || checks.byName(item.byName)) && pageReadable(item, checks);
   const order = [desk, ...GROUP_ORDER.filter((d) => d !== desk)];
-  return groups(checks, counts)
+  const all = groups(checks, counts);
+  // An item with `notWith` gives way to that item when the person may open it (the same screen, in an area they hold)
+  const offered = new Set(all.filter((g) => checks.allows(g.rule)).flatMap((g) => g.items.filter(visible).map((i) => i.to)));
+  const shows = (item: NavItem) => visible(item) && !(item.notWith && offered.has(item.notWith));
+  return all
     .filter((g) => checks.allows(g.rule))
-    .sort((a, b) => order.indexOf(a.desk) - order.indexOf(b.desk))
+    .sort((a, b) => rankOf(a.desk, order) - rankOf(b.desk, order))
     .map((g) => ({
       ...g,
       items: g.items.filter((i) => {
-        if (!visible(i) || seen.has(i.to)) return false;
+        if (!shows(i) || seen.has(i.to)) return false;
         seen.add(i.to);
         return true;
       }),
     }))
-    .filter((g) => g.items.length > 0);
+    .filter((g) => g.items.length > 0)
+    // Blog comes with a desk's menu, never alone (a person with no desk has no desk menu)
+    .filter((g, _i, all) => g.desk !== 'blog' || g.items.length > 1 || all.some((x) => x.desk !== 'blog'));
 }
+
+/** A group's place: the open desk's first, then GROUP_ORDER; Blog always last. */
+const rankOf = (desk: DeskKey | 'blog', order: readonly DeskKey[]) => (desk === 'blog' ? order.length : order.indexOf(desk));
 
 /** The menu checks for a set of held permissions, outside React (sign-in, redirects). */
 export function checksFor(held: ReadonlySet<string>): NavChecks {

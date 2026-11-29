@@ -10,8 +10,8 @@ import type { CreditAssessment } from '../domain/credit';
 import type { CreditNotePreview, CreditNoteView, InvoiceForCredit } from '../domain/creditNotes';
 import type { OfficeCashOverview, OfficeCashRow, PettyView } from '../domain/officeCash';
 import type { CreditCheck } from '../domain/orders';
-import type { CustomerPriceRow, LineCheck, PriceCheck } from '../domain/pricing';
-import type { CustomerView, ItemView, OrderLineView, OrderView, ReceiptView } from '../domain/views';
+import type { LineCheck, PriceCheck } from '../domain/pricing';
+import type { ClaimTagView, CustomerView, ItemView, OrderAllowanceView, OrderLineView, OrderView, ReceiptView } from '../domain/views';
 import type {
   AuditEvent,
   CashHandover,
@@ -20,7 +20,6 @@ import type {
   CounterClosing,
   CreditNoteReason,
   CreditStatus,
-  CustomerPrice,
   DeliveryTrip,
   DiscountReason,
   DiscrepancyReason,
@@ -31,7 +30,6 @@ import type {
   OrderStatus,
   PaymentMode,
   PettyVoucherStatus,
-  PriceLevel,
   PriceSource,
   RateReason,
   TenderMode,
@@ -40,7 +38,7 @@ import type {
   UserRole,
   Vehicle,
 } from '../types';
-import type { ApiAuditEntry, ApiCreditCheck, ApiOrder, ApiOrderDetail, ApiOrderSummary, ApiOverview, ApiPriceCheck, ApiPriceLevel } from './orders';
+import type { ApiAuditEntry, ApiClaim, ApiCreditCheck, ApiOrder, ApiOrderDetail, ApiOrderSummary, ApiOverview, ApiPriceCheck } from './orders';
 import type {
   ApiBookRow,
   ApiClosing,
@@ -49,7 +47,6 @@ import type {
   ApiCreditNote,
   ApiCreditNotePreview,
   ApiCustomerCreditCheck,
-  ApiCustomerPrice,
   ApiDriverTripCash,
   ApiHandover,
   ApiLedger,
@@ -59,28 +56,6 @@ import type {
   ApiReceivableRow,
   ApiTrip,
 } from './receivables';
-
-// ---------------------------------------------------------------- price levels
-
-const LEVEL_TO_API: Record<PriceLevel, ApiPriceLevel> = {
-  INSTITUTIONAL: 'INSTITUTIONAL',
-  'Cash & Carry': 'CASH_AND_CARRY',
-  Retail: 'RETAIL',
-  Lulu: 'LULU',
-  MRP: 'MRP',
-};
-const LEVEL_FROM_API: Readonly<Partial<Record<string, PriceLevel>>> = {
-  INSTITUTIONAL: 'INSTITUTIONAL',
-  CASH_AND_CARRY: 'Cash & Carry',
-  RETAIL: 'Retail',
-  LULU: 'Lulu',
-  MRP: 'MRP',
-};
-
-/** The screens' price level as the API spells it ('Cash & Carry' → CASH_AND_CARRY). */
-export const toApiLevel = (level: PriceLevel): ApiPriceLevel => LEVEL_TO_API[level];
-/** The API's price level as the screens name it. */
-export const fromApiLevel = (level: string): PriceLevel => LEVEL_FROM_API[level] ?? 'INSTITUTIONAL';
 
 // ---------------------------------------------------------------- what a screen already has loaded
 
@@ -115,7 +90,10 @@ function customerOf(o: Pick<ApiOrder, 'customerId' | 'customerName'> & Partial<P
     creditLimit: 0,
     currentOutstanding: 0,
     creditDays: 0,
-    defaultPriceLevel: 'INSTITUTIONAL',
+    creditCycle: null,
+    active: true,
+    priceLevelId: null,
+    priceLevelCode: null,
     email: null,
     channel: 'INSTITUTIONAL',
     seriesPrefix: '',
@@ -134,6 +112,12 @@ const godownOf = (godownId: string, companyId: string, lookups: OrderLookups): G
   lookups.godowns?.get(godownId) ?? { id: godownId, companyId, name: godownId, code: godownId, address: '', pincode: '' };
 
 // ---------------------------------------------------------------- orders
+
+/** A claim tag as the screens read it (A10), the tagger named from the staff directory when it is loaded. */
+function claimOf(c: ApiClaim | null | undefined, lookups: OrderLookups): ClaimTagView | null {
+  if (!c) return null;
+  return { ...c, byUser: userStub(c.by, lookups) };
+}
 
 function lineOf(l: ApiOrder['items'][number], o: ApiOrder, lookups: OrderLookups): OrderLineView {
   const known = lookups.items?.get(l.itemId);
@@ -161,6 +145,11 @@ function lineOf(l: ApiOrder['items'][number], o: ApiOrder, lookups: OrderLookups
     priceSource: l.priceSource as PriceSource,
     rateReason: (l.rateReason ?? null) as RateReason | null,
     rateNote: l.rateNote ?? null,
+    // 0.1.0 (A7): the batch choice and its shelf note, and on a WRONG_BATCH line what the godown picked; (A10) the line's claim
+    chosenBatchId: l.chosenBatchId ?? null,
+    shelfNote: l.shelfNote ?? null,
+    pickedBatch: l.pickedBatch ?? null,
+    claim: claimOf(l.claim, lookups),
     // Billing never sees cost: the item without its purchase rate
     item: {
       id: l.itemId,
@@ -233,7 +222,7 @@ export function toOrderView(o: ApiOrder | ApiOrderDetail, lookups: OrderLookups 
     customerId: o.customerId,
     billingAgentId: o.billingAgentId,
     inventoryCheckerId: o.inventoryCheckerId ?? null,
-    priceLevel: fromApiLevel(o.priceLevel),
+    priceLevel: o.priceLevel,
     status: o.status as OrderStatus,
     priority: o.priority as OrderPriority,
     wantedBy: o.wantedBy ?? '',
@@ -262,6 +251,7 @@ export function toOrderView(o: ApiOrder | ApiOrderDetail, lookups: OrderLookups 
     creditOverrideNote: o.creditOverrideNote ?? null,
     creditApprovedAmount: o.creditApprovedAmount ?? null,
     invoicedAt: o.invoicedAt ?? null,
+    invoiceDate: o.invoiceDate,
     dueDate: o.dueDate ?? null,
     podPhotoUrl: o.podPhotoUrl ?? null,
     podReceiverName: o.podReceiverName ?? null,
@@ -285,6 +275,9 @@ export function toOrderView(o: ApiOrder | ApiOrderDetail, lookups: OrderLookups 
     discountNote: o.discountNote ?? null,
     priceHoldReasons: o.priceHoldReasons,
     priceApproval: o.priceApproval ?? null,
+    // 0.1.0 (A7): the customer's minimum the order was submitted with; (A10) the claim tag on the whole sale
+    ...(o.minShelfLifeDays != null ? { minShelfLifeDays: o.minShelfLifeDays } : {}),
+    claim: claimOf(o.claim, lookups),
     createdAt: o.createdAt,
     updatedAt: o.updatedAt,
     // The screens' joins
@@ -319,6 +312,19 @@ export function toOrderView(o: ApiOrder | ApiOrderDetail, lookups: OrderLookups 
     recheckRequestedByUser: userStub(o.recheckRequestedBy, lookups),
     billingOwner: userStub(o.billingOwnerId, lookups),
     picker: null,
+    // 0.1.0 (S2): the order itself says whether it passed under the supervisor's allowance
+    ...('allowance' in o ? { passedUnderAllowance: orderAllowanceOf(o) } : {}),
+  };
+}
+
+/** The allowance an order passed under (GET /orders/:id), or null. */
+function orderAllowanceOf(o: ApiOrderDetail): OrderAllowanceView | null {
+  if (!o.creditAllowanceId) return null;
+  const a = o.allowance;
+  return {
+    allowanceId: o.creditAllowanceId,
+    coveredUpTo: o.creditAllowanceAmount,
+    allowance: a ? { kind: a.kind, label: a.label, status: a.status, counted: a.counted, leftToday: a.leftToday } : null,
   };
 }
 
@@ -388,6 +394,10 @@ export function toPriceCheck(c: ApiPriceCheck): PriceCheck {
     rate: l.rate,
     listPrice: l.listPrice,
     source: l.source,
+    priceLabel: l.priceLabel ?? null,
+    priceLevelCode: l.priceLevelCode ?? null,
+    fallback: l.fallback ?? false,
+    priceState: l.priceState ?? 'CURRENT',
     customer: (l.customer ?? null) as LineCheck['customer'],
     deviationPct: l.deviationPct,
     needsReason: l.needsReason,
@@ -396,6 +406,11 @@ export function toPriceCheck(c: ApiPriceCheck): PriceCheck {
     above: l.above,
     belowCost: l.belowCost,
     belowMinMargin: l.belowMinMargin,
+    // 0.1.0 (A7): the chosen batch as the service read it (never a cost), its shelf note, and whether it is short
+    chosenBatchId: l.chosenBatchId ?? null,
+    chosenBatch: l.chosenBatch ?? null,
+    shelfNote: l.shelfNote ?? null,
+    shortShelf: l.shortShelf ?? false,
     // Present only for those who may see cost
     ...(l.cost !== undefined && { cost: l.cost }),
     ...(l.marginPct !== undefined && { marginPct: l.marginPct }),
@@ -459,20 +474,6 @@ export function toReceiptView(r: ApiReceiptListItem, lookups: OrderLookups = {})
     user: r.user ? userStub(r.user.id, lookups, r.user.fullName) : userStub(r.createdBy, lookups),
   };
 }
-
-/** A customer's own price as the order entry and price list screens read it. */
-export const toCustomerPrice = (p: ApiCustomerPrice): CustomerPrice => ({
-  id: p.id,
-  customerId: p.customerId,
-  itemId: p.itemId,
-  unitPrice: p.unitPrice,
-  source: (p.source === 'SEED' || p.source === 'SAMPLES' ? p.source : 'MANUAL') as CustomerPrice['source'],
-  sampleCount: null,
-  lastDate: null,
-  levelLabel: null,
-  updatedBy: null,
-  updatedAt: '',
-});
 
 // ---------------------------------------------------------------- overview and audit
 
@@ -754,18 +755,6 @@ export const toCreditableInvoice = (i: ApiCreditableInvoice, lookups: OrderLooku
   lines: i.lines.map((l) => ({ ...l, precision: lookups.items?.get(l.itemId)?.uomPrecision ?? 3 })),
 });
 
-/** A customer's own price beside the list price at their level, with the item from the loaded catalogue. */
-export const toCustomerPriceRow = (p: ApiCustomerPrice, lookups: OrderLookups = {}): CustomerPriceRow => {
-  const item = lookups.items?.get(p.itemId);
-  return {
-    ...toCustomerPrice(p),
-    // Not in the loaded catalogue (added since): the id stands in for the name
-    item: item ? { id: item.id, sku: item.sku, name: item.name, primaryUom: item.primaryUom } : { id: p.itemId, sku: '', name: p.itemId, primaryUom: '' },
-    levelPrice: p.levelPrice ?? null,
-    level: fromApiLevel(p.level ?? ''),
-  };
-};
-
 /** One line of the office cash book (GET /office-cash rows, GET /office-cash/entries items); `kind` is the service's code. */
 export const toOfficeCashRow = (r: ApiBookRow): OfficeCashRow => ({ ...r, kind: r.kind as OfficeCashKind });
 
@@ -832,6 +821,8 @@ export const toCustomerLedger = (l: ApiLedger, customer: CustomerView): Customer
 /** One customer of GET /receivables as Customers & dues reads it: the customer in the directory's shape, bills by age. */
 export interface ReceivableRowView {
   customer: CustomerView;
+  /** 0.1.0 (M3): false for a deactivated customer, listed because it still owes money (or with "Show inactive"). */
+  active: boolean;
   buckets: ApiReceivableRow['buckets'];
   overdueAmount: number;
   openBills: number;
@@ -841,6 +832,7 @@ export interface ReceivableRowView {
 /** `customer` comes already in the directory's shape (masterViews.toCustomerView, which loads with the API client). */
 export const toReceivableRow = (r: ApiReceivableRow, customer: CustomerView): ReceivableRowView => ({
   customer,
+  active: r.active,
   buckets: r.buckets,
   overdueAmount: r.overdueAmount,
   openBills: r.openBills,

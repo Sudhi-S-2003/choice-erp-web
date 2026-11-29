@@ -5,7 +5,7 @@ import { Copy } from 'lucide-react';
 import { useState } from 'react';
 import { Dialog } from '../../components/Dialog';
 import { Button, Notice } from '../../components/ui';
-import { formatDateTime } from '../../lib/format';
+import { formatInstant } from '../../lib/time';
 
 interface Props {
   title: string;
@@ -44,7 +44,7 @@ export function TemporaryPasswordDialog({ title, username, temporaryPassword, ex
         <div className="space-y-3">
           <p className="text-sm text-slate-700">
             Give this to <span className="font-mono font-semibold">{username}</span> in person or by phone. It works once
-            {expiresAt ? `, until ${formatDateTime(expiresAt)}` : ''}, and they choose their own password straight after.
+            {expiresAt ? `, until ${formatInstant(expiresAt)}` : ''}, and they choose their own password straight after.
           </p>
           <div className="flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-3">
             <span className="flex-1 select-all font-mono text-lg font-semibold tracking-wider text-white" aria-label="Temporary password">
@@ -60,7 +60,7 @@ export function TemporaryPasswordDialog({ title, username, temporaryPassword, ex
         invite.sent ? (
           <Notice tone="success">
             A code to set a password was e-mailed to {username}
-            {invite.expiresAt ? `. It works until ${formatDateTime(invite.expiresAt)}.` : '.'}
+            {invite.expiresAt ? `. It works until ${formatInstant(invite.expiresAt)}.` : '.'}
           </Notice>
         ) : (
           <Notice>

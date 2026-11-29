@@ -39,6 +39,11 @@ export function RealApp() {
         <Route path="/set-password" element={<SetPasswordPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
+        {/* The guides read without a session too (support-service contract section 8): the public routes, in their own frame */}
+        <Route element={<Suspense fallback={<OpeningGuides />}><PublicGuidesLayout /></Suspense>}>
+          <Route path="/blogs" element={<Guides />} />
+          <Route path="/blogs/:slug" element={<GuideReader />} />
+        </Route>
         {/* Any other page: sign in, carrying it (auth/returnTo.ts), except after a deliberate sign-out */}
         <Route path="*" element={<Navigate to={signInRedirect(location, endReason)} replace />} />
       </Routes>
@@ -58,6 +63,9 @@ export function RealApp() {
           <Route path="/account" element={<AccountPage />} />
           <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="/help/shortcuts" element={<ShortcutsPage />} />
+          {/* Web 0.1.0: Blog > Posts, for everyone signed in (GET /blogs, GET /blogs/:slug) */}
+          <Route path="/blogs" element={<Guides />} />
+          <Route path="/blogs/:slug" element={<GuideReader />} />
           <Route path="/sign-in" element={signedInFrom} />
           <Route path="/set-password" element={signedInFrom} />
         </Route>
@@ -93,6 +101,18 @@ const StaffDetailPage = lazy(() => import('../modules/admin/StaffDetailPage').th
 const StaffListPage = lazy(() => import('../modules/admin/StaffListPage').then((m) => ({ default: m.StaffListPage })));
 const ShortcutsPage = lazy(() => import('../modules/help/ShortcutsPage').then((m) => ({ default: m.ShortcutsPage })));
 const NotificationsPage = lazy(() => import('../modules/notifications/NotificationsPage'));
+// Web 0.1.0: the guides (signed in inside AppShell; signed out in their own public frame)
+const Guides = lazy(() => import('../modules/help/Guides'));
+const GuideReader = lazy(() => import('../modules/help/GuideReader'));
+const PublicGuidesLayout = lazy(() => import('../modules/help/PublicGuidesLayout'));
+
+function OpeningGuides() {
+  return (
+    <p className="mt-24 flex items-center justify-center gap-2 text-sm text-slate-500" aria-live="polite">
+      <Loader2 className="h-4 w-4 animate-spin" /> Opening the blog
+    </p>
+  );
+}
 
 function OpeningDesk() {
   return (

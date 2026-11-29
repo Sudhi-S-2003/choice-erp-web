@@ -1,16 +1,20 @@
 // Add a person (POST /staff/users). Roles and books are limited to what the supervisor may give: a role holding access the
-// supervisor lacks is shown but cannot be ticked, with the reason, and only the supervisor's own books are offered (the API
-// refuses anything else with CANNOT_GRANT anyway). The temporary password is shown once, here, and kept nowhere.
+// supervisor lacks is listed but cannot be chosen, with the reason, and only the supervisor's own books are offered (the API
+// refuses anything else with CANNOT_GRANT anyway). Roles are searched on the server as you type (RolePicker.tsx), never read
+// whole. The temporary password is shown once, here, and kept nowhere.
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useMemo, useState, type FormEvent } from 'react';
 import type { ApiError } from '../../api/errors';
-import { staffApi, type Created, type Role } from '../../api/staff';
+import { staffApi, type Created } from '../../api/staff';
 import { useSession } from '../../auth/session';
 import { Dialog } from '../../components/Dialog';
-import { Button, ErrorBox, Select } from '../../components/ui';
+import { DateField } from '../../components/DateField';
+import { Button, ButtonKey, Field, ErrorBox, Select } from '../../components/ui';
+import { cleanLicenceNo, LICENCE_HELP, licenceChip, licenceNoOk } from '../../domain/licence';
 import { useKeys } from '../../keyboard/useKeys';
 import { companyName } from '../../real/companies';
 import { onFormEnter } from '../auth/fields';
+import { RolesField, useRoleChoice } from './RolePicker';
 import { refreshStaff } from './staffCache';
 import { TemporaryPasswordDialog } from './TemporaryPasswordDialog';
 import { withStaffWords } from './words';
@@ -19,16 +23,9 @@ export const USERNAME_RULE = /^[a-z0-9][a-z0-9._-]{2,49}$/;
 export const PHONE_RULE = /^[0-9+\- ]{6,20}$/;
 const EMAIL_RULE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Whether the signed-in person may give this role: they hold everything it holds (or hold `*`). */
-export function canGive(role: Pick<Role, 'permissions'>, held: ReadonlySet<string>): boolean {
-  if (held.has('*') || held.has('*.*')) return true;
-  return role.permissions.every((p) => held.has(p));
-}
-
 interface Props {
   open: boolean;
   onClose: () => void;
-  roles: readonly Role[];
   onCreated: (id: string) => void;
 }
 
@@ -37,8 +34,7 @@ export function CreateStaffDialog({ open, ...props }: Props) {
   return <CreateForm {...props} />;
 }
 
-function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
-  const held = useSession((s) => s.permissions);
+function CreateForm({ onClose, onCreated }: Omit<Props, 'open'>) {
   const myBooks = useSession((s) => s.me?.companies);
   const activeCompany = useSession((s) => s.activeCompany);
   const queryClient = useQueryClient();
@@ -47,7 +43,9 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [chosen, setChosen] = useState<string[]>([]);
+  const [licenceNo, setLicenceNo] = useState('');
+  const [licenceExpiry, setLicenceExpiry] = useState('');
+  const { chosen, names: roleNames, add: addRole, remove: removeRole } = useRoleChoice();
   const [primary, setPrimary] = useState('');
   const [books, setBooks] = useState<string[]>(activeCompany ? [activeCompany] : []);
   const [sendInvite, setSendInvite] = useState(false);
@@ -55,8 +53,7 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
   const [created, setCreated] = useState<Created | null>(null);
   const fieldId = useId();
 
-  const givable = useMemo(() => new Set(roles.filter((r) => canGive(r, held)).map((r) => r.code)), [roles, held]);
-  const dirty = !!(fullName || username || email || phone || chosen.length);
+  const dirty = !!(fullName || username || email || phone || licenceNo || licenceExpiry || chosen.length);
 
   const problems = useMemo(() => {
     const p: Record<string, string> = {};
@@ -64,10 +61,11 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
     if (!USERNAME_RULE.test(username.trim().toLowerCase())) p.username = '3 to 50 letters, digits, dots, dashes or underscores, starting with a letter or digit.';
     if (!EMAIL_RULE.test(email.trim())) p.email = 'Enter a valid e-mail address.';
     if (phone.trim() && !PHONE_RULE.test(phone.trim())) p.phone = '6 to 20 digits; spaces, + and - are fine.';
+    if (!licenceNoOk(licenceNo)) p.licenceNo = LICENCE_HELP;
     if (!chosen.length) p.roles = 'Choose at least one role.';
     if (!books.length) p.books = 'Choose at least one book.';
     return p;
-  }, [fullName, username, email, phone, chosen, books]);
+  }, [fullName, username, email, phone, licenceNo, chosen, books]);
 
   // The answer carries the temporary password: the mutation keeps no copy once it is done with (gcTime 0, reset on close)
   const create = useMutation({
@@ -81,6 +79,8 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
         roles: chosen,
         primaryRole: primary && chosen.includes(primary) ? primary : chosen[0],
         companies: books,
+        licenceNo: cleanLicenceNo(licenceNo) || undefined,
+        licenceExpiry: licenceExpiry || undefined,
         sendInvite: sendInvite || undefined,
       }),
     onSuccess: (result) => {
@@ -99,9 +99,6 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
 
   useKeys('Add a person', [{ id: 'save', run: () => submit() }], !created);
 
-  const toggleRole = (code: string) => {
-    setChosen((list) => (list.includes(code) ? list.filter((c) => c !== code) : [...list, code]));
-  };
   const toggleBook = (code: string) => setBooks((list) => (list.includes(code) ? list.filter((c) => c !== code) : [...list, code]));
 
   if (created) {
@@ -142,7 +139,7 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
             Cancel
           </Button>
           <Button type="submit" form="create-staff" busy={create.isPending} busyLabel="Adding…" data-primary>
-            Add person <kbd className="kbd ml-1 bg-white/15 text-white ring-white/30">Ctrl+A</kbd>
+            Add person <ButtonKey>Ctrl+A</ButtonKey>
           </Button>
         </>
       }
@@ -160,25 +157,32 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
         <Field label="Phone (optional)" problem={show('phone')}>
           <input className="input" inputMode="tel" value={phone} maxLength={20} onChange={(e) => setPhone(e.target.value)} autoComplete="off" />
         </Field>
+        <Field label="Driving licence number (drivers)" problem={show('licenceNo')}>
+          <input className="input font-mono uppercase" value={licenceNo} maxLength={25} onChange={(e) => setLicenceNo(e.target.value)} autoComplete="off" spellCheck={false} />
+        </Field>
+        <Field label="Licence good until (its last day)" hint={licenceChip(licenceExpiry)?.text} htmlFor={`${fieldId}-licence`}>
+          <DateField id={`${fieldId}-licence`} value={licenceExpiry} onChange={setLicenceExpiry} clearable />
+        </Field>
 
-        <fieldset className="sm:col-span-2">
-          <legend className="label">Roles</legend>
-          <div className="grid gap-1.5 sm:grid-cols-2">
-            {roles.map((r) => {
-              const ok = givable.has(r.code);
-              return (
-                <label key={r.id} className={`flex items-start gap-2 rounded-lg px-2 py-1.5 text-sm ${ok ? 'hover:bg-slate-50' : 'text-slate-500'}`}>
-                  <input type="checkbox" className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600" checked={chosen.includes(r.code)} disabled={!ok} onChange={() => toggleRole(r.code)} />
-                  <span>
-                    {r.name}
-                    {!ok && <span className="block text-xs">Holds access you don't have</span>}
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-          {show('roles') && <p className="mt-1 text-xs text-rose-700">{show('roles')}</p>}
-        </fieldset>
+        <div className="sm:col-span-2">
+          <label htmlFor={`${fieldId}-roles`} className="label">
+            Roles
+          </label>
+          <RolesField
+            id={`${fieldId}-roles`}
+            chosen={chosen}
+            names={roleNames}
+            onAdd={addRole}
+            onRemove={removeRole}
+            invalid={!!show('roles')}
+            describedBy={show('roles') ? `${fieldId}-roles-problem` : undefined}
+          />
+          {show('roles') && (
+            <p id={`${fieldId}-roles-problem`} className="mt-1 text-xs text-rose-700">
+              {show('roles')}
+            </p>
+          )}
+        </div>
 
         {chosen.length > 1 && (
           <Field label="Main role" hint="The role they act as when they sign in. They can switch to the others." htmlFor={`${fieldId}-main-role`}>
@@ -186,7 +190,7 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
               id={`${fieldId}-main-role`}
               value={primary && chosen.includes(primary) ? primary : chosen[0]}
               onChange={setPrimary}
-              options={chosen.map((code) => ({ value: code, label: roles.find((r) => r.code === code)?.name ?? code }))}
+              options={chosen.map((code) => ({ value: code, label: roleNames.get(code) ?? code }))}
             />
           </Field>
         )}
@@ -219,30 +223,5 @@ function CreateForm({ onClose, roles, onCreated }: Omit<Props, 'open'>) {
         )}
       </form>
     </Dialog>
-  );
-}
-
-/**
- * A field with its label and its message. `htmlFor` (the field's id): the label sits beside the field instead of round it,
- * for a list (Select), so a click in the open list never reaches the field again.
- */
-export function Field({ label, hint, problem, children, htmlFor }: { label: string; hint?: string; problem?: string; children: ReactNode; htmlFor?: string }) {
-  const note = problem ? <span className="mt-1 block text-xs text-rose-700">{problem}</span> : hint ? <span className="mt-1 block text-xs text-slate-500">{hint}</span> : null;
-  if (htmlFor)
-    return (
-      <div className="block">
-        <label htmlFor={htmlFor} className="label">
-          {label}
-        </label>
-        {children}
-        {note}
-      </div>
-    );
-  return (
-    <label className="block">
-      <span className="label">{label}</span>
-      {children}
-      {note}
-    </label>
   );
 }

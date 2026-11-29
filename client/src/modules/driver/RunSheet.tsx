@@ -5,11 +5,12 @@ import { Link, useNavigate } from 'react-router-dom';
 import { countOf, shortName } from '../../lib/format';
 import { SyncChip } from '../../components/Offline';
 import { YardPicker } from '../../components/YardPicker';
-import { Badge, Button, EmptyState, NumberInput, PriorityBadge, TripBadge, cx } from '../../components/ui';
+import { Badge, HeroStat, Button, EmptyState, NumberInput, PriorityBadge, TripBadge, cx } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useDriverTrips, useMyCash, useYards } from '../../hooks/useApi';
-import { formatDateTime, formatINR, formatKm } from '../../lib/format';
+import { formatINR, formatKm } from '../../lib/format';
+import { businessToday, formatInstant } from '../../lib/time';
 import type { DriverTripCash } from '../../domain/counter';
 import { unitsSummary } from '../../lib/units';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
@@ -96,10 +97,7 @@ export function DriverHeader({ trip, title, back }: { trip: TripView | null; tit
       title={title}
       right={
         trip && (
-          <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="font-mono text-sm font-semibold leading-tight">{trip.vehicle.regNumber}</div>
-            <div className="text-[11px] uppercase tracking-wider text-white/70">{trip.tripNumber}</div>
-          </div>
+          <HeroStat label={trip.tripNumber} value={trip.vehicle.regNumber} code />
         )
       }
     />
@@ -157,7 +155,7 @@ function CashHandoverCard({ trip, state, cash }: { trip: TripView; state: 'owe' 
         <div className="font-semibold text-slate-900">{formatINR(cash?.handover?.amount ?? trip.cashCollected)} handed over</div>
         <div className="text-xs text-slate-600">
           {trip.tripNumber} · received by {cash?.handover ? shortName(cash.handover.receivedBy.fullName) : trip.collector ? to : 'the counter'}
-          {cash?.handover && ` · ${formatDateTime(cash.handover.receivedAt)}`}
+          {cash?.handover && ` · ${formatInstant(cash.handover.receivedAt)}`}
         </div>
       </div>
     </section>
@@ -243,7 +241,7 @@ export default function RunSheet() {
 
   if (!trip) {
     const cash = lastClosed ? driverTripCash(myCash?.driverTrips, lastClosed.id) : undefined;
-    const handover = lastClosed ? handoverState(lastClosed, myCash?.unhandedAmount, new Date().toLocaleDateString('en-CA'), cash) : null;
+    const handover = lastClosed ? handoverState(lastClosed, myCash?.unhandedAmount, businessToday(), cash) : null;
     // Earlier trips whose cash the driver still holds (the 19 Nov 2026 update says per trip)
     const earlier = otherTripsOwing(myCash?.driverTrips, lastClosed?.id ?? null);
     return (

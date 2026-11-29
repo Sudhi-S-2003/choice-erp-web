@@ -17,6 +17,7 @@ import { unitsSummary } from '../../lib/units';
 import type { OrderView, TripView } from '../../domain/views';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
+import { StopOrderButton } from './StopOrder';
 
 export function TripsOnRoad({ trips, onOpen }: { trips: TripView[]; onOpen: (tripId: string) => void }) {
   const { can, id: actorId } = useActor();
@@ -72,6 +73,7 @@ export function TripsOnRoad({ trips, onOpen }: { trips: TripView[]; onOpen: (tri
                 </div>
                 <div className="flex items-center gap-2 text-xs text-slate-500">
                   {delivered}/{t.orders.length} delivered
+                  <StopOrderButton trip={t} />
                   {supervisor && (
                     <Button size="sm" variant="secondary" offline="pause" onClick={() => setAdding(t)}>
                       <PackagePlus className="h-3.5 w-3.5" /> Add stop
@@ -209,7 +211,7 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
               ))}
             </ul>
             {options.addablePaged && (
-              <Pagination page={addablePage} pageSize={OVERRIDE_PAGE} total={options.addableTotal} onPageChange={setAddablePage} loading={isFetching} noun="orders" keyboard={false} />
+              <Pagination page={addablePage} pageSize={OVERRIDE_PAGE} total={options.addableTotal} more={options.addableCapped} onPageChange={setAddablePage} loading={isFetching} noun="orders" keyboard={false} />
             )}
           </div>
         )}
@@ -326,7 +328,7 @@ function MoveStopModal({ order, onClose }: { order: OrderView | null; onClose: (
                 </li>
               ))}
             </ul>
-            <Pagination page={page} pageSize={OVERRIDE_PAGE} total={options.targetsTotal} onPageChange={setPage} loading={isFetching} noun="trips" keyboard={false} />
+            <Pagination page={page} pageSize={OVERRIDE_PAGE} total={options.targetsTotal} more={options.targetsCapped} onPageChange={setPage} loading={isFetching} noun="trips" keyboard={false} />
           </div>
         )}
         <label className="block">

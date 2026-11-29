@@ -41,7 +41,7 @@ export const AREAS: { key: ActivityArea; label: string }[] = [
   { key: 'PURCHASE', label: 'Purchase' },
   { key: 'STOCKTAKE', label: 'Stock-take' },
   { key: 'SCAN', label: 'Scanned documents' },
-  { key: 'EMAIL', label: 'Customer e-mail' },
+  { key: 'EMAIL', label: 'E-mail' },
   { key: 'STAFF', label: 'Staff & handovers' },
   { key: 'SETTINGS', label: 'Rules & settings' },
   { key: 'PRICING', label: 'Prices & discounts' },

@@ -8,7 +8,7 @@ import type { CreditStatus, OrderPriority, OrderStatus, TripStatus } from '../ty
 // The shared pieces (rule.md, section 6), exported here with the rest so every screen imports from one place
 export { Dialog, Modal, type DialogProps } from './Dialog';
 export { Toaster } from './Toaster';
-export { Menu, type MenuItem } from './Menu';
+export { Menu, MENU_BUTTON, type MenuItem } from './Menu';
 export { ErrorBox, Notice, SkeletonRows } from './messages';
 export { EmptyState, type EmptyStateProps } from './EmptyState';
 export { Pagination, type PaginationProps } from './Pagination';
@@ -20,12 +20,21 @@ export { Table, THead, TH, TBody, TR, TD, TFoot, TableEmpty, TableLoading, nextS
 export { ResultsRegion } from './ResultsRegion';
 // The shared form controls in place of the browser's own (19 Nov 2026): consistent in every browser
 export { DateField } from './DateField';
+export { DateTimeText } from './DateTimeText';
 export { NumberInput } from './NumberInput';
 export { SuggestInput } from './SuggestInput';
 export { Disclosure } from './Disclosure';
 export { Select } from './Select';
 export { FileButton } from './FileButton';
 export { MonthField } from './MonthField';
+export { TextArea, type TextAreaProps } from './TextArea';
+// Pieces that screens had each written for themselves (27 Nov 2026, the owner's review)
+export { ButtonKey } from './ButtonKey';
+export { Field, type FieldProps } from './Field';
+export { HeroStat } from './HeroStat';
+export { DetailRow } from './DetailRow';
+export { IconButton, type IconButtonProps } from './IconButton';
+export { ToggleChip } from './ToggleChip';
 export { StatMetricGrid as MetricGrid } from './StatMetric';
 export { confirm } from '../store/confirm';
 export { toast } from '../store/toast';

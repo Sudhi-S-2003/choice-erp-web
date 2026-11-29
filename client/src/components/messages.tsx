@@ -35,7 +35,14 @@ export function LoadFailed({ error, onRetry, what }: { error?: Error | null; onR
   );
 }
 
-export function Notice({ tone = 'info', children }: { tone?: 'info' | 'success'; children: ReactNode }) {
+/**
+ * A note in the flow of the page. `info` and `success` say something that just happened or changed (role="status", with an
+ * icon). `neutral` is a plain grey box that explains, as a paragraph: why a screen is closed to this role, why a body is
+ * gone. No icon and no role, since nothing changed: a screen reader reads it as the page's text (27 Nov 2026, in place of
+ * the same box written out on six screens).
+ */
+export function Notice({ tone = 'info', children }: { tone?: 'info' | 'success' | 'neutral'; children: ReactNode }) {
+  if (tone === 'neutral') return <p className="rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-700 ring-1 ring-inset ring-slate-200">{children}</p>;
   const Icon = tone === 'success' ? CheckCircle2 : Info;
   return (
     <div role="status" className={cx('flex items-start gap-2 rounded-xl px-3.5 py-3 text-sm ring-1 ring-inset', tone === 'success' ? 'bg-emerald-50 text-emerald-800 ring-emerald-200' : 'bg-brand-50 text-brand-900 ring-brand-100')}>

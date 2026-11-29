@@ -6,11 +6,11 @@ import { companyInputSchema } from './schemas';
 
 /** Editable company fields, in screen order. `id` and `code` are keys other records point at. */
 export const COMPANY_FIELDS = [
-  'name', 'gstin', 'pan', 'stateCode', 'address', 'city', 'phone', 'email', 'fssai', 'bankName', 'bankBranch', 'bankAccount', 'bankIfsc',
+  'name', 'tallyName', 'gstin', 'pan', 'stateCode', 'address', 'city', 'pincode', 'phone', 'email', 'fssai', 'bankName', 'bankBranch', 'bankAccount', 'bankIfsc',
 ] as const satisfies readonly (keyof Company)[];
 
 export const COMPANY_FIELD_LABELS: Record<(typeof COMPANY_FIELDS)[number], string> = {
-  name: 'Name', gstin: 'GSTIN', pan: 'PAN', stateCode: 'State code', address: 'Address', city: 'City', phone: 'Phone', email: 'E-mail',
+  name: 'Name', tallyName: 'Name in Tally', gstin: 'GSTIN', pan: 'PAN', stateCode: 'State code', address: 'Address', city: 'City', pincode: 'PIN code', phone: 'Phone', email: 'E-mail',
   fssai: 'FSSAI licence', bankName: 'Bank', bankBranch: 'Bank branch', bankAccount: 'Bank account no.', bankIfsc: 'IFSC',
 };
 

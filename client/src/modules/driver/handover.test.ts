@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { driverTripCash, handoverState, otherTripsOwing } from './handover';
 import type { DriverTripCash } from '../../domain/counter';
 
-const at = (y: number, m: number, d: number, h = 18) => new Date(y, m - 1, d, h).toISOString();
-const today = new Date(2026, 10, 19).toLocaleDateString('en-CA');
+// `h` o'clock in India on that day (the business zone decides the day, whatever zone runs the tests)
+const at = (y: number, m: number, d: number, h = 18) => new Date(Date.UTC(y, m - 1, d, h) - 330 * 60_000).toISOString();
+const today = '2026-11-19';
 const cheque = { receiptId: '', receiptNo: '', orderId: 'o1', invoiceNo: null, customer: 'Hotel', number: '123456', bankName: 'Federal Bank', chequeDate: '2026-11-19', amount: 500, photoUrl: '' };
 
 describe('handoverState', () => {

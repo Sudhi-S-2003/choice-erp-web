@@ -4,13 +4,13 @@
 // (api/billingViews.ts), and every live query is refreshed after a write. BillingActions is what the live calls answer.
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { toApiLevel, toCreditCheck, toCustomerPrice, toOrderView, toReceiptView, type OrderLookups } from '../api/billingViews';
-import { toCountSheet } from '../api/inventoryViews';
-import type { CounterPaymentBody, CreateOrderBody, OrderLineBody } from '../api/orders';
+import { toCreditCheck, toOrderView, toReceiptView, type OrderLookups } from '../api/billingViews';
+import type { ClaimTagBody, CounterPaymentBody, CreateOrderBody, OrderLineBody } from '../api/orders';
 import type { ApiReceipt, CloseCounterBody, CollectionBody, ContraBody, CreditNoteBody, DenominationMap } from '../api/receivables';
 import type { CounterPaymentInput } from '../domain/schemas';
 import type { ReceiptView } from '../domain/views';
 import type { PriceLevel } from '../types';
+import { invalidateLive, type LiveScope } from './liveCache';
 import { LIVE, useLookupsLoader } from './useApi';
 
 /** The order form as the billing screens build it, before the API's spelling. */
@@ -25,7 +25,7 @@ export function orderBody(form: OrderForm): CreateOrderBody {
   return {
     orderId: form.orderId,
     customerId: form.customerId,
-    priceLevel: toApiLevel(form.priceLevel),
+    priceLevel: form.priceLevel,
     channel: form.channel,
     channelReason: form.channelReason,
     deliveryRequired: form.deliveryRequired,
@@ -41,7 +41,11 @@ export function orderBody(form: OrderForm): CreateOrderBody {
   };
 }
 
-const lineBody = (l: OrderLineBody): OrderLineBody => ({
+/**
+ * A line as the API takes it. 0.1.0 (A7): the batch choice always travels (null: earliest expiry), because an edit that leaves
+ * it out removes the line's choice; the shelf note only with a chosen batch (the service keeps none without one).
+ */
+export const lineBody = (l: OrderLineBody): OrderLineBody => ({
   lineId: l.lineId,
   itemId: l.itemId,
   godownId: l.godownId,
@@ -49,6 +53,8 @@ const lineBody = (l: OrderLineBody): OrderLineBody => ({
   unitPrice: l.unitPrice,
   rateReason: l.rateReason ?? null,
   rateNote: l.rateNote ?? null,
+  chosenBatchId: l.chosenBatchId || null,
+  shelfNote: l.chosenBatchId ? l.shelfNote?.trim() || null : null,
 });
 
 export const paymentBody = (p: CounterPaymentInput): CounterPaymentBody => ({
@@ -71,7 +77,7 @@ export function interruptedSale(e: unknown): string | null {
 const collectionReceipt = (r: ApiReceipt, lookups: OrderLookups): ReceiptView =>
   toReceiptView({ ...r, customer: { id: r.customerId, code: '', name: r.customerId, gstin: null, phone: '' }, order: null, user: null }, lookups);
 
-function liveActions(getLookups: () => Promise<OrderLookups>, refresh: () => void) {
+function liveActions(getLookups: () => Promise<OrderLookups>, refresh: () => void, refreshScope: (scope: LiveScope) => void) {
   /** Runs a live write, then refreshes every live query. */
   const write = async <T>(run: (b: Awaited<ReturnType<typeof loadBilling>>) => Promise<T>): Promise<T> => {
     const result = await run(await loadBilling());
@@ -80,7 +86,6 @@ function liveActions(getLookups: () => Promise<OrderLookups>, refresh: () => voi
   };
 
   return {
-    customerPrices: async (customerId: string) => (await (await loadBilling()).getCustomerPrices(customerId)).map(toCustomerPrice),
     /** Reads one order now (a receipt's invoice): not a write, so nothing is refreshed. */
     order: async (orderId: string) => {
       const [o, lookups] = await Promise.all([(await loadBilling()).getOrder(orderId), getLookups()]);
@@ -99,7 +104,7 @@ function liveActions(getLookups: () => Promise<OrderLookups>, refresh: () => voi
         return b.adjustOrder(orderId, {
           adjustedItems: f.adjustedItems.map(lineBody),
           resubmitToInventory: f.resubmitToInventory,
-          priceLevel: f.priceLevel ? toApiLevel(f.priceLevel) : undefined,
+          priceLevel: f.priceLevel,
           creditRequestNote: f.creditRequestNote,
           discountAmount: f.discountAmount,
           discountReason: f.discountReason ?? null,
@@ -112,6 +117,8 @@ function liveActions(getLookups: () => Promise<OrderLookups>, refresh: () => voi
         const o = orderBody({ ...(form as OrderForm), submitToInventory: false });
         const body = {
           order: {
+            // A saved draft becomes the sale; a new sale has none
+            orderId: o.orderId,
             customerId: o.customerId,
             priceLevel: o.priceLevel,
             channel: o.channel,
@@ -145,11 +152,31 @@ function liveActions(getLookups: () => Promise<OrderLookups>, refresh: () => voi
         return { id: r.id, invoiceNo: r.invoiceNo ?? null, status: r.status, paymentStatus: r.paymentStatus, changeDue: r.changeDue };
       }),
 
+    /**
+     * 0.1.0 (A7), the discrepancy queue on a WRONG_BATCH line: take the batch the godown picked (a short one with its shelf
+     * note), or have the line picked again. Each resubmits the order as an edit, so every live query is refreshed.
+     */
+    takePickedBatch: (orderId: string, lineId: string, shelfNote?: string) => write((b) => b.takePickedBatch(orderId, lineId, shelfNote)),
+    pickAgain: (orderId: string, lineId: string) => write((b) => b.pickLineAgain(orderId, lineId)),
+    /**
+     * 0.1.0 (A10): tag the whole sale (lineId null) or one line for a claim, and untag it. Only the order and its trail show a
+     * tag, so only they are refreshed (liveCache.ts `claims`).
+     */
+    tagClaim: async (orderId: string, lineId: string | null, body: ClaimTagBody) => {
+      const r = await (await loadBilling()).tagClaim(orderId, lineId, body);
+      refreshScope('claims');
+      return r;
+    },
+    untagClaim: async (orderId: string, lineId: string | null) => {
+      const r = await (await loadBilling()).untagClaim(orderId, lineId);
+      refreshScope('claims');
+      return r;
+    },
     cancelOrder: (orderId: string, reason: string, _actorId: string) => write((b) => b.cancelOrder(orderId, reason)),
     /** Back to the godown for a recheck (from VERIFIED, LOADING or LOAD_CHECKED, before it is invoiced). */
     requestRecheck: (orderId: string, reason: string, _actorId: string) => write((b) => b.recheckOrder(orderId, reason)),
     /** The godown starts a due count (the assignee, on or after its due date): opens the sheet, or returns the open one. */
-    startCount: (scheduleId: string, _actorId: string) => write(async (b) => toCountSheet(await b.startCount(scheduleId))),
+    startCount: (scheduleId: string, _actorId: string) => write((b) => b.startCount(scheduleId)),
     recordCollection: (body: unknown, _actorId: string) =>
       write(async (b) => {
         const r = await b.recordCollection(body as CollectionBody);
@@ -169,6 +196,8 @@ function liveActions(getLookups: () => Promise<OrderLookups>, refresh: () => voi
     raisePetty: (body: unknown, _actorId: string) =>
       write((b) => b.raisePetty(body as { headId: string; paidTo: string; amount: number; note?: string })),
     cashToMd: (body: unknown, _actorId: string) => write((b) => b.cashToMd(body as { amount: number; note?: string })),
+    /** Web 0.1.0: reverse a cash-to-MD, contra or paid petty voucher with a reason (office_cash:reverse). */
+    reverseOfficeVoucher: (voucherId: string, reason: string) => write((b) => b.reverseOfficeVoucher(voucherId, reason)),
   };
 }
 
@@ -179,5 +208,13 @@ export function useBillingActions(): BillingActions {
   // The directories are read when a write answers (useLookupsLoader), not when the screen opens
   const getLookups = useLookupsLoader();
   const qc = useQueryClient();
-  return useMemo(() => liveActions(getLookups, () => void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE })), [getLookups, qc]);
+  return useMemo(
+    () =>
+      liveActions(
+        getLookups,
+        () => void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE }),
+        (scope) => void invalidateLive(qc, scope),
+      ),
+    [getLookups, qc],
+  );
 }

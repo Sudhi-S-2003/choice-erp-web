@@ -3,24 +3,25 @@
 // items (liveCache.ts), so the pickers, the stock ledger and the price lists see the change too.
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import type { ItemBody, NewItemBody } from '../api/itemMaster';
+import type { ItemBody, ItemImportOptions, NewItemBody, TallyNamesBody } from '../api/itemMaster';
 import type { LiveItem } from '../api/masters';
-import { invalidateLive } from './liveCache';
+import { invalidateLive, type LiveScope } from './liveCache';
 import { useSourced } from './useApi';
 import type { PageOf } from './usePagedLists';
+import { totalOf } from '../api/paging';
 
 const loadItemMaster = () => import('../api/itemMaster');
 
 /** GET /inventory/items: one page of the catalogue, searched on the server. */
 export const useItemMasterPage = (q: { page: number; limit: number; search: string; showDormant: boolean }) =>
-  useSourced<PageOf<LiveItem>, { items: LiveItem[]; total: number }>({
+  useSourced<PageOf<LiveItem>, { items: LiveItem[]; total: number; capped?: boolean }>({
     route: 'GET /inventory/items',
     key: ['item-master', q.search.trim(), q.showDormant, q.page, q.limit],
     live: async (b, signal) => {
       const r = await b.listItemPage({ ...q, limit: Math.min(Math.max(1, q.limit), 100) }, signal);
-      return { items: r.items, total: r.pagination.totalItems };
+      return { items: r.items, ...totalOf(r.pagination) };
     },
-    adapt: (r) => ({ rows: r.items, total: r.total }),
+    adapt: (r) => ({ rows: r.items, total: r.total, capped: r.capped }),
     keepPrevious: true,
   });
 
@@ -28,18 +29,19 @@ export const useItemMasterPage = (q: { page: number; limit: number; search: stri
 export function useItemMasterActions() {
   const qc = useQueryClient();
   return useMemo(() => {
-    const refresh = () => void invalidateLive(qc, 'items');
-    const write = async <T>(run: (m: Awaited<ReturnType<typeof loadItemMaster>>) => Promise<T>): Promise<T> => {
+    const write = async <T>(run: (m: Awaited<ReturnType<typeof loadItemMaster>>) => Promise<T>, ...scopes: LiveScope[]): Promise<T> => {
       const result = await run(await loadItemMaster());
-      refresh();
+      void invalidateLive(qc, ...scopes);
       return result;
     };
     return {
-      create: (body: NewItemBody) => write((m) => m.createItem(body)),
-      update: (id: string, body: ItemBody & { reason?: string }) => write((m) => m.updateItem(id, body)),
-      importCsv: (csv: string, reason?: string) => write((m) => m.importItems(csv, reason)),
+      create: (body: NewItemBody) => write((m) => m.createItem(body), 'items'),
+      update: (id: string, body: ItemBody & { reason?: string }) => write((m) => m.updateItem(id, body), 'items'),
+      tallyNames: (id: string, body: TallyNamesBody) => write((m) => m.updateTallyNames(id, body), 'items'),
+      // The brands, categories and groups it adds show in their own lists too
+      importCsv: (csv: string, o: ItemImportOptions) => write((m) => m.importItems(csv, o), 'items', ...(o.createMissing ? (['taxa'] as const) : [])),
       // Reads that save nothing: no refresh
-      preview: async (csv: string) => (await loadItemMaster()).previewItemImport(csv),
+      preview: async (csv: string, createMissing: boolean) => (await loadItemMaster()).previewItemImport(csv, createMissing),
       exportCsv: async () => (await loadItemMaster()).exportItemsCsv(),
       sampleCsv: async () => (await loadItemMaster()).itemsSampleCsv(),
     };

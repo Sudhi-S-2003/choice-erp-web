@@ -5,17 +5,24 @@ import { shortName } from '../../lib/format';
 import { DocumentTotals, type DocumentTotalsProps } from '../../components/DocumentTotals';
 import { MetricValue } from '../../components/MetricValue';
 import { Badge, Button, CreditStageBadge, Modal, NumberInput, Table, TableScroll, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
-import { useGodowns, useSettings } from '../../hooks/useApi';
+import type { ApiAllowanceLeft } from '../../api/creditAllowances';
+import { useAllowanceLeft, useGodowns, useSettings } from '../../hooks/useApi';
 import { amountInWords, hsnSummary, round2 } from '../../lib/calc';
 import { quickCashAmounts } from '../../lib/quickCash';
-import { daysUntil, formatDate, formatDateTime, formatExpiry, formatINR, formatQty } from '../../lib/format';
+import { formatINR, formatQty } from '../../lib/format';
+import { formatRate } from '../../lib/rate';
+import { businessZone, daysUntil, formatBusinessDate, formatExpiry, formatInstant } from '../../lib/time';
 import { shortGodown, shortUom } from '../../lib/godown';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
 import type { CreditAssessment } from '../../domain/credit';
+import { allowanceWords } from '../../domain/creditAllowance';
+import { termsOf } from '../../domain/creditTerms';
+import { batchLabel } from '../../domain/inventory';
 import type { GodownStock } from '../../domain/stock';
-import type { OrderView, ReceiptView } from '../../domain/views';
-import type { Company, Customer, PaymentComponent, Receipt, TenderMode } from '../../types';
+import type { OrderAllowanceView, OrderView, ReceiptView } from '../../domain/views';
+import type { Company, CreditAllowanceStatus, Customer, PaymentComponent, Receipt, TenderMode } from '../../types';
 import { OrderDocuments } from '../documents/Downloads';
+import { useLevelName } from '../../hooks/usePriceLevels';
 
 // ---------------------------------------------------------------------------
 // Stock & expiry
@@ -55,14 +62,78 @@ export function NearExpiryChip({ iso }: { iso: string | null }) {
   if (!iso || !settings) return null;
   const d = daysUntil(iso);
   if (d > settings.nearExpiryDays) return null;
-  return <Badge tone={d < 0 ? 'rose' : 'amber'}>{d < 0 ? 'Expired' : `Exp ${formatExpiry(iso)} · ${d}d`}</Badge>;
+  // Expired from the expiry day itself (0 days left)
+  return <Badge tone={d <= 0 ? 'rose' : 'amber'}>{d <= 0 ? 'Expired' : `Exp ${formatExpiry(iso)} · ${d}d`}</Badge>;
 }
 
 // ---------------------------------------------------------------------------
 // Credit panel (B.1 Financial Health Card, A.1 exposure breakdown)
 // ---------------------------------------------------------------------------
 
-export function CreditPanel({ customer, credit, compact }: { customer: Customer; credit: CreditAssessment; compact?: boolean }) {
+/**
+ * What the customer's supervisor's allowance has left today (release 0.1.0, S2), from GET /orders/credit-allowances/left:
+ * nothing at all when the customer has none running today (or no credit facility). The answer alone, so it renders in tests.
+ */
+export function AllowanceLeftNote({ left, className }: { left: ApiAllowanceLeft | undefined; className?: string }) {
+  const a = left?.allowance;
+  if (!a) return null;
+  return (
+    <div className={cx('rounded-xl bg-violet-50 px-3 py-2 text-xs text-violet-900 ring-1 ring-inset ring-violet-200', className)} aria-label="Supervisor's allowance">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+        <span className="font-semibold">Supervisor&rsquo;s allowance</span>
+        <span className="whitespace-nowrap tabular-nums">
+          <b className="text-sm">{formatINR(a.leftToday)}</b> left today
+        </span>
+      </div>
+      <div className="mt-0.5 break-words">
+        {allowanceWords(a)} · {formatINR(a.usedToday)} used today
+      </div>
+      <div className="mt-0.5 text-violet-800">
+        {a.leftToday > 0
+          ? 'A credit bill over the limit, or overdue past the grace days, passes without a new approval while this covers it.'
+          : 'Nothing left today: a credit bill over the limit goes to the supervisor for approval.'}
+      </div>
+    </div>
+  );
+}
+
+const ALLOWANCE_NOW: Record<CreditAllowanceStatus, string> = { ACTIVE: 'running today', ENDED: 'ended', REVOKED: 'revoked' };
+
+/**
+ * Release 0.1.0 (S2, S2-CREDIT.md 3.8): the order passed under the supervisor's allowance, in one plain line with the amount it
+ * counted against it (and the credit covered, when more), and the allowance as it is now. Nothing for an order that did not.
+ */
+export function OrderAllowanceNote({ passed, className }: { passed: OrderAllowanceView | null | undefined; className?: string }) {
+  if (!passed) return null;
+  const a = passed.allowance;
+  const covered = ` (credit covered up to ${formatINR(passed.coveredUpTo)})`;
+  return (
+    <div className={cx('rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2.5 text-sm text-violet-900', className)}>
+      <b>Passed under the supervisor&rsquo;s allowance</b>
+      {!a ? (
+        <>: credit covered up to {formatINR(passed.coveredUpTo)}.</>
+      ) : a.counted > 0 ? (
+        <>
+          : {formatINR(a.counted)} of this bill&rsquo;s credit counted against it{passed.coveredUpTo > a.counted ? covered : ''}. The allowance: {a.label}, {ALLOWANCE_NOW[a.status]}
+          {a.status === 'ACTIVE' ? `, ${formatINR(a.leftToday)} left today` : ''}.
+        </>
+      ) : (
+        <>
+          ; what it counted was given back{passed.coveredUpTo > 0 ? covered : ''}. The allowance: {a.label}, {ALLOWANCE_NOW[a.status]}.
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The allowance left today for a customer, read only by those who may (order:create, DESK_ACCESS.creditAllowanceLeft). */
+export function AllowanceLeft({ customerId, className }: { customerId: string | null | undefined; className?: string }) {
+  const { data } = useAllowanceLeft(customerId);
+  return <AllowanceLeftNote left={data} className={className} />;
+}
+
+/** `allowance`: also what the customer's supervisor's allowance has left today (order entry), when there is one. */
+export function CreditPanel({ customer, credit, compact, allowance }: { customer: Customer; credit: CreditAssessment; compact?: boolean; allowance?: boolean }) {
   const [open, setOpen] = useState(false);
   const pct = credit.limit > 0 ? Math.min(100, (credit.projected / credit.limit) * 100) : 0;
   const base = credit.limit > 0 ? Math.min(100, (credit.outstanding / credit.limit) * 100) : 0;
@@ -75,7 +146,7 @@ export function CreditPanel({ customer, credit, compact }: { customer: Customer;
           <CreditStageBadge stage={credit.stage} />
         </div>
         <span className="text-xs text-slate-500">
-          {customer.creditDays} days · limit {formatINR(credit.limit)}
+          {termsOf(customer)} · limit {formatINR(credit.limit)}
         </span>
       </div>
 
@@ -103,6 +174,8 @@ export function CreditPanel({ customer, credit, compact }: { customer: Customer;
       ) : (
         <p className="mt-2 text-sm text-slate-500">Cash account — no credit facility. Collect payment at billing.</p>
       )}
+
+      {allowance && <AllowanceLeft customerId={customer.id} className="mt-3" />}
 
       {credit.reasons.length > 0 && (
         <ul className="mt-3 space-y-1">
@@ -144,8 +217,8 @@ export function CreditPanel({ customer, credit, compact }: { customer: Customer;
                       <TD nowrap className="font-mono text-[11px]">
                         {b.ref}
                       </TD>
-                      <TD nowrap>{formatDate(b.billDate)}</TD>
-                      <TD nowrap>{formatDate(b.dueDate)}</TD>
+                      <TD nowrap>{formatBusinessDate(b.billDate)}</TD>
+                      <TD nowrap>{formatBusinessDate(b.dueDate)}</TD>
                       <TD numeric>{formatINR(b.pending)}</TD>
                       <TD align="right" nowrap>
                         {b.overdueDays > 0 ? <span className="font-semibold text-rose-600">{b.overdueDays}d overdue</span> : <span className="text-emerald-600">Current</span>}
@@ -189,7 +262,7 @@ export const tenderLabel = (m: TenderMode) => TENDERS.find((t) => t.mode === m)?
 
 /** Reference as printed: a driver's cheque adds its bank and date (C1). */
 export const tenderRef = (c: Pick<PaymentComponent, 'reference' | 'cheque'>) =>
-  c.cheque ? `${c.reference ?? ''} · ${c.cheque.bankName} · ${formatDate(c.cheque.chequeDate)}` : c.reference;
+  c.cheque ? `${c.reference ?? ''} · ${c.cheque.bankName} · ${formatBusinessDate(c.cheque.chequeDate)}` : c.reference;
 
 export interface CounterPayment {
   components: { mode: TenderMode; amount: number; reference?: string }[];
@@ -489,7 +562,7 @@ function EInvoiceStrip({ order }: { order: OrderView }) {
           <span className="font-bold uppercase tracking-wider text-slate-400">Ack No </span>
           <span className="font-mono">{e.ackNo}</span>
           <span className="ml-3 font-bold uppercase tracking-wider text-slate-400">Ack Date </span>
-          {formatDateTime(e.ackDate)}
+          {formatInstant(e.ackDate, businessZone(), 'dateTimeYear')}
         </div>
         <div className="text-[11px] font-semibold text-amber-700">Not registered with the IRP: a stand-in until the GSP connection is live</div>
       </div>
@@ -515,6 +588,7 @@ export function sellerFootParts(c: Pick<Company, 'pan' | 'bankName' | 'bankBranc
 /** Printable tax invoice. Title follows the Tally print settings: CW / FW / CLU / FLU → TAX INVOICE, CR / FR → RETAIL INVOICE. */
 export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel?: string }) {
   // A2: the retail series of either company (A1 renamed CTL's to CR- and this only knew FR-).
+  const levelName = useLevelName();
   const retail = /^[CF]R-/.test(order.invoiceNo ?? '');
   const inter = order.isInterState;
   const summary = hsnSummary(order.items.map((l) => ({ ...l, hsnCode: l.item.hsnCode })));
@@ -523,7 +597,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
   const foot = sellerFootParts(order.company);
   return (
     <div className="print-area mx-auto max-w-[800px] bg-white text-[12px] text-slate-900">
-      <CompanyHeader company={order.company} title={retail ? 'RETAIL INVOICE' : 'TAX INVOICE'} number={order.invoiceNo ?? 'PROFORMA'} date={order.invoicedAt ? formatDateTime(order.invoicedAt) : ''} copyLabel={copyLabel} />
+      <CompanyHeader company={order.company} title={retail ? 'RETAIL INVOICE' : 'TAX INVOICE'} number={order.invoiceNo ?? 'PROFORMA'} date={order.invoiceDate ? `${formatBusinessDate(order.invoiceDate)}${order.invoicedAt ? `, ${formatInstant(order.invoicedAt, businessZone(), 'time')}` : ''}` : ''} copyLabel={copyLabel} />
       {order.einvoice && <EInvoiceStrip order={order} />}
 
       <div className="grid grid-cols-3 gap-4 border-b border-slate-200 py-3">
@@ -545,7 +619,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
             Place of supply: <b>{order.placeOfSupplyLabel}</b>
           </div>
           <div>{inter ? 'Inter-state supply (IGST)' : 'Intra-state supply (CGST + SGST)'}</div>
-          <div>Price level: {order.priceLevel}</div>
+          <div>Price level: {levelName(order.priceLevel)}</div>
         </div>
         <div>
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Dispatch details</div>
@@ -557,7 +631,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
               {order.ewayBill ? (
                 <div>
                   e-Way Bill: <b className="font-mono">{order.ewayBill.ewbNo}</b>
-                  <div className="text-[11px] text-slate-500">Valid upto {formatDateTime(order.ewayBill.validUpto)}</div>
+                  <div className="text-[11px] text-slate-500">Valid upto {formatInstant(order.ewayBill.validUpto, businessZone(), 'dateTimeYear')}</div>
                 </div>
               ) : (
                 order.ewayBillRequired && <div className="font-semibold text-amber-700">e-Way Bill generated at dispatch</div>
@@ -591,13 +665,14 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
                 <div className="text-[11px] text-slate-500">HSN {l.item.hsnCode}</div>
               </td>
               <td className="text-[11px]">
-                {l.batch?.batchNumber}
+                {/* "B-123 (lot 2)" for a later lot (0.1.0, A6) */}
+                {l.batch && batchLabel(l.batch)}
                 {l.batch && <div className="text-[11px] text-slate-500">Exp {formatExpiry(l.batch.expiryDate)}</div>}
               </td>
               <td className="text-right tabular-nums">
                 {formatQty(l.requestedQty, l.item.uomPrecision)} {l.item.primaryUom}
               </td>
-              <td className="text-right tabular-nums">{formatINR(l.unitPrice)}</td>
+              <td className="text-right tabular-nums">{formatRate(l.unitPrice)}</td>
               <td className="text-right tabular-nums">{formatINR(l.taxableAmount)}</td>
               <td className="text-right tabular-nums">
                 {l.gstRate}%
@@ -669,7 +744,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
           {order.creditAmount > 0 && (
             <div className="flex justify-between tabular-nums">
               <span>
-                On account · {c.creditDays} days{order.dueDate ? `, due ${formatDate(order.dueDate)}` : ''}
+                On account ({termsOf(c)}){order.dueDate ? `, due ${formatBusinessDate(order.dueDate)}` : ''}
               </span>
               <span>{formatINR(order.creditAmount)}</span>
             </div>
@@ -709,7 +784,7 @@ export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel
 export function ReceiptSheet({ receipt, order }: { receipt: Receipt | ReceiptView; order: OrderView }) {
   return (
     <div className="print-area mx-auto max-w-[640px] bg-white text-[12px] text-slate-900">
-      <CompanyHeader company={order.company} title="RECEIPT" number={receipt.receiptNo} date={formatDateTime(receipt.createdAt)} />
+      <CompanyHeader company={order.company} title="RECEIPT" number={receipt.receiptNo} date={formatInstant(receipt.createdAt, businessZone(), 'dateTimeYear')} />
       <div className="grid grid-cols-2 gap-4 py-3">
         <div>
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Received with thanks from</div>
@@ -759,7 +834,7 @@ export function CollectionReceiptSheet({ receipt }: { receipt: ReceiptView }) {
   const c = receipt.customer;
   return (
     <div className="print-area mx-auto max-w-[640px] bg-white text-[12px] text-slate-900">
-      <CompanyHeader company={receipt.company} title="RECEIPT" number={receipt.receiptNo} date={formatDateTime(receipt.createdAt)} />
+      <CompanyHeader company={receipt.company} title="RECEIPT" number={receipt.receiptNo} date={formatInstant(receipt.createdAt, businessZone(), 'dateTimeYear')} />
       <div className="grid grid-cols-2 gap-4 py-3">
         <div>
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Received with thanks from</div>

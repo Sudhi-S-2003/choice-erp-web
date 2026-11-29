@@ -32,8 +32,9 @@ security-headers = false
 [[advanced.headers]]
 source = "**"
 [advanced.headers.headers]
-# Scripts, styles and fonts only from this site; calls only to this site and the API hosts; never framed.
-Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://api.choice.sudhi.online https://stg.api.choice.sudhi.online https://api-stg.choice.sudhi.online; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+# Scripts, styles and fonts only from this site; calls only to this site and the API hosts; never framed. Frames only
+# from the API hosts: an e-mail preview, loaded from notification's GET /email/frame/:token with a policy of its own.
+Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://api.choice.sudhi.online https://stg.api.choice.sudhi.online https://api-stg.choice.sudhi.online; frame-src 'self' https://api.choice.sudhi.online https://stg.api.choice.sudhi.online https://api-stg.choice.sudhi.online; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 X-Content-Type-Options = "nosniff"
 X-Frame-Options = "DENY"
 Referrer-Policy = "strict-origin-when-cross-origin"

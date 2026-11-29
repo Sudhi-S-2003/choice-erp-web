@@ -20,7 +20,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const row: ApiOrderSummary = {
-  id: 'ord-1', companyId: 'CTL', orderNo: 'ORD-2026-0075', invoiceNo: 'CW-00412/26-27', invoicedAt: '2026-11-18T05:00:00Z', channel: 'INSTITUTIONAL', channelReason: null, seriesPrefix: 'CW',
+  id: 'ord-1', companyId: 'CTL', orderNo: 'ORD-2026-0075', invoiceNo: 'CW-00412/26-27', invoicedAt: '2026-11-18T05:00:00Z', invoiceDate: '2026-11-18', channel: 'INSTITUTIONAL', channelReason: null, seriesPrefix: 'CW',
   customerId: 'cust-002', customerName: 'ABC Food Services', status: 'OUT_FOR_DELIVERY', priority: 'STANDARD', paymentMode: 'CREDIT', deliveryRequired: true, wantedBy: '2026-11-18',
   discountAmount: 0, grandTotal: 1200, amountReceived: 0, creditAmount: 1200, priceHoldReasons: [], creditStatus: 'APPROVED', creditReasons: [],
   creditRequestNote: null, discrepancyNote: null, discrepancyReasons: [], recheckReason: null, deliveryTripId: 'trip-9', tripNumber: 'TRP-2026-0031', vehicleReg: 'KL-01-AB-1234', itemCount: 3,

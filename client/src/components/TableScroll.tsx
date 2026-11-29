@@ -1,6 +1,7 @@
 // The box every wide table sits in. A table wider than its card scrolls sideways inside it, and says so: a soft shadow on
 // the side that has more, and two small arrows on the header row (the native scrollbar is at the bottom of a long table,
-// where nobody sees it). The box is one Tab stop, so the arrow keys scroll it too.
+// where nobody sees it, and a thin strip where it is seen: the arrow is the easier target for a mouse with no sideways
+// wheel). The header's words fade out under each arrow. The box is one Tab stop, so the arrow keys scroll it too.
 //
 // One scrollbar (20 Nov 2026): the page scrolls down, the box only sideways. A long list no longer scrolls inside a box of
 // its own next to the page's scrollbar (two scrollbars, the wheel moving one or the other). Instead its header row floats:
@@ -51,7 +52,11 @@ interface Edges {
   right: boolean;
 }
 
-const ARROW = 'flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white/95 text-slate-600 shadow-sm hover:text-slate-900 no-print';
+// A mouse helper: under a finger the table is swiped sideways (and the edge shadow still says there is more), so the arrow,
+// which would cover the header's words and is smaller than a touch target, is not drawn on a touch screen
+const ARROW = 'flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white/95 text-slate-600 shadow-sm hover:text-slate-900 no-print [@media(pointer:coarse)]:hidden';
+/** The fade of the header's colour under an arrow (a mouse helper too). */
+const EDGE_FADE = 'pointer-events-none absolute top-0 z-[3] w-16 no-print [@media(pointer:coarse)]:hidden';
 const SHADOW = 'pointer-events-none absolute inset-y-0 w-6 from-slate-900/10 to-transparent transition-opacity duration-base ease-standard no-print';
 const SHADOW_LEFT = cx(SHADOW, 'left-0 bg-gradient-to-r');
 const SHADOW_RIGHT = cx(SHADOW, 'right-0 bg-gradient-to-l');
@@ -70,13 +75,25 @@ export function TableScroll({ label, children, className, stickyFirst = false, f
   const floats = floatingHeader ?? (fill || !!scrollRef);
   const [headHeight, setHeadHeight] = useState(0);
 
+  // The header band the arrows sit on: its own colour (tinted headers included) and height, and the pinned first column's width,
+  // so each arrow sits on a fade of the header's colour and the left one just after the pinned column (27 Nov 2026, owner's
+  // review: an arrow covered the last header word, "CHA ›", and the left one sat at an arbitrary third of the width)
+  const [band, setBand] = useState<{ bg: string; h: number; first: number } | null>(null);
+
   const measure = useCallback(() => {
     const el = box.current;
     if (!el) return;
     const left = el.scrollLeft > 1;
     const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
     setEdges((e) => (e.left === left && e.right === right ? e : { left, right }));
-  }, []);
+    const head = el.querySelector<HTMLElement>('thead');
+    if (head) {
+      const bg = getComputedStyle(head).backgroundColor;
+      const h = head.offsetHeight;
+      const first = stickyFirst ? (head.querySelector<HTMLElement>('th')?.offsetWidth ?? 0) : 0;
+      setBand((b) => (b && b.bg === bg && b.h === h && b.first === first ? b : { bg, h, first }));
+    }
+  }, [stickyFirst]);
 
   useEffect(() => {
     const el = box.current;
@@ -124,17 +141,27 @@ export function TableScroll({ label, children, className, stickyFirst = false, f
           The pinned first column draws its own line instead of the left shadow (index.css .table-sticky-first). */}
       <div aria-hidden="true" className={cx(SHADOW_LEFT, 'z-[3] rounded-l-[inherit]', edges.left && !stickyFirst ? 'opacity-100' : 'opacity-0')} />
       <div aria-hidden="true" className={cx(SHADOW_RIGHT, 'z-[3] rounded-r-[inherit]', edges.right ? 'opacity-100' : 'opacity-0')} />
+      {/* The header words fade into the header's own colour under each arrow instead of being cut by it */}
+      {band && edges.right && <div aria-hidden="true" className={cx(EDGE_FADE, 'right-0 rounded-tr-[inherit]')} style={{ height: band.h, background: `linear-gradient(to left, ${band.bg} 60%, transparent)` }} />}
+      {band && edges.left && <div aria-hidden="true" className={cx(EDGE_FADE, !band.first && 'rounded-tl-[inherit]')} style={{ left: band.first, height: band.h, background: `linear-gradient(to right, ${band.bg} 60%, transparent)` }} />}
       {edges.left && (
-        <button type="button" tabIndex={-1} aria-hidden="true" onClick={() => by(-1)} className={cx(ARROW, 'absolute top-1.5 z-[4]', stickyFirst ? 'left-1/3' : 'left-1.5')}>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-hidden="true"
+          onClick={() => by(-1)}
+          className={cx(ARROW, 'absolute z-[4]')}
+          style={{ left: (band?.first ?? 0) + 6, top: band ? Math.max(4, (band.h - 32) / 2) : 6 }}
+        >
           <ChevronLeft className="h-4 w-4" />
         </button>
       )}
       {edges.right && (
-        <button type="button" tabIndex={-1} aria-hidden="true" onClick={() => by(1)} className={cx(ARROW, 'absolute right-1.5 top-1.5 z-[4]')}>
+        <button type="button" tabIndex={-1} aria-hidden="true" onClick={() => by(1)} className={cx(ARROW, 'absolute right-1.5 z-[4]')} style={{ top: band ? Math.max(4, (band.h - 32) / 2) : 6 }}>
           <ChevronRight className="h-4 w-4" />
         </button>
       )}
-      {floats && <FloatingHeader box={box} stickyFirst={stickyFirst} edges={edges} scrollBy={by} onHeight={setHeadHeight} />}
+      {floats && <FloatingHeader box={box} stickyFirst={stickyFirst} firstWidth={band?.first ?? 0} edges={edges} scrollBy={by} onHeight={setHeadHeight} />}
     </div>
   );
 }
@@ -171,7 +198,7 @@ export function headerFloats(head: { top: number; height: number }, table: { bot
  * copy never showed. An observer still says when the table comes on screen and leaves it. The table inside the box is
  * looked up again when it changes (a loading state, an empty one, then the rows).
  */
-function FloatingHeader({ box, stickyFirst, edges, scrollBy, onHeight }: { box: RefObject<HTMLDivElement | null>; stickyFirst: boolean; edges: Edges; scrollBy: (dir: 1 | -1) => void; onHeight: (px: number) => void }) {
+function FloatingHeader({ box, stickyFirst, firstWidth, edges, scrollBy, onHeight }: { box: RefObject<HTMLDivElement | null>; stickyFirst: boolean; firstWidth: number; edges: Edges; scrollBy: (dir: 1 | -1) => void; onHeight: (px: number) => void }) {
   const holder = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(false);
@@ -378,7 +405,7 @@ function FloatingHeader({ box, stickyFirst, edges, scrollBy, onHeight }: { box: 
       <div className={cx(SHADOW_LEFT, edges.left && !stickyFirst ? 'opacity-100' : 'opacity-0')} />
       <div className={cx(SHADOW_RIGHT, edges.right ? 'opacity-100' : 'opacity-0')} />
       {edges.left && (
-        <button type="button" tabIndex={-1} onClick={() => scrollBy(-1)} className={cx(ARROW, 'absolute top-1/2 z-[4] -translate-y-1/2', stickyFirst ? 'left-1/3' : 'left-1.5')}>
+        <button type="button" tabIndex={-1} onClick={() => scrollBy(-1)} className={cx(ARROW, 'absolute top-1/2 z-[4] -translate-y-1/2')} style={{ left: firstWidth + 6 }}>
           <ChevronLeft className="h-4 w-4" />
         </button>
       )}

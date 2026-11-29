@@ -4,17 +4,26 @@
 import { Check, PackagePlus, X } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { MappedBadge, Button, CodeChip, EmptyState, Modal, NumberInput, PageHeader, PageLoadingIndicator, Pagination, ResultsRegion, Segmented, SkeletonTable, cx, type Tone, Tooltip } from '../../components/ui';
+import { SearchedSelect } from '../../components/MasterPicker';
+import { MappedBadge, Button, CodeChip, ErrorBox, Modal, NumberInput, PageHeader, PageLoadingIndicator, Pagination, ResultsRegion, SkeletonTable, cx, type Tone, Tooltip } from '../../components/ui';
 import { LoadFailed } from '../../components/messages';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
+import { useAppMutation } from '../../hooks/useAppMutation';
 import { useProductRequestPage } from '../../hooks/useGodownPages';
 import { usePageState } from '../../hooks/usePager';
+import { useProductGroupOptions } from '../../hooks/useProductLists';
 import { WaitingForConnection } from '../inventory/PhoneSkeletons';
 import { readProblem } from '../inventory/readProblem';
-import { formatDateTime, formatINR } from '../../lib/format';
+import { formatRate, PURCHASE_RATE_STEP, purchaseRateOf, purchaseRateProblem, rateOf, rateProblem, RATE_STEP } from '../../lib/rate';
+import { businessToday, formatInstant } from '../../lib/time';
+import { isRangeSet } from '../../components/DateRangeField';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { oneOf, range, useListFilters } from '../../hooks/useListFilters';
 import type { ProductRequestView } from '../../api/scanViews';
+import { isApiError } from '../../api/errors';
 import { useScanActions } from '../../hooks/useScanActions';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
@@ -30,10 +39,14 @@ const STATUS: Record<ProductRequestStatus, { label: string; tone: Tone }> = {
 
 export default function NewProducts() {
   const actor = useActor();
-  const [filter, setFilter] = useState<ProductRequestStatus | 'ALL'>('PENDING');
+  // The status and the days in the address (27 Nov 2026: in memory before), in the shared bar
+  const f = useListFilters({ status: oneOf(['APPROVED', 'REJECTED', 'ALL'] as const, 'status'), asked: range() });
+  const filter: ProductRequestStatus | 'ALL' = f.values.status || 'PENDING';
   // One page at a time from the server with the status filter, and its count of every request (back to page 1 on a new filter)
-  const pages = usePageState(filter);
-  const listQ = useProductRequestPage({ page: pages.page, limit: pages.pageSize, status: filter === 'ALL' ? undefined : filter });
+  // The days they were asked for, sent to the server
+  const asked = f.values.asked;
+  const pages = usePageState(`${filter}|${asked.from}~${asked.to}`);
+  const listQ = useProductRequestPage({ page: pages.page, limit: pages.pageSize, status: filter === 'ALL' ? undefined : filter, from: asked.from, to: asked.to });
   const shown = listQ.data?.rows ?? [];
   const problem = readProblem(listQ);
   const refreshing = listQ.isFetching && !listQ.isLoading;
@@ -53,7 +66,26 @@ export default function NewProducts() {
         eyebrow="Purchase"
         title="New products"
         subtitle="Products asked for from scanned lines that matched nothing on the item master. Approve to create the product (you set its cost and selling price), or reject with a reason. Whoever asked can’t approve their own request."
-        actions={<Segmented value={filter} onChange={setFilter} options={[{ value: 'PENDING', label: 'Waiting' }, { value: 'APPROVED', label: 'Approved' }, { value: 'REJECTED', label: 'Rejected' }, { value: 'ALL', label: 'All' }]} />}
+      />
+      {/* One bar (27 Nov 2026; the status sat in the header, the days apart): "All" first, the list opens on Waiting */}
+      <SearchFilterBar
+        dates={[{ id: 'asked', label: 'Asked', placeholder: 'Asked any day', value: asked, onChange: (r) => f.set('asked', r), max: businessToday() }]}
+        chips={{
+          id: 'status',
+          label: 'Status',
+          value: filter,
+          allValue: 'ALL',
+          defaultValue: 'PENDING',
+          onChange: (v) => f.set('status', v === 'PENDING' ? '' : (v as 'APPROVED' | 'REJECTED' | 'ALL')),
+          options: [
+            { value: 'PENDING', label: 'Waiting' },
+            { value: 'APPROVED', label: 'Approved' },
+            { value: 'REJECTED', label: 'Rejected' },
+          ],
+        }}
+        count={listQ.data ? { total: listQ.data.total, capped: listQ.data.capped, noun: ['request', 'requests'] } : undefined}
+        onClear={f.clear}
+        keysName="New products"
       />
       {/* The list keeps its place while the filter changes: a shorter answer never pulls the page up */}
       <ResultsRegion aria-busy={refreshing || undefined}>
@@ -64,7 +96,12 @@ export default function NewProducts() {
         ) : problem === 'failed' ? (
           <LoadFailed error={listQ.error} onRetry={listQ.refetch} what="the product requests" />
         ) : shown.length === 0 ? (
-          <EmptyState icon={<PackagePlus className="h-7 w-7" />} title={filter === 'PENDING' ? 'Nothing waiting for approval' : 'No requests here'} hint="Unmatched lines on a scanned order or bill can be sent here with “New product”." />
+          <FilteredEmpty
+            filtered={isRangeSet(asked)}
+            noun="requests"
+            onClear={f.clear}
+            empty={{ icon: <PackagePlus className="h-7 w-7" />, title: filter === 'PENDING' ? 'Nothing waiting for approval' : 'No requests here', hint: 'Unmatched lines on a scanned order or bill can be sent here with “New product”.' }}
+          />
         ) : (
           <div className="relative space-y-3">
             <PageLoadingIndicator active={refreshing} />
@@ -82,11 +119,12 @@ export default function NewProducts() {
                     </div>
                     <div className="mt-0.5 text-sm text-slate-600">
                       {r.primaryUom} · GST {r.gstRate}% · HSN {r.hsnCode} · {r.group}
-                      {r.purchaseRate != null && ` · cost ${formatINR(r.purchaseRate)}`}
-                      {r.sellingPrice != null && ` · sells ${formatINR(r.sellingPrice)}`}
+                      {r.status === 'PENDING' && !r.groupId && ' (not on the list when asked for)'}
+                      {r.purchaseRate != null && ` · cost ${formatRate(r.purchaseRate)}`}
+                      {r.sellingPrice != null && ` · sells ${formatRate(r.sellingPrice)}`}
                     </div>
                     <div className="mt-1 text-xs text-slate-500">
-                      Asked by {r.requestedByName} on {formatDateTime(r.requestedAt)}
+                      Asked by {r.requestedByName} on {formatInstant(r.requestedAt)}
                       {r.source && (
                         <>
                           {' '}
@@ -131,7 +169,7 @@ export default function NewProducts() {
             <Pagination
               page={pages.page}
               pageSize={pages.pageSize}
-              total={listQ.data?.total ?? 0}
+              total={listQ.data?.total ?? 0} more={listQ.data?.capped}
               onPageChange={pages.setPage}
               onPageSizeChange={pages.setPageSize}
               loading={refreshing}
@@ -149,10 +187,23 @@ function ApproveModal({ row, onClose }: { row: Row; onClose: () => void }) {
   const actor = useActor();
   const [f, setF] = useState({ purchaseRate: row.purchaseRate != null ? String(row.purchaseRate) : '', sellingPrice: row.sellingPrice != null ? String(row.sellingPrice) : '', mrp: row.mrp != null ? String(row.mrp) : '', note: '' });
   const scanActions = useScanActions();
-  const approve = useAction(() => scanActions.approveProduct(row.id, { purchaseRate: Number(f.purchaseRate), sellingPrice: Number(f.sellingPrice), mrp: f.mrp === '' ? null : Number(f.mrp), note: f.note }, actor.id));
+  // Left as asked for, the service reads the group by its id, or by its name when it was to be added
+  const [groupId, setGroupId] = useState(row.groupId ?? '');
+  const [groupText, setGroupText] = useState<string | null>(null);
+  const groups = useProductGroupOptions(groupText ?? '', groupText !== null);
+  const approve = useAppMutation(
+    () =>
+      scanActions.approveProduct(
+        row.id,
+        { purchaseRate: purchaseRateOf(f.purchaseRate)!, sellingPrice: rateOf(f.sellingPrice)!, mrp: f.mrp === '' ? null : Number(f.mrp), groupId: groupId && groupId !== row.groupId ? groupId : undefined, note: f.note },
+        actor.id,
+      ),
+    { quietError: true, success: (r) => `${r.name} created${r.sku ? ` as ${r.sku}` : ''}.`, onSuccess: onClose },
+  );
+  const refusal = approve.error && isApiError(approve.error) && approve.error.code === 'GROUP_NOT_ON_LIST' ? `${row.group} is not on the list of groups: choose a group here, or have it added in Brands, groups & units first.` : approve.error?.message;
   // Both prices are needed; selling at or above cost, and the MRP at or above the selling price (the service checks too)
-  const cost = Number(f.purchaseRate);
-  const sell = Number(f.sellingPrice);
+  const cost = purchaseRateOf(f.purchaseRate) ?? 0;
+  const sell = rateOf(f.sellingPrice) ?? 0;
   const ready = f.purchaseRate !== '' && f.sellingPrice !== '' && cost > 0 && sell >= cost && (f.mrp === '' || Number(f.mrp) >= sell);
   return (
     <Modal
@@ -172,7 +223,7 @@ function ApproveModal({ row, onClose }: { row: Row; onClose: () => void }) {
             busy={approve.isPending}
             busyLabel="Creating…"
             tooltip={!ready ? 'Enter the purchase rate and a selling price at or above it (an MRP at or above that)' : undefined}
-            onClick={() => approve.mutate(undefined, { onSuccess: (r) => (toast.success(`${r.name} created${r.sku ? ` as ${r.sku}` : ''}.`), onClose()) })}
+            onClick={() => approve.mutate()}
           >
             <Check className="h-4 w-4" /> Approve and create
           </Button>
@@ -182,20 +233,34 @@ function ApproveModal({ row, onClose }: { row: Row; onClose: () => void }) {
       <div className="grid gap-3 sm:grid-cols-3">
         <label>
           <span className="label">Purchase rate (₹)</span>
-          <NumberInput min={0} step="0.01" className="text-right" value={f.purchaseRate} onChange={(e) => setF({ ...f, purchaseRate: e.target.value })} autoFocus />
+          <NumberInput min={0} step={PURCHASE_RATE_STEP} className="text-right" value={f.purchaseRate} onChange={(e) => setF({ ...f, purchaseRate: e.target.value })} autoFocus />
+          {purchaseRateProblem(f.purchaseRate) && <span className="mt-1 block text-xs text-rose-700">{purchaseRateProblem(f.purchaseRate)}</span>}
         </label>
         <label>
           <span className="label">Cash & Carry price (₹)</span>
-          <NumberInput min={0} step="0.01" className="text-right" value={f.sellingPrice} onChange={(e) => setF({ ...f, sellingPrice: e.target.value })} />
+          <NumberInput min={0} step={RATE_STEP} className="text-right" value={f.sellingPrice} onChange={(e) => setF({ ...f, sellingPrice: e.target.value })} />
+          {rateProblem(f.sellingPrice) && <span className="mt-1 block text-xs text-rose-700">{rateProblem(f.sellingPrice)}</span>}
         </label>
         <label>
           <span className="label">MRP (₹, optional)</span>
           <NumberInput min={0} step="0.01" className="text-right" value={f.mrp} onChange={(e) => setF({ ...f, mrp: e.target.value })} />
         </label>
+        <div className="sm:col-span-3">
+          <label htmlFor="approve-group" className="label">
+            Group
+          </label>
+          <SearchedSelect id="approve-group" value={groupId} onChange={setGroupId} found={groups} onSearch={setGroupText} name={row.groupId ? row.group : undefined} placeholder={`${row.group} (as asked for)`} />
+          {!row.groupId && <span className="mt-1 block text-xs text-slate-500">{row.group} was not on the list when it was asked for. If it has been added since, leave this as it is; else choose a group.</span>}
+        </div>
         <label className="sm:col-span-3">
           <span className="label">Note (optional)</span>
           <input className="input" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="Customer orders it weekly" />
         </label>
+        {approve.error && (
+          <div className="sm:col-span-3">
+            <ErrorBox error={approve.error}>{refusal}</ErrorBox>
+          </div>
+        )}
       </div>
     </Modal>
   );

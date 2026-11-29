@@ -6,6 +6,8 @@
 // count is that filter's `totalItems`. A service from before 19 Nov 2026 refuses `toPay` / `dueBefore`: those two filters then
 // say they come with the update (never an empty list), and Awaiting supervisor and All work as before.
 // A payer without the rate permissions reads bills without their lines' rates and amounts: a dash there.
+// 27 Nov 2026: the filters live in the address (?q=, ?status=, ?from=&to= bill date, ?dueFrom=&dueTo=), so Back from a bill
+// keeps the view; the status is chips in the one filter bar ("All" first), with the count under it.
 import { AlertTriangle, Ban, CheckCircle2, FileCheck2, ReceiptText } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useKeys } from '../../keyboard/useKeys';
@@ -16,8 +18,9 @@ import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingSta
 import { ErrorBox, LoadFailed, Notice } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
-import { SearchSelect } from '../../components/SearchSelect';
-import { Badge, Button, DateField, EmptyState, Modal, NumberInput, PageHeader, ResultsRegion, Segmented, Select, cx, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { moreMatches, SearchSelect } from '../../components/SearchSelect';
+import { Badge, Button, DateField, EmptyState, Modal, NumberInput, PageHeader, ResultsRegion, Select, cx, Table, TableScroll, TBody, TD, TextArea, TH, THead, TR } from '../../components/ui';
 import { VirtualList, blockSpacer, tableSpacer } from '../../components/VirtualList';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
@@ -25,12 +28,18 @@ import { useAction, useBillPreview, useBillingLookups, useExpectedBillLines, use
 import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useSettled } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
-import { useBillCount, useBillPage, useSupplierSearch } from '../../hooks/usePurchaseLists';
+import { oneOf, range, text, useListFilters } from '../../hooks/useListFilters';
+import { withParam } from '../../domain/listParams';
+import { supplierPick, useBillCount, useBillPage, useSupplierSearch } from '../../hooks/usePurchaseLists';
 import { usePurchaseActions } from '../../hooks/usePurchaseActions';
-import { formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
-import { localDate } from '../../domain/orders';
-import type { BillBody, BillFilter } from '../../api/procurement';
+import { formatINR, formatQty } from '../../lib/format';
+import { formatRate, PURCHASE_RATE_STEP, purchaseRateProblem, sameRate } from '../../lib/rate';
+import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
+import { isRangeSet } from '../../components/DateRangeField';
+import type { BillBody, BillFilter, CostRule } from '../../api/procurement';
 import type { BillView, ExpectedLine } from '../../domain/payables';
+import { costRuleRefusal, costRulesReady, savedRuleWords, withCostRules, type BillCostQuestion, type CostChoices } from '../../domain/costRule';
+import { CostRuleQuestions } from './CostRuleQuestions';
 import { toast } from '../../store/toast';
 import { BillStatusBadge } from './shared';
 import { expectedLinesKey, GST_RATE_CHOICES, linesFromExpected } from './purchaseRules';
@@ -62,14 +71,17 @@ const EMPTY: Record<Filter, { noun: string; title: string; description: string }
 /** Stable empty list, so effects keyed on the expected lines do not re-run every render. */
 const NO_LINES: ExpectedLine[] = [];
 const NO_BILLS: BillView[] = [];
+const NO_QUESTIONS: BillCostQuestion[] = [];
 
-/** "To pay · 12" once the count is in; the bare label while it loads. */
-const chip = (label: string, n: number | undefined) => (n === undefined ? label : `${label} · ${n.toLocaleString('en-IN')}`);
+/** The status in the address: none is To pay, the list's usual view. */
+const FILTERS = ['TO_PAY', 'OVERDUE', 'AWAITING_SUPERVISOR', 'ALL'] as const satisfies readonly Filter[];
 
 export default function Bills() {
   const [params, setParams] = useSearchParams();
-  const [filter, setFilter] = useState<Filter>('TO_PAY');
-  const [search, setSearch] = useState('');
+  const f = useListFilters({ q: text(), status: oneOf(FILTERS), billed: range('from', 'to'), due: range('dueFrom', 'dueTo') });
+  const filter: Filter = f.values.status || 'TO_PAY';
+  const setFilter = (v: Filter) => f.set('status', v === 'TO_PAY' ? '' : v);
+  const search = f.values.q;
   const [entering, setEntering] = useState(false);
   const actor = useActor();
   const tableBox = useRef<HTMLDivElement>(null);
@@ -77,15 +89,18 @@ export default function Bills() {
   // The search goes to the server once typing pauses; a new filter or search opens on page 1
   const settled = useSettled(search.trim());
   // Overdue is "due before today", the business day on this device
-  const today = localDate();
+  const today = businessToday();
   // One page from the server with the filter and its search; each chip counts its own filter
-  const pages = usePageState(`${filter}|${settled}`);
-  const active = useBillPage({ page: pages.page, limit: pages.pageSize, filter, today, search: settled });
-  const toPayCount = useBillCount('TO_PAY', today, settled).data;
-  const overdueCount = useBillCount('OVERDUE', today, settled).data;
-  const supervisorCount = useBillCount('AWAITING_SUPERVISOR', today, settled).data;
-  const allCount = useBillCount('ALL', today, settled).data;
-  const view = { rows: active.data?.rows ?? NO_BILLS, bar: { page: pages.page, pageSize: pages.pageSize, total: active.data?.total ?? 0, onPageChange: pages.setPage, onPageSizeChange: pages.setPageSize } };
+  // Bill date and due date ranges go to the server too (the service sorts by them), and count in every chip
+  const { billed, due } = f.values;
+  const dates = { from: billed.from, to: billed.to, dueFrom: due.from, dueTo: due.to };
+  const pages = usePageState(`${filter}|${settled}|${billed.from}~${billed.to}|${due.from}~${due.to}`);
+  const active = useBillPage({ page: pages.page, limit: pages.pageSize, filter, today, search: settled, ...dates });
+  const toPayCount = useBillCount('TO_PAY', today, settled, dates).data;
+  const overdueCount = useBillCount('OVERDUE', today, settled, dates).data;
+  const supervisorCount = useBillCount('AWAITING_SUPERVISOR', today, settled, dates).data;
+  const allCount = useBillCount('ALL', today, settled, dates).data;
+  const view = { rows: active.data?.rows ?? NO_BILLS, bar: { page: pages.page, pageSize: pages.pageSize, total: active.data?.total ?? 0, more: active.data?.capped, onPageChange: pages.setPage, onPageSizeChange: pages.setPageSize } };
   // An older purchase service does not know To pay and Overdue yet
   const unsupported = active.data?.unsupported === true;
   const loading = active.isLoading;
@@ -95,8 +110,9 @@ export default function Bills() {
   useKeys('Supplier bills', [{ id: 'purchase', run: () => (canEnter ? setEntering(true) : false) }]);
   const billId = params.get('bill');
   const listed = (billId && view.rows.find((b) => b.id === billId)) || null;
-  const open = (b: BillView) => setParams({ bill: b.id });
-  const overdue = (b: BillView) => b.pending > 0 && b.dueDate < localDate();
+  // Opening a bill keeps the filters in the address (Back closes it and the list is as it was)
+  const open = (b: BillView) => setParams((p) => withParam(p, 'bill', b.id));
+  const overdue = (b: BillView) => b.pending > 0 && b.dueDate < businessToday();
 
   return (
     <div className="space-y-4">
@@ -112,16 +128,27 @@ export default function Bills() {
           )
         }
       />
-      <SearchFilterBar search={{ value: search, onChange: setSearch, placeholder: 'Bill ref, supplier bill no. or supplier', label: 'Search supplier bills' }} keysName="Supplier bills" />
-      <Segmented<Filter>
-        value={filter}
-        onChange={setFilter}
-        options={[
-          { value: 'TO_PAY', label: chip('To pay', toPayCount ?? undefined) },
-          { value: 'OVERDUE', label: chip('Overdue', overdueCount ?? undefined) },
-          { value: 'AWAITING_SUPERVISOR', label: chip('Awaiting supervisor', supervisorCount ?? undefined) },
-          { value: 'ALL', label: chip('All', allCount ?? undefined) },
+      <SearchFilterBar onClear={f.clear} search={{ value: search, onChange: (v) => f.set('q', v), placeholder: 'Bill ref, supplier bill no. or supplier', label: 'Search supplier bills' }}
+        dates={[
+          { id: 'billed', label: 'Bill date', value: billed, onChange: (r) => f.set('billed', r), max: today },
+          { id: 'due', label: 'Due date', value: due, onChange: (r) => f.set('due', r), lookAhead: true },
         ]}
+        chips={{
+          id: 'status',
+          label: 'Status',
+          value: filter,
+          allValue: 'ALL',
+          defaultValue: 'TO_PAY',
+          allCount: allCount ?? null,
+          onChange: (v) => setFilter(v as Filter),
+          options: [
+            { value: 'TO_PAY', label: 'To pay', count: toPayCount ?? null },
+            { value: 'OVERDUE', label: 'Overdue', count: overdueCount ?? null },
+            { value: 'AWAITING_SUPERVISOR', label: 'Awaiting supervisor', count: supervisorCount ?? null },
+          ],
+        }}
+        count={{ total: loading || unsupported ? null : active.data?.total, capped: active.data?.capped, noun: ['bill', 'bills'] }}
+        keysName="Supplier bills"
       />
       {/* The results keep their place while the search or the filter changes: the filter bar never moves */}
       <ResultsRegion aria-busy={refreshing || undefined}>
@@ -134,13 +161,18 @@ export default function Bills() {
         ) : loading ? (
           <SkeletonTable columns={7} rows={8} widths={[1.3, 2, 1.1, 1.1, 1.1, 1.1, 1.3]} label="Loading supplier bills…" />
         ) : view.rows.length === 0 ? (
-          settled ? (
-            <EmptyState
-              icon={ReceiptText}
-              title={`No ${EMPTY[filter].noun} match the search`}
-              description={`Search looks at our bill ref, the supplier's bill number and the supplier's name and code. Check the spelling, or clear the search${filter === 'ALL' ? '' : ' or pick All'}.`}
-              actionLabel="Clear the search"
-              onAction={() => setSearch('')}
+          isRangeSet(billed) || isRangeSet(due) || settled ? (
+            // A search or a date narrows it: one Clear filters for all of them (it offered only "Clear the dates" with both)
+            <FilteredEmpty
+              filtered
+              noun={EMPTY[filter].noun}
+              onClear={f.clear}
+              hint={
+                isRangeSet(billed) || isRangeSet(due)
+                  ? "Bill date is the date on the supplier's bill; due date is when it is to be paid. Choose other dates, or clear the filters."
+                  : "Search looks at our bill ref, the supplier's bill number and the supplier's name and code. Check the spelling, or clear the filters."
+              }
+              empty={{ title: EMPTY[filter].title }}
             />
           ) : filter !== 'ALL' ? (
             <EmptyState icon={ReceiptText} title={EMPTY[filter].title} description={EMPTY[filter].description} actionLabel="Show all bills" onAction={() => setFilter('ALL')} />
@@ -168,7 +200,7 @@ export default function Bills() {
                         </div>
                         <div className="mt-1 break-words font-medium text-slate-900">{b.supplier.name}</div>
                         <div className="mt-0.5 text-xs text-slate-600">
-                          <span className="[overflow-wrap:anywhere]">{b.supplierBillNo}</span> · <span className="whitespace-nowrap">{formatDate(b.billDate)}</span> · <span className={cx('whitespace-nowrap', overdue(b) && 'font-semibold text-rose-700')}>due {formatDate(b.dueDate)}</span>
+                          <span className="[overflow-wrap:anywhere]">{b.supplierBillNo}</span> · <span className="whitespace-nowrap">{formatBusinessDate(b.billDate)}</span> · <span className={cx('whitespace-nowrap', overdue(b) && 'font-semibold text-rose-700')}>due {formatBusinessDate(b.dueDate)}</span>
                         </div>
                         <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2 text-sm tabular-nums">
                           <span className="whitespace-nowrap text-slate-600">Total {formatINR(b.total)}</span>
@@ -212,10 +244,10 @@ export default function Bills() {
                           <div className="text-xs text-slate-600 [overflow-wrap:anywhere]">{b.supplierBillNo}</div>
                         </TD>
                         <TD nowrap className="text-slate-600">
-                          {formatDate(b.billDate)}
+                          {formatBusinessDate(b.billDate)}
                         </TD>
                         <TD nowrap className={overdue(b) ? 'font-semibold text-rose-700' : 'text-slate-600'}>
-                          {formatDate(b.dueDate)}
+                          {formatBusinessDate(b.dueDate)}
                         </TD>
                         <TD numeric>{formatINR(b.total)}</TD>
                         <TD numeric className="font-semibold">
@@ -234,7 +266,7 @@ export default function Bills() {
           </div>
         )}
       </ResultsRegion>
-      <BillModal billId={billId} listed={listed} onClose={() => setParams({})} />
+      <BillModal billId={billId} listed={listed} onClose={() => setParams((p) => withParam(p, 'bill', ''))} />
       <EnterBillModal open={entering} onClose={() => setEntering(false)} />
     </div>
   );
@@ -267,7 +299,7 @@ export function BillModal({ billId, listed, onClose }: { billId: string | null; 
       onClose={onClose}
       size="xl"
       title={<span className="flex flex-wrap items-center gap-2">{`${bill.billRef} · ${bill.supplier.name}`}<TallyChip kind="PURCHASE" docId={bill.id} /></span>}
-      subtitle={`Supplier bill ${bill.supplierBillNo} of ${formatDate(bill.billDate)} · due ${formatDate(bill.dueDate)} · ${bill.grns.map((g) => `${g.grnNo} (${g.poNo})`).join(', ')}`}
+      subtitle={`Supplier bill ${bill.supplierBillNo} of ${formatBusinessDate(bill.billDate)} · due ${formatBusinessDate(bill.dueDate)} · ${bill.grns.map((g) => `${g.grnNo} (${g.poNo})`).join(', ')}`}
       footer={
         <>
           {canCancel && (
@@ -320,7 +352,7 @@ export function BillModal({ billId, listed, onClose }: { billId: string | null; 
           {bill.differenceNote && <p className="mt-2 text-xs">Purchase's note: {bill.differenceNote}</p>}
           {bill.acceptedNote && (
             <p className="mt-1 text-xs">
-              Accepted by {bill.acceptedByUser ? shortName(bill.acceptedByUser.fullName) : 'the supervisor'} {bill.acceptedAt ? `on ${formatDateTime(bill.acceptedAt)}` : ''}: {bill.acceptedNote}
+              Accepted by {bill.acceptedByUser ? shortName(bill.acceptedByUser.fullName) : 'the supervisor'} {bill.acceptedAt ? `on ${formatInstant(bill.acceptedAt)}` : ''}: {bill.acceptedNote}
             </p>
           )}
           {bill.status === 'AWAITING_ACCEPTANCE' && <p className="mt-2 text-xs font-semibold">Waiting for the supervisor to accept the difference before it can be paid.</p>}
@@ -339,7 +371,7 @@ export function BillModal({ billId, listed, onClose }: { billId: string | null; 
                 <span className="font-mono">{p.voucherNo}</span>
               )}
               <span className="tabular-nums">
-                {formatINR(p.amount)} · {formatDateTime(p.createdAt)}
+                {formatINR(p.amount)} · {formatInstant(p.createdAt)}
               </span>
             </div>
           ))}
@@ -353,6 +385,9 @@ interface LineRow {
   poLineId: string;
   name: string;
   precision: number;
+  /** S3 A6: a saved line's cost rule and its reason (null before 0.1.0); absent on the entry form's preview. */
+  costRule?: CostRule | null;
+  costRuleReason?: string | null;
   qty: number;
   /** Null for a payer who may not see the rates: shown as a dash. */
   rate: number | null;
@@ -365,6 +400,14 @@ interface LineRow {
 
 /** An amount, or a dash where the answer left it out (a payer without the rate permissions). */
 const amountOrDash = (n: number | null) => (n == null ? '—' : formatINR(n));
+/** The same for a rate per unit. */
+const rateOrDash = (n: number | null) => (n == null ? '—' : formatRate(n));
+
+/** A saved line's cost rule in words (S3 A6), and the reason when it is not the average; nothing before 0.1.0. */
+function RuleNote({ rule, reason }: { rule: CostRule | null; reason: string | null }) {
+  const words = savedRuleWords(rule, reason);
+  return words ? <div className="mt-0.5 break-words text-[11px] text-slate-600">{words}</div> : null;
+}
 
 function BillLinesTable({ lines }: { lines: LineRow[] }) {
   const cell = (billed: string, expected: string, off: boolean) => (
@@ -386,9 +429,12 @@ function BillLinesTable({ lines }: { lines: LineRow[] }) {
         <TBody>
           {lines.map((l) => (
             <TR key={l.poLineId}>
-              <TD className="min-w-[12rem] font-medium text-slate-900">{l.name}</TD>
+              <TD className="min-w-[12rem]">
+                <div className="font-medium text-slate-900">{l.name}</div>
+                <RuleNote rule={l.costRule ?? null} reason={l.costRuleReason ?? null} />
+              </TD>
               {cell(formatQty(l.qty, l.precision), formatQty(l.expectedQty, l.precision), diff(l.qty, l.expectedQty))}
-              {cell(amountOrDash(l.rate), amountOrDash(l.expectedRate), l.rate != null && l.expectedRate != null && Math.abs(l.rate - l.expectedRate) > 0.005)}
+              {cell(rateOrDash(l.rate), rateOrDash(l.expectedRate), l.rate != null && l.expectedRate != null && !sameRate(l.rate, l.expectedRate))}
               {cell(`${l.gstRate}%`, `${l.expectedGstRate}%`, l.gstRate !== l.expectedGstRate)}
               <TD numeric>{amountOrDash(l.lineTotal)}</TD>
             </TR>
@@ -410,11 +456,13 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
   const [supplierLabel, setSupplierLabel] = useState('');
   // The supplier picker searches the server (name, code or GSTIN), one page of matches per pause in typing
   const [supplierText, setSupplierText] = useState('');
-  const suppliers = useSupplierSearch(supplierText, open);
-  const supplierOptions = useMemo(() => suppliers.rows.map((s) => ({ value: s.id, label: `${s.code} · ${s.name}`, hint: [s.city, s.gstin].filter(Boolean).join(' · ') })), [suppliers.rows]);
+  const suppliers = useSupplierSearch(supplierText, open, true);
+  const supplierOptions = useMemo(() => suppliers.rows.map(supplierPick), [suppliers.rows]);
   const [grnIds, setGrnIds] = useState<string[]>([]);
   const [lines, setLines] = useState<Record<string, { qty: string; rate: string; gstRate: number }>>({});
-  const [head, setHead] = useState({ no: '', date: localDate(), total: '', note: '' });
+  const [head, setHead] = useState({ no: '', date: businessToday(), total: '', note: '' });
+  // S3 A6: the cost rule chosen for each line the preview asks it of (AVERAGE until changed)
+  const [costChoices, setCostChoices] = useState<CostChoices>({});
   const { data: unbilled = [], isLoading: unbilledLoading, error: unbilledError, refetch: refetchUnbilled } = useUnbilledGrns(supplierId);
   const { data: expected = NO_LINES, error: expectedError, refetch: refetchExpected } = useExpectedBillLines(supplierId, grnIds);
   // The billed lines start again only when the expected set itself changes: a refresh of the shared lookups gives the same
@@ -424,13 +472,15 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
   expectedRef.current = expected;
   useEffect(() => {
     setLines(linesFromExpected(expectedRef.current));
+    setCostChoices({});
   }, [expectedKey]);
   useEffect(() => {
     if (!open) {
       setSupplierId('');
       setSupplierLabel('');
       setGrnIds([]);
-      setHead({ no: '', date: localDate(), total: '', note: '' });
+      setHead({ no: '', date: businessToday(), total: '', note: '' });
+      setCostChoices({});
     }
   }, [open]);
 
@@ -438,6 +488,8 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
     () => expected.map((e) => ({ poLineId: e.poLineId, qty: Number(lines[e.poLineId]?.qty) || 0, rate: Number(lines[e.poLineId]?.rate) || 0, gstRate: lines[e.poLineId]?.gstRate ?? e.expectedGstRate })),
     [expected, lines],
   );
+  // A rate with too many decimals is said under its box and goes nowhere, not even to the check
+  const rateRefused = expected.some((e) => purchaseRateProblem(lines[e.poLineId]?.rate ?? ''));
   const supplierTotal = head.total === '' ? undefined : Number(head.total);
   // What the 3-way check needs: the bill number and the note change nothing in it, so typing them asks nothing; the
   // figures wait for a pause in typing before the check is asked again
@@ -447,9 +499,15 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
   );
   const settledPreview = useDebouncedValue(previewBody, PREVIEW_PAUSE_MS);
   const checking = settledPreview !== previewBody;
-  const { data: check, error: checkError } = useBillPreview(expected.length > 0 ? settledPreview : null);
+  const { data: check, error: checkError } = useBillPreview(expected.length > 0 && !rateRefused ? settledPreview : null);
   const purchase = usePurchaseActions();
-  const enter = useAction(() => purchase.enterBill({ ...previewBody, supplierBillNo: head.no, note: head.note }, actor.id));
+  // The lines the preview marks needsCostRule: each sends its rule (and reason); the rest send nothing more
+  const questions = check?.costQuestions ?? NO_QUESTIONS;
+  const rulesReady = costRulesReady(questions, costChoices);
+  const enter = useAction(
+    () => purchase.enterBill({ ...previewBody, lines: withCostRules(previewBody.lines, questions, costChoices), supplierBillNo: head.no, note: head.note }, actor.id),
+    costRuleRefusal,
+  );
   /** An item's name: from the expected lines the service sent (they carry it), else the catalogue. */
   const itemLabel = (itemId: string) => expected.find((e) => e.itemId === itemId)?.itemName ?? lookups.items?.get(itemId)?.name ?? 'an item';
   const grnsWaiting = !!supplierId && grnIds.length > 0 && expected.length === 0;
@@ -467,7 +525,7 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
             Close
           </Button>
           <Button
-            disabled={!head.no.trim() || !check || !!checkError || !!expectedError || checking}
+            disabled={!head.no.trim() || !check || !!checkError || !!expectedError || checking || rateRefused || !rulesReady}
             busy={enter.isPending}
             busyLabel="Entering…"
             onClick={() =>
@@ -499,7 +557,7 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
             selectedLabel={supplierLabel || undefined}
             onSearch={setSupplierText}
             loading={suppliers.loading}
-            more={suppliers.total > suppliers.rows.length ? `Showing ${suppliers.rows.length} of ${suppliers.total.toLocaleString('en-IN')}: type to narrow` : undefined}
+            more={moreMatches(suppliers.rows.length, suppliers.total, suppliers.capped)}
             onChange={(v) => {
               if (v === supplierId) return; // the same supplier again keeps the ticked receiving notes
               setSupplierId(v);
@@ -512,13 +570,13 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
         </div>
         <label>
           <span className="label">Supplier bill no.</span>
-          <input className="input" value={head.no} onChange={(e) => setHead({ ...head, no: e.target.value })} placeholder="KCC/26-27/0918" />
+          <input className="input" value={head.no} maxLength={100} onChange={(e) => setHead({ ...head, no: e.target.value })} placeholder="KCC/26-27/0918" />
         </label>
         <div>
           <label htmlFor="bill-date" className="label">
             Bill date
           </label>
-          <DateField id="bill-date" value={head.date} max={localDate()} onChange={(date) => setHead({ ...head, date })} />
+          <DateField id="bill-date" value={head.date} max={businessToday()} onChange={(date) => setHead({ ...head, date })} />
         </div>
       </div>
       {supplierId && (
@@ -585,13 +643,14 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
                         <div className="text-xs text-slate-600">{e.poNo}</div>
                       </TD>
                       <TD numeric className="text-slate-600">
-                        {formatQty(e.expectedQty, it.uomPrecision)} × {formatINR(e.expectedRate)} · {e.expectedGstRate}%
+                        {formatQty(e.expectedQty, it.uomPrecision)} × {formatRate(e.expectedRate)} · {e.expectedGstRate}%
                       </TD>
                       <TD>
                         <NumberInput min={0} className={cx('text-right', diff(Number(l.qty), e.expectedQty) && 'border-amber-400 bg-amber-50')} value={l.qty} onChange={(x) => set({ qty: x.target.value })} aria-label={`${it.name} quantity billed`} />
                       </TD>
                       <TD>
-                        <NumberInput min={0} step="0.01" className={cx('text-right', Math.abs(Number(l.rate) - e.expectedRate) > 0.005 && 'border-amber-400 bg-amber-50')} value={l.rate} onChange={(x) => set({ rate: x.target.value })} aria-label={`${it.name} rate billed`} />
+                        <NumberInput min={0} step={PURCHASE_RATE_STEP} className={cx('text-right', !sameRate(Number(l.rate), e.expectedRate) && 'border-amber-400 bg-amber-50')} value={l.rate} onChange={(x) => set({ rate: x.target.value })} aria-label={`${it.name} rate billed`} />
+                        {purchaseRateProblem(l.rate) && <span className="mt-1 block text-xs text-rose-700">{purchaseRateProblem(l.rate)}</span>}
                       </TD>
                       <TD>
                         <Select
@@ -608,10 +667,17 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
               </TBody>
             </Table>
           </TableScroll>
+          <CostRuleQuestions
+            questions={questions}
+            nameOf={(poLineId) => expected.find((e) => e.poLineId === poLineId)?.itemName ?? 'This line'}
+            choices={costChoices}
+            onChange={(poLineId, c) => setCostChoices((xs) => ({ ...xs, [poLineId]: c }))}
+            dim={checking}
+          />
           <div className="mt-4 grid gap-4 md:grid-cols-[1fr_300px]">
             <div className="space-y-3">
               {checkError ? (
-                <ErrorBox error={checkError} />
+                <ErrorBox error={checkError}>{costRuleRefusal(checkError) ?? undefined}</ErrorBox>
               ) : check && check.flags.length > 0 ? (
                 <div className={cx('rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 transition-opacity', checking && 'opacity-60')}>
                   <div className="flex items-center gap-2 font-semibold">
@@ -621,15 +687,15 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
                     {check.flagTexts?.map((t) => <li key={t}>{t}</li>)}
                     {!check.flagTexts && check.flags.map((f, i) => (
                       <li key={i}>
-                        {f.kind === 'TOTAL' ? 'Bill total' : `${{ QTY: 'Quantity', RATE: 'Rate', TAX: 'GST rate' }[f.kind]} · ${itemLabel(f.itemId ?? '')}`}: expected {f.kind === 'TAX' ? `${f.expected}%` : f.kind === 'QTY' ? f.expected : formatINR(f.expected)}, billed{' '}
-                        {f.kind === 'TAX' ? `${f.billed}%` : f.kind === 'QTY' ? f.billed : formatINR(f.billed)} ({f.amount >= 0 ? '+' : '−'}
+                        {f.kind === 'TOTAL' ? 'Bill total' : `${{ QTY: 'Quantity', RATE: 'Rate', TAX: 'GST rate' }[f.kind]} · ${itemLabel(f.itemId ?? '')}`}: expected {f.kind === 'TAX' ? `${f.expected}%` : f.kind === 'QTY' ? f.expected : (f.kind === 'RATE' ? formatRate : formatINR)(f.expected)}, billed{' '}
+                        {f.kind === 'TAX' ? `${f.billed}%` : f.kind === 'QTY' ? f.billed : (f.kind === 'RATE' ? formatRate : formatINR)(f.billed)} ({f.amount >= 0 ? '+' : '−'}
                         {formatINR(Math.abs(f.amount))})
                       </li>
                     ))}
                   </ul>
                   <label className="mt-2 block">
                     <span className="label text-amber-800">Your note on the differences (or leave it for the supervisor to accept)</span>
-                    <textarea className="input" rows={2} value={head.note} onChange={(e) => setHead({ ...head, note: e.target.value })} placeholder="Price rise agreed by phone; debit note requested for 6 damaged packs" />
+                    <TextArea minRows={2} value={head.note} onChange={(e) => setHead({ ...head, note: e.target.value })} placeholder="Price rise agreed by phone; debit note requested for 6 damaged packs" />
                   </label>
                 </div>
               ) : check ? (

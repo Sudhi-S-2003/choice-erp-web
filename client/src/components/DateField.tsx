@@ -1,9 +1,9 @@
 // The one date field, in place of <input type="date">, whose text follows the PC's locale (22-11-2026 on one PC,
 // 11/22/2026 on the next) and whose picker differs in every browser. It always reads `22 Nov 2026` and holds the day as
-// `YYYY-MM-DD` (lib/dates.ts), the form the API takes.
+// `YYYY-MM-DD` (lib/time.ts), the form the API takes.
 //
 //   <label htmlFor="po-date" className="label">Bill date</label>
-//   <DateField id="po-date" value={head.date} max={localDate()} onChange={(date) => setHead({ ...head, date })} required />
+//   <DateField id="po-date" value={head.date} max={businessToday()} onChange={(date) => setHead({ ...head, date })} required />
 //
 // With a mouse (a fine pointer):
 // - Type the date and press Enter or move on: 22 Nov 2026, 22 nov, 22/11/2026, 22-11-26, 22.11.2026, 2026-11-22,
@@ -17,6 +17,8 @@
 //   weeks from Monday. Tab moves through its buttons, and on out of it, which closes it.
 // With touch (a coarse pointer): the phone's own date picker, which is the better control there. A real
 // <input type="date"> lies invisibly over the field, so a tap opens it, and the field still reads 22 Nov 2026.
+// "Today" (t, +3, Up on an empty field, the calendar's Today and its mark) is today in the company's business zone
+// (lib/time.ts businessToday), never the PC's own day; pass limits as business dates too (`max={businessToday()}`).
 //
 // Like a native field it takes `required`, `min` and `max` into the form's own check (the browser's message on submit;
 // aria-invalid once it fails) and sends `name` with the form as YYYY-MM-DD. Fully controlled: `onChange` gets the new
@@ -34,17 +36,17 @@ import {
   formatDayLong,
   fromIso,
   inRange,
-  isIsoDay,
+  isRealDate,
   monthGrid,
   monthHasRoom,
   monthLabel,
   parseDateInput,
   rangeProblem,
-  startOfWeek,
-  todayIso,
+  weekStart,
+  businessToday,
   WEEKDAY_NAMES,
   WEEKDAY_SHORT,
-} from '../lib/dates';
+} from '../lib/time';
 import { placePopover, supportsPopover } from './popoverPlace';
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
@@ -114,7 +116,7 @@ export function calendarKey(focused: string, key: string, shiftKey: boolean, min
       next = shiftKey ? addYears(focused, 1) : addMonths(focused, 1);
       break;
     case 'Home':
-      next = startOfWeek(focused);
+      next = weekStart(focused);
       break;
     case 'End':
       next = endOfWeek(focused);
@@ -186,12 +188,12 @@ export function DeskDateField({ value, onChange, min, max, id, name, ariaLabel, 
   const [checked, setChecked] = useState(false);
   const popover = supportsPopover();
 
-  const lo = isIsoDay(min) ? min : undefined;
-  const hi = isIsoDay(max) ? max : undefined;
-  const day = isIsoDay(value) ? value : '';
+  const lo = isRealDate(min) ? min : undefined;
+  const hi = isRealDate(max) ? max : undefined;
+  const day = isRealDate(value) ? value : '';
   const range = day ? rangeProblem(day, lo, hi) : null;
   const invalid = !!message || !!range || (checked && !!required && !day);
-  const today = todayIso();
+  const today = businessToday();
 
   // The range is the form's check too, in the field's words; `required` is the input's own (its text is empty without a day)
   useEffect(() => {
@@ -405,7 +407,7 @@ export function DeskDateField({ value, onChange, min, max, id, name, ariaLabel, 
           onBlur={onInputBlur}
           onInvalid={() => setChecked(true)}
           // The box carries the border, ring and padding; the text box inside is bare and takes the box's type size
-          className="min-w-0 flex-1 border-0 bg-transparent p-0 text-inherit [font-size:inherit] [line-height:inherit] placeholder:text-slate-400 focus:outline-none focus:ring-0 disabled:cursor-not-allowed"
+          className="min-w-0 flex-1 border-0 bg-transparent p-0 text-inherit [font-size:inherit] [line-height:inherit] placeholder:text-slate-500 focus:outline-none focus:ring-0 disabled:cursor-not-allowed"
         />
         <span id={hintId} className="sr-only">
           Type a date such as 22 Nov 2026, or press Alt+Down for a calendar.
@@ -647,9 +649,9 @@ function showPicker(el: HTMLInputElement) {
 export function TouchDateField({ value, onChange, min, max, id, name, ariaLabel, placeholder = 'dd mmm yyyy', disabled, required, large, className, autoFocus, onBlur, clearable }: DateFieldProps) {
   const native = useRef<HTMLInputElement>(null);
   const [checked, setChecked] = useState(false);
-  const lo = isIsoDay(min) ? min : undefined;
-  const hi = isIsoDay(max) ? max : undefined;
-  const day = isIsoDay(value) ? value : '';
+  const lo = isRealDate(min) ? min : undefined;
+  const hi = isRealDate(max) ? max : undefined;
+  const day = isRealDate(value) ? value : '';
   const range = day ? rangeProblem(day, lo, hi) : null;
   const invalid = !!range || (checked && !!required && !day);
 

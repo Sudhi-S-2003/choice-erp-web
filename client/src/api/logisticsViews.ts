@@ -65,6 +65,7 @@ function orderOf(o: Partial<ApiOrder> & Pick<ApiOrder, 'id' | 'orderNo' | 'custo
     creditApprovedAmount: null,
     receiptNo: null,
     invoicedAt: null,
+    invoiceDate: null,
     dueDate: null,
     discrepancyNote: null,
     discrepancyFlaggedAt: null,
@@ -160,7 +161,8 @@ export function stopToOrderView(s: ApiStop, t: ApiTripDetail, lookups: OrderLook
       customerGstin: s.customer.gstin ?? null,
       status: stopStatus(s, t),
       paymentMode: s.paymentMode,
-      grandTotal: s.grandTotal,
+      // The invoice's value: a stop keeps it without the freight
+      grandTotal: Math.round((s.grandTotal + s.extraCharges) * 100) / 100,
       extraCharges: s.extraCharges,
       collectable: s.collectable,
       amountReceived: received,
@@ -405,6 +407,7 @@ export function toFleetBoard(b: ApiFleetBoard): FleetBoardView {
     unplaced: b.unplaced.map(toBoardVehicle),
     vehicles,
     mismatches: b.mismatches,
+    mismatchesCapped: b.mismatchesCapped === true,
   };
 }
 
@@ -436,15 +439,18 @@ export interface OverrideTargetView {
 export interface OverrideOptionsView {
   addable: OrderView[];
   addableTotal: number;
+  addableCapped: boolean;
   addablePaged: boolean;
   targets: OverrideTargetView[];
   targetsTotal: number;
+  targetsCapped: boolean;
 }
 
 export const toOverrideOptions = (o: ApiOverrideOptions, lookups: OrderLookups = {}): OverrideOptionsView => ({
   // Rows already put on a loading truck here are not offered again (as the staging list)
   addable: o.addable.filter((r) => !r.assignedTrip).map((r) => stagingToOrderView(r, lookups)),
   addableTotal: o.addablePagination?.totalItems ?? o.addableTotal ?? o.addable.length,
+  addableCapped: !!o.addablePagination && 'totalCapped' in o.addablePagination && o.addablePagination.totalCapped === true,
   addablePaged: !!o.addablePagination,
   targets: o.items.map((t) => ({
     id: t.tripId,
@@ -459,6 +465,7 @@ export const toOverrideOptions = (o: ApiOverrideOptions, lookups: OrderLookups =
     collectorName: t.collectorName ?? null,
   })),
   targetsTotal: o.pagination?.totalItems ?? o.items.length,
+  targetsCapped: o.pagination?.totalCapped === true,
 });
 
 export const toLocationRow = (r: ApiLocationRow): LocationRow => ({

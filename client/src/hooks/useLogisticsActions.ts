@@ -39,9 +39,6 @@ function liveActions(refresh: () => void): LogisticsActions {
         return { tripId: r.tripId, tripNumber: r.tripNumber, vehicleReg: r.vehicleReg, generatedInvoices };
       }),
     revokeFromTrip: (orderId: string, reason: string, _actorId: string) => write(async (b) => b.revokeFromTrip(orderId, reason)),
-    createYard: (name: string, _actorId: string) => write(async (b) => b.createYard(name)),
-    renameYard: (id: string, name: string, _actorId: string) => write(async (b) => b.renameYard(id, name)),
-    removeYard: (id: string, _actorId: string) => write(async (b) => b.removeYard(id)),
     setVehicleYard: (vehicleId: string, yardId: string, reason: string, _actorId: string) => write(async (b) => b.setVehicleYard(vehicleId, yardId, reason)),
     // The supervisor's overrides on a trip on the road (dispatch:trip_override), each with a reason
     addStop: (tripId: string, body: AddStopBody, _actorId: string) =>
@@ -76,9 +73,6 @@ export interface LogisticsActions {
   assignTrip: (body: unknown, actorId: string) => Promise<{ tripId: string; tripNumber: string; vehicleReg: string; stops: { orderId: string }[] }>;
   releaseTrip: (id: string, actorId: string) => Promise<{ tripId: string; tripNumber: string; vehicleReg: string; generatedInvoices: GeneratedInvoice[] }>;
   revokeFromTrip: (orderId: string, reason: string, actorId: string) => Promise<unknown>;
-  createYard: (name: string, actorId: string) => Promise<{ id: string; name: string }>;
-  renameYard: (id: string, name: string, actorId: string) => Promise<{ id: string; name: string }>;
-  removeYard: (id: string, actorId: string) => Promise<unknown>;
   setVehicleYard: (vehicleId: string, yardId: string, reason: string, actorId: string) => Promise<unknown>;
   addStop: (tripId: string, body: AddStopBody, actorId: string) => Promise<StopAdded>;
   moveStop: (orderId: string, toTripId: string, reason: string, actorId: string) => Promise<{ orderNo: string; fromTrip: string; toTrip: string; stop: number; status: string }>;

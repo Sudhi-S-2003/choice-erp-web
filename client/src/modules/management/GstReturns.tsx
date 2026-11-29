@@ -1,15 +1,20 @@
 // Stage 7: the month's GST returns from compliance-einvoice-service, for whoever holds reports:statutory_tax: the GSTR-1
 // summary (B2B, B2C, credit notes, HSN, with the service's own checks) and the GSTR-2B match of the imported 2B against the
 // purchase bills. Read-only: the figures are the service's; what it does not cover, it says.
-import { AlertTriangle, CheckCircle2 } from 'lucide-react';
+// Web 0.1.0 (26 Nov 2026): the GSTR-3B summary, the CSV downloads and the GSTR-2B import (GstExtras.tsx), and the match's
+// status filter (on the server).
+import { AlertTriangle, CheckCircle2, FileUp } from 'lucide-react';
 import { useState } from 'react';
 import type { ApiGstr1, ApiGstr2b } from '../../api/compliance';
-import { Badge, MappedBadge, MonthField, Pagination, ResultsRegion, SkeletonMetricGrid, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
+import { Badge, Button, MappedBadge, MonthField, Select, Pagination, ResultsRegion, SkeletonMetricGrid, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
 import { usePageState } from '../../hooks/usePager';
 import { useSession } from '../../auth/session';
 import { LIVE } from '../../hooks/useApi';
 import { countOf, formatINR } from '../../lib/format';
 import { useQuery } from '@tanstack/react-query';
+import { businessToday, monthOf } from '../../lib/time';
+import { useRouteCan } from '../documents/StatutoryDialogs';
+import { GstDownloads, Gstr2bImportDialog, Gstr3bSection, monthWords } from './GstExtras';
 
 const loadLive = () => import('../../api/billingLive');
 
@@ -20,7 +25,10 @@ const MATCH: Record<string, { label: string; tone: Tone }> = {
   MISSING_IN_2B: { label: 'In our books, not in 2B', tone: 'rose' },
 };
 
-const thisMonth = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7);
+// The match's status filter (sent as the query's status; '' is every row)
+const MATCH_FILTER = [{ value: '', label: 'Every status' }, ...Object.entries(MATCH).map(([value, m]) => ({ value, label: m.label }))];
+
+const thisMonth = () => monthOf(businessToday());
 
 function Block({ title, count, unit, taxable, tax, value }: { title: string; count: number; unit: string; taxable: number; tax: number; value: number }) {
   return (
@@ -45,11 +53,15 @@ export function GstReturns() {
     retry: false,
     placeholderData: (p) => p,
   });
-  // The match pages on the server (page and limit, no cursor); its summary badges cover every row
-  const twoB = usePageState(period);
+  // The match pages on the server (page and limit, no cursor); its summary badges cover every row. Web 0.1.0: filtered by
+  // status there too, and a month's 2B imported from here
+  const [matchStatus, setMatchStatus] = useState('');
+  const [importing, setImporting] = useState(false);
+  const can = useRouteCan();
+  const twoB = usePageState(`${period}|${matchStatus}`);
   const gstr2b = useQuery<ApiGstr2b, Error>({
-    queryKey: [LIVE, company, 'gstr2b', period, twoB.page, twoB.pageSize],
-    queryFn: async ({ signal }) => (await loadLive()).getGstr2bMatch(period, signal, { page: twoB.page, limit: twoB.pageSize }),
+    queryKey: [LIVE, company, 'gstr2b', period, matchStatus, twoB.page, twoB.pageSize],
+    queryFn: async ({ signal }) => (await loadLive()).getGstr2bMatch(period, signal, { page: twoB.page, limit: twoB.pageSize }, { status: matchStatus }),
     enabled: !!company && valid,
     retry: false,
     placeholderData: (p) => p,
@@ -65,11 +77,29 @@ export function GstReturns() {
           <h2 className="text-base font-semibold text-slate-900">GST returns</h2>
           <p className="text-sm text-slate-600">GSTR-1 outward supplies for the month, and the GSTR-2B match against purchase bills. One book: {company}.</p>
         </div>
-        <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-          <span aria-hidden>Month</span>
-          <MonthField ariaLabel="Return month" value={period} max={thisMonth()} onChange={setPeriod} />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+            <span aria-hidden>Month</span>
+            <MonthField ariaLabel="Return month" value={period} max={thisMonth()} onChange={setPeriod} />
+          </div>
+          {valid && <GstDownloads period={period} />}
+          {valid && can('POST /compliance/gst/gstr-2b/import') && (
+            <Button variant="secondary" offline="pause" onClick={() => setImporting(true)}>
+              <FileUp className="h-4 w-4" /> Import GSTR-2B
+            </Button>
+          )}
         </div>
       </section>
+      <Gstr2bImportDialog
+        open={importing}
+        period={period}
+        importedAt={gstr2b.data?.imported && gstr2b.data.period === period ? (gstr2b.data.importedAt ?? null) : null}
+        onClose={() => setImporting(false)}
+        onImported={(p) => {
+          setImporting(false);
+          setPeriod(p);
+        }}
+      />
 
       {/* Both returns are the chosen month's: their place stays while another month loads, so the page never jumps */}
       <ResultsRegion className="space-y-5">
@@ -94,6 +124,7 @@ export function GstReturns() {
                   {g.checks.hsnTaxableMatchesInvoices ? <CheckCircle2 className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />} HSN taxable {g.checks.hsnTaxableMatchesInvoices ? 'matches' : 'does not match'} the invoices
                 </Badge>
                 {g.checks.linesWithoutHsn > 0 && <Badge tone="rose">{countOf(g.checks.linesWithoutHsn, 'line')} without an HSN code</Badge>}
+                {!!g.checks.unitsReportedAsOther?.length && <Badge tone="amber">Reported as OTH (others): {g.checks.unitsReportedAsOther.join(', ')}</Badge>}
                 {g.checks.cancelledInvoicesExcluded > 0 && <Badge>{countOf(g.checks.cancelledInvoicesExcluded, 'cancelled invoice')} left out</Badge>}
                 {g.creditNotes.irnPending > 0 && <Badge tone="amber">{countOf(g.creditNotes.irnPending, 'credit note')} waiting for an IRN</Badge>}
                 {g.creditNotes.irnRefused > 0 && <Badge tone="rose">{countOf(g.creditNotes.irnRefused, 'credit note')} refused an IRN</Badge>}
@@ -103,11 +134,12 @@ export function GstReturns() {
                 // The page scrolls (no box of its own) and the header floats under the top bar; the widths hold the columns
                 // whatever month is shown
                 <TableScroll label="HSN summary" className="card" floatingHeader>
-                  <Table className="min-w-[860px] tabular-nums">
+                  <Table className="min-w-[920px] tabular-nums">
                     <THead>
                       <TH width="6.5rem">HSN</TH>
                       <TH>Supply</TH>
                       <TH numeric width="4.5rem">GST</TH>
+                      <TH width="5rem">UQC</TH>
                       <TH numeric width="9rem">Quantity</TH>
                       <TH numeric width="9rem">Taxable</TH>
                       <TH numeric width="8.5rem">Tax</TH>
@@ -115,13 +147,12 @@ export function GstReturns() {
                     </THead>
                     <TBody>
                       {g.hsn.map((h) => (
-                        <TR key={`${h.supplyType}-${h.hsnCode}-${h.gstRate}`}>
+                        <TR key={`${h.supplyType}-${h.hsnCode}-${h.uqc}-${h.gstRate}`}>
                           <TD className="font-mono text-xs">{h.hsnCode}</TD>
                           <TD className="text-xs">{h.supplyType}</TD>
                           <TD numeric>{h.gstRate}%</TD>
-                          <TD numeric>
-                            {h.quantity.toLocaleString('en-IN', { maximumFractionDigits: 3 })} {h.uom ?? ''}
-                          </TD>
+                          <TD className="font-mono text-xs">{h.uqc}</TD>
+                          <TD numeric>{h.quantity.toLocaleString('en-IN', { maximumFractionDigits: 3 })}</TD>
                           <TD numeric>{formatINR(h.taxable)}</TD>
                           <TD numeric>{formatINR(h.totalTax)}</TD>
                           <TD numeric className="font-semibold">{formatINR(h.value)}</TD>
@@ -142,8 +173,17 @@ export function GstReturns() {
           )}
         </div>
 
+        <Gstr3bSection period={period} valid={valid} />
+
         <div className="space-y-3">
-          <h3 className="text-title-sm font-semibold text-slate-900">GSTR-2B match</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-title-sm font-semibold text-slate-900">GSTR-2B match</h3>
+            {m?.imported && (
+              <div className="w-full sm:w-64">
+                <Select ariaLabel="Show matches" value={matchStatus} onChange={setMatchStatus} options={MATCH_FILTER} />
+              </div>
+            )}
+          </div>
           {gstr2b.error ? (
             <p className="flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
               <AlertTriangle className="h-4 w-4 shrink-0" /> {gstr2b.error.message}
@@ -151,7 +191,14 @@ export function GstReturns() {
           ) : !m ? (
             <SkeletonTable columns={6} rows={6} widths={[1.2, 2, 1.4, 1, 1, 1]} tableOnly label="Loading GSTR-2B…" />
           ) : !m.imported ? (
-            <p className="card p-4 text-sm text-slate-600">No GSTR-2B has been imported for {m.period} yet, so there is nothing to match.</p>
+            <div className="card flex flex-wrap items-center justify-between gap-3 p-4 text-sm text-slate-600">
+              <p>No GSTR-2B has been imported for {monthWords(m.period)} yet, so there is nothing to match.</p>
+              {can('POST /compliance/gst/gstr-2b/import') && (
+                <Button size="sm" variant="secondary" offline="pause" onClick={() => setImporting(true)}>
+                  <FileUp className="h-4 w-4" /> Import GSTR-2B
+                </Button>
+              )}
+            </div>
           ) : (
             <div className={cx('space-y-3', gstr2b.isFetching && 'opacity-60')}>
               <div className="flex flex-wrap gap-2">
@@ -195,7 +242,8 @@ export function GstReturns() {
                   </Table>
                 </TableScroll>
               )}
-              <Pagination page={twoB.page} pageSize={twoB.pageSize} total={m.pagination.totalItems} onPageChange={twoB.setPage} onPageSizeChange={twoB.setPageSize} noun="invoices" loading={gstr2b.isFetching} />
+              {m.items.length === 0 && <p className="card p-4 text-sm text-slate-600">No invoice of {monthWords(m.period)} has this status.</p>}
+              <Pagination page={twoB.page} pageSize={twoB.pageSize} total={m.pagination.totalItems} more={m.pagination.totalCapped} onPageChange={twoB.setPage} onPageSizeChange={twoB.setPageSize} noun="invoices" loading={gstr2b.isFetching} />
             </div>
           )}
         </div>

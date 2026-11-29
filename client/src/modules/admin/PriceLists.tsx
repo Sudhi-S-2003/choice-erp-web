@@ -1,32 +1,34 @@
-// A3: Rules & settings → Price lists (and Purchase → Price lists). One list per level — Institutional, Cash & Carry,
-// Retail and Lulu ("S" in Tally) — per company. The supervisor or purchase edits a price from a date (today or later),
+// A3: Rules & settings → Price lists (and Purchase → Price lists). One list per price level (0.1.0: the book's own levels, in their
+// order) per company. The supervisor or purchase edits a price from a date (today or later),
 // sees each item's change history, exports the lists as CSV and imports an edited file (every row checked, previewed,
-// then confirmed); the MD views. Customer prices override the level on that customer's orders (the supervisor sets them).
+// then confirmed); the MD views. Customer prices, the levels and the updates at work are in ./prices.
 // Tally keeps no price lists: each list starts from the latest sampled rate for that level (else at any
 // level) and items never sampled stay blank until a price is entered.
 // The lists page on the server: the search (once typing pauses), the filters and the page go to the service, and the
 // counts on screen are the service's own.
-import { Download, History, Search, Tags, Trash2, Upload, UserRound } from 'lucide-react';
+import { Download, History, Tags, Upload } from 'lucide-react';
 import { useId, useMemo, useState } from 'react';
+import { useLocation, useSearchParams } from 'react-router-dom';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { ItemFilters } from '../../components/ItemFilters';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { SectionNav } from '../../components/SectionNav';
+import { oneOf as oneOfParam, withParam } from '../../domain/listParams';
+import { id, text, useListFilters } from '../../hooks/useListFilters';
 import { LoadFailed } from '../../components/messages';
-import { moreMatches, SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import {
   Badge,
   Button,
   DateField,
-  EmptyState,
   FileButton,
   Modal,
   NumberInput,
   PageHeader,
   Pagination,
   ResultsRegion,
-  Segmented,
   Select,
   SkeletonTable,
   Table,
-  TableEmpty,
   TableScroll,
   TBody,
   TD,
@@ -37,28 +39,38 @@ import {
 } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useCustomer, useCustomerPicker, useCustomerPrices, useItems, useItemSearch, usePriceHistory } from '../../hooks/useApi';
+import { useAction, usePriceHistory } from '../../hooks/useApi';
 import { useDebouncedValue } from '../../hooks/useDebounce';
+import { useLevelName } from '../../hooks/usePriceLevels';
 import { usePriceListPage } from '../../hooks/useSupervisorPages';
 import { csvFileName, downloadCsv } from '../../lib/csv';
-import { countOf, formatDate, formatDateTime, formatINR } from '../../lib/format';
+import { countOf, formatINR } from '../../lib/format';
+import { formatRate, rateOf, rateProblem, rateText, RATE_STEP } from '../../lib/rate';
+import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
+import { DateRangeField, EMPTY_RANGE, formatRange, isRangeSet, type DateRange } from '../../components/DateRangeField';
 import { useAdminActions } from '../../hooks/useAdminActions';
 import type { ItemFilter } from '../../domain/itemMaster';
-import { LEVEL_LABEL, LEVEL_TALLY_LABEL, LIST_LEVELS, type PriceImportPreview, type PriceListRow } from '../../domain/pricing';
-import { askNote } from '../../store/noteDialog';
+import type { PriceImportPreview, PriceListRow } from '../../domain/pricing';
 import { toast } from '../../store/toast';
 import type { ListLevel } from '../../types';
+import { CustomerPrices } from './prices/CustomerPrices';
+import { PriceLevels } from './prices/PriceLevels';
+import { PriceRefreshes } from './prices/PriceRefreshes';
 import { SettingsShell } from './SettingsPage';
+
+type Level = { id: string; code: ListLevel; name: string };
+const NO_LEVELS: readonly Level[] = [];
 
 /** Rows a page of the price lists; the service sends at most 100. */
 const PAGE_SIZES = [25, 50, 100] as const;
-const today = () => new Date().toLocaleDateString('en-CA');
+const today = () => businessToday();
 
 const SUBTITLE = "One list per price level for this company. A rate other than the price that applies needs billing's reason; a cut beyond the setting, a line below cost or a large discount waits for the supervisor.";
 
 /** `inSettings`: under Rules & settings (supervisor, MD), with its tabs; else the Purchase desk's own page. */
 export default function PriceLists({ inSettings }: { inSettings?: boolean }) {
-  const body = <PriceListsBody />;
+  // Under Rules & settings these tabs are a second row under the settings tabs; on the purchase desk they are the page's own
+  const body = <PriceListsBody tabs={inSettings ? 'secondary' : 'primary'} />;
   return inSettings ? (
     <SettingsShell wide title="Price lists" subtitle={SUBTITLE}>
       {body}
@@ -71,23 +83,39 @@ export default function PriceLists({ inSettings }: { inSettings?: boolean }) {
   );
 }
 
-function PriceListsBody() {
+const TABS = ['LISTS', 'CUSTOMER', 'LEVELS', 'UPDATES'] as const;
+type Tab = (typeof TABS)[number];
+
+function PriceListsBody({ tabs }: { tabs: 'primary' | 'secondary' }) {
   const actor = useActor();
-  const [tab, setTab] = useState<'LISTS' | 'CUSTOMER'>('LISTS');
+  // The part in the address with its filters (27 Nov 2026), so a refresh or Back keeps the view; another part starts clean
+  const [params] = useSearchParams();
+  // The page is under Rules & settings and on the Purchase desk: the parts are links on whichever address it has
+  const { pathname } = useLocation();
   // Customer prices start from choosing a customer (GET /customers, customer:read), which not every role that reads the
   // price lists holds (purchase's does not): without it the tab is not offered
-  if (!actor.can(DESK_ACCESS.customerRead)) return <LevelLists />;
+  const customers = actor.can(DESK_ACCESS.customerRead) && actor.can(DESK_ACCESS.customerPricesView);
+  // A Customer prices link opened by someone without that part shows the first part, as the tabs do
+  const asked: Tab = oneOfParam(params, 'tab', TABS) || 'LISTS';
+  const tab: Tab = asked === 'CUSTOMER' && !customers ? 'LISTS' : asked;
+  // The parts as tabs (29 Nov 2026: a switch, which is for views of one list, not for parts of a page); each part in the
+  // address (?tab=), another part opening clean as before, and Back returning to the last part
+  const sections = useMemo(
+    () => [
+      { to: pathname, label: 'Level price lists' },
+      ...(customers ? [{ to: `${pathname}?tab=CUSTOMER`, label: 'Customer prices' }] : []),
+      { to: `${pathname}?tab=LEVELS`, label: 'Price levels' },
+      { to: `${pathname}?tab=UPDATES`, label: 'Updates at work' },
+    ],
+    [pathname, customers],
+  );
   return (
     <div className="space-y-5">
-      <Segmented<'LISTS' | 'CUSTOMER'>
-        value={tab}
-        onChange={setTab}
-        options={[
-          { value: 'LISTS', label: 'Level price lists' },
-          { value: 'CUSTOMER', label: 'Customer prices' },
-        ]}
-      />
-      {tab === 'LISTS' ? <LevelLists /> : <CustomerPrices />}
+      <SectionNav label="Prices" sections={sections} className="" level={tabs} />
+      {tab === 'LISTS' && <LevelLists />}
+      {tab === 'CUSTOMER' && customers && <CustomerPrices />}
+      {tab === 'LEVELS' && <PriceLevels />}
+      {tab === 'UPDATES' && <PriceRefreshes />}
     </div>
   );
 }
@@ -100,22 +128,21 @@ function LevelLists() {
   const admin = useAdminActions();
   const actor = useActor();
   const canEdit = actor.heldCan(DESK_ACCESS.priceListEdit);
-  const [search, setSearch] = useState('');
+  // The search, brand, category and "No price on" in the address (27 Nov 2026: lost on refresh and Back before)
+  const f = useListFilters({ q: text(), brand: id(), category: id(), blank: id() });
+  const [, setParams] = useSearchParams();
+  const search = f.values.q;
   // One request when typing pauses, not one per key
   const term = useDebouncedValue(search.trim());
-  const [filter, setFilter] = useState<ItemFilter>({});
-  const [blankOn, setBlankOn] = useState<ListLevel | ''>('');
+  const filter: ItemFilter = { brandId: f.values.brand || undefined, categoryId: f.values.category || undefined };
+  const blankOn = f.values.blank as ListLevel | '';
   const [page, setPage] = useState(1);
   const [size, setSize] = useState<number>(PAGE_SIZES[1]);
-  // The brand and category choices come from the item master the desk already holds; the filters go to the service
-  const { data: items = [] } = useItems('');
-  const query = useMemo(() => ({ search: term, brand: filter.brand, category: filter.category, blankOn: blankOn || undefined }), [term, filter.brand, filter.category, blankOn]);
+  const query = useMemo(() => ({ search: term, brandId: filter.brandId, categoryId: filter.categoryId, blankOn: blankOn || undefined }), [term, filter.brandId, filter.categoryId, blankOn]);
   const { data, isLoading, isFetching, error, refetch } = usePriceListPage(query, page, size);
-  // "All items", then each level that has items without a price, with its count
-  const blankOptions = useMemo(
-    () => [{ value: '', label: 'All items' }, ...LIST_LEVELS.map((l) => ({ value: l, label: `No ${LEVEL_LABEL[l]} price (${(data?.blank[l] ?? 0).toLocaleString('en-IN')})` }))],
-    [data?.blank],
-  );
+  const levels = data?.levels ?? NO_LEVELS;
+  // Each level that has items without a price, with its count ("All items" is the bar's own first choice)
+  const blankOptions = useMemo(() => levels.map((l) => ({ value: l.code, label: `No ${l.name} price (${(data?.blank[l.code] ?? 0).toLocaleString('en-IN')})` })), [levels, data?.blank]);
   // The row being edited is read by its id from the latest answer, so the modal shows the prices as saved
   const [editingId, setEditingId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -123,13 +150,18 @@ function LevelLists() {
   const matching = data?.matching ?? 0;
   const editing = editingId ? (rows.find((r) => r.item.id === editingId) ?? null) : null;
   // A new search or filter starts again at the first page (and lets go of a row that has left the page)
-  const refine =
-    <T,>(set: (v: T) => void) =>
-    (v: T) => {
-      set(v);
-      setPage(1);
-      setEditingId(null);
-    };
+  const refine = (change: () => void) => {
+    change();
+    setPage(1);
+    setEditingId(null);
+  };
+  const setFilter = (next: ItemFilter) =>
+    refine(() => {
+      // Brand and category change one at a time (ItemFilters), but its own "Clear filters" takes both off at once: one write
+      if (next.brandId !== filter.brandId && next.categoryId !== filter.categoryId) setParams((p) => withParam(withParam(p, 'brand', next.brandId), 'category', next.categoryId), { replace: true });
+      else if (next.brandId !== filter.brandId) f.set('brand', next.brandId ?? '');
+      else f.set('category', next.categoryId ?? '');
+    });
 
   const exportCsv = useAction(async () => {
     const csv = await admin.exportPriceCsv();
@@ -140,33 +172,35 @@ function LevelLists() {
 
   return (
     <div className="space-y-4">
-      <section className="card flex flex-wrap items-center gap-2 p-4">
-        <label className="relative min-w-[14rem] flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input type="search" className="input pl-9" aria-label="Search the price list" placeholder="Search item, SKU, Tally name or code…" value={search} onChange={(e) => refine(setSearch)(e.target.value)} />
-        </label>
-        <ItemFilters items={items} value={filter} onChange={refine(setFilter)} />
-        <Select ariaLabel="No price on" className="h-9 w-auto py-1 text-sm" value={blankOn} options={blankOptions} onChange={(v) => refine(setBlankOn)(v as ListLevel | '')} />
-        <div className="ml-auto flex flex-wrap gap-2">
-          <Button variant="secondary" offline="ok" busy={exportCsv.isPending} busyLabel="Exporting…" onClick={() => exportCsv.mutate(undefined, { onSuccess: (name) => toast.success(`${name} downloaded.`) })}>
-            <Download className="h-4 w-4" /> Export CSV
-          </Button>
-          {canEdit && (
-            <Button variant="secondary" onClick={() => setImportOpen(true)}>
-              <Upload className="h-4 w-4" /> Import CSV
+      {/* The shared filter bar (27 Nov 2026; it was a row of its own in a card). Brand and category search the item master
+          on the server, so they stay their own pickers, after the bar's filters */}
+      <SearchFilterBar
+        search={{ value: search, onChange: (v) => refine(() => f.set('q', v)), placeholder: 'Search item, SKU, Tally name or code…', label: 'Search the price list' }}
+        filters={[{ id: 'blank', label: 'No price on', value: blankOn, onChange: (v) => refine(() => f.set('blank', v)), allLabel: 'All items', options: blankOptions }]}
+        count={{ total: data?.matching, noun: ['item', 'items'], loading: isLoading }}
+        onClear={() => refine(f.clear)}
+        keysName="Price lists"
+        actions={
+          <>
+            <ItemFilters value={filter} onChange={setFilter} />
+            <Button variant="secondary" offline="ok" busy={exportCsv.isPending} busyLabel="Exporting…" onClick={() => exportCsv.mutate(undefined, { onSuccess: (name) => toast.success(`${name} downloaded.`) })}>
+              <Download className="h-4 w-4" /> Export CSV
             </Button>
-          )}
-        </div>
-      </section>
+            {canEdit && (
+              <Button variant="secondary" onClick={() => setImportOpen(true)}>
+                <Upload className="h-4 w-4" /> Import CSV
+              </Button>
+            )}
+          </>
+        }
+      />
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {LIST_LEVELS.map((l) => (
-          <div key={l} className="card p-3">
-            <div className="text-xs font-medium text-slate-500">
-              {LEVEL_LABEL[l]} {LEVEL_TALLY_LABEL[l] && <span className="text-slate-400">· Tally “{LEVEL_TALLY_LABEL[l]}”</span>}
-            </div>
+        {levels.map((l) => (
+          <div key={l.code} className="card p-3">
+            <div className="text-xs font-medium text-slate-500">{l.name}</div>
             <div className="text-lg font-semibold tabular-nums text-slate-900">
-              {((data?.total ?? 0) - (data?.blank[l] ?? 0)).toLocaleString('en-IN')} <span className="text-sm font-normal text-slate-500">priced · {(data?.blank[l] ?? 0).toLocaleString('en-IN')} blank</span>
+              {((data?.total ?? 0) - (data?.blank[l.code] ?? 0)).toLocaleString('en-IN')} <span className="text-sm font-normal text-slate-500">priced · {(data?.blank[l.code] ?? 0).toLocaleString('en-IN')} blank</span>
             </div>
           </div>
         ))}
@@ -180,16 +214,17 @@ function LevelLists() {
         ) : isLoading ? (
           <SkeletonTable columns={7} rows={8} widths={[2.6, 1, 1, 1, 1, 1, 0.8]} label="Loading the price lists…" />
         ) : rows.length === 0 ? (
-          <EmptyState icon={<Tags className="h-7 w-7" />} title="No items match" hint="Clear the search or the filters." />
+          <FilteredEmpty filtered={f.active > 0} noun="items" onClear={() => refine(f.clear)} empty={{ icon: <Tags className="h-7 w-7" />, title: 'No items yet' }} />
         ) : (
           <section className="card overflow-hidden">
             <TableScroll label="Price list items" floatingHeader>
-              <Table className="min-w-[940px]">
+              {/* A book may have up to 20 lists: the table widens with them and scrolls */}
+              <Table style={{ minWidth: `${30 + levels.length * 8}rem` }}>
                 <THead>
                   <TH>Item</TH>
-                  {LIST_LEVELS.map((l) => (
-                    <TH key={l} numeric width="8rem">
-                      {LEVEL_LABEL[l]}
+                  {levels.map((l) => (
+                    <TH key={l.code} numeric width="8rem">
+                      {l.name}
                     </TH>
                   ))}
                   <TH numeric width="7rem">
@@ -207,16 +242,17 @@ function LevelLists() {
                           {r.customerPrices > 0 && <span className="text-indigo-700"> · {countOf(r.customerPrices, 'customer price')}</span>}
                         </div>
                       </TD>
-                      {LIST_LEVELS.map((l) => {
+                      {levels.map(({ code: l }) => {
                         const p = r.levels[l];
+                        if (!p) return <TD key={l} />;
                         return (
                           // Right-aligned figures; the price stays on one line, the scheduled change below it may wrap
                           <TD key={l} align="right" className="tabular-nums">
-                            {p.price != null ? <span className="whitespace-nowrap font-semibold">{formatINR(p.price)}</span> : <span className="text-amber-600">blank</span>}
-                            {p.source === 'SAMPLES' && p.sampledAt && <div className="text-[11px] text-slate-400">sampled {formatDate(p.sampledAt)}</div>}
+                            {p.price != null ? <span className="whitespace-nowrap font-semibold">{formatRate(p.price)}</span> : <span className="text-amber-600">blank</span>}
+                            {p.source === 'SAMPLES' && p.sampledAt && <div className="text-[11px] text-slate-400">sampled {formatBusinessDate(p.sampledAt)}</div>}
                             {p.scheduled && (
                               <div className="text-[11px] text-indigo-700">
-                                → {formatINR(p.scheduled.price)} from {formatDate(p.scheduled.effectiveFrom)}
+                                → {formatRate(p.scheduled.price)} from {formatBusinessDate(p.scheduled.effectiveFrom)}
                               </div>
                             )}
                           </TD>
@@ -255,25 +291,30 @@ function LevelLists() {
         )}
       </ResultsRegion>
 
-      <EditPriceModal row={editing} canEdit={canEdit} onClose={() => setEditingId(null)} />
+      <EditPriceModal row={editing} levels={levels} canEdit={canEdit} onClose={() => setEditingId(null)} />
       <ImportModal open={importOpen} onClose={() => setImportOpen(false)} />
     </div>
   );
 }
 
-function EditPriceModal({ row, canEdit, onClose }: { row: PriceListRow | null; canEdit: boolean; onClose: () => void }) {
+function EditPriceModal({ row, levels, canEdit, onClose }: { row: PriceListRow | null; levels: readonly Level[]; canEdit: boolean; onClose: () => void }) {
+  const levelName = useLevelName();
   const admin = useAdminActions();
   const actor = useActor();
-  const [level, setLevel] = useState<ListLevel>('Cash & Carry');
+  const [chosen, setLevel] = useState<ListLevel>('CASH_AND_CARRY');
+  const level = levels.some((l) => l.code === chosen) ? chosen : (levels[0]?.code ?? chosen);
   const [price, setPrice] = useState('');
   const [from, setFrom] = useState(today());
   const [reason, setReason] = useState('');
   const fieldId = useId();
-  const { data: history } = usePriceHistory(row?.item.id ?? null);
-  const save = useAction(() => admin.setListPrice({ itemId: row!.item.id, level, price: Number(price), effectiveFrom: from, reason }, actor.id));
+  // The history between two business days (the newest 100 changes in them), asked of the server
+  const [changed, setChanged] = useState<DateRange>(EMPTY_RANGE);
+  const { data: history } = usePriceHistory(row?.item.id ?? null, changed);
+  const save = useAction(() => admin.setListPrice({ itemId: row!.item.id, level, price: rateOf(price)!, effectiveFrom: from, reason }, actor.id));
   const cancelScheduled = useAction((args: { level: ListLevel; effectiveFrom: string }) => admin.cancelScheduledPrice({ itemId: row!.item.id, ...args }, actor.id));
   if (!row) return null;
-  const current = row.levels[level];
+  const current: PriceListRow['levels'][string] | undefined = row.levels[level];
+  const scheduled = levels.filter((l) => row.levels[l.code]?.scheduled);
   const reset = () => {
     setPrice('');
     setReason('');
@@ -284,6 +325,7 @@ function EditPriceModal({ row, canEdit, onClose }: { row: PriceListRow | null; c
       open={!!row}
       onClose={() => {
         reset();
+        setChanged(EMPTY_RANGE);
         onClose();
       }}
       size="lg"
@@ -292,13 +334,13 @@ function EditPriceModal({ row, canEdit, onClose }: { row: PriceListRow | null; c
       footer={
         canEdit && (
           <Button
-            disabled={!(Number(price) > 0) || reason.trim().length < 3}
+            disabled={!((rateOf(price) ?? 0) > 0) || reason.trim().length < 3}
             busy={save.isPending}
             busyLabel="Saving…"
             onClick={() =>
               save.mutate(undefined, {
                 onSuccess: (c) => {
-                  toast.success(`${LEVEL_LABEL[level]} price ${formatINR(c.newPrice!)} ${c.effectiveFrom === today() ? 'from today' : `from ${formatDate(c.effectiveFrom!)}`}.`);
+                  toast.success(`${levelName(level)} price ${formatRate(c.newPrice!)} ${c.effectiveFrom === today() ? 'from today' : `from ${formatBusinessDate(c.effectiveFrom!)}`}.`);
                   reset();
                 },
               })
@@ -322,12 +364,13 @@ function EditPriceModal({ row, canEdit, onClose }: { row: PriceListRow | null; c
                 id={`${fieldId}-level`}
                 value={level}
                 onChange={(v) => setLevel(v as ListLevel)}
-                options={LIST_LEVELS.map((l) => ({ value: l, label: `${LEVEL_LABEL[l]} — now ${row.levels[l].price != null ? formatINR(row.levels[l].price!) : 'blank'}` }))}
+                options={levels.map((l) => ({ value: l.code, label: `${l.name}: now ${row.levels[l.code]?.price != null ? formatRate(row.levels[l.code].price!) : 'blank'}` }))}
               />
             </div>
             <label>
               <span className="label">New price (₹ per {row.item.primaryUom}, before GST)</span>
-              <NumberInput min={0} step="0.01" className="text-right tabular-nums" value={price} onChange={(e) => setPrice(e.target.value)} placeholder={current.price != null ? current.price.toFixed(2) : '0.00'} />
+              <NumberInput min={0} step={RATE_STEP} className="text-right tabular-nums" value={price} onChange={(e) => setPrice(e.target.value)} placeholder={current?.price != null ? rateText(current.price) : '0.00'} />
+              {rateProblem(price) && <span className="mt-1 block text-xs text-rose-700">{rateProblem(price)}</span>}
             </label>
             <div>
               <label htmlFor={`${fieldId}-from`} className="label">
@@ -341,12 +384,12 @@ function EditPriceModal({ row, canEdit, onClose }: { row: PriceListRow | null; c
             </label>
           </div>
         )}
-        {LIST_LEVELS.some((l) => row.levels[l].scheduled) && (
+        {scheduled.length > 0 && (
           <div className="space-y-1 rounded-xl bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
-            {LIST_LEVELS.filter((l) => row.levels[l].scheduled).map((l) => (
+            {scheduled.map(({ code: l }) => (
               <div key={l} className="flex items-center justify-between gap-2">
                 <span>
-                  {LEVEL_LABEL[l]}: {formatINR(row.levels[l].scheduled!.price)} from {formatDate(row.levels[l].scheduled!.effectiveFrom)}
+                  {levelName(l)}: {formatRate(row.levels[l].scheduled!.price)} from {formatBusinessDate(row.levels[l].scheduled!.effectiveFrom)}
                 </span>
                 {canEdit && (
                   <Button
@@ -359,7 +402,7 @@ function EditPriceModal({ row, canEdit, onClose }: { row: PriceListRow | null; c
                     onClick={() =>
                       cancelScheduled.mutate(
                         { level: l, effectiveFrom: row.levels[l].scheduled!.effectiveFrom },
-                        { onSuccess: () => toast.info(`${LEVEL_LABEL[l]} change from ${formatDate(row.levels[l].scheduled!.effectiveFrom)} cancelled; the price stays ${row.levels[l].price != null ? formatINR(row.levels[l].price!) : 'blank'}.`) },
+                        { onSuccess: () => toast.info(`${levelName(l)} change from ${formatBusinessDate(row.levels[l].scheduled!.effectiveFrom)} cancelled; the price stays ${row.levels[l].price != null ? formatRate(row.levels[l].price!) : 'blank'}.`) },
                       )
                     }
                   >
@@ -371,25 +414,28 @@ function EditPriceModal({ row, canEdit, onClose }: { row: PriceListRow | null; c
           </div>
         )}
         <div>
-          <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-            <History className="h-3.5 w-3.5" /> History
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <History className="h-3.5 w-3.5" /> History
+            </div>
+            <DateRangeField label="Changed" placeholder="Any day" value={changed} onChange={setChanged} max={today()} className="w-full sm:w-[15.5rem]" />
           </div>
           <ul className="space-y-1 text-xs text-slate-600">
             {history?.origins
               .filter((o) => o.price != null)
               .map((o) => (
                 <li key={o.level}>
-                  {LEVEL_LABEL[o.level]}: started at {formatINR(o.price!)} {o.source === 'SAMPLES' ? `(latest sampled rate${o.sampledAt ? `, ${formatDate(o.sampledAt)}` : ''})` : o.source === 'SEED' ? '(set at setup)' : ''}
+                  {levelName(o.level)}: started at {formatRate(o.price!)} {o.source === 'SAMPLES' ? `(latest sampled rate${o.sampledAt ? `, ${formatBusinessDate(o.sampledAt)}` : ''})` : o.source === 'SEED' ? '(set at setup)' : ''}
                 </li>
               ))}
             {history?.changes.map((c) => (
               <li key={c.id} className="rounded-lg bg-slate-50 px-2 py-1">
-                <b>{c.priceLevel ? LEVEL_LABEL[c.priceLevel] : `Customer ${c.customerName}`}</b>: {c.oldPrice != null ? formatINR(c.oldPrice) : '—'} → {c.newPrice != null ? formatINR(c.newPrice) : 'removed'}
-                {c.effectiveFrom && ` from ${formatDate(c.effectiveFrom)}`} · {c.source === 'CSV' ? 'CSV import' : 'edit'} by {c.byName.split(' (')[0]}, {formatDateTime(c.at)}
+                <b>{c.priceLevel ? levelName(c.priceLevel) : `Customer ${c.customerName}`}</b>: {c.oldPrice != null ? formatRate(c.oldPrice) : '—'} → {c.newPrice != null ? formatRate(c.newPrice) : 'removed'}
+                {c.effectiveFrom && ` from ${formatBusinessDate(c.effectiveFrom)}`} · {c.source === 'CSV' ? 'CSV import' : 'edit'} by {c.byName.split(' (')[0]}, {formatInstant(c.at)}
                 {c.reason && <span className="text-slate-500"> — {c.reason}</span>}
               </li>
             ))}
-            {history && history.changes.length === 0 && <li className="text-slate-400">No changes since the lists were built.</li>}
+            {history && history.changes.length === 0 && <li className="text-slate-400">{isRangeSet(changed) ? `No changes ${formatRange(changed, 'text')}.` : 'No changes since the lists were built.'}</li>}
           </ul>
         </div>
       </div>
@@ -398,6 +444,7 @@ function EditPriceModal({ row, canEdit, onClose }: { row: PriceListRow | null; c
 }
 
 function ImportModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const levelName = useLevelName();
   const admin = useAdminActions();
   const actor = useActor();
   const [text, setText] = useState<string | null>(null);
@@ -507,7 +554,7 @@ function ImportModal({ open, onClose }: { open: boolean; onClose: () => void }) 
                         <TD>{r.item}</TD>
                         <TD>
                           {r.ok
-                            ? r.changes.map((c) => `${LEVEL_LABEL[c.level]} ${c.old != null ? formatINR(c.old) : 'blank'} → ${formatINR(c.price)}${c.effectiveFrom !== today() ? ` from ${formatDate(c.effectiveFrom)}` : ''}`).join(' · ')
+                            ? r.changes.map((c) => `${levelName(c.level)} ${c.old != null ? formatRate(c.old) : 'blank'} → ${formatRate(c.price)}${c.effectiveFrom !== today() ? ` from ${formatBusinessDate(c.effectiveFrom)}` : ''}`).join(' · ')
                             : <span className="text-rose-700">{r.error}</span>}
                         </TD>
                       </TR>
@@ -523,210 +570,5 @@ function ImportModal({ open, onClose }: { open: boolean; onClose: () => void }) 
         )}
       </div>
     </Modal>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Customer prices
-// ---------------------------------------------------------------------------
-
-function CustomerPrices() {
-  const admin = useAdminActions();
-  const actor = useActor();
-  const canEdit = actor.heldCan(DESK_ACCESS.customerPrices);
-  const fieldId = useId();
-  // Customers and items are searched on the server as you type (one page of matches per pause), never read whole
-  const [customerText, setCustomerText] = useState('');
-  const customerSearch = useCustomerPicker(customerText);
-  const customerOptions = useMemo<SelectOption[]>(
-    () => (customerSearch.data?.rows ?? []).map((c) => ({ value: c.id, label: c.name, hint: [c.code, c.area].filter(Boolean).join(' · ') || undefined })),
-    [customerSearch.data],
-  );
-  const [customerId, setCustomerId] = useState<string | null>(null);
-  // The chosen customer by id (its price level), whatever the last search found
-  const customerQuery = useCustomer(customerId);
-  const customer = customerQuery.data ?? null;
-  const pricesQuery = useCustomerPrices(customerId);
-  const rows = pricesQuery.data ?? [];
-  const [item, setItem] = useState<{ id: string; name: string; sku: string } | null>(null);
-  const [itemText, setItemText] = useState('');
-  const itemSearch = useItemSearch(itemText, canEdit && !!customer);
-  const itemOptions = useMemo<SelectOption[]>(
-    () => (itemSearch.data?.rows ?? []).map((i) => ({ value: i.id, label: i.name, hint: [i.sku, i.shortCode].filter(Boolean).join(' · ') || undefined })),
-    [itemSearch.data],
-  );
-  const [price, setPrice] = useState('');
-  const [reason, setReason] = useState('');
-  const save = useAction((args: { itemId: string; price: number; reason: string }) => admin.setCustomerPrice({ customerId, ...args }, actor.id));
-  const remove = useAction((args: { itemId: string; reason: string }) => admin.removeCustomerPrice({ customerId, ...args }, actor.id));
-
-  /** Edit = the add form below, filled in (saving replaces the customer's price for that item). */
-  const edit = (row: { itemId: string; item: { name: string; sku: string } }, current: number) => {
-    setItem({ id: row.itemId, name: row.item.name, sku: row.item.sku });
-    setPrice(String(current));
-    setReason('');
-  };
-  const pickItem = (id: string) => {
-    const found = itemSearch.data?.rows.find((i) => i.id === id);
-    setItem(found ? { id: found.id, name: found.name, sku: found.sku } : null);
-  };
-
-  return (
-    <div className="space-y-4">
-      <section className="card space-y-3 p-4">
-        {/* The label sits beside the field, not around it: a click in the open list must not reach the field again */}
-        <label htmlFor={`${fieldId}-customer`} className="label">
-          Customer
-        </label>
-        <SearchSelect
-          id={`${fieldId}-customer`}
-          value={customerId ?? ''}
-          onChange={(id) => setCustomerId(id || null)}
-          options={customerOptions}
-          onSearch={setCustomerText}
-          loading={customerSearch.isFetching}
-          more={moreMatches(customerOptions.length, customerSearch.data?.total)}
-          selectedLabel={customer?.name}
-          searchPlaceholder="Name, code, phone or GSTIN"
-          placeholder="Search a customer…"
-        />
-        {customerQuery.error && <LoadFailed error={customerQuery.error} onRetry={customerQuery.refetch} what="this customer" />}
-        {customer && (
-          <p className="text-xs text-slate-500">
-            {customer.name}'s orders use these prices before the {LEVEL_LABEL[customer.defaultPriceLevel]} list. Each starts from the rate they were most often billed, until it is changed here.
-          </p>
-        )}
-      </section>
-
-      {/* Choosing another customer changes the rows: they keep their place and their columns */}
-      {customerId && (
-        <ResultsRegion aria-busy={pricesQuery.isFetching || undefined}>
-          {customer && pricesQuery.error && !pricesQuery.data && <LoadFailed error={pricesQuery.error} onRetry={pricesQuery.refetch} what={`${customer.name}'s prices`} />}
-          {customer && pricesQuery.isLoading && <SkeletonTable columns={5} rows={4} widths={[2.4, 1, 1, 1.6, 0.8]} tableOnly label={`Loading ${customer.name}'s prices…`} />}
-          {customer && pricesQuery.data && (
-            <section className="card overflow-hidden">
-              <TableScroll label="Customer prices">
-                <Table className="min-w-[54rem]">
-                  <THead>
-                    <TH>Item</TH>
-                    <TH numeric width="8.5rem">
-                      Customer price
-                    </TH>
-                    <TH numeric width="8.5rem">
-                      {LEVEL_LABEL[customer.defaultPriceLevel]} list
-                    </TH>
-                    <TH width="15rem">Source</TH>
-                    <TH width="8rem" />
-                  </THead>
-                  <TBody>
-                    {rows.length === 0 && <TableEmpty colSpan={5} icon={UserRound} title="No customer prices" description="The level list applies to this customer." />}
-                    {rows.map((r) => (
-                      <TR key={r.id}>
-                        <TD>
-                          <div className="font-medium text-slate-900">{r.item.name}</div>
-                          <div className="text-xs text-slate-500">{r.item.sku}</div>
-                        </TD>
-                        <TD numeric className="font-semibold">
-                          {formatINR(r.unitPrice)}
-                        </TD>
-                        <TD numeric className="text-slate-500">
-                          {r.levelPrice != null ? formatINR(r.levelPrice) : 'blank'}
-                        </TD>
-                        <TD className="text-xs text-slate-600">
-                          {r.source === 'SAMPLES'
-                            ? `Most frequent sampled rate: ${r.sampleCount}× , last ${r.lastDate ? formatDate(r.lastDate) : '—'}${r.levelLabel ? ` (${r.levelLabel})` : ''}`
-                            : r.source === 'SEED'
-                              ? 'Set at setup'
-                              : `Set by staff ${formatDateTime(r.updatedAt)}`}
-                        </TD>
-                        <TD align="right">
-                          {canEdit && (
-                            <div className="flex justify-end gap-1">
-                              <Button size="sm" variant="ghost" onClick={() => edit(r, r.unitPrice)}>
-                                Edit<span className="sr-only"> {r.item.name}</span>
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="text-rose-600"
-                                aria-label="Remove customer price"
-                                offline="pause"
-                               
-                                busy={remove.isPending && remove.variables?.itemId === r.itemId}
-                                busyLabel={<span className="sr-only">Removing…</span>}
-                                onClick={async () => {
-                                  const why = await askNote({ title: `Remove ${customer.name}'s price for ${r.item.name}?`, message: `The ${LEVEL_LABEL[customer.defaultPriceLevel]} list price applies again.`, label: 'Reason', confirmLabel: 'Remove', tone: 'danger' });
-                                  if (why)
-                                    remove.mutate(
-                                      { itemId: r.itemId, reason: why },
-                                      { onSuccess: () => toast.info(`${customer.name}'s price for ${r.item.name} removed; the ${LEVEL_LABEL[customer.defaultPriceLevel]} list price applies again.`) },
-                                    );
-                                }}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
-                          )}
-                        </TD>
-                      </TR>
-                    ))}
-                  </TBody>
-                </Table>
-              </TableScroll>
-              {canEdit && (
-                <div className="grid gap-2 border-t border-slate-100 p-4 sm:grid-cols-[minmax(0,2fr)_8rem_minmax(0,2fr)_auto] sm:items-end">
-                  <div>
-                    <label htmlFor={`${fieldId}-item`} className="label">
-                      Add or change a customer price
-                    </label>
-                    <SearchSelect
-                      id={`${fieldId}-item`}
-                      value={item?.id ?? ''}
-                      onChange={pickItem}
-                      options={itemOptions}
-                      onSearch={setItemText}
-                      loading={itemSearch.isFetching}
-                      more={moreMatches(itemOptions.length, itemSearch.data?.total)}
-                      selectedLabel={item ? `${item.sku} — ${item.name}` : undefined}
-                      searchPlaceholder="Name, SKU, brand or code"
-                      placeholder="Item…"
-                    />
-                  </div>
-                  <label>
-                    <span className="label">Price</span>
-                    <NumberInput min={0} step="0.01" className="text-right" value={price} onChange={(e) => setPrice(e.target.value)} />
-                  </label>
-                  <label>
-                    <span className="label">Reason</span>
-                    <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Annual contract rate" />
-                  </label>
-                  <Button
-                    disabled={!item || !(Number(price) > 0) || reason.trim().length < 3}
-                    busy={save.isPending}
-                    busyLabel="Saving…"
-                    onClick={() =>
-                      save.mutate(
-                        { itemId: item!.id, price: Number(price), reason },
-                        {
-                          onSuccess: () => {
-                            toast.success(`${item!.name}: customer price ${formatINR(Number(price))}.`);
-                            setItem(null);
-                            setPrice('');
-                            setReason('');
-                          },
-                        },
-                      )
-                    }
-                  >
-                    Save
-                  </Button>
-                </div>
-              )}
-              {!canEdit && <p className="border-t border-slate-100 px-4 py-2 text-xs text-slate-500">Only the supervisor adds, edits or removes customer prices.</p>}
-            </section>
-          )}
-        </ResultsRegion>
-      )}
-    </div>
   );
 }

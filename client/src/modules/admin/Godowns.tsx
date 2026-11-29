@@ -1,22 +1,28 @@
 // A1: Rules & settings → Godowns. The open company's godowns (CTL: Main + World Market; FS: Main): the supervisor
 // adds, edits and deactivates them and decides which company each belongs to (an empty godown moves to the
-// sister company's book). The MD may view. Transfers between godowns stay within one company.
-import { ArrowRightLeft, Eye, Pencil, Plus, Power, Warehouse } from 'lucide-react';
+// sister company's book). The MD may view. Transfers between godowns stay within one company. Each godown has its
+// temperature zones and its bins (0.1.0, M2; GodownBins.tsx).
+import { ArrowRightLeft, Boxes, Eye, Pencil, Plus, Power, Warehouse } from 'lucide-react';
 import { useId, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { LoadFailed } from '../../components/messages';
 import { Badge, Button, Modal, Select, SkeletonTable } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useManageGodowns } from '../../hooks/useApi';
 import { useAdminActions } from '../../hooks/useAdminActions';
+import { ZONES, ZONE_LABEL, type Zone } from '../../domain/bins';
 import { TALLY_POSTING_LABEL, godownSchema } from '../../domain/godowns';
+import { idParam, withParam } from '../../domain/listParams';
+import { countOf } from '../../lib/format';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import type { CompanyCode, Godown } from '../../types';
+import { BIN_FILTER_KEYS, GodownBins } from './GodownBins';
 import { SettingsShell } from './SettingsPage';
 
-type Form = { name: string; code: string; address: string; pincode: string; tallyPosting: NonNullable<Godown['tallyPosting']> };
-const BLANK: Form = { name: '', code: 'GDN-', address: '', pincode: '', tallyPosting: 'MAIN_LOCATION' };
+type Form = { name: string; code: string; address: string; pincode: string; tallyPosting: NonNullable<Godown['tallyPosting']>; zones: Zone[] };
+const BLANK: Form = { name: '', code: '', address: '', pincode: '', tallyPosting: 'MAIN_LOCATION', zones: ['DRY'] };
 const SISTER: Record<CompanyCode, CompanyCode> = { CTL: 'FS', FS: 'CTL' };
 const POSTING_OPTIONS = Object.entries(TALLY_POSTING_LABEL).map(([value, label]) => ({ value, label }));
 
@@ -26,6 +32,20 @@ export default function Godowns() {
   const actor = useActor();
   const canEdit = actor.can(DESK_ACCESS.godownsEdit);
   const [editing, setEditing] = useState<{ id: string | null; form: Form } | null>(null);
+  const canSeeBins = actor.can(DESK_ACCESS.binsView);
+  const canEditBins = actor.can(DESK_ACCESS.binsEdit);
+  // The open bins dialog in the address with its filters (27 Nov 2026), so a refresh keeps the same view; closing removes them all
+  const [params, setParams] = useSearchParams();
+  const binsOf = canSeeBins ? idParam(params, 'bins') : '';
+  const setBinsOf = (id: string | null) =>
+    setParams(
+      (p) => {
+        const q = withParam(p, 'bins', id);
+        if (!id) for (const k of BIN_FILTER_KEYS) q.delete(k);
+        return q;
+      },
+      { replace: true },
+    );
   const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({});
   const fieldId = useId();
 
@@ -58,7 +78,8 @@ export default function Godowns() {
     move.mutate({ id: g.id, to }, { onSuccess: () => toast.success(`${g.name} moved to ${to}.`) });
   };
 
-  const field = (key: keyof Form, label: string, props: { mono?: boolean; hint?: string; wide?: boolean } = {}) => {
+  const binsGodown = godowns.find((g) => g.id === binsOf);
+  const field = (key: Exclude<keyof Form, 'zones'>, label: string, props: { mono?: boolean; hint?: string; wide?: boolean } = {}) => {
     if (!editing) return null;
     const note = errors[key] ? <span className="mt-1 block text-xs text-rose-600">{errors[key]}</span> : props.hint && <span className="mt-1 block text-xs text-slate-500">{props.hint}</span>;
     // The list is named by a label beside it, not round it: a click in the open list must not reach the field again
@@ -126,12 +147,26 @@ export default function Godowns() {
                   <div className="mt-0.5 text-xs text-slate-500">
                     Company: <b className="text-slate-700">{data?.company.code}</b> · Tally: {TALLY_POSTING_LABEL[g.tallyPosting]}
                   </div>
+                  <div className="mt-0.5 text-xs text-slate-500">
+                    Zones: {g.zones.map((z) => ZONE_LABEL[z]).join(', ') || 'none'} · {countOf(g.binCount, 'bin')}
+                  </div>
                   {g.active && g.blockers.length > 0 && <div className="mt-1 text-[11px] text-slate-500">In use: {g.blockers.join('; ')}.</div>}
                 </div>
               </div>
+              <div className="flex flex-wrap gap-2">
+              {canSeeBins && (
+                <Button size="sm" variant="secondary" offline="ok" onClick={() => setBinsOf(g.id)}>
+                  <Boxes className="h-3.5 w-3.5" /> Bins<span className="sr-only"> of {g.name}</span>
+                </Button>
+              )}
               {canEdit && !g.movedTo && (
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="secondary" offline="pause" onClick={() => (setErrors({}), setEditing({ id: g.id, form: { name: g.name, code: g.code, address: g.address, pincode: g.pincode, tallyPosting: g.tallyPosting } }))}>
+                <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    offline="pause"
+                    onClick={() => (setErrors({}), setEditing({ id: g.id, form: { name: g.name, code: g.code, address: g.address, pincode: g.pincode, tallyPosting: g.tallyPosting, zones: g.zones } }))}
+                  >
                     <Pencil className="h-3.5 w-3.5" /> Edit
                   </Button>
                   <Button
@@ -165,8 +200,9 @@ export default function Godowns() {
                       <ArrowRightLeft className="h-3.5 w-3.5" /> Move to {data && SISTER[data.company.code]}
                     </Button>
                   )}
-                </div>
+                </>
               )}
+              </div>
             </div>
           </li>
         ))}
@@ -189,12 +225,32 @@ export default function Godowns() {
       >
         <div className="grid gap-3 sm:grid-cols-2">
           {field('name', 'Name', { wide: true })}
-          {field('code', 'Code', { mono: true, hint: 'GDN- and 2–8 letters or digits' })}
+          {field('code', 'Code', { mono: true, hint: '2–8 letters or digits, with GDN- before them or not' })}
           {field('pincode', 'Pincode', { mono: true })}
           {field('address', 'Address (printed on e-Way Bills and challans)', { wide: true })}
           {field('tallyPosting', 'Posts to Tally as', { wide: true, hint: 'World Market stock lives in WM- items in CTL’s Tally (tally-mapping.md §6).' })}
+          {editing && (
+            <fieldset className="sm:col-span-2">
+              <legend className="label">Zones its bins may take</legend>
+              <div className="flex flex-wrap gap-4">
+                {ZONES.map((z) => (
+                  <label key={z} className="flex items-center gap-2 text-sm [@media(pointer:coarse)]:min-h-[44px]">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 rounded border-slate-300 text-brand-600"
+                      checked={editing.form.zones.includes(z)}
+                      onChange={(e) => setEditing({ ...editing, form: { ...editing.form, zones: ZONES.filter((x) => (x === z ? e.target.checked : editing.form.zones.includes(x))) } })}
+                    />
+                    {ZONE_LABEL[z]}
+                  </label>
+                ))}
+              </div>
+              {errors.zones && <span className="mt-1 block text-xs text-rose-600">{errors.zones}</span>}
+            </fieldset>
+          )}
         </div>
       </Modal>
+      {binsGodown && <GodownBins godown={binsGodown} canEdit={canEditBins} onClose={() => setBinsOf(null)} />}
     </SettingsShell>
   );
 }

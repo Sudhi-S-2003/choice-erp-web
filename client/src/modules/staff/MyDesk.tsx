@@ -9,7 +9,8 @@ import { Badge, Button, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useMyCash, useMyHandovers } from '../../hooks/useApi';
 import { useCrewActions } from '../../hooks/useCrewActions';
-import { countOf, formatDateTime, formatINR, shortName } from '../../lib/format';
+import { countOf, formatINR, shortName } from '../../lib/format';
+import { formatInstant } from '../../lib/time';
 import { toast } from '../../store/toast';
 import { HandoverRow } from '../billing/CounterClosing';
 
@@ -33,7 +34,7 @@ function IncomingHandover({ req }: { req: DutyHandover }) {
         <span className="min-w-0 flex-1">
           <b>{req.from}</b> asks you to take over the <b>{duty}</b> of <span className="font-mono text-xs font-semibold">{req.doc}</span>
           <span className="block text-xs text-slate-600">
-            “{req.reason}” · {formatDateTime(req.requestedAt)}
+            “{req.reason}” · {formatInstant(req.requestedAt)}
           </span>
         </span>
       </div>

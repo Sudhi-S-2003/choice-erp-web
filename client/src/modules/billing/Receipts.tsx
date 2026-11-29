@@ -1,10 +1,15 @@
 // Receipts: auto-generated for every non-credit settlement (blueprint Module D) and for
-// collections against old bills (Module H). Accepts ?from=YYYY-MM-DD&context= drill-downs.
-import { ReceiptText, X } from 'lucide-react';
+// collections against old bills (Module H). Accepts ?from=YYYY-MM-DD(&to=)&context= drill-downs; the days are the shared range field.
+// 27 Nov 2026: the days and the kind (?context=) sit in the one filter bar with the count and Clear filters (the kind was a
+// badge row of its own). No search box: GET /receivables/receipts takes `search`, but refuses a broad one without a day
+// (400 SEARCH_TOO_BROAD) and the receipt page hook does not send it yet.
+import { ReceiptText } from 'lucide-react';
 import { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { shortName } from '../../lib/format';
-import { Badge, EmptyState, KpiTile, PageHeader, ResultsRegion, Table, TBody, TD, TH, THead, TR } from '../../components/ui';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { oneOf, range, useListFilters } from '../../hooks/useListFilters';
+import { Badge, KpiTile, PageHeader, ResultsRegion, Table, TBody, TD, TH, THead, TR } from '../../components/ui';
 import { TableScroll } from '../../components/TableScroll';
 import { PageLoadingIndicator, SkeletonMetricGrid, SkeletonTable } from '../../components/LoadingStates';
 import { Pagination } from '../../components/Pagination';
@@ -12,7 +17,9 @@ import { useReceiptPage } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
 import { useBillingActions } from '../../hooks/useBillingActions';
 import { round2 } from '../../lib/calc';
-import { formatDate, formatDateTime, formatINR } from '../../lib/format';
+import { formatINR, countText } from '../../lib/format';
+import { businessToday, formatInstant } from '../../lib/time';
+import { isRangeSet } from '../../components/DateRangeField';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { LoadFailed } from '../../components/messages';
 import { useActor } from '../../hooks/useActor';
@@ -24,15 +31,19 @@ import { TallyChip } from '../../components/TallyChip';
 import { RECEIPT_COLUMNS } from './columns';
 
 const CONTEXT_LABEL: Record<Receipt['context'], string> = { COUNTER: 'at counter', DELIVERY: 'on delivery', COLLECTION: 'old-bill collection' };
+/** The kind filter's choices, as a dropdown says them. */
+const CONTEXT_CHOICE: Record<Receipt['context'], string> = { COUNTER: 'At counter', DELIVERY: 'On delivery', COLLECTION: 'Old-bill collection' };
+const CONTEXTS = ['COUNTER', 'DELIVERY', 'COLLECTION'] as const satisfies readonly Receipt['context'][];
 
 export default function Receipts() {
   const billing = useBillingActions();
-  const [params, setParams] = useSearchParams();
-  const from = params.get('from');
-  const context = params.get('context') as Receipt['context'] | null;
-  // One page at a time from the server, with the drill-down's day and context as its own filters
-  const pages = usePageState(`${from ?? ''}|${context ?? ''}`);
-  const { data, isLoading, isFetching, error, refetch } = useReceiptPage({ page: pages.page, limit: pages.pageSize, context, from });
+  // The days (?from=&to=, a drill-down may give only from) and the context, from the address, sent as the list's own filters
+  const f = useListFilters({ dates: range('from', 'to'), context: oneOf(CONTEXTS) });
+  const dates = f.values.dates;
+  const dated = isRangeSet(dates);
+  const context: Receipt['context'] | null = f.values.context || null;
+  const pages = usePageState(`${dates.from}~${dates.to}|${context ?? ''}`);
+  const { data, isLoading, isFetching, error, refetch } = useReceiptPage({ page: pages.page, limit: pages.pageSize, context, from: dates.from, to: dates.to });
   const receipts = data?.rows ?? [];
   const count = data?.total ?? 0;
   const refreshing = isFetching && !isLoading;
@@ -65,23 +76,30 @@ export default function Receipts() {
   return (
     <div>
       <PageHeader eyebrow="Billing" title="Receipts" subtitle="Created automatically for every cash, UPI, card, bank or cheque settlement — at the counter, by the driver, or against old bills." />
-      {(from || context) && (
-        <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-slate-500">Showing</span>
-          {from && <Badge tone="indigo">from {formatDate(from)}</Badge>}
-          {context && <Badge tone="indigo">{CONTEXT_LABEL[context]}</Badge>}
-          <button type="button" onClick={() => setParams({})} className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700">
-            <X className="h-3.5 w-3.5" /> Clear filter
-          </button>
-        </div>
-      )}
+      <SearchFilterBar
+        onClear={f.clear}
+        className="mb-4"
+        dates={[{ id: 'received', label: 'Received', placeholder: 'Received any day', value: dates, onChange: (r) => f.set('dates', r), max: businessToday() }]}
+        filters={[
+          {
+            id: 'context',
+            label: 'Kind',
+            value: context ?? '',
+            onChange: (v) => f.set('context', v as Receipt['context'] | ''),
+            allLabel: 'Every kind',
+            options: CONTEXTS.map((c) => ({ value: c, label: CONTEXT_CHOICE[c] })),
+          },
+        ]}
+        count={{ total: isLoading ? null : data?.total, capped: data?.capped, noun: ['receipt', 'receipts'] }}
+        keysName="Receipts"
+      />
       {!data && error ? (
         <LoadFailed error={error} onRetry={refetch} what="the receipts" />
       ) : isLoading ? (
         <SkeletonMetricGrid className="mb-5" />
       ) : (
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiTile icon={<ReceiptText className="h-5 w-5" />} label="Receipts" value={count.toLocaleString('en-IN')} sub={count > receipts.length ? `${formatINR(grand)} on this page` : `${formatINR(grand)} collected`} />
+        <KpiTile icon={<ReceiptText className="h-5 w-5" />} label="Receipts" value={countText(count, data?.capped)} sub={count > receipts.length ? `${formatINR(grand)} on this page` : `${formatINR(grand)} collected`} />
         {(['CASH', 'UPI', 'CARD'] as TenderMode[]).map((m) => (
           <KpiTile key={m} icon={<span className="text-sm font-bold">{m[0]}</span>} accent={m === 'CASH' ? 'emerald' : m === 'UPI' ? 'violet' : 'teal'} label={tenderLabel(m)} value={formatINR(totals[m] ?? 0)} sub={count > receipts.length ? 'On this page' : undefined} />
         ))}
@@ -92,11 +110,12 @@ export default function Receipts() {
       {!data && error ? null : isLoading ? (
         <SkeletonTable columns={6} rows={10} widths={[1.5, 1.5, 2, 2, 1, 1.2]} label="Loading receipts…" />
       ) : receipts.length === 0 ? (
-        <EmptyState
-          icon={ReceiptText}
-          title={from || context ? 'No receipts for this filter' : 'No receipts yet'}
-          description={from || context ? 'Nothing was received for the day or kind chosen. Clear the filter to see every receipt.' : 'Complete a counter sale or a cash-on-delivery stop and the receipt appears here instantly.'}
-          {...(from || context ? { actionLabel: 'Clear the filter', onAction: () => setParams({}) } : {})}
+        <FilteredEmpty
+          filtered={dated || !!context}
+          noun="receipts"
+          onClear={f.clear}
+          hint="Nothing was received in the days or of the kind chosen. Clear the filters to see every receipt."
+          empty={{ icon: ReceiptText, title: 'No receipts yet', description: 'Complete a counter sale or a cash-on-delivery stop and the receipt appears here instantly.' }}
         />
       ) : (
         <div className="relative">
@@ -121,7 +140,7 @@ export default function Receipts() {
                   <TD>
                     <div className="whitespace-nowrap font-mono font-semibold">{r.receiptNo}</div>
                     <TallyChip kind="RECEIPT" docId={r.id} />
-                    <div className="whitespace-nowrap text-xs text-slate-400">{formatDateTime(r.createdAt)}</div>
+                    <div className="whitespace-nowrap text-xs text-slate-400">{formatInstant(r.createdAt)}</div>
                   </TD>
                   <TD className="font-mono text-xs [overflow-wrap:anywhere]">
                     {r.order ? r.order.invoiceNo : r.allocations.map((a) => a.ref).join(', ')}
@@ -149,7 +168,7 @@ export default function Receipts() {
             </TBody>
           </Table>
         </TableScroll>
-        <Pagination page={pages.page} pageSize={pages.pageSize} total={count} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="receipts" loading={refreshing} />
+        <Pagination page={pages.page} pageSize={pages.pageSize} total={count} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="receipts" loading={refreshing} />
         </div>
       )}
       </ResultsRegion>

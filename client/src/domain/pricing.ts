@@ -16,13 +16,6 @@
 import type { CustomerPrice, Database, DiscountReason, ItemPrice, ListLevel, PriceLevel, PriceSource, RateReason, StockItem } from '../types';
 import { inr } from './orders';
 
-export const LIST_LEVELS: ListLevel[] = ['INSTITUTIONAL', 'Cash & Carry', 'Retail', 'Lulu'];
-
-export const LEVEL_LABEL: Record<PriceLevel, string> = { INSTITUTIONAL: 'Institutional', 'Cash & Carry': 'Cash & Carry', Retail: 'Retail', Lulu: 'Lulu (S)', MRP: 'MRP' };
-
-/** The Tally price-level label (UDF) each list stands for; Retail has none (the samples never show it). */
-export const LEVEL_TALLY_LABEL: Record<ListLevel, string | null> = { INSTITUTIONAL: 'INSTITUTIONAL', 'Cash & Carry': 'Cash & Carry', Retail: null, Lulu: 'S' };
-
 export const RATE_REASONS: RateReason[] = ['CUSTOMER_AGREED', 'COMPETITOR', 'BULK', 'CLEARANCE', 'DAMAGED_PACK', 'LIST_OUTDATED', 'SCHEME', 'NO_LIST_PRICE', 'OTHER'];
 export const RATE_REASON_LABEL: Record<RateReason, string> = {
   CUSTOMER_AGREED: 'Rate agreed with the customer',
@@ -60,14 +53,21 @@ export interface Applicable {
 export interface PriceLineInput {
   lineId?: string;
   itemId: string;
+  /** 0.1.0 (A6): the line's godown, so the price guard walks that godown's batches, as the order will. */
+  godownId?: string | null;
   quantity: number;
   unitPrice: number;
   rateReason?: RateReason | null;
   rateNote?: string | null;
+  /** 0.1.0 (A7): the batch chosen for the line (null: earliest expiry) and why a short one is sold anyway. */
+  chosenBatchId?: string | null;
+  shelfNote?: string | null;
 }
 
 export interface PriceCheckInput {
   customerId: string;
+  /** The order being edited, when there is one: a deactivated customer already on it is still priced (0.1.0, M3). */
+  orderId?: string;
   priceLevel: PriceLevel;
   isInterState?: boolean;
   items: PriceLineInput[];
@@ -85,6 +85,12 @@ export interface LineCheck {
   rate: number;
   listPrice: number | null;
   source: PriceSource;
+  /** 0.1.0 (P6e): where the price comes from, in words; the level it was read at, and whether that is a fallback of the order's. */
+  priceLabel?: string | null;
+  priceLevelCode?: string | null;
+  fallback?: boolean;
+  /** UPDATING: the saved customer price is behind, this is the one that applies now; STOPPED: and its update stopped. */
+  priceState?: 'CURRENT' | 'UPDATING' | 'STOPPED';
   customer: Applicable['customer'];
   /** Rate against the price that applies, in % (negative = below); null when there is none. */
   deviationPct: number | null;
@@ -95,6 +101,15 @@ export interface LineCheck {
   above: boolean;
   belowCost: boolean;
   belowMinMargin: boolean;
+  /**
+   * 0.1.0 (A7): the batch chosen for the line and what billing may read of it (its label, expiry and days left; never a
+   * cost); `chosenBatch` is null when the chosen batch is not this item's stock at this godown. `shortShelf`: fewer days left
+   * than the customer's minimum, so it needs the shelf note and the supervisor's approval.
+   */
+  chosenBatchId?: string | null;
+  chosenBatch?: { batchId: string; label: string; expiryDate: string; daysLeft: number } | null;
+  shelfNote?: string | null;
+  shortShelf?: boolean;
   /** Only for the supervisor, the MD and purchase (stripped for everyone else). */
   cost?: number;
   marginPct?: number | null;
@@ -146,8 +161,8 @@ export interface PriceListRow {
 
 export interface PriceListQuery {
   search?: string;
-  brand?: string;
-  category?: string;
+  brandId?: string;
+  categoryId?: string;
   /** Only items with no price on this level. */
   blankOn?: ListLevel;
   showDormant?: boolean;
@@ -175,12 +190,6 @@ export interface PriceImportPreview {
 // ---------------------------------------------------------------------------
 
 /** A customer's own price for an item, beside the list price at their level (GET /api/customers/:id/prices). */
-export interface CustomerPriceRow extends CustomerPrice {
-  item: Pick<StockItem, 'id' | 'sku' | 'name' | 'primaryUom'>;
-  levelPrice: number | null;
-  level: PriceLevel;
-}
-
 // ---------------------------------------------------------------------------
 // Margin views (MD dashboard and reports): by item, brand or customer
 // ---------------------------------------------------------------------------

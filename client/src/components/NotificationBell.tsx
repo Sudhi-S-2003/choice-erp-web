@@ -1,15 +1,16 @@
 // The top bar's bell: this person's unread count, and a panel with the newest notifications (alerts the services raise
 // for whoever acts on them, and announcements). Opening one marks it read and goes to its screen. Live only: the real
 // app's top bar (real/shell.tsx) shows it on every screen and desk.
-import { Bell, BellOff, CheckCheck, ClipboardCheck, Info, Loader2, Megaphone, ShieldAlert, Truck } from 'lucide-react';
+import { Bell, BellOff, CheckCheck, ClipboardCheck, Hourglass, Info, Loader2, Megaphone, ShieldAlert, Tags, Truck } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { IN_APP_PATH, type ApiInboxRow, type NotificationCategory } from '../api/notifications';
 import { useMyNotifications, useNotificationActions, useNotificationScope, useUnreadCount } from '../hooks/useNotifications';
-import { formatDateTime } from '../lib/format';
+import { formatInstant } from '../lib/time';
 import { toast } from '../store/toast';
 import { Tooltip } from './Tooltip';
 import { cx } from './ui';
+import { listCount } from '../lib/format';
 
 const icon = 'h-4 w-4';
 
@@ -19,6 +20,9 @@ export const CATEGORY: Record<NotificationCategory, { label: string; icon: React
   DISPATCH: { label: 'Dispatch', icon: <Truck className={icon} />, tone: 'bg-sky-50 text-sky-700' },
   ANNOUNCEMENT: { label: 'Announcement', icon: <Megaphone className={icon} />, tone: 'bg-brand-50 text-brand-700' },
   SYSTEM: { label: 'System', icon: <Info className={icon} />, tone: 'bg-slate-100 text-slate-700' },
+  // 0.1.0 (A8, A9): stock notes (near expiry, last day, expired) and big rate changes
+  STOCK: { label: 'Stock', icon: <Hourglass className={icon} />, tone: 'bg-amber-100 text-amber-800' },
+  PRICING: { label: 'Prices', icon: <Tags className={icon} />, tone: 'bg-violet-50 text-violet-700' },
 };
 
 /** A link the service gave that is a path inside this app; anything else is not followed. */
@@ -50,7 +54,7 @@ export function NotificationRow({ row, onOpen, busy }: { row: ApiInboxRow; onOpe
         </span>
         <span className="mt-0.5 line-clamp-2 block break-words text-xs text-slate-600">{row.body}</span>
         <span className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500">
-          {cat.label} · {formatDateTime(row.createdAt)}
+          {cat.label} · {formatInstant(row.createdAt)}
           {busy && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
         </span>
       </span>
@@ -129,7 +133,7 @@ export function NotificationBell({ compact = false }: { compact?: boolean }) {
 
   const rows = list.data?.items ?? [];
   const size = compact ? 'h-8 w-8' : 'h-9 w-9';
-  const label = unread > 0 ? `Notifications, ${unread} unread` : 'Notifications';
+  const label = unread > 0 ? `Notifications, ${listCount(unread)} unread` : 'Notifications';
 
   return (
     <div ref={wrap} className="relative">
@@ -170,7 +174,7 @@ export function NotificationBell({ compact = false }: { compact?: boolean }) {
         >
           <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
             <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold text-slate-900 focus:outline-none">
-              Notifications{unread > 0 && <span className="ml-1.5 font-normal text-slate-500">{unread} unread</span>}
+              Notifications{unread > 0 && <span className="ml-1.5 font-normal text-slate-500">{listCount(unread)} unread</span>}
             </h2>
             {unread > 0 && (
               <button

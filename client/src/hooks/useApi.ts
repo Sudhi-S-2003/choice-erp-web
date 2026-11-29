@@ -3,15 +3,12 @@ import { searchCustomers, searchItems } from '../api/masters';
 import { isApiError } from '../api/errors';
 import { useCallback, useMemo, useRef } from 'react';
 import {
-  summaryToOrderView,
-  toApiLevel,
   toAuditEvent,
   toCounterDay,
   toCreditableInvoice,
   toCreditAssessment,
   toCreditNotePreview,
   toCreditNoteView,
-  toCustomerPriceRow,
   toMyCash,
   toOfficeCash,
   toOrderView,
@@ -20,14 +17,15 @@ import {
   type OrderLookups,
 } from '../api/billingViews';
 import type { liveMasters, NumberingRow } from '../api/masterViews';
-import type { ApiAuditEntry, ApiOrderDetail, ApiOrderSummary, ApiOverview, ApiPriceCheck, PricePreviewBody } from '../api/orders';
-import type { ApiCounterDay, ApiCreditableInvoice, ApiCreditNote, ApiCreditNotePreview, ApiCustomerCreditCheck, ApiCustomerPrice, ApiMyCash, ApiOfficeCash, CreditNoteBody } from '../api/receivables';
-import type { ApiAlerts, ApiCountSheet, ApiCountsDue, ApiDamageRow, ApiPickTask, ApiReturnInspection, ApiTransferVehicle, ApiYard } from '../api/inventory';
+import type { ApiAuditEntry, ApiOrderDetail, ApiOverview, ApiPriceCheck, PricePreviewBody } from '../api/orders';
+import type { ApiCounterDay, ApiCreditableInvoice, ApiCreditNote, ApiCreditNotePreview, ApiCustomerCreditCheck, ApiMyCash, ApiOfficeCash, CreditNoteBody } from '../api/receivables';
+import type { ApiAlerts, ApiCountSheet, ApiCountsDue, CountSheetFilter, ApiDamageRow, ApiPickTask, ApiReturnInspection, ApiTransferVehicle, ApiYard, PickingQueueQuery } from '../api/inventory';
 import { pickTaskToOrderView, toAlerts, toCountSheet, toDamageLog, toReturnView, toTransferVehicle, toYard, type TransferVehicle } from '../api/inventoryViews';
-import type { ApiBill, ApiBillCheck, ApiExpectedLine, ApiGrn, ApiIncoming, ApiPayment, ApiPo, ApiReorderRow, ApiRules, ApiSupplier, ApiUnbilledGrn, BillBody } from '../api/procurement';
-import { toBillCheck, toBillView, toExpectedLine, toGrnView, toIncomingView, toPaymentView, toPoView, toReorderSuggestion, toRules, toSupplierView, type CompanyRules, type IncomingView } from '../api/procurementViews';
+import type { ApiBill, ApiBillCheck, ApiExpectedLine, ApiGrn, ApiPayment, ApiPo, ApiReorderRow, ApiRules, ApiSupplier, ApiUnbilledGrn, BillBody } from '../api/procurement';
+import { toBillCheck, toBillView, toExpectedLine, toGrnView, toPaymentView, toPoView, toReorderSuggestion, toRules, type CompanyRules } from '../api/procurementViews';
 import type { CrewBoardView, DutyHandover, HandoverQuery, MyHandover, StaffRow } from '../api/staff';
-import type { ApiCreditOverride, ApiPriceReview, ApiStockTake } from '../api/approvals';
+import type { ApiCreditOverride, ApiPriceReview, ApiStockTake, CreditOverridePageQuery } from '../api/approvals';
+import type { ApiAllowanceLeft } from '../api/creditAllowances';
 import type { AllSettings, ApiAdminGodown, ApiOwners, ApiPriceHistory } from '../api/settings';
 import { toCreditHoldRow, toManageGodowns, toOwners, toPriceHistory, toPriceReview, toSettings, toStockTake, type CreditHoldRow, type ManageGodownsView, type OwnersView, type PriceHistoryView, type PriceReviewView, type StockTakeView } from '../api/adminViews';
 import type { ApiBoardVehicle, ApiDispatchFleet, ApiFleetBoard, ApiLocationRow, ApiOverrideOptions, ApiStagingRow, ApiTripDetail, OverrideOptionsQuery } from '../api/logistics';
@@ -40,22 +38,17 @@ import { companyName } from '../real/companies';
 import type { DashboardPeriod } from '../domain/dashboard';
 import type { CustomerView, ItemView, OrderView, TripView } from '../domain/views';
 import type {
-  BillList,
   CreditableInvoices,
   CreditNoteList,
-  CustomerPrices,
   DamageLogList,
   DeskOverview,
   DispatchStaging,
   ExpectedLines,
   GrnList,
   OrderAudit,
-  OrderList,
   PaymentList,
-  PickingQueue,
   PoList,
   ReorderList,
-  SupplierList,
   TripList,
   UnbilledGrns,
   YardList,
@@ -65,41 +58,22 @@ import type { CounterDay, MyCash } from '../domain/counter';
 import type { CreditNotePreview, CreditNoteView, InvoiceForCredit, ReturnView } from '../domain/creditNotes';
 import type { OfficeCashOverview } from '../domain/officeCash';
 import type { BillCheck, BillView } from '../domain/payables';
+import type { BillCostQuestion } from '../domain/costRule';
 import type { GrnView, PoView } from '../domain/purchase';
 import type { CountSheet, GodownCounts } from '../domain/stocktake';
 import type { VehicleHistory } from '../domain/yards';
 import { toast } from '../store/toast';
-import type { OutboxQuery } from '../domain/email';
 import type { ApiDashboard, ApiReportMeta } from '../api/analytics';
 import { toDashboardView, toReportMeta, type DashboardView, type ReportMetaView } from '../api/analyticsViews';
 import type { MarginBy, PriceCheck } from '../domain/pricing';
-import type { ApiCustomerWithoutEmail, ApiEmailMessage, ApiEmailSettings, ApiEmailTemplate, ApiNotice, ApiNoticePreview, ApiOutbox, ApiTemplatePreview, NoticeBody } from '../api/email';
-import {
-  toEmailMessageView,
-  toEmailSettingsView,
-  toEmailTemplateView,
-  toNoticePreviewView,
-  toNoticeView,
-  toOutboxView,
-  toTemplatePreviewView,
-  toWithoutEmailView,
-  type EmailMessageView,
-  type EmailSettingsView,
-  type EmailTemplateView,
-  type NoticePreviewView,
-  type NoticeView,
-  type OutboxView,
-  type TemplatePreviewView,
-  type WithoutEmailView,
-} from '../api/emailViews';
 import type { ScanOverrides } from '../domain/scan';
-import type { ApiTallyChip, ApiTallyConsole, ApiTallyJob, ApiTallyJobRow } from '../api/tally';
-import { toConsoleView, toJobDetail, toJobRow, type TallyConsoleView, type TallyJobDetailView, type TallyJobRowView } from '../api/tallyViews';
+import type { ApiNotYet, ApiTallyChip, ApiTallyConsole, ApiTallyJob } from '../api/tally';
+import { toConsoleView, toJobDetail, type TallyConsoleView, type TallyJobDetailView } from '../api/tallyViews';
 import type { TallyChipView } from '../domain/tally';
-import type { AnalyseBody, ApiAnalysis, ApiDeskType, ApiDocument, ApiDocumentRow, ApiDocumentStatus, ApiProductRequest } from '../api/scan';
-import { OPEN_STATUSES, toProductRequest, toScanDetail, toScanRow, type ProductRequestView, type ScanDetailView, type ScanRowView } from '../api/scanViews';
+import type { AnalyseBody, ApiAnalysis, ApiDeskType, ApiDocument, ApiDocumentRow, ApiDocumentStatus, ScanDates } from '../api/scan';
+import { OPEN_STATUSES, toScanDetail, toScanRow, type ScanDetailView, type ScanRowView } from '../api/scanViews';
 import type { PriceCheckInput } from '../domain/pricing';
-import type { Company, CompanyCode, EmailEvent, Godown, OrderStatus, PoStatus, ScanKind, Settings, TallyJobKind, User, UserRole } from '../types';
+import type { Company, CompanyCode, Godown, PoStatus, ScanKind, Settings, TallyJobKind, User, UserRole } from '../types';
 import type { Permission } from '../auth/permissions.generated';
 import { DESK_BY_NAME } from '../auth/deskAccess';
 // Stage 9: the supervisor's lists, World Market links, opening balances and item movements
@@ -236,17 +210,17 @@ export function useCustomerPicker(text: string, enabled = true) {
 }
 
 export interface ItemPickerFilter {
-  brand?: string;
-  category?: string;
   /** Dormant items stay out unless asked for (the server's default). */
   showDormant?: boolean;
+  /** 0.1.0 (A8): the order's godown, for each item's near-expiry badge (earliestExpiry, earliestDaysLeft) there. */
+  godownId?: string;
 }
 
-/** GET /inventory/items?search=&brand=&category=&showDormant=: the first PICKER_PAGE matches, as ItemView (stock and prices). */
+/** GET /inventory/items?search=&showDormant=: the first PICKER_PAGE matches, as ItemView (stock and prices). */
 export function useItemPicker(text: string, filter: ItemPickerFilter = {}, enabled = true) {
   const { company, held } = useBook();
   return useQuery({
-    queryKey: [LIVE, company, 'item-picker', text.trim(), filter.brand ?? '', filter.category ?? '', !!filter.showDormant],
+    queryKey: [LIVE, company, 'item-picker', text.trim(), !!filter.showDormant, filter.godownId ?? ''],
     queryFn: async ({ signal }) => (await loadLive()).itemPicker(text, filter, signal),
     enabled: enabled && !!company && allows(held, ROUTES['GET /inventory/items'].anyOf),
     placeholderData: keepPreviousData,
@@ -459,19 +433,6 @@ export function useSourced<T, R>(o: Sourced<T, R>): UseQueryResult<T, Error> {
   return { ...query, data } as UseQueryResult<T, Error>;
 }
 
-/** GET /orders (order:read): the register, newest first. Rows carry no lines (`itemCount` says how many). */
-export const useOrders = (statuses?: OrderStatus[], enabled = true) =>
-  useSourced<OrderList, ApiOrderSummary[]>({
-    route: 'GET /orders',
-    key: ['orders', statuses?.join(',') ?? 'all'],
-    // The whole register is long: the newest 500, or up to 1000 of the statuses asked for
-    live: (b, signal) => b.listAllOrders({ status: statuses?.join(','), sortBy: 'createdAt', sortOrder: 'desc' }, signal, statuses ? 1000 : 500),
-    lookups: true,
-    adapt: adaptSummaries,
-    enabled,
-  });
-const adaptSummaries = (rows: ApiOrderSummary[], lookups: OrderLookups) => rows.map((r) => summaryToOrderView(r, lookups));
-
 /** GET /orders/:id (order:read): the full order with its lines and receipts. */
 export const useOrder = (id: string | undefined) =>
   useSourced<OrderView, ApiOrderDetail>({
@@ -518,16 +479,6 @@ export const useOpeningStatus = () =>
   useSourced<ApiOpeningStatus, ApiOpeningStatus>({ route: 'GET /inventory/opening/status', key: ['opening'], live: (b, signal) => b.getOpeningStatus(signal), adapt: (s) => s });
 // A3: price lists, customer prices, the live price check on order entry, the supervisor's price review.
 
-/** GET /customers/:id/prices (pricing:view): the customer's own prices, which override the price level. */
-export const useCustomerPrices = (customerId: string | null | undefined) =>
-  useSourced<CustomerPrices, ApiCustomerPrice[]>({
-    route: 'GET /customers/:id/prices',
-    key: ['customer-prices', customerId],
-    live: (b, signal) => b.getCustomerPrices(customerId!, signal),
-    lookups: true,
-    adapt: (rows, lookups) => rows.map((p) => toCustomerPriceRow(p, lookups)),
-    enabled: !!customerId,
-  });
 
 /**
  * GET /customers/:id/credit-check (customer:read or order:create): the customer's standing with this order added, as the
@@ -544,18 +495,44 @@ export const useCreditCheck = (customerId: string | null | undefined, orderAmoun
     keepPrevious: true,
   });
 };
+/**
+ * GET /orders/credit-allowances/left?customerId= (order:create; release 0.1.0, S2): what the customer's supervisor's
+ * allowance has left today. `allowance` is null when none runs today (or the customer has no credit facility): show nothing.
+ */
+export const useAllowanceLeft = (customerId: string | null | undefined) =>
+  useSourced<ApiAllowanceLeft, ApiAllowanceLeft>({
+    route: 'GET /orders/credit-allowances/left',
+    key: ['credit-allowance-left', customerId],
+    live: (b, signal) => b.getAllowanceLeft(customerId!, signal),
+    adapt: (r) => r,
+    enabled: !!customerId,
+  });
+
 const adaptCreditOnAccount = (c: ApiCustomerCreditCheck) => toCreditAssessment(c, true);
 const adaptCreditPaidNow = (c: ApiCustomerCreditCheck) => toCreditAssessment(c, false);
 
-/** The price check as the API takes it: its level codes, no godown on a line. */
+/**
+ * The price check as the API takes it: its level codes; each line with its godown (0.1.0 A6, so the guard walks the same
+ * godown as the order) and its batch choice and shelf note (A7), each only when it has one.
+ */
 export const pricePreviewBody = (input: PriceCheckInput): PricePreviewBody => ({
   customerId: input.customerId,
-  priceLevel: toApiLevel(input.priceLevel),
+  ...(input.orderId ? { orderId: input.orderId } : {}),
+  priceLevel: input.priceLevel,
   extraCharges: input.extraCharges,
   discountAmount: input.discountAmount,
   discountReason: input.discountReason ?? null,
   discountNote: input.discountNote ?? null,
-  items: input.items.map((l) => ({ lineId: l.lineId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, rateReason: l.rateReason ?? null, rateNote: l.rateNote ?? null })),
+  items: input.items.map((l) => ({
+    lineId: l.lineId,
+    itemId: l.itemId,
+    ...(l.godownId ? { godownId: l.godownId } : {}),
+    quantity: l.quantity,
+    unitPrice: l.unitPrice,
+    rateReason: l.rateReason ?? null,
+    rateNote: l.rateNote ?? null,
+    ...(l.chosenBatchId ? { chosenBatchId: l.chosenBatchId, shelfNote: l.shelfNote?.trim() || null } : {}),
+  })),
 });
 
 /**
@@ -722,14 +699,15 @@ export interface ReportRequest {
 // The report and the activity log read numbered pages: useReportPage and useActivityPage in hooks/usePagedLists.ts.
 
 // E: stock-take (the purchase hooks are at the end: Stage 4).
-/** GET /inventory/items/:id/movements (inventory:stock_read): what changed the item's physical stock, oldest first. */
-export const useItemMovements = (itemId: string | null, godownId: string | null) =>
+/** GET /inventory/items/:id/movements (inventory:stock_read): what changed the item's physical stock, one page, newest first. */
+export const useItemMovements = (itemId: string | null, godownId: string | null, page: number, limit: number, range: { from: string; to: string } = { from: '', to: '' }) =>
   useSourced<ApiItemMovements, ApiItemMovements>({
     route: 'GET /inventory/items/:id/movements',
-    key: ['item-movements', itemId, godownId],
-    live: (b, signal) => b.getItemMovements(itemId!, godownId, signal),
+    key: ['item-movements', itemId, godownId, range.from, range.to, page, limit],
+    live: (b, signal) => b.getItemMovements(itemId!, godownId, page, limit, signal, range),
     adapt: (m) => m,
     enabled: !!itemId,
+    keepPrevious: true,
   });
 
 // D: trip overrides, yards, the fleet board and vehicle location history.
@@ -759,16 +737,17 @@ const beingRead = (d: { status: string; readerName?: string | null; ocrAttempts:
 interface ScanPage<R> {
   rows: R[];
   total: number;
+  capped: boolean;
   more: boolean;
 }
 
 /** GET /documents (document:scan_view): one page of the desk's documents under a filter, newest first (Stage 8). */
-export const useScans = (kind: ScanKind, filter: ScanFilter, page = 1, limit = 25) =>
+export const useScans = (kind: ScanKind, filter: ScanFilter, page = 1, limit = 25, dates: ScanDates = {}) =>
   useSourced<ScanPage<ScanRowView>, ScanPage<ApiDocumentRow>>({
     route: 'GET /documents',
-    key: ['scans', kind, filter, page, limit],
-    live: (b, signal) => b.listDocuments(deskType(kind), SCAN_FILTER_STATUSES[filter], page, limit, signal),
-    adapt: (p) => ({ rows: p.rows.map(toScanRow), total: p.total, more: p.more }),
+    key: ['scans', kind, filter, page, limit, `${dates.from ?? ''}~${dates.to ?? ''}|${dates.invoiceFrom ?? ''}~${dates.invoiceTo ?? ''}`],
+    live: (b, signal) => b.listDocuments(deskType(kind), SCAN_FILTER_STATUSES[filter], page, limit, signal, dates),
+    adapt: (p) => ({ rows: p.rows.map(toScanRow), total: p.total, capped: p.capped, more: p.more }),
     keepPrevious: true,
     poll: { ms: 4000, while: (p) => p.rows.some(beingRead) },
   });
@@ -785,7 +764,7 @@ export const useOpenScanCount = (kind: ScanKind) =>
 const analyseBody = (o: ScanOverrides): AnalyseBody => ({
   ...(o.partyId !== undefined && { partyId: o.partyId }),
   ...(o.picks && { picks: o.picks }),
-  ...(o.priceLevel && { priceLevel: toApiLevel(o.priceLevel) }),
+  ...(o.priceLevel && { priceLevel: o.priceLevel }),
   ...(o.grnIds && { grnIds: o.grnIds }),
 });
 
@@ -809,99 +788,7 @@ export const useScan = (id: string | undefined, overrides: ScanOverrides = {}) =
     poll: { ms: 3000, while: (r) => r.doc.status === 'PROCESSING' || (beingRead(r.doc) && !!r.doc.ocrNextAttemptAt) },
   });
 
-/** GET /products/requests (document:scan_view or product:approval_manage): new products asked for, newest first. */
-export const useProductRequests = () =>
-  useSourced<ProductRequestView[], ApiProductRequest[]>({
-    route: 'GET /products/requests',
-    key: ['product-requests'],
-    live: (b, signal) => b.listProductRequests(signal),
-    adapt: (rows) => rows.map(toProductRequest),
-  });
-/** GET /products/groups: the groups on the item master, for the new-product form. */
-export const useProductGroups = () =>
-  useSourced<string[], string[]>({ route: 'GET /products/groups', key: ['product-groups'], live: (b, signal) => b.listProductGroups(signal), adapt: (g) => g });
-
-// ---------------------------------------------------------------- customer e-mail (Stage 7)
-// notification-email-service. The server queues, sends and sweeps by itself, so the screens only read and ask; mail
-// still moving (queued or sending, a notice being written out) is asked again every few seconds.
-
-const moving = (s: string) => s === 'QUEUED' || s === 'SENDING';
-
-/** GET /email/outbox (email:outbox_view): newest first, `pages` × 100 rows; page 1 carries the book's counts. */
-export const useEmailOutbox = (query: OutboxQuery, pages = 1) =>
-  useSourced<OutboxView, ApiOutbox>({
-    route: 'GET /email/outbox',
-    key: ['email-outbox', query, pages],
-    live: (b, signal) => b.getOutbox({ event: query.event, customerId: query.customerId, status: query.status ? [query.status] : undefined, search: query.search }, pages, signal),
-    adapt: toOutboxView,
-    keepPrevious: true,
-    poll: { ms: 5000, while: (o) => o.rows.some((r) => moving(r.status)) },
-  });
-/** GET /email/outbox/:id (email:outbox_view): one message whole, with its history. */
-export const useEmailMessage = (id: string | null) =>
-  useSourced<EmailMessageView, ApiEmailMessage>({
-    route: 'GET /email/outbox/:id',
-    key: ['email-message', id],
-    live: (b, signal) => b.getEmailMessage(id!, signal),
-    adapt: toEmailMessageView,
-    enabled: !!id,
-    poll: { ms: 5000, while: (m) => moving(m.status) },
-  });
-/** GET /email/customers-without-email (email:outbox_view): the book's customers with no address. */
-export const useCustomersWithoutEmail = () =>
-  useSourced<WithoutEmailView, { rows: ApiCustomerWithoutEmail[]; total: number }>({
-    route: 'GET /email/customers-without-email',
-    key: ['customers-without-email'],
-    live: (b, signal) => b.listCustomersWithoutEmail(signal),
-    adapt: toWithoutEmailView,
-  });
-/** GET /email/settings (email:template_manage): the sender, the switches and the reminder rules. */
-export const useEmailSettings = () =>
-  useSourced<EmailSettingsView, ApiEmailSettings>({
-    route: 'GET /email/settings',
-    key: ['email-settings'],
-    live: (b, signal) => b.getEmailSettings(signal),
-    adapt: toEmailSettingsView,
-  });
-/** GET /email/templates (email:template_manage): one per event, with its merge fields and the built-in text. */
-export const useEmailTemplates = () =>
-  useSourced<EmailTemplateView[], ApiEmailTemplate[]>({
-    route: 'GET /email/templates',
-    key: ['email-templates'],
-    live: (b, signal) => b.listEmailTemplates(signal),
-    adapt: (rows) => rows.map(toEmailTemplateView),
-  });
-/** POST /email/templates/:event/preview (email:template_manage): the draft filled in, with the problems a save would refuse. */
-export const useEmailPreview = (event: EmailEvent, draft: { subject: string; body: string } | null) =>
-  useSourced<TemplatePreviewView, ApiTemplatePreview>({
-    route: 'POST /email/templates/:event/preview',
-    key: ['email-preview', event, draft],
-    live: (b, signal) => b.previewEmailTemplate(event, draft!, signal),
-    adapt: toTemplatePreviewView,
-    enabled: !!draft,
-    keepPrevious: true,
-    noRetry: true,
-  });
-/** GET /notices (email:notice_send or email:outbox_view): newest first; a notice's counts fill in as it goes out. */
-export const useNotices = () =>
-  useSourced<NoticeView[], ApiNotice[]>({
-    route: 'GET /notices',
-    key: ['notices'],
-    live: (b, signal) => b.listNotices(signal),
-    adapt: (rows) => rows.map(toNoticeView),
-    poll: { ms: 5000, while: (rows) => rows.some((n) => n.status === 'PENDING' || n.status === 'DELIVERING') },
-  });
-/** POST /notices/preview (email:notice_send): who a notice reaches and how it reads. Saves nothing. */
-export const useNoticePreview = (input: NoticeBody, enabled: boolean) =>
-  useSourced<NoticePreviewView, ApiNoticePreview>({
-    route: 'POST /notices/preview',
-    key: ['notice-preview', input],
-    live: (b, signal) => b.previewNotice(input, signal),
-    adapt: toNoticePreviewView,
-    enabled,
-    keepPrevious: true,
-    noRetry: true,
-  });
+// Customer and staff e-mail (P8 phase 3): the reads are in hooks/useEmail.ts, the writes in hooks/useEmailActions.ts.
 
 // ---------------------------------------------------------------- the Tally sync (Stage 7)
 // Chips for everyone; the console for the supervisor and the MD (the service refuses anyone else). The agent on the
@@ -918,7 +805,7 @@ export const useTallyChip = (kind: TallyJobKind, docId: string | null | undefine
   });
 /** GET /tally/not-yet (tally:view): the small "not yet in Tally" count. */
 export const useNotYetInTally = (actorId: string, enabled: boolean) =>
-  useSourced<{ count: number; masters: number; needsPerson: number; differences: number }, { count: number; masters: number; needsPerson: number; differences: number }>({
+  useSourced<ApiNotYet, ApiNotYet>({
     route: 'GET /tally/not-yet',
     key: ['tally-count', actorId],
     live: (b, signal) => b.getNotYetInTally(signal),
@@ -955,23 +842,12 @@ export const useTallyJob = (id: string | null, actorId: string) =>
     adapt: toJobDetail,
     enabled: !!id && !!actorId,
   });
-/** GET /tally/search (tally:view): the latest 50 jobs matching the words. */
-export const useTallySearch = (q: string, actorId: string) =>
-  useSourced<TallyJobRowView[], ApiTallyJobRow[]>({
-    route: 'GET /tally/search',
-    key: ['tally-search', q, actorId],
-    live: (b, signal) => b.searchTally(q, signal),
-    adapt: (rows) => rows.map(toJobRow),
-    enabled: !!q.trim() && !!actorId,
-    keepPrevious: true,
-  });
-
 /** Mutation with error toasts; success handling stays with the caller. */
-export function useAction<TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>) {
+export function useAction<TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>, explain?: (e: Error) => string | null) {
   return useMutation({
     mutationFn: fn,
-    // The server's sentence with its Ref (store/toast.ts), for support
-    onError: (e: Error) => toast.error(e),
+    // The server's sentence with its Ref (store/toast.ts), for support; or the screen's own words for a refusal it explains
+    onError: (e: Error) => toast.error(explain?.(e) ?? e),
   });
 }
 
@@ -979,18 +855,19 @@ export function useAction<TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>)
 // As for billing: each hook reads the API and answers in the screen's shape (api/inventoryViews.ts). The godown's
 // writes go through the phone outbox (store/outbox.ts), which sends them to the API.
 
-/** GET /inventory/queue (inventory:pick_view): PENDING and RECHECK cards, each as an order whose lines are its pick lines. */
-export const usePickingQueue = () =>
-  useSourced<PickingQueue, ApiPickTask[]>({
+/**
+ * How many orders wait to be picked (the godown's tab badge, the queue's header): GET /inventory/queue asked for one row and
+ * its total read, never the queue itself. `filter` narrows it (the cards that need attention first). A total of more than
+ * 1,000 reads as 1,000 (the service counts that far).
+ */
+export const usePickingQueueCount = (filter: Pick<PickingQueueQuery, 'priority' | 'deliveryRequired' | 'status'> = {}) =>
+  useSourced<number, { total: number; capped: boolean }>({
     route: 'GET /inventory/queue',
-    key: ['picking-queue'],
-    live: (b, signal) => b.getPickingQueue(signal),
-    lookups: true,
-    adapt: (rows, lookups) => rows.map((t) => pickTaskToOrderView(t, lookups)),
+    key: ['picking-queue', 'count', filter.priority?.join(',') ?? '', filter.deliveryRequired ?? '', filter.status?.join(',') ?? ''],
+    live: (b, signal) => b.countPickingQueue(filter, signal),
+    adapt: adaptCount,
   });
-/** How many orders wait to be picked, for the godown's tab badge: usePickingQueue's read (one cached answer), no names. */
-export const usePickingQueueCount = () =>
-  useSourced<number, ApiPickTask[]>({ route: 'GET /inventory/queue', key: ['picking-queue'], live: (b, signal) => b.getPickingQueue(signal), adapt: (rows) => rows.length });
+const adaptCount = (c: { total: number }) => c.total;
 
 /**
  * The order to pick: its picking card (GET /inventory/orders/:orderId), whose lines are the reserved batches the picker
@@ -1052,25 +929,26 @@ export const useMyCountsCount = (userId: string) =>
     live: (b, signal) => b.getCountsDue(signal),
     adapt: (c) => [...c.due, ...c.open].filter((r) => r.assignedTo === userId).length,
   });
-/** One count sheet (blind for the counter). Each line's id is its batch, which the submit is keyed by. */
-export const useCountSheet = (id: string | undefined) =>
+/** One page of a count sheet (blind for the counter). Each line's id is its batch, which the saved parts are keyed by. */
+export const useCountSheet = (id: string | undefined, q: { page: number; limit: number; only?: CountSheetFilter }) =>
   useSourced<CountSheet, ApiCountSheet>({
     route: 'GET /inventory/stocktake/counts/:id',
-    key: ['count-sheet', id],
-    live: (b, signal) => b.getCount(id!, signal),
-    lookups: true,
+    key: ['count-sheet', id, q.only ?? '', q.page, q.limit],
+    live: (b, signal) => b.getCount(id!, q, signal),
+    lookups: ['users'],
     adapt: (s, lookups) => ({ ...toCountSheet(s), assigneeName: s.assigneeName ?? lookups.users?.get(s.assignedTo)?.fullName ?? 'another person' }),
     enabled: !!id,
+    keepPrevious: true,
   });
 
-/** GET /fleet/yards (a godown transfer may read it). */
+/** GET /fleet/yards?kind=PARKING: the parking yards in use (a godown transfer may read it). */
 export const useYards = () =>
   useSourced<YardList, ApiYard[]>({
     route: 'GET /fleet/yards',
     key: ['yards'],
-    live: async (b, signal) => (await b.listYards(signal)).items,
     // Only parking yards: a driver starts from and parks at one, a transfer is taken from one (staging bays are for loading)
-    adapt: (rows) => rows.filter((y) => y.kind === 'PARKING').map(toYard),
+    live: (b, signal) => b.listParkingYards(signal),
+    adapt: (rows) => rows.map(toYard),
   });
 
 /** GET /fleet/transfer-vehicles (inventory:transfer): the vehicles a G2G transfer may go on, a busy one with what it is on. */
@@ -1088,7 +966,8 @@ export const useTransferVehicles = () =>
 // inspection through the phone outbox).
 
 /** The 3-way check, with the service's own wording of each difference. */
-export type BillCheckView = BillCheck & { flagTexts?: string[] };
+/** S3 A6: `costQuestions` are the lines whose cost rule must be asked (domain/costRule.ts); empty or absent when none. */
+export type BillCheckView = BillCheck & { flagTexts?: string[]; costQuestions?: BillCostQuestion[] };
 
 /** The company's rules the purchase and godown screens apply: the PO approval limit, its state, near-expiry days. */
 export const useCompanyRules = () =>
@@ -1109,13 +988,6 @@ export const useReorderFor = (itemIds: string[]) =>
     enabled: itemIds.length > 0,
   });
 
-export const useSuppliers = () =>
-  useSourced<SupplierList, ApiSupplier[]>({
-    route: 'GET /purchase/suppliers',
-    key: ['suppliers'],
-    live: (b, signal) => b.listSuppliers(signal),
-    adapt: (rows) => rows.map(toSupplierView),
-  });
 
 export const usePurchaseOrders = (statuses?: PoStatus[]) =>
   useSourced<PoList, ApiPo[]>({
@@ -1164,23 +1036,6 @@ export const useMyInspectionsCount = (userId: string) =>
     adapt: (rows) => rows.filter((g) => g.assignedTo === userId).length,
   });
 
-export const useIncoming = () =>
-  useSourced<IncomingView[], ApiIncoming[]>({
-    route: 'GET /purchase/incoming',
-    key: ['incoming'],
-    live: (b, signal) => b.listIncoming(signal),
-    adapt: (rows) => rows.map(toIncomingView),
-  });
-
-export const useSupplierBills = () =>
-  useSourced<BillList, ApiBill[]>({
-    route: 'GET /payables/bills',
-    key: ['supplier-bills'],
-    live: (b, signal) => b.listBills(signal),
-    lookups: true,
-    adapt: (rows, lookups) => rows.map((x) => toBillView(x, lookups)),
-  });
-
 /** One bill with the payments against it (the list leaves them out). */
 export const useSupplierBill = (id: string | undefined) =>
   useSourced<BillView, ApiBill>({
@@ -1226,7 +1081,7 @@ export const useBillPreview = (body: BillBody | null) =>
 
 /**
  * GET /payables/payments/:id: one payment for a `?pay=` link, with the supplier's address for the voucher
- * (a payment names only the supplier; its ledger's first entry carries the supplier). null when this book has no such
+ * (a payment names only the supplier, read by its id). null when this book has no such
  * payment. From an older service (no such route) the payment is found in the register (api/procurement.ts findPayment).
  */
 export const useSupplierPayment = (id: string | null | undefined) =>
@@ -1235,7 +1090,7 @@ export const useSupplierPayment = (id: string | null | undefined) =>
     key: ['supplier-payment', id],
     live: async (b, signal) => {
       const payment = await b.findPayment(id!, signal);
-      const supplier = payment ? await b.getSupplierLedgerPage(payment.supplierId, { page: 1, limit: 1 }, signal).then((l) => l.supplier).catch(() => null) : null;
+      const supplier = payment ? await (await import('../api/suppliers')).getSupplier(payment.supplierId, signal).catch(() => null) : null;
       return { payment, supplier };
     },
     lookups: true,
@@ -1373,11 +1228,11 @@ export const useFleetBoard = () =>
   });
 
 /** A vehicle's journeys and yard corrections, newest first. */
-export const useVehicleHistory = (vehicleId: string | null) =>
+export const useVehicleHistory = (vehicleId: string | null, range: { from: string; to: string } = { from: '', to: '' }) =>
   useSourced<VehicleHistory, { vehicle: ApiBoardVehicle; rows: ApiLocationRow[] }>({
     route: 'GET /fleet/vehicles/:id/locations',
-    key: ['vehicle-history', vehicleId],
-    live: (b, signal) => b.getVehicleLocations(vehicleId!, signal),
+    key: ['vehicle-history', vehicleId, range.from, range.to],
+    live: (b, signal) => b.getVehicleLocations(vehicleId!, signal, range),
     adapt: (h) => ({ vehicle: toBoardVehicle(h.vehicle), rows: h.rows.map(toLocationRow) }),
     enabled: !!vehicleId,
   });
@@ -1395,13 +1250,17 @@ export const useSettings = () =>
     adapt: toSettings,
   });
 
-/** Credit holds waiting for the supervisor, oldest first (each card reads its order for the lines). */
-export const useCreditOverrides = () =>
-  useSourced<CreditHoldRow[], ApiCreditOverride[]>({
+/**
+ * Credit holds waiting for the supervisor, one page at a time from the server, oldest first, with its customer and request
+ * days and its count (each card reads its order for the lines). The last page stays on screen while the next loads.
+ */
+export const useCreditOverridePage = (q: CreditOverridePageQuery) =>
+  useSourced<{ rows: CreditHoldRow[]; total: number; capped: boolean }, { items: ApiCreditOverride[]; total: number; capped: boolean }>({
     route: 'GET /orders/credit-overrides',
-    key: ['credit-overrides'],
-    live: (b, signal) => b.listCreditOverrides(signal),
-    adapt: (rows) => rows.map(toCreditHoldRow),
+    key: ['credit-overrides', q.customerId ?? '', q.from ?? '', q.to ?? '', q.page, q.limit],
+    live: (b, signal) => b.listCreditOverridePage(q, signal),
+    adapt: (r) => ({ rows: r.items.map(toCreditHoldRow), total: r.total, capped: r.capped }),
+    keepPrevious: true,
   });
 
 /** An order's prices checked now, with cost and margin (pricing:cost_view: the route itself needs it). */
@@ -1414,14 +1273,15 @@ export const usePriceReview = (orderId: string, actorId: string) =>
     noRetry: true,
   });
 
-/** Schedules, recent counts (the waiting ones with their variance lines) and the product groups. */
+/** The counts going into stock and those with held variances (GET /inventory/stocktake/overview); asked again while one goes in. */
 export const useStockTake = () =>
   useSourced<StockTakeView, ApiStockTake>({
     route: 'GET /inventory/stocktake/overview',
     key: ['stock-take'],
     live: (b, signal) => b.getStockTake(signal),
-    lookups: true,
+    lookups: ['users'],
     adapt: (t, lookups) => toStockTake(t, lookups),
+    poll: { ms: 4000, while: (t) => t.approving.length > 0 },
   });
 
 /** This book's godowns, inactive ones too, with what keeps each from being deactivated or moved. */
@@ -1441,21 +1301,21 @@ export function useManageGodowns() {
 }
 
 /** Collection owners (the Tally groups that chase dues) with their totals, and the customers with none. */
-export const useOwners = () =>
+export const useOwners = (includeInactive = false) =>
   useSourced<OwnersView, ApiOwners>({
     route: 'GET /owners',
-    key: ['owners'],
-    live: (b, signal) => b.listOwners(signal),
+    key: ['owners', includeInactive],
+    live: (b, signal) => b.listOwners(signal, includeInactive),
     // No directories: the answer names each owner, and the screens show the name and id alone (owner filters, the
     // customer's owner, reports, the owners screen); this read loaded every customer, item and person for them
     adapt: (o) => toOwners(o),
   });
 
-export const usePriceHistory = (itemId: string | null) =>
+export const usePriceHistory = (itemId: string | null, range: { from: string; to: string } = { from: '', to: '' }) =>
   useSourced<PriceHistoryView, ApiPriceHistory>({
     route: 'GET /inventory/price-lists/:itemId/history',
-    key: ['price-history', itemId],
-    live: (b, signal) => b.getPriceHistory(itemId!, signal),
+    key: ['price-history', itemId, range.from, range.to],
+    live: (b, signal) => b.getPriceHistory(itemId!, signal, range),
     lookups: true,
     adapt: (h, lookups) => toPriceHistory(h, lookups),
     enabled: !!itemId,

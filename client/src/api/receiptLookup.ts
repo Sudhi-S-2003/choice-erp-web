@@ -2,6 +2,7 @@
 // service has no such route, so there a receipt is
 // found by its customer and its day (the narrowest list the service filters), then by its customer alone, then by its day
 // alone, each one page of the newest 100. Pure, so the order of the searches is tested without a server.
+import { addDays, businessDateOf } from '../lib/time';
 
 export interface ReceiptLookup {
   id: string;
@@ -12,15 +13,10 @@ export interface ReceiptLookup {
 
 export type ReceiptSearch = { customerId?: string; from?: string; to?: string; limit: 100; sortBy: 'createdAt'; sortOrder: 'desc' };
 
-const day = (d: Date) => d.toISOString().slice(0, 10);
-
-/** The day before and after (the business day is India's, the time may be UTC): a window of three days round `at`. */
+/** The day before and after the receipt's business day (an instant is read as its day in the business zone): three days round `at`. */
 function around(at: string | null | undefined): { from: string; to: string } | null {
-  if (!at) return null;
-  const base = /^\d{4}-\d{2}-\d{2}$/.test(at) ? new Date(`${at}T12:00:00Z`) : new Date(at);
-  if (Number.isNaN(base.getTime())) return null;
-  const ms = 24 * 60 * 60 * 1000;
-  return { from: day(new Date(base.getTime() - ms)), to: day(new Date(base.getTime() + ms)) };
+  const base = businessDateOf(at);
+  return base ? { from: addDays(base, -1), to: addDays(base, 1) } : null;
 }
 
 /** The searches to try, narrowest first; the caller stops at the first answer that holds the receipt. */

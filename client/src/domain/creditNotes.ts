@@ -87,7 +87,9 @@ export interface InvoiceForCredit {
 export interface ReturnLineView extends ReturnInspectionLine {
   item: Pick<StockItem, 'id' | 'sku' | 'name' | 'primaryUom' | 'uomPrecision'> & { wmLink: NonNullable<StockItem['wmLink']> | null };
   batchNumber: string | null;
-  batches: { id: string; godownId: string; batchNumber: string; expiryDate: string }[];
+  /** S3 A6: the lot of the batch the goods went to (1 for the first). */
+  lot?: number | null;
+  batches: { id: string; godownId: string; batchNumber: string; lot?: number | null; expiryDate: string }[];
 }
 
 export interface ReturnView extends Omit<ReturnInspection, 'lines' | 'status'> {

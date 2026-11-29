@@ -9,7 +9,7 @@ import { Banknote, CheckCircle2, Coins, HandCoins, Lock, Truck, Vault } from 'lu
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { countOf, shortName } from '../../lib/format';
-import { Badge, Button, NumberInput, PageHeader, SectionTitle, Table, TableScroll, TBody, TD, TH, THead, Tooltip, TR, cx } from '../../components/ui';
+import { Badge, Button, NumberInput, PageHeader, SectionTitle, Table, TableScroll, TBody, TD, TextArea, TH, THead, Tooltip, TR, cx } from '../../components/ui';
 import { SkeletonForm, SkeletonMetricGrid } from '../../components/LoadingStates';
 import { LoadFailed } from '../../components/messages';
 import { useActor } from '../../hooks/useActor';
@@ -17,7 +17,8 @@ import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useAction, useCounterDay, useUsers } from '../../hooks/useApi';
 import { useBillingActions } from '../../hooks/useBillingActions';
 import { round2 } from '../../lib/calc';
-import { formatDate, formatDateTime, formatINR } from '../../lib/format';
+import { formatINR } from '../../lib/format';
+import { formatBusinessDate, formatInstant } from '../../lib/time';
 import { DENOMINATIONS, countCash, denominationText, floatBreakdown } from '../../lib/denominations';
 import { expectedCash, type CounterTrip } from '../../domain/counter';
 import { toast } from '../../store/toast';
@@ -51,8 +52,8 @@ export function HandoverRow({ trip, step = 'DRIVER', canReceive = true }: { trip
           {step === 'COLLECTOR' && <Badge tone="amber" className="ml-1">Collector</Badge>}
           <span className="block text-xs text-slate-500">
             {step === 'DRIVER'
-              ? `Collected ${formatINR(trip.cashCollected)} cash${trip.cheques.length > 0 ? ` + ${countOf(trip.cheques.length, 'cheque')} ${formatINR(trip.chequeTotal)}` : ''} · closed ${trip.closedAt ? formatDateTime(trip.closedAt) : ''}`
-              : `Received ${formatINR(expected)} from ${shortName(trip.driver.fullName)} at ${trip.handover ? formatDateTime(trip.handover.at) : ''}${trip.cheques.length > 0 ? ` + ${countOf(trip.cheques.length, 'cheque')} ${formatINR(trip.chequeTotal)}` : ''}`}
+              ? `Collected ${formatINR(trip.cashCollected)} cash${trip.cheques.length > 0 ? ` + ${countOf(trip.cheques.length, 'cheque')} ${formatINR(trip.chequeTotal)}` : ''} · closed ${trip.closedAt ? formatInstant(trip.closedAt) : ''}`
+              : `Received ${formatINR(expected)} from ${shortName(trip.driver.fullName)} at ${trip.handover ? formatInstant(trip.handover.at) : ''}${trip.cheques.length > 0 ? ` + ${countOf(trip.cheques.length, 'cheque')} ${formatINR(trip.chequeTotal)}` : ''}`}
           </span>
         </span>
       </span>
@@ -86,7 +87,7 @@ export function HandoverRow({ trip, step = 'DRIVER', canReceive = true }: { trip
                 </a>
               </Tooltip>
               <span className="min-w-0 flex-1">
-                <b className="font-mono">{c.number}</b> · {c.bankName} · dated {formatDate(c.chequeDate)}
+                <b className="font-mono">{c.number}</b> · {c.bankName} · dated {formatBusinessDate(c.chequeDate)}
                 <span className="block text-slate-500">Receipt {c.receiptNo}</span>
               </span>
               <b className="tabular-nums">{formatINR(c.amount)}</b>
@@ -141,7 +142,7 @@ function ClosingSummary({ closing, closedBy }: { closing: Closing; closedBy: str
     <section className="card p-5">
       <SectionTitle action={<VarianceBadge variance={closing.variance} />}>
         <span className="flex items-center gap-2">
-          <Lock className="h-4 w-4 text-slate-400" /> Counter closed by {closedBy} at {formatDateTime(closing.closedAt)}
+          <Lock className="h-4 w-4 text-slate-400" /> Counter closed by {closedBy} at {formatInstant(closing.closedAt)}
         </span>
       </SectionTitle>
       <div className="grid gap-3 text-sm sm:grid-cols-4">
@@ -237,7 +238,7 @@ export default function CounterClosing() {
       <PageHeader
         eyebrow={`Collections · ${day.counterId}`}
         title="Counter closing"
-        subtitle={`${formatDate(day.date)} — count the change float at opening; at closing set it aside and count the collected cash by denomination. It all moves to office cash.`}
+        subtitle={`${formatBusinessDate(day.date)} — count the change float at opening; at closing set it aside and count the collected cash by denomination. It all moves to office cash.`}
       />
 
       {!countsCash && !day.closing && (
@@ -255,7 +256,7 @@ export default function CounterClosing() {
         </SectionTitle>
         {day.opening ? (
           <p className="flex flex-wrap items-center gap-2 text-sm text-slate-700">
-            <CheckCircle2 className="h-4 w-4 text-emerald-600" /> Counted at opening by {name(day.opening.openedBy)} at {formatDateTime(day.opening.openedAt)}:
+            <CheckCircle2 className="h-4 w-4 text-emerald-600" /> Counted at opening by {name(day.opening.openedBy)} at {formatInstant(day.opening.openedAt)}:
             <span className="text-xs text-slate-500">{denominationText(day.opening.denominations)}</span>
           </p>
         ) : day.closing ? (
@@ -317,7 +318,7 @@ export default function CounterClosing() {
                   {shortName(h.driver.fullName)}
                   {h.collector && <> → {shortName(h.collector.fullName)}</>} · <span className="font-mono text-xs">{h.trip.tripNumber}</span>
                   <span className="text-xs text-slate-400">
-                    received by {name(h.billingReceivedBy ?? h.receivedBy)} at {formatDateTime(h.billingAt ?? h.at)}
+                    received by {name(h.billingReceivedBy ?? h.receivedBy)} at {formatInstant(h.billingAt ?? h.at)}
                   </span>
                   {h.amount !== h.expected && <Badge tone="rose">{formatINR(h.amount - h.expected)} vs collected</Badge>}
                   {h.billingAmount != null && h.billingAmount !== h.amount && <Badge tone="rose">{formatINR(h.billingAmount - h.amount)} vs collector</Badge>}
@@ -388,7 +389,7 @@ export default function CounterClosing() {
             </div>
             <label className="block">
               <span className="label">Closing note {variance !== 0 && counting && <span className="text-rose-600">* required for a variance</span>}</span>
-              <textarea className="input" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. ₹100 short — checked against the day book" />
+              <TextArea minRows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. ₹100 short — checked against the day book" />
             </label>
             <Button
               className="w-full"
@@ -431,7 +432,7 @@ export default function CounterClosing() {
             <TBody>
               {day.history.map((c) => (
                 <TR key={c.id} hover={false}>
-                  <TD nowrap>{formatDate(c.date)}</TD>
+                  <TD nowrap>{formatBusinessDate(c.date)}</TD>
                   <TD numeric className="text-slate-500">
                     {formatINR(c.changeFloat)}
                   </TD>

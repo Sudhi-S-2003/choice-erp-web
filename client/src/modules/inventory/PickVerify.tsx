@@ -3,35 +3,66 @@ import { AlertTriangle, ArrowLeft, Check, CheckCircle2, ChevronDown, PackageChec
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SyncChip } from '../../components/Offline';
-import { Badge, Button, EmptyState, NumberInput, PriorityBadge, StatusBadge, cx } from '../../components/ui';
+import { Badge, HeroStat, Button, EmptyState, NumberInput, PriorityBadge, StatusBadge, TextArea, cx } from '../../components/ui';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { ClaimBar } from '../staff/Handover';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { usePickOrder } from '../../hooks/useApi';
-import { countOf, daysUntil, formatDate, formatExpiry, formatQty } from '../../lib/format';
+import { countOf, formatQty } from '../../lib/format';
+import { daysUntil, formatBusinessDate, formatExpiry } from '../../lib/time';
 import { matchesScan, scannable } from '../../lib/scan';
 import { shortGodown } from '../../lib/godown';
-import { DISCREPANCY_LABELS } from '../../domain/inventory';
+import { batchLabel, DISCREPANCY_LABELS } from '../../domain/inventory';
 import type { OrderLineView } from '../../domain/views';
+import { useLineBatches } from '../../hooks/useGodownPages';
 import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import type { DiscrepancyReason } from '../../types';
 import { askNote } from '../../store/noteDialog';
 import { PhoneReadProblem, PhoneSheetSkeleton, readProblem } from './PhoneSkeletons';
 
-type LineCheck = { mode: 'ok' } | { mode: 'flag'; qty: string; reason: DiscrepancyReason | null; notes: string };
+/** A flagged line; `pickedBatchId` is the batch really picked, asked for WRONG_BATCH only (S3 A7). */
+export type LineCheck = { mode: 'ok' } | { mode: 'flag'; qty: string; reason: DiscrepancyReason | null; notes: string; pickedBatchId?: string | null };
 
-const REASONS: { value: DiscrepancyReason; effect: string }[] = [
+/**
+ * The issue types, as inventory's verify takes them (VerificationResultDto.reason, DiscrepancyReason). S3 A7: WRONG_BRAND_BATCH
+ * became WRONG_BRAND, and WRONG_BATCH needs the batch really picked (the line's item at its godown, any other lot of it).
+ */
+export const PICK_REASONS: { value: DiscrepancyReason; effect: string }[] = [
   { value: 'SHORTAGE', effect: 'Rack count is corrected down by the shortfall.' },
   { value: 'DAMAGED', effect: 'Shortfall is moved to quarantined damaged stock.' },
   { value: 'EXPIRED', effect: 'Shortfall is moved to quarantined damaged stock.' },
-  { value: 'WRONG_BRAND_BATCH', effect: 'Reservation is released; stock count is unchanged.' },
+  { value: 'WRONG_BRAND', effect: 'Reservation is released; stock count is unchanged.' },
+  { value: 'WRONG_BATCH', effect: 'Another batch of this item was picked: choose it below. The reservation is released and billing decides to use that batch or have the right one picked.' },
 ];
+
+/** A flagged line is ready to send: a quantity within the pick, a reason, and for a wrong batch the batch really picked. */
+export function flagReady(requestedQty: number, c: LineCheck): boolean {
+  if (c.mode !== 'flag') return true;
+  const q = Number(c.qty);
+  if (c.qty === '' || !(q >= 0) || q > requestedQty || !c.reason) return false;
+  return c.reason !== 'WRONG_BATCH' || !!c.pickedBatchId;
+}
+
+/** The verify result of one line as the outbox sends it (api/inventoryLive.ts verifyBody drops what the service refuses). */
+export function lineResult(l: Pick<OrderLineView, 'id' | 'requestedQty'>, c: LineCheck | undefined, scannedBarcode?: string) {
+  return c?.mode === 'flag'
+    ? {
+        orderItemId: l.id,
+        verifiedQty: Number(c.qty),
+        isDiscrepancy: true,
+        reason: c.reason ?? undefined,
+        ...(c.reason === 'WRONG_BATCH' && c.pickedBatchId ? { pickedBatchId: c.pickedBatchId } : {}),
+        notes: c.notes,
+      }
+    : { orderItemId: l.id, verifiedQty: l.requestedQty, isDiscrepancy: false, ...(scannedBarcode ? { scannedBarcode } : {}) };
+}
 
 export function ExpiryBadge({ iso }: { iso: string }) {
   const days = daysUntil(iso);
-  if (days < 0) return <Badge tone="rose">Expired {formatExpiry(iso)}</Badge>;
+  // Expired from the expiry day itself (0 days left)
+  if (days <= 0) return <Badge tone="rose">Expired {formatExpiry(iso)}</Badge>;
   if (days <= 30) return <Badge tone="amber">Exp {formatExpiry(iso)} · {days}d left</Badge>;
   return <Badge tone="slate">Exp {formatExpiry(iso)}</Badge>;
 }
@@ -47,6 +78,7 @@ export default function PickVerify() {
   // a recheck is POST /orders/:id/recheck's. Anyone else who opens the pick sees it read-only.
   const canVerify = actor.can(DESK_ACCESS.pickVerify);
   const canRecheckOrder = actor.can(DESK_ACCESS.orderRecheck);
+  const canListBatches = actor.can(DESK_ACCESS.batchesView);
   const navigate = useNavigate();
   const [checks, setChecks] = useState<Record<string, LineCheck>>({});
   const [open, setOpen] = useState<string | null>(null);
@@ -64,12 +96,7 @@ export default function PickVerify() {
         id!,
         {
         // C1: only the lines still to pick; lines kept from an earlier pick keep their verification.
-        verificationResults: order!.items.filter((l) => l.verifiedQty == null).map((l) => {
-          const c = checks[l.id];
-          return c?.mode === 'flag'
-            ? { orderItemId: l.id, verifiedQty: Number(c.qty), isDiscrepancy: true, reason: c.reason ?? undefined, notes: c.notes }
-            : { orderItemId: l.id, verifiedQty: l.requestedQty, isDiscrepancy: false, ...(scanned[l.id] ? { scannedBarcode: scanned[l.id] } : {}) };
-        }),
+        verificationResults: order!.items.filter((l) => l.verifiedQty == null).map((l) => lineResult(l, checks[l.id], scanned[l.id])),
         },
         actor.id,
       ],
@@ -158,11 +185,9 @@ export default function PickVerify() {
 
   const lines = order.items.filter((l) => l.verifiedQty == null).sort((a, b) => a.godownId.localeCompare(b.godownId));
   const kept = order.items.filter((l) => l.verifiedQty != null);
-  const flagValid = (l: OrderLineView, c: LineCheck) => {
-    if (c.mode !== 'flag') return true;
-    const q = Number(c.qty);
-    return c.qty !== '' && q >= 0 && q <= l.requestedQty && !!c.reason;
-  };
+  const flagValid = (l: OrderLineView, c: LineCheck) => flagReady(l.requestedQty, c);
+  // WRONG_BATCH names the batch really picked, from the item's batches at the godown (GET /inventory/batches)
+  const reasons = canListBatches ? PICK_REASONS : PICK_REASONS.filter((r) => r.value !== 'WRONG_BATCH');
   const allDone = lines.every((l) => checks[l.id] && flagValid(l, checks[l.id]));
   const anyFlag = lines.some((l) => checks[l.id]?.mode === 'flag');
   const doneCount = lines.filter((l) => checks[l.id] && flagValid(l, checks[l.id])).length;
@@ -205,12 +230,7 @@ export default function PickVerify() {
         }
         title={order.customer.name}
         right={
-          <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="font-display text-2xl font-semibold leading-none">
-              {doneCount}/{lines.length}
-            </div>
-            <div className="text-[11px] uppercase tracking-wider text-white/70">checked</div>
-          </div>
+          <HeroStat label="checked" value={<>{doneCount}/{lines.length}</>} />
         }
       />
       <MobileSheet wide>
@@ -218,7 +238,7 @@ export default function PickVerify() {
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
           <PriorityBadge priority={order.priority} />
           <Badge tone={order.deliveryRequired ? 'blue' : 'rose'}>{order.deliveryRequired ? 'Route delivery' : 'Counter pickup — customer waiting'}</Badge>
-          <span>Wanted by {formatDate(order.wantedBy)}</span>
+          <span>Wanted by {formatBusinessDate(order.wantedBy)}</span>
         </div>
         <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100">
           <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${(doneCount / lines.length) * 100}%` }} />
@@ -305,7 +325,7 @@ export default function PickVerify() {
                   </div>
                   {l.batch && (
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
-                      <Badge tone="slate">Batch: {l.batch.batchNumber}</Badge>
+                      <Badge tone="slate">Batch: {batchLabel(l.batch)}</Badge>
                       <ExpiryBadge iso={l.batch.expiryDate} />
                     </div>
                   )}
@@ -374,7 +394,7 @@ export default function PickVerify() {
                       <fieldset>
                         <legend className="label text-rose-700">Issue type</legend>
                         <div className="grid gap-2">
-                          {REASONS.map((r) => (
+                          {reasons.map((r) => (
                             <label
                               key={r.value}
                               className={cx(
@@ -397,11 +417,12 @@ export default function PickVerify() {
                           ))}
                         </div>
                       </fieldset>
+                      {c.reason === 'WRONG_BATCH' && <WrongBatchChoice line={l} value={c.pickedBatchId ?? null} onChange={(pickedBatchId) => setCheck(l.id, { ...c, pickedBatchId })} />}
                       <label className="block">
                         <span className="label text-rose-700">Worker notes (optional)</span>
-                        <textarea
-                          className="input text-base"
-                          rows={2}
+                        <TextArea
+                          large
+                          minRows={2}
                           value={c.notes}
                           onChange={(e) => setCheck(l.id, { ...c, notes: e.target.value })}
                           placeholder="3 packs packaging torn in freezer FZ-02"
@@ -438,3 +459,53 @@ export default function PickVerify() {
   );
 }
 
+
+/**
+ * WRONG_BATCH (S3 A7): the batch really picked, chosen from the item's batches at the line's godown (GET /inventory/batches),
+ * the line's own batch left out. Expired and reserved batches are listed too: what was picked is always recorded. Each choice
+ * is a 48 px radio row (arrow keys move between them; a tap chooses).
+ */
+function WrongBatchChoice({ line, value, onChange }: { line: OrderLineView; value: string | null; onChange: (batchId: string) => void }) {
+  const q = useLineBatches(line.itemId, line.godownId);
+  const others = (q.data ?? []).filter((b) => b.id !== line.batchId);
+  const name = `picked-batch-${line.id}`;
+  return (
+    <fieldset>
+      <legend className="label text-rose-700">Batch that was picked instead</legend>
+      {q.isLoading ? (
+        <p className="text-sm text-slate-600" role="status">
+          Reading the batches of {line.item.name} in {shortGodown(line.godown.name)}…
+        </p>
+      ) : q.error ? (
+        <p className="text-sm text-rose-700" role="alert">
+          The batches could not be read, so a wrong batch cannot be named now. Check the connection, or choose another issue type.{' '}
+          <button type="button" className="min-h-[48px] font-semibold underline" onClick={() => void q.refetch()}>
+            Try again
+          </button>
+        </p>
+      ) : others.length === 0 ? (
+        <p className="text-sm text-slate-700">
+          {line.item.name} has no other batch with stock in {shortGodown(line.godown.name)}. Choose another issue type, such as a shortage.
+        </p>
+      ) : (
+        <div className="grid gap-2">
+          {others.map((b) => (
+            <label
+              key={b.id}
+              className={cx('flex min-h-[48px] cursor-pointer items-center gap-3 rounded-lg border bg-white px-3 py-2.5', value === b.id ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-200')}
+            >
+              <input type="radio" name={name} className="h-4 w-4 text-rose-600" checked={value === b.id} onChange={() => onChange(b.id)} />
+              <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span className="font-mono text-sm font-semibold text-slate-800">{batchLabel(b)}</span>
+                <ExpiryBadge iso={b.expiryDate} />
+                <span className="text-xs text-slate-600">
+                  {formatQty(b.physical, line.item.uomPrecision)} {line.item.primaryUom} on the shelf
+                </span>
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+    </fieldset>
+  );
+}

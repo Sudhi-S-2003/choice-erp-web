@@ -201,7 +201,7 @@ describe('the answers read as the screens views', () => {
     const l: ApiSupplierLedger = {
       supplier: {
         id: 'sup-6', code: 'SUP-006', name: 'S', tallyName: null, gstin: '32ZZ', stateCode: '32', address: 'a', city: 'c', phone: '0', email: 'e', paymentTermsDays: 45, openingBalance: 0, openingAsOf: '2026-11-11',
-        sisterCompany: null, interState: false, outstanding: 146, overdue: 0, oldestOverdueDays: 0, openBills: 1, awaitingAcceptance: 0, nextDue: '2026-12-26', lastPaymentAt: null, openPos: 0, createdAt: '2026-11-11T05:08:20.302Z',
+        sisterCompany: null, active: true, interState: false, outstanding: 146, overdue: 0, oldestOverdueDays: 0, openBills: 1, awaitingAcceptance: 0, nextDue: '2026-12-26', lastPaymentAt: null, openPos: 0, createdAt: '2026-11-11T05:08:20.302Z',
       },
       closingBalance: 146,
       buckets: [{ key: 'CURRENT', label: 'Not yet due', amount: 146, bills: 1 }],

@@ -2,7 +2,7 @@
 // Company rows of types/index.ts, and the numbering row below). hooks/useApi.ts calls these.
 //
 // Where the API and the screens name things differently, this is the one place that says how they meet:
-// - price levels: the API's CASH_AND_CARRY, RETAIL and LULU are the screens' 'Cash & Carry', 'Retail' and 'Lulu';
+// - price levels are their codes (P6e); domain/priceLevels.ts names them.
 // - invoice series: the API keys them by prefix (CW, CR, CLU in CTL; FW, FR, FLU in FS), the screens by channel (INST,
 //   RET, LULU); the API's internal series (CMD, CTR, PCV, ADJ, WO, REL, SCN, NPR, NTC) have no row on the screens;
 // - cost: billing's answers leave lastPurchaseRate out; it reads 0 here, and every screen that shows cost checks
@@ -10,7 +10,8 @@
 // - a godown's companyId is the book's code (CTL, FS), as the API sends it.
 import type { CustomerView, ItemView } from '../domain/views';
 import type { EditableSeries } from '../domain/schemas';
-import type { Channel, ChannelSource, Company, CompanyCode, CustomerType, Godown, GodownTallyPosting, ItemBatch, PriceLevel, WmLink } from '../types';
+import type { Channel, ChannelSource, Company, CompanyCode, CustomerType, Godown, GodownTallyPosting, ItemBatch, WmLink } from '../types';
+import { isExpired } from '../lib/time';
 import { listAllBatches } from './inventory';
 import { getCompanies, getCurrentCompany, getCustomer, getItem, getNumbering, listCustomers, listGodowns, listItems, listItemStockPage, PICKER_PAGE, searchCustomers } from './masters';
 import type { LiveCompany, LiveCustomer, LiveGodown, LiveItem, LiveItemDetail, LiveNumbering, LivePrintedCompany } from './masters';
@@ -38,19 +39,10 @@ const COMPANY_CODES = ['CTL', 'FS'] as const satisfies readonly CompanyCode[];
 const WM_LINKS = ['EXACT', 'NORMALISED', 'MANUAL', 'WM_ONLY'] as const satisfies readonly WmLink[];
 const TALLY_POSTINGS = ['MAIN_LOCATION', 'WM_ITEMS'] as const satisfies readonly GodownTallyPosting[];
 
-/** The API's price-level codes and the screens' names for them. */
-const LEVEL_FROM_API: Readonly<Partial<Record<string, PriceLevel>>> = {
-  INSTITUTIONAL: 'INSTITUTIONAL',
-  CASH_AND_CARRY: 'Cash & Carry',
-  RETAIL: 'Retail',
-  LULU: 'Lulu',
-  MRP: 'MRP',
-};
-
 /** The API's invoice series (by prefix, both books) and the screens' series keys (by channel). */
 const INVOICE_SERIES: Readonly<Partial<Record<string, EditableSeries>>> = { CW: 'INST', FW: 'INST', CR: 'RET', FR: 'RET', CLU: 'LULU', FLU: 'LULU' };
 /** The other series both name alike. */
-const SAME_SERIES = ['CN', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY'] as const satisfies readonly EditableSeries[];
+const SAME_SERIES = ['CN', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY', 'SCN', 'NPR', 'NTC'] as const satisfies readonly EditableSeries[];
 
 const orEmpty = (value: string | null | undefined) => value ?? '';
 
@@ -72,7 +64,12 @@ export function toCustomerView(c: LiveCustomer): CustomerView {
     creditLimit: c.creditLimit,
     currentOutstanding: c.currentOutstanding,
     creditDays: c.creditDays,
-    defaultPriceLevel: LEVEL_FROM_API[c.defaultPriceLevel] ?? 'INSTITUTIONAL',
+    creditCycle: c.creditCycle,
+    // 0.1.0 (A7): absent from an older service, so the screens say nothing rather than "no minimum"
+    ...(c.minShelfLifeDays != null ? { minShelfLifeDays: c.minShelfLifeDays } : {}),
+    active: c.active,
+    priceLevelId: c.priceLevelId ?? null,
+    priceLevelCode: c.priceLevelCode ?? null,
     email: c.email ?? null,
     sisterCompany: c.sisterCompany ? oneOf(COMPANY_CODES, c.sisterCompany, 'CTL') : null,
     tallyName: c.tallyName ?? null,
@@ -95,10 +92,7 @@ export function toCustomerView(c: LiveCustomer): CustomerView {
 
 function prices(item: LiveItem): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const [code, price] of Object.entries(item.prices)) {
-    const level = LEVEL_FROM_API[code];
-    if (level && price != null) out[level] = price;
-  }
+  for (const [code, price] of Object.entries(item.prices)) if (price != null) out[code] = price;
   return out;
 }
 
@@ -117,6 +111,7 @@ export function toItemView(item: LiveItem | LiveItemDetail): ItemView {
           itemId: item.id,
           godownId: b.godown.id,
           batchNumber: b.batchNumber,
+          ...(b.lot !== undefined ? { lot: b.lot } : {}),
           expiryDate: b.expiryDate,
           qtyPhysical: b.physical,
           qtyReservedInProgress: b.reserved,
@@ -141,7 +136,9 @@ export function toItemView(item: LiveItem | LiveItemDetail): ItemView {
     wmLink: item.wmLink ? oneOf(WM_LINKS, item.wmLink, 'MANUAL') : null,
     wmCheck: item.wmCheck ?? false,
     wmNote: item.wmNote ?? null,
+    brandId: item.brandId ?? null,
     brand: item.brand ?? null,
+    categoryId: item.categoryId ?? null,
     category: item.category ?? null,
     dormant: item.dormant,
     prices: prices(item),
@@ -149,6 +146,9 @@ export function toItemView(item: LiveItem | LiveItemDetail): ItemView {
     totalAvailable: item.stock.totalAvailable,
     batches,
     nextExpiry: 'nextExpiry' in item ? (item.nextExpiry ?? null) : null,
+    // 0.1.0 (A8): the item search's near-expiry badge (the earliest unexpired batch with free stock in the godown asked for);
+    // absent on an item read by id, and from an older service
+    ...(item.earliestDaysLeft !== undefined ? { earliestExpiry: item.earliestExpiry ?? null, earliestDaysLeft: item.earliestDaysLeft } : {}),
   };
 }
 
@@ -169,7 +169,7 @@ export function toGodown(g: LiveGodown): Godown {
 }
 
 export function toCompany(c: LiveCompany): Company {
-  return { ...toPrintedCompany(c), id: c.id, tallyName: c.tallyName ?? undefined };
+  return { ...toPrintedCompany(c), id: c.id, tallyName: c.tallyName ?? undefined, pincode: c.pincode ?? undefined, businessTimeZone: c.businessTimeZone };
 }
 
 /** The open book's seller block (GET /compliance/companies/current). It has no row id, so the book's code stands in. */
@@ -207,7 +207,8 @@ export function toNumberingRows(n: LiveNumbering): NumberingRow[] {
 // ---------------------------------------------------------------- the calls, as the screens read them
 
 export const liveMasters = {
-  customers: async (search: string, signal?: AbortSignal) => (await listCustomers(search, signal)).map(toCustomerView),
+  // The directory that names documents: deactivated customers too (M3), so their old orders and invoices keep the details
+  customers: async (search: string, signal?: AbortSignal) => (await listCustomers(search, signal, { includeInactive: true })).map(toCustomerView),
   customer: async (customerId: string, signal?: AbortSignal) => toCustomerView(await getCustomer(customerId, signal)),
   // The list carries no batches: they come from GET /inventory/batches (every batch with stock), so the batch pickers
   // (damage, stock documents, transfers) and the near-expiry chips work. `withBatches` is false for a role that may not
@@ -218,12 +219,13 @@ export const liveMasters = {
     const [items, batches] = await Promise.all([listItems(search, signal), batchRows]);
     const byItem = new Map<string, ItemBatch[]>();
     for (const b of batches) {
-      const row: ItemBatch = { id: b.id, itemId: b.item.id, godownId: b.godown.id, batchNumber: b.batchNumber, expiryDate: b.expiryDate, qtyPhysical: b.physical, qtyReservedInProgress: b.reserved, qtyQuarantinedDamaged: b.quarantined };
+      const row: ItemBatch = { id: b.id, itemId: b.item.id, godownId: b.godown.id, batchNumber: b.batchNumber, lot: b.lot, expiryDate: b.expiryDate, qtyPhysical: b.physical, qtyReservedInProgress: b.reserved, qtyQuarantinedDamaged: b.quarantined };
       byItem.set(row.itemId, [...(byItem.get(row.itemId) ?? []), row]);
     }
     return items.map((i) => {
       const own = byItem.get(i.id) ?? [];
-      const selling = own.filter((b) => b.qtyPhysical - b.qtyReservedInProgress - b.qtyQuarantinedDamaged > 0).sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+      // Where the next pick goes: free stock in a batch that has not expired (an expired batch is never allocated)
+      const selling = own.filter((b) => b.qtyPhysical - b.qtyReservedInProgress - b.qtyQuarantinedDamaged > 0 && !isExpired(b.expiryDate)).sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
       return { ...toItemView(i), batches: own, nextExpiry: selling[0]?.expiryDate ?? null };
     });
   },
@@ -231,11 +233,11 @@ export const liveMasters = {
   // Searchable pickers in the screens' shapes: one page of matches per term (billing's order entry, credit notes)
   customerPicker: async (search: string, signal?: AbortSignal) => {
     const r = await searchCustomers(search, signal);
-    return { rows: r.rows.map(toCustomerView), total: r.total };
+    return { rows: r.rows.map(toCustomerView), total: r.total, capped: r.capped };
   },
-  itemPicker: async (search: string, f: { brand?: string; category?: string; showDormant?: boolean }, signal?: AbortSignal) => {
-    const r = await listItemStockPage({ page: 1, limit: PICKER_PAGE, search, brand: f.brand || undefined, category: f.category || undefined, showDormant: f.showDormant ?? false }, signal);
-    return { rows: r.rows.map(toItemView), total: r.total };
+  itemPicker: async (search: string, f: { showDormant?: boolean; godownId?: string }, signal?: AbortSignal) => {
+    const r = await listItemStockPage({ page: 1, limit: PICKER_PAGE, search, showDormant: f.showDormant ?? false, godownId: f.godownId || undefined }, signal);
+    return { rows: r.rows.map(toItemView), total: r.total, capped: r.capped };
   },
   godowns: async (signal?: AbortSignal) => (await listGodowns(signal)).map(toGodown),
   companies: async (signal?: AbortSignal) => (await getCompanies(signal)).map(toCompany),

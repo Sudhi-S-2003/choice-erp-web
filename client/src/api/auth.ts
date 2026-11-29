@@ -16,6 +16,12 @@ export const MeSchema = z.object({
   roles: z.array(RoleRef),
   permissions: z.array(z.string()),
   companies: z.array(z.string()),
+  // P9 (choice-doc plans/DATES-AND-TIME.md section 12): the company's IANA business zone, which decides the day, and the
+  // person's display zone (the business zone when they have not chosen one), which decides how times are shown
+  businessTimeZone: z.string(),
+  displayTimeZone: z.string(),
+  // True when the person chose a display zone (even one equal to the business zone); false when it follows the company
+  displayTimeZoneSet: z.boolean(),
   currentSession: z
     .object({
       id: z.string(),
@@ -72,3 +78,7 @@ export const authApi = {
   resetPassword: (input: { identifier: string; code: string; newPassword: string }) =>
     request(ENDPOINTS.auth.resetPassword, { body: input, schema: MessageSchema }),
 };
+
+/** The person's zones, as GET /auth/me and PATCH /auth/me/preferences both give them (the zone as auth stores it, Temporal's spelling). */
+export const TimeZonePreferenceSchema = MeSchema.pick({ businessTimeZone: true, displayTimeZone: true, displayTimeZoneSet: true });
+export type TimeZonePreference = z.infer<typeof TimeZonePreferenceSchema>;

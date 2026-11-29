@@ -1,11 +1,11 @@
-// The supervisor's opening balances, banks and heads, World Market links and an item's movements, without a server: each
+// The supervisor's opening balances, banks and heads and an item's movements, without a server: each
 // kind reaches its owner's route with the body that service takes, and the answers (shaped as the staging traces) parse.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
 import { configureClient } from './client';
 import { getItemMovements } from './inventory';
 import { getOpeningStatus, postOpening, previewOpening } from './opening';
-import { listWorldMarketLinks, saveBank } from './settings';
+import { saveBank } from './settings';
 
 let fetchMock: ReturnType<typeof vi.fn>;
 const sent = (call = 0) => JSON.parse((fetchMock.mock.calls[call][1] as RequestInit).body as string);
@@ -97,25 +97,15 @@ describe('banks, World Market links and movements', () => {
     expect('id' in body).toBe(false);
   });
 
-  it('reads every page of the World Market review', async () => {
-    const row = { itemId: 'i1', sku: 'S1', name: 'Mayo', primaryUom: 'Kg', dormant: false, link: 'NORMALISED', mainTallyName: 'MAYO', wmTallyName: 'WM-MAYO', check: true, note: null, stockMain: 2, stockWm: 1 };
-    const counts = { EXACT: 0, NORMALISED: 2, MANUAL: 0, WM_ONLY: 0, NONE: 0, check: 2 };
-    answer({ applies: true, counts, items: [row], pagination: page(1, 2, 2) });
-    answer({ applies: true, counts, items: [{ ...row, itemId: 'i2' }], pagination: page(2, 2, 2) });
-    const w = await listWorldMarketLinks();
-    expect(w.rows.map((r) => r.itemId)).toEqual(['i1', 'i2']);
-    expect(urlOf(1).searchParams.get('page')).toBe('2');
-  });
-
-  it('a long history shows its newest pages, the balance before them worked back', async () => {
+  it('a movement history reads one page, newest first, the balance before it worked back', async () => {
     const item = { id: 'it1', sku: 'CTL1006', name: 'Item', uom: 'Tin', uomPrecision: 0 };
     const mv = (id: string, delta: number, balanceAfter: number) => ({ id, timestamp: '2026-11-11T05:37:28.724Z', type: 'INWARD', label: 'Received (purchase)', ref: 'GRN-1', godownId: 'g1', batchNumber: 'B1', delta, quarantinedDelta: 0, batchBalanceAfter: balanceAfter, balanceAfter, note: null, createdBy: 'u', createdByName: 'Manoj' });
-    const body = (n: number) => ({ item, godownId: null, openingBalance: 0, closingBalance: 70, items: [mv(`m${n}`, 10, n * 10)], pagination: page(n, 7, 700), nextCursor: null });
-    for (const n of [1, 3, 4, 5, 6, 7]) answer(body(n));
-    const m = await getItemMovements('it1', null);
-    expect(fetchMock.mock.calls.map((_, i) => urlOf(i).searchParams.get('page'))).toEqual(['1', '3', '4', '5', '6', '7']);
-    expect(m.rows.map((r) => r.id)).toEqual(['m3', 'm4', 'm5', 'm6', 'm7']);
-    expect(m.opening).toBe(20);
-    expect(m.total).toBe(700);
+    answer({ item, godownId: null, openingBalance: 0, closingBalance: 70, items: [mv('m7', 10, 70), mv('m6', 10, 60)], pagination: { ...page(1, 500, 1000), totalCapped: true }, nextCursor: 'c2' });
+    const m = await getItemMovements('it1', null, 1, 2);
+    expect(Object.fromEntries(urlOf(0).searchParams)).toEqual({ page: '1', limit: '2', sortOrder: 'desc' });
+    expect(m.rows.map((r) => r.id)).toEqual(['m7', 'm6']);
+    expect(m.opening).toBe(50);
+    expect(m.total).toBe(1000);
+    expect(m.capped).toBe(true);
   });
 });

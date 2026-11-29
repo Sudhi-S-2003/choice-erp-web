@@ -19,6 +19,12 @@ export const PUBLIC_AUTH_PATHS = [
 const NO_REFRESH_PATHS: readonly string[] = [...PUBLIC_AUTH_PATHS, ENDPOINTS.auth.changePassword];
 
 export const isPublicAuthPath = (path: string) => (PUBLIC_AUTH_PATHS as readonly string[]).includes(stripQuery(path));
+/**
+ * Routes whose COMPANY_NOT_ALLOWED speaks of the OTHER book the action reaches (one Tally holding both companies, an app for a
+ * book the admin does not hold), not of the book on screen: the sentence shows and the book stays.
+ */
+const OTHER_BOOK_PATHS = [/^\/tally\/connections\/[^/]+\/(resume|release)$/, /^\/auth\/external-clients$/];
+
 const stripQuery = (path: string) => path.split('?')[0];
 
 export type Decision =
@@ -46,7 +52,7 @@ export function decide(status: number, code: string, path: string, alreadyRetrie
   }
   if (status === 403) {
     if (code === 'AUTH_PASSWORD_CHANGE_REQUIRED') return 'set-own-password';
-    if (code === 'COMPANY_NOT_ALLOWED') return 'reset-company';
+    if (code === 'COMPANY_NOT_ALLOWED') return OTHER_BOOK_PATHS.some((re) => re.test(p)) ? 'show' : 'reset-company';
     if (code === 'Forbidden') return 'forbidden';
     return 'show';
   }

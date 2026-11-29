@@ -1,4 +1,4 @@
-// The billing screens' later live calls, without a server: who owes what (GET /receivables, every page), the
+// The billing screens' later live calls, without a server: a receivables row in the screens' shape, the
 // customer's channel and owner, the supervisor's trip overrides and their options. Answers are shaped as the staging traces
 // (choice-doc/api-integration: customer-receivables-service/receivables.md, customers.md; logistics-dispatch-service/dispatch.md).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,7 +8,7 @@ import { configureClient } from './client';
 import { addStop, getOverrideOptions, moveStop, removeStop, stopRemovedMessage } from './logistics';
 import { toOverrideOptions } from './logisticsViews';
 import { toCustomerView } from './masterViews';
-import { assignCustomerOwner, listReceivables, setCustomerChannel } from './receivables';
+import { assignCustomerOwner, setCustomerChannel } from './receivables';
 
 let fetchMock: ReturnType<typeof vi.fn>;
 const JSON_TYPE = { 'Content-Type': 'application/json' };
@@ -30,8 +30,8 @@ const customer = {
   id: 'cust-002', companyId: 'CTL', code: 'CUST-002', name: 'ABC Food Services', customerType: 'HORECA', channel: 'INSTITUTIONAL', channelSource: 'DEFAULT',
   seriesPrefix: 'CW', sisterCompany: null, ownerId: 'own-lekha', owner: { id: 'own-lekha', name: 'Lekha', title: null, tallyGroup: 'LEKHA', staffUserId: null },
   tallyName: null, tallyGroup: 'LEKHA', tallyGroupPending: null, gstin: '32AAJFO9812K1ZZ', address: 'Kazhakkoottam', area: 'Kazhakkoottam', pincode: '695582',
-  distanceKm: 18, phone: '+91 98470 11223', stateCode: '32', creditLimit: 500000, currentOutstanding: 493023, availableCredit: 6977, isOverdue: true, creditDays: 30,
-  defaultPriceLevel: 'CASH_AND_CARRY', email: null,
+  distanceKm: 18, phone: '+91 98470 11223', stateCode: '32', creditLimit: 500000, currentOutstanding: 493023, availableCredit: 6977, isOverdue: true, creditDays: 30, creditCycle: null, active: true,
+  priceLevelId: null, priceLevelCode: null, email: null,
   standing: { stage: 'WARN', reasons: ['overdue'], applies: true, limit: 500000, outstanding: 493023, overdueAmount: 138950, oldestOverdueDays: 9, available: 6977, orderAmount: 0, projected: 493023, availableAfter: 6977, utilisationPct: 98.6, bills: [] },
   updatedAt: '2026-11-11T04:07:56.452Z',
 };
@@ -42,22 +42,15 @@ const buckets = [
   { key: 'D16_30', label: '16–30 days', amount: 0, bills: 0 },
   { key: 'D30_PLUS', label: '30+ days', amount: 0, bills: 0 },
 ];
-const row = { customer, customerId: 'cust-002', code: 'CUST-002', name: 'ABC Food Services', onAccount: 0, buckets, overdueAmount: 138950, oldestOverdueDays: 9, riskScore: 1250550, openBills: 4, lastReceiptAt: null, stage: 'WARN' };
+const row = { customer, customerId: 'cust-002', code: 'CUST-002', name: 'ABC Food Services', active: true, onAccount: 0, buckets, overdueAmount: 138950, oldestOverdueDays: 9, riskScore: 1250550, openBills: 4, lastReceiptAt: null, stage: 'WARN' };
 
 describe('GET /receivables', () => {
-  it('reads every page, 100 at a time, and gives each row its customer in the directory shape', async () => {
-    answer({ summary: {}, items: [row], pagination: page(1, true) });
-    answer({ summary: {}, items: [{ ...row, customer: { ...customer, id: 'cust-003' }, lastReceiptAt: '2026-11-10T10:00:00.000Z' }], pagination: page(2, false) });
-    const rows = await listReceivables();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(urlOf(0).pathname).toBe('/api/receivables');
-    expect(urlOf(1).searchParams.get('page')).toBe('2');
-    expect(urlOf(1).searchParams.get('limit')).toBe('100');
-    const view = toReceivableRow(rows[0], toCustomerView(rows[0].customer));
+  // 29 Nov 2026: the whole-list read (listReceivables, every page) had no caller and was removed; the screens read one page
+  it('gives each row its customer in the directory shape', () => {
+    const view = toReceivableRow(row as Parameters<typeof toReceivableRow>[0], toCustomerView(customer as Parameters<typeof toCustomerView>[0]));
     expect(view).toMatchObject({ overdueAmount: 138950, openBills: 4, lastReceiptAt: null });
     expect(view.customer).toMatchObject({ id: 'cust-002', channel: 'INSTITUTIONAL', owner: { name: 'Lekha' } });
     expect(view.buckets.map((b) => b.key)).toEqual(['CURRENT', 'D0_7', 'D8_15', 'D16_30', 'D30_PLUS']);
-    expect(rows[1].lastReceiptAt).toBe('2026-11-10T10:00:00.000Z');
   });
 });
 
@@ -122,15 +115,12 @@ describe("the supervisor's trip overrides", () => {
     expect(view.addableTotal).toBe(51);
   });
 
-  it('an older service that refuses addablePage is asked again without it', async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ success: false, error: { code: 'Bad Request', message: 'property addablePage should not exist, property addableLimit should not exist' } }), { status: 400, headers: JSON_TYPE }),
-    );
-    answer({ items: [], pagination: page(1, false), addable: [staging] });
-    const view = toOverrideOptions(await getOverrideOptions({ page: 1, limit: 25, addablePage: 1, addableLimit: 25 }));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(Object.fromEntries(urlOf(1).searchParams)).toEqual({ page: '1', limit: '25' });
+  it('the orders that can be added, read alone, page by a page and a cursor of their own', async () => {
+    answer({ items: [], pagination: page(1, false), addable: [staging], addablePagination: { ...page(1, false), totalItems: 1, limit: 25 }, addableNextCursor: null });
+    const view = toOverrideOptions(await getOverrideOptions({ page: 1, limit: 1, addablePage: 1, addableLimit: 25 }));
+    expect(Object.fromEntries(urlOf(0).searchParams)).toEqual({ limit: '1', addableLimit: '25', addablePage: '1' });
     expect(view.addable.map((o) => o.id)).toEqual(['o9']);
+    expect(view.addableTotal).toBe(1);
   });
 
   it('add, move and remove a stop send only what the service takes', async () => {

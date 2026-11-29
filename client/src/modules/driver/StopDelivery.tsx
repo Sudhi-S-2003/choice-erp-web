@@ -15,6 +15,7 @@ import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import { DriverHeader, PaymentBadge, useActiveTrip } from './RunSheet';
 import { PhoneReadProblem, PhoneSheetSkeleton, readProblem } from '../inventory/PhoneSkeletons';
+import { businessToday } from '../../lib/time';
 
 /** Opens the hidden camera input: a real button, so Tab and Enter reach it as well as a tap (a label is not a Tab stop). */
 function PickPhoto({ input, className, children }: { input: string; className: string; children: ReactNode }) {
@@ -83,7 +84,7 @@ export default function StopDelivery() {
   const [chq, setChq] = useState('');
   const [chqNo, setChqNo] = useState('');
   const [chqBank, setChqBank] = useState('');
-  const [chqDate, setChqDate] = useState(() => new Date().toLocaleDateString('en-CA'));
+  const [chqDate, setChqDate] = useState(() => businessToday());
   const [chqPhoto, setChqPhoto] = useState<string | null>(null);
   const [busyCheque, setBusyCheque] = useState(false);
 

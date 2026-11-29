@@ -4,14 +4,23 @@
 // the filtered figures (`filtered`) beside the book's; an older service refuses them and the screen says so.
 // A2: collection owners — a filter (with "My customers" for a person linked to an owner), totals by owner with
 // CSV, and the supervisor's bulk assign (select or filter customers → owner, with a reason; audited).
+// M3 (release 0.1.0): a deactivated customer is listed, marked Inactive, while it still owes money; "Show inactive"
+// (?inactive=1, GET /receivables includeInactive=true) lists the ones that owe nothing too.
+// 27 Nov 2026: one filter bar (the shared SearchFilterBar) in place of the hand-made row: the search (now in the address, ?q=),
+// the owner, the age (?bucket=, also set by the ageing tiles), "Overdue only" (?overdue=1) and "Show inactive", with the
+// count and one Clear filters; an empty filtered list offers Clear filters too.
 import { useQueryClient } from '@tanstack/react-query';
-import { BookUser, ChevronRight, Download, Search, Upload, UserCheck, UserPlus, X } from 'lucide-react';
+import { BookUser, ChevronRight, Download, Upload, UserCheck, UserPlus } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import type { OwnerTotalsView } from '../../api/adminViews';
 import type { ReceivableRowView } from '../../api/billingViews';
 import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
-import { Badge, Button, CreditStageBadge, EmptyState, PageHeader, ResultsRegion, Table, TableScroll, TBody, TD, TH, THead, Tooltip, TR, cx } from '../../components/ui';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { flag, id as idSpec, oneOf, text, useListFilters } from '../../hooks/useListFilters';
+import { withParam } from '../../domain/listParams';
+import { Badge, Button, ButtonKey, CreditStageBadge, PageHeader, ResultsRegion, Table, TableScroll, TBody, TD, TH, THead, Tooltip, TR, cx } from '../../components/ui';
 import { SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed, Notice } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
@@ -29,11 +38,15 @@ import { CustomerForm, ImportCustomers } from './CustomerMaster';
 import { CUSTOMER_COLUMNS } from './columns';
 import { round2 } from '../../lib/calc';
 import { csvFileName, downloadCsv, toCsv } from '../../lib/csv';
-import { countOf, formatDate, formatINR, plural } from '../../lib/format';
+import { countOf, formatINR, plural } from '../../lib/format';
+import { formatBusinessDate } from '../../lib/time';
 import { CHANNEL_LABEL } from '../../domain/channels';
+import { termsOf } from '../../domain/creditTerms';
 import { AGE_BUCKETS, type AgeBucket } from '../../domain/collections';
-import { ownerLabel, UNASSIGNED, UNASSIGNED_GROUP } from '../../domain/owners';
+import { ownerHistoryLabel, ownerLabel, UNASSIGNED, UNASSIGNED_GROUP } from '../../domain/owners';
 import type { CustomerType } from '../../types';
+import { stepsOnly } from '../../api/paging';
+import { TallyFreshness } from '../../components/TallyFreshness';
 
 export const CUSTOMER_TYPE_LABEL: Record<CustomerType, string> = { HORECA: 'HoReCa', SUPERMARKET: 'Supermarket', RETAIL: 'Retail', WALKIN: 'Walk-in' };
 
@@ -53,25 +66,67 @@ const NO_ROWS: ReceivableRowView[] = [];
 
 const loadLive = () => import('../../api/billingLive');
 
+/**
+ * The customer column: the name (a link, so the row opens from the keyboard too), its code, type, channel and terms in words,
+ * and, for a deactivated customer (M3), a plain Inactive mark and why it is listed.
+ */
+export function CustomerCell({ row: r }: { row: ReceivableRowView }) {
+  return (
+    <span className="min-w-0">
+      <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <Link to={`/billing/customers/${r.customer.id}`} onClick={(e) => e.stopPropagation()} className="font-medium text-slate-900 hover:text-brand-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
+          {r.customer.name}
+        </Link>
+        {!r.active && <Badge tone="rose">Inactive</Badge>}
+      </span>
+      <span className="block text-xs text-slate-500">
+        {r.customer.code} · {CUSTOMER_TYPE_LABEL[r.customer.customerType]} · {CHANNEL_LABEL[r.customer.channel]} ({r.customer.seriesPrefix}) · {termsOf(r.customer)}
+      </span>
+      {!r.active && (
+        <span className="block text-xs text-rose-700">Deactivated: no new orders{r.customer.currentOutstanding > 0 ? '; listed while it still owes money' : ''}.</span>
+      )}
+    </span>
+  );
+}
+
 export default function Customers() {
-  const { data: ownerData } = useOwners();
-  const owners = useMemo(() => ownerData?.owners ?? [], [ownerData]);
+  // Deactivated owners too (M1): a deactivated customer that still owes may be under one; only owners in use are assigned to
+  const { data: ownerData } = useOwners(true);
+  const owners = useMemo(() => (ownerData?.owners ?? []).filter((o) => o.active || o.totals.outstanding !== 0), [ownerData]);
   const actor = useActor();
   // Assigning customers to collection owners.
   const supervisor = actor.can(DESK_ACCESS.ownerAssign);
   const mine = owners.filter((o) => o.staffUserId === actor.id);
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
-  const bucket = params.get('bucket') as AgeBucket | null;
-  const overdueOnly = params.get('overdue') === '1';
-  const owner = params.get('owner') ?? '';
+  const [, setParams] = useSearchParams();
+  // Every filter in the address, under the keys the dashboard's and owners' links already use
+  const f = useListFilters({
+    q: text(),
+    owner: idSpec('owner'),
+    bucket: oneOf(AGE_BUCKETS.map((b) => b.key)),
+    overdue: flag('overdue'),
+    inactive: flag('inactive'),
+  });
+  const bucket: AgeBucket | null = f.values.bucket || null;
+  const overdueOnly = f.values.overdue;
+  const owner = f.values.owner;
+  // M3: deactivated customers that owe nothing only on asking (?inactive=1); one that still owes is always listed, marked
+  const showInactive = f.values.inactive;
   const [selected, setSelected] = useState<Set<string>>(new Set());
   // One page from the server, searched (name or code) and filtered by owner there; a person is linked to one owner at most
   const ownerId = owner === MINE ? mine[0]?.id : owner || undefined;
-  const [search, setSearch] = useState('');
+  const search = f.values.q;
   const settled = useSettled(search.trim());
-  const pages = usePageState(`${settled}|${ownerId ?? ''}|${bucket ?? ''}|${overdueOnly}`);
-  const page = useReceivablesPage({ page: pages.page, limit: pages.pageSize, search: settled, ownerId, bucket: bucket ? [bucket] : undefined, overdue: overdueOnly || undefined });
+  const pages = usePageState(`${settled}|${ownerId ?? ''}|${bucket ?? ''}|${overdueOnly}|${showInactive}`);
+  const page = useReceivablesPage({
+    page: pages.page,
+    limit: pages.pageSize,
+    search: settled,
+    ownerId,
+    bucket: bucket ? [bucket] : undefined,
+    overdue: overdueOnly || undefined,
+    includeInactive: showInactive || undefined,
+  });
   const rows = page.data?.rows ?? NO_ROWS;
   // An older receivables service does not know the bucket and overdue filters yet: no page then, and no book summary
   const unsupported = page.data?.unsupported === true;
@@ -123,7 +178,7 @@ export default function Customers() {
       overdue: t?.overdue ?? 0,
       buckets: t?.buckets ?? null,
     });
-    return [...owners.map((o) => line(o.id, ownerLabel(o), o.customerCount, o.totals)), line(null, ownerLabel(null), ownerData?.unassigned.customerCount ?? 0, ownerData?.unassigned.totals)];
+    return [...owners.map((o) => line(o.id, ownerHistoryLabel(o), o.customerCount, o.totals)), line(null, ownerLabel(null), ownerData?.unassigned.customerCount ?? 0, ownerData?.unassigned.totals)];
   }, [owners, ownerData]);
   // The ageing: the whole book's (the service's summary), or the owner's when one is chosen (GET /owners buckets)
   const ownerLine = ownerId ? ownerTotals.find((t) => (t.id ?? UNASSIGNED) === ownerId) : undefined;
@@ -144,20 +199,26 @@ export default function Customers() {
 
   const setOwner = (v: string) => {
     if (v === owner) return; // the same owner picked again keeps the ticked customers
-    const next = new URLSearchParams(params);
-    if (v) next.set('owner', v);
-    else next.delete('owner');
-    setParams(next);
+    f.set('owner', v);
+    setSelected(new Set());
+  };
+  const setInactive = (on: boolean) => {
+    f.set('inactive', on);
+    setSelected(new Set());
+  };
+  // Every filter off at once (one write to the address), and no customer left ticked
+  const clearAll = () => {
+    f.clear();
     setSelected(new Set());
   };
   // The owner filter, and the bulk assign's owners (each with the Tally group the customers move to)
   const ownerFilterOptions: SelectOption[] = [
     { value: '', label: 'All owners' },
     ...(mine.length > 0 ? [{ value: MINE, label: 'My customers' }] : []),
-    ...owners.map((o) => ({ value: o.id, label: ownerLabel(o) })),
+    ...owners.map((o) => ({ value: o.id, label: ownerHistoryLabel(o) })),
     { value: UNASSIGNED, label: 'Unassigned' },
   ];
-  const assignOptions: SelectOption[] = [...owners.map((o) => ({ value: o.id, label: ownerLabel(o), hint: o.tallyGroup })), { value: UNASSIGNED, label: 'Unassigned', hint: UNASSIGNED_GROUP }];
+  const assignOptions: SelectOption[] = [...owners.filter((o) => o.active).map((o) => ({ value: o.id, label: ownerLabel(o), hint: o.tallyGroup })), { value: UNASSIGNED, label: 'Unassigned', hint: UNASSIGNED_GROUP }];
   const selectable = shown.filter((r) => !r.customer.sisterCompany);
   const allSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.customer.id));
   const toggle = (id: string) => setSelected((s) => {
@@ -183,12 +244,13 @@ export default function Customers() {
                 <Upload className="h-4 w-4" /> Import CSV
               </Button>
               <Button onClick={() => setMaster('new')} offline="ok">
-                <UserPlus className="h-4 w-4" /> New customer <kbd className="kbd ml-1 bg-white/15 text-white ring-white/30">{keyHint('create')}</kbd>
+                <UserPlus className="h-4 w-4" /> New customer <ButtonKey>{keyHint('create')}</ButtonKey>
               </Button>
             </>
           )
         }
       />
+      <TallyFreshness className="mb-3" />
       {master === 'new' && <CustomerForm onClose={() => setMaster(null)} onSaved={(id) => navigate(`/billing/customers/${id}`)} />}
       {master === 'import' && <ImportCustomers onClose={() => setMaster(null)} />}
 
@@ -214,11 +276,8 @@ export default function Customers() {
               key={t.key}
               type="button"
               aria-pressed={bucket === t.key}
-              onClick={() => {
-                const next = new URLSearchParams(owner ? { owner } : {});
-                if (bucket !== t.key) next.set('bucket', t.key);
-                setParams(next);
-              }}
+              // The age picked (again: cleared) in place of the overdue drill-down; the owner, the search and Show inactive stay
+              onClick={() => setParams((p) => withParam(withParam(p, 'overdue', ''), 'bucket', bucket === t.key ? '' : t.key), { replace: true })}
               className={cx('rounded-xl border px-3 py-2 text-left transition hover:border-brand-200', bucket === t.key ? 'border-brand-400 bg-brand-50/60' : 'border-slate-200')}
             >
               <span className="flex items-center gap-1.5 text-xs text-slate-500">
@@ -271,35 +330,41 @@ export default function Customers() {
         </section>
       )}
 
-      <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
-        {owners.length > 0 && (
-          <SearchSelect ariaLabel="Collection owner" className="h-9 w-auto py-1 text-sm" value={owner} onChange={setOwner} options={ownerFilterOptions} />
-        )}
-        {mine.length > 0 && owner !== MINE && (
-          <Button size="sm" variant="secondary" onClick={() => setOwner(MINE)}>
-            <UserCheck className="h-3.5 w-3.5" /> My customers
-          </Button>
-        )}
-        <label className="relative">
-          <span className="sr-only">Search customers</span>
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input type="search" className="input h-9 w-56 max-w-full py-1 pl-8 text-sm" placeholder="Customer name or code…" value={search} onChange={(e) => setSearch(e.target.value)} />
-        </label>
-        {(bucket || overdueOnly) && (
-          <>
-            <span className="text-slate-500">Customers with</span>
-            <Badge tone="indigo">{bucket ? `${AGE_BUCKETS.find((b) => b.key === bucket)?.label ?? bucket}${bucket === 'CURRENT' ? '' : ' past due'}` : 'overdue bills'}</Badge>
-          </>
-        )}
-        {(bucket || overdueOnly || owner) && (
-          <button type="button" onClick={() => {
-              setSelected(new Set());
-              setParams({});
-            }} className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700">
-            <X className="h-3.5 w-3.5" /> Clear filter
-          </button>
-        )}
-      </div>
+      {/* One filter bar (27 Nov 2026): the owner, the age, overdue and Show inactive beside the search, each a pill once set,
+          with the count and Clear filters; "My customers" stays one press away */}
+      <SearchFilterBar
+        onClear={f.clear}
+        className="mb-3"
+        search={{ value: search, onChange: (v) => f.set('q', v), placeholder: 'Customer name or code…', label: 'Search customers' }}
+        filters={[
+          ...(owners.length > 0
+            ? [{ id: 'owner', label: 'Collection owner', value: owner, onChange: setOwner, allLabel: 'All owners', options: ownerFilterOptions.filter((o) => o.value !== '') }]
+            : []),
+          {
+            id: 'bucket',
+            label: 'Age',
+            value: bucket ?? '',
+            onChange: (v) => f.set('bucket', v as AgeBucket | ''),
+            allLabel: 'Any age',
+            options: AGE_BUCKETS.map((b) => ({ value: b.key, label: b.key === 'CURRENT' ? b.label : `${b.label} past due` })),
+          },
+        ]}
+        toggles={[
+          { id: 'overdue', label: 'Overdue only', value: overdueOnly, onChange: (v) => f.set('overdue', v) },
+          // M3: Space ticks it; a ticked customer is let go when the list changes
+          { id: 'inactive', label: 'Show inactive', value: showInactive, onChange: setInactive },
+        ]}
+        count={{ total: page.isLoading || unsupported ? null : page.data?.total, capped: page.data?.capped, noun: ['customer', 'customers'] }}
+        actions={
+          mine.length > 0 &&
+          owner !== MINE && (
+            <Button size="sm" variant="secondary" onClick={() => setOwner(MINE)}>
+              <UserCheck className="h-3.5 w-3.5" /> My customers
+            </Button>
+          )
+        }
+        keysName="Customers"
+      />
 
       {supervisor && owners.length > 0 && selected.size > 0 && (
         <section className="card mb-3 flex flex-wrap items-end gap-3 p-4 ring-1 ring-brand-200">
@@ -338,10 +403,12 @@ export default function Customers() {
       ) : page.isLoading ? (
         <SkeletonTable columns={8} rows={10} widths={[2.4, 1.2, 1, 1.4, 1, 1, 1, 1]} label="Loading customers and dues…" />
       ) : shown.length === 0 ? (
-        <EmptyState
-          icon={<BookUser className="h-7 w-7" />}
-          title={pageFiltered ? 'No customer has bills in this age' : 'No customers match'}
-          hint="Clear the search or the filter to see every account."
+        <FilteredEmpty
+          filtered={pageFiltered || !!settled || !!owner}
+          noun="customers"
+          onClear={clearAll}
+          hint={pageFiltered ? 'No customer has bills in this age. Try another age, or clear the filters to see every account.' : 'Clear the filters to see every account.'}
+          empty={{ icon: <BookUser className="h-7 w-7" />, title: 'No customers match', hint: 'Clear the search or the filter to see every account.' }}
         />
       ) : (
         // The customer stays in view while the ageing columns scroll; the header floats under the top bar on a long list.
@@ -394,15 +461,7 @@ export default function Customers() {
                           )}
                         </span>
                       )}
-                      <span className="min-w-0">
-                        {/* A link, so the row opens from the keyboard too */}
-                        <Link to={`/billing/customers/${r.customer.id}`} onClick={(e) => e.stopPropagation()} className="font-medium text-slate-900 hover:text-brand-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
-                          {r.customer.name}
-                        </Link>
-                        <span className="block text-xs text-slate-500">
-                          {r.customer.code} · {CUSTOMER_TYPE_LABEL[r.customer.customerType]} · {CHANNEL_LABEL[r.customer.channel]} ({r.customer.seriesPrefix}) · {r.customer.creditDays} days
-                        </span>
-                      </span>
+                      <CustomerCell row={r} />
                     </span>
                   </TD>
                   <TD className="text-xs">
@@ -421,7 +480,7 @@ export default function Customers() {
                     </TD>
                   ))}
                   <TD nowrap className="text-xs text-slate-500">
-                    {r.lastReceiptAt ? formatDate(r.lastReceiptAt) : '—'}
+                    {r.lastReceiptAt ? formatBusinessDate(r.lastReceiptAt) : '—'}
                   </TD>
                   <TD className="text-slate-400">
                     <ChevronRight className="h-4 w-4" aria-hidden="true" />
@@ -432,7 +491,7 @@ export default function Customers() {
           </Table>
         </TableScroll>
       )}
-      {page.data && !unsupported && <Pagination page={pages.page} pageSize={pages.pageSize} total={page.data.total} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="customers" loading={page.isFetching && !page.isLoading} />}
+      {page.data && !unsupported && <Pagination page={pages.page} pageSize={pages.pageSize} total={page.data.total} more={page.data.capped} stepOnly={stepsOnly(page.data.total)} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="customers" loading={page.isFetching && !page.isLoading} />}
       </ResultsRegion>
     </div>
   );

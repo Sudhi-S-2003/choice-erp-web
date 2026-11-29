@@ -3,19 +3,17 @@
 // stock documents and the cash position).
 import type { CreditNoteKind, CustomerType, DamageCategory, DiscrepancyReason, Godown, OrderStatus, StockDocStatus, TripStatus, User } from '../types';
 import type { BucketTotal, ReceivableRow } from './collections';
-import { localDate } from './orders';
+import { addDays, businessToday, monthStart } from '../lib/time';
 import type { OwnerTotals } from './owners';
 import type { MarginRow } from './pricing';
 
 export type DashboardPeriod = 'TODAY' | 'MTD' | 'L30';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** First business date (YYYY-MM-DD) inside the period. */
-export function periodStart(period: DashboardPeriod, now = new Date()) {
-  if (period === 'TODAY') return localDate(now);
-  if (period === 'MTD') return localDate(new Date(now.getFullYear(), now.getMonth(), 1));
-  return localDate(new Date(now.getTime() - 29 * DAY_MS));
+/** First business date (YYYY-MM-DD) inside the period, worked out in the business zone from `today` (its business date). */
+export function periodStart(period: DashboardPeriod, today: string = businessToday()) {
+  if (period === 'TODAY') return today;
+  if (period === 'MTD') return monthStart(today);
+  return addDays(today, -29);
 }
 
 /**

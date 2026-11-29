@@ -17,18 +17,11 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { PageMetaSchema } from './paging';
 import { isApiError } from './errors';
 import { newRequestId } from './receivables';
 
 const text = z.string().nullish();
-const PageMetaSchema = z.object({
-  totalItems: z.number(),
-  totalPages: z.number(),
-  currentPage: z.number(),
-  limit: z.number(),
-  hasNextPage: z.boolean(),
-  hasPrevPage: z.boolean(),
-});
 const byId = (id: string) => ({ id });
 
 // ---------------------------------------------------------------- the company master
@@ -106,6 +99,8 @@ const ComplianceSettingsSchema = z.object({
   overdueGraceDays: z.number(),
   ewayThreshold: z.number(),
   nearExpiryDays: z.number(),
+  /** A rate change of at least this % is big in the rate-change log (an older service leaves it out: 10). */
+  rateAlertPct: z.number().optional(),
   changeFloat: z.number(),
   poApprovalLimit: z.number(),
   creditNoteLimit: z.number(),
@@ -139,7 +134,7 @@ export async function getAllSettings(signal?: AbortSignal): Promise<AllSettings>
   return { ...settings, ...(prices ?? {}), priceRulesLoaded: prices !== null };
 }
 
-export type ComplianceSettingsBody = Partial<Pick<ApiComplianceSettings, 'creditWarnPct' | 'overdueGraceDays' | 'ewayThreshold' | 'nearExpiryDays' | 'changeFloat' | 'poApprovalLimit' | 'creditNoteLimit' | 'pettyCashLimit' | 'officeCashLedger' | 'mdCashLedger'>>;
+export type ComplianceSettingsBody = Partial<Pick<ApiComplianceSettings, 'creditWarnPct' | 'overdueGraceDays' | 'ewayThreshold' | 'nearExpiryDays' | 'rateAlertPct' | 'changeFloat' | 'poApprovalLimit' | 'creditNoteLimit' | 'pettyCashLimit' | 'officeCashLedger' | 'mdCashLedger'>>;
 export type PriceRulesBody = Partial<ApiPriceRules>;
 /** admin:rules:manage. */
 export const updateComplianceSettings = (body: ComplianceSettingsBody) => request(ENDPOINTS.compliance.settings, { method: 'PUT', body, schema: ComplianceSettingsSchema });
@@ -155,6 +150,9 @@ export const AdminGodownSchema = z.object({
   pincode: z.string(),
   companyId: z.string(),
   tallyPosting: z.enum(['MAIN_LOCATION', 'WM_ITEMS']),
+  /** 0.1.0 (M2): the temperature zones its bins may take, and how many bins it has. */
+  zones: z.array(z.string()).nullish(),
+  binCount: z.number().nullish(),
   isActive: z.boolean(),
   movedTo: z.enum(['CTL', 'FS']).nullish(),
   /** What keeps it from being deactivated or moved (only with includeInactive). */
@@ -169,13 +167,20 @@ export interface GodownBody {
   address?: string;
   pincode?: string;
   tallyPosting?: 'MAIN_LOCATION' | 'WM_ITEMS';
+  /** 0.1.0 (M2): a zone an active bin uses cannot be left out (409 ZONE_IN_USE). */
+  zones?: string[];
   isActive?: boolean;
 }
 
-/** GET /inventory/godowns?includeInactive=true: this book's godowns with what blocks each. */
+/** GET /inventory/godowns?includeInactive=true: this book's godowns with what blocks each, every page (a handful in all). */
 export async function listAdminGodowns(signal?: AbortSignal): Promise<ApiAdminGodown[]> {
-  const res = await request(ENDPOINTS.inventory.godowns, { query: { includeInactive: true, page: 1, limit: 100 }, signal, schema: AdminGodownPageSchema });
-  return res.items;
+  const out: ApiAdminGodown[] = [];
+  for (let page = 1; page <= 10; page++) {
+    const res = await request(ENDPOINTS.inventory.godowns, { query: { includeInactive: true, page, limit: 100 }, signal, schema: AdminGodownPageSchema });
+    out.push(...res.items);
+    if (!res.pagination.hasNextPage) break;
+  }
+  return out;
 }
 export const createGodown = (body: GodownBody) => request(ENDPOINTS.inventory.godowns, { body, schema: AdminGodownSchema });
 export const updateGodown = (id: string, body: GodownBody) => request(pathOf(ENDPOINTS.settings.godown, byId(id)), { method: 'PUT', body, schema: AdminGodownSchema });
@@ -184,7 +189,8 @@ export const moveGodown = (id: string, to: 'CTL' | 'FS') => request(pathOf(ENDPO
 
 // ---------------------------------------------------------------- price lists
 
-export type ApiListLevel = 'INSTITUTIONAL' | 'CASH_AND_CARRY' | 'RETAIL' | 'LULU';
+/** A price level's code (0.1.0, P6e): the lists are the book's active levels. */
+export type ApiListLevel = string;
 const LevelCellSchema = z.object({
   price: z.number().nullable(),
   effectiveFrom: text,
@@ -206,37 +212,26 @@ const PriceListRowSchema = z.object({
     shortCode: text,
     tallyName: text,
   }),
-  levels: z.object({ INSTITUTIONAL: LevelCellSchema, CASH_AND_CARRY: LevelCellSchema, RETAIL: LevelCellSchema, LULU: LevelCellSchema }),
+  levels: z.record(z.string(), LevelCellSchema),
   customerPrices: z.number().nullable(),
 });
 export type ApiPriceListRow = z.infer<typeof PriceListRowSchema>;
-const LevelCountSchema = z.object({ INSTITUTIONAL: z.number(), CASH_AND_CARRY: z.number(), RETAIL: z.number(), LULU: z.number() });
-const PriceListPageSchema = z.object({ date: z.string(), total: z.number(), blank: LevelCountSchema, items: z.array(PriceListRowSchema), pagination: PageMetaSchema });
+const LevelCountSchema = z.record(z.string(), z.number());
+const ListLevelSchema = z.object({ id: z.string(), code: z.string(), name: z.string() });
+const PriceListPageSchema = z.object({ date: z.string(), total: z.number(), levels: z.array(ListLevelSchema), blank: LevelCountSchema, items: z.array(PriceListRowSchema), pagination: PageMetaSchema });
 export interface ApiPriceLists {
   date: string;
   total: number;
+  levels: z.infer<typeof ListLevelSchema>[];
   blank: z.infer<typeof LevelCountSchema>;
   rows: ApiPriceListRow[];
 }
 
 export interface PriceListParams {
   search?: string;
-  brand?: string;
-  category?: string;
+  brandId?: string;
+  categoryId?: string;
   blankOn?: ApiListLevel;
-}
-
-/** GET /inventory/price-lists (pricing:view): every item matching, page after page. */
-export async function listPriceLists(params: PriceListParams, signal?: AbortSignal): Promise<ApiPriceLists> {
-  const rows: ApiPriceListRow[] = [];
-  let first: z.infer<typeof PriceListPageSchema> | null = null;
-  for (let page = 1; page <= 30; page++) {
-    const res = await request(ENDPOINTS.settings.priceLists, { query: { ...params, page, limit: 100 }, signal, schema: PriceListPageSchema });
-    first ??= res;
-    rows.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return { date: first?.date ?? '', total: first?.total ?? 0, blank: first?.blank ?? { INSTITUTIONAL: 0, CASH_AND_CARRY: 0, RETAIL: 0, LULU: 0 }, rows };
 }
 
 /** One page of the price lists: `totalItems` counts every item matching the filters, across the pages. */
@@ -248,13 +243,13 @@ export interface ApiPriceListPage extends ApiPriceLists {
 export async function listPriceListPage(params: PriceListParams & { page: number; limit: number }, signal?: AbortSignal): Promise<ApiPriceListPage> {
   const query = { ...params, search: params.search?.trim() || undefined, limit: Math.min(Math.max(1, params.limit), 100) };
   const res = await request(ENDPOINTS.settings.priceLists, { query, signal, schema: PriceListPageSchema });
-  return { date: res.date, total: res.total, blank: res.blank, rows: res.items, totalItems: res.pagination.totalItems };
+  return { date: res.date, total: res.total, levels: res.levels, blank: res.blank, rows: res.items, totalItems: res.pagination.totalItems };
 }
 
 const HistoryRowSchema = z.object({
   id: z.string(),
   itemId: z.string(),
-  priceLevel: z.enum(['INSTITUTIONAL', 'CASH_AND_CARRY', 'RETAIL', 'LULU']).nullable(),
+  priceLevel: z.string().nullable(),
   customerId: text,
   customerName: text,
   oldPrice: z.number().nullable(),
@@ -267,15 +262,16 @@ const HistoryRowSchema = z.object({
 });
 const PriceHistorySchema = z.object({
   item: z.object({ id: z.string(), sku: z.string(), name: z.string() }),
-  origins: z.array(z.object({ level: z.enum(['INSTITUTIONAL', 'CASH_AND_CARRY', 'RETAIL', 'LULU']), price: z.number().nullable(), source: text, sampledAt: text })),
+  origins: z.array(z.object({ level: z.string(), price: z.number().nullable(), source: text, sampledAt: text })),
   items: z.array(HistoryRowSchema),
   pagination: PageMetaSchema,
 });
 export type ApiPriceHistory = Omit<z.infer<typeof PriceHistorySchema>, 'pagination'>;
 
 /** GET /inventory/price-lists/:itemId/history: list and customer price changes, newest first (first 100). */
-export async function getPriceHistory(itemId: string, signal?: AbortSignal): Promise<ApiPriceHistory> {
-  const res = await request(pathOf(ENDPOINTS.settings.priceHistory, { itemId }), { query: { page: 1, limit: 100 }, signal, schema: PriceHistorySchema });
+// `range`: business days of the change, both included (the newest 100 changes inside it)
+export async function getPriceHistory(itemId: string, signal?: AbortSignal, range: { from?: string; to?: string } = {}): Promise<ApiPriceHistory> {
+  const res = await request(pathOf(ENDPOINTS.settings.priceHistory, { itemId }), { query: { page: 1, limit: 100, from: range.from || undefined, to: range.to || undefined }, signal, schema: PriceHistorySchema });
   return { item: res.item, origins: res.origins, items: res.items };
 }
 
@@ -301,7 +297,7 @@ const PreviewRowSchema = z.object({
   error: text,
   itemId: text,
   item: z.string(),
-  changes: z.array(z.object({ level: z.enum(['INSTITUTIONAL', 'CASH_AND_CARRY', 'RETAIL', 'LULU']), old: z.number().nullable(), price: z.number(), effectiveFrom: z.string() })),
+  changes: z.array(z.object({ level: z.string(), old: z.number().nullable(), price: z.number(), effectiveFrom: z.string() })),
 });
 const PreviewSchema = z.object({ valid: z.number(), invalid: z.number(), changes: z.number(), unchanged: z.number(), items: z.array(PreviewRowSchema) });
 export type ApiPricePreview = z.infer<typeof PreviewSchema>;
@@ -310,14 +306,6 @@ export type ApiPricePreview = z.infer<typeof PreviewSchema>;
 export const previewPriceCsv = (csv: string) => request(ENDPOINTS.settings.priceImportPreview, { body: { csv }, query: { page: 1, limit: 100 }, schema: PreviewSchema });
 /** All or nothing: any refused row refuses the file (400 ROWS_REFUSED); a file that changes nothing gives 400 NO_CHANGES. */
 export const importPriceCsv = (csv: string, reason: string) => request(ENDPOINTS.settings.priceImport, { body: { csv, reason: reason.trim() }, schema: z.object({ changes: z.number(), items: z.number() }) });
-
-// ---------------------------------------------------------------- customer prices (customer:pricing_manage)
-
-/** Takes effect at once (no scheduling). */
-export const setCustomerPrice = (customerId: string, itemId: string, price: number, reason: string) =>
-  request(pathOf(ENDPOINTS.settings.customerPrice, { id: customerId, itemId }), { method: 'PUT', body: { price, reason: reason.trim() }, schema: z.object({ id: z.string(), unitPrice: z.number() }) });
-export const removeCustomerPrice = (customerId: string, itemId: string, reason: string) =>
-  request(pathOf(ENDPOINTS.settings.customerPrice, { id: customerId, itemId }), { method: 'DELETE', body: { reason: reason.trim() }, schema: z.object({ removed: z.boolean() }) });
 
 // ---------------------------------------------------------------- collection owners
 
@@ -330,17 +318,17 @@ const OwnerSchema = z.object({
   tallyGroup: z.string(),
   staffUserId: text,
   staff: z.object({ id: z.string(), fullName: z.string() }).nullish(),
+  // 0.1.0 (M1): whether it is in use and, when not, since when and why
+  active: z.boolean(),
+  deactivatedAt: text,
+  deactivateReason: text,
   customerCount: z.number(),
   totals: OwnerTotalsSchema,
 });
-const OwnersPageSchema = z.object({ items: z.array(OwnerSchema), pagination: PageMetaSchema, unassigned: z.object({ customerCount: z.number(), totals: OwnerTotalsSchema }) });
+export const OwnersPageSchema = z.object({ items: z.array(OwnerSchema), pagination: PageMetaSchema, unassigned: z.object({ customerCount: z.number(), totals: OwnerTotalsSchema }) });
 export type ApiOwners = Omit<z.infer<typeof OwnersPageSchema>, 'pagination'>;
 
-/** GET /owners (customer:read): the Tally groups that chase dues, with their totals, and the customers with none. */
-export async function listOwners(signal?: AbortSignal): Promise<ApiOwners> {
-  const res = await request(ENDPOINTS.settings.owners, { query: { page: 1, limit: 100 }, signal, schema: OwnersPageSchema });
-  return { items: res.items, unassigned: res.unassigned };
-}
+
 /** admin:users:manage; null unlinks. One owner per person per book (409 STAFF_LINKED). */
 export const setOwnerStaff = (ownerId: string, staffUserId: string | null) =>
   request(pathOf(ENDPOINTS.settings.ownerStaff, byId(ownerId)), { method: 'PUT', body: { staffUserId }, schema: z.object({ ownerId: z.string(), staffUserId: text }) });
@@ -355,18 +343,30 @@ export type ApiCashLists = z.infer<typeof CashListsSchema>;
 /** GET /office-cash/lists: this book's banks and expense heads, retired ones too (they stay on old vouchers). */
 export const getCashLists = (signal?: AbortSignal) => request(ENDPOINTS.officeCash.lists, { signal, schema: CashListsSchema });
 
-/** Without id it adds; with id it renames (name) or retires and brings back (active). The name is at most 120 characters. */
+/**
+ * Without id it adds; with id it changes: the name (at most 120 characters), the Tally ledger it posts to and, for a head, its
+ * Tally group (200 each; M11), or retires and brings back (active). What is left out stays; an empty Tally name or group clears it.
+ */
 export interface CashListBody {
   id?: string;
   name: string;
   active?: boolean;
+  tallyName?: string;
+  group?: string;
 }
-const listBody = (b: CashListBody, sourceRequestId: string) => ({ sourceRequestId, ...(b.id ? { id: b.id } : {}), name: b.name.trim(), ...(b.active !== undefined ? { active: b.active } : {}) });
+const listBody = (b: CashListBody, sourceRequestId: string, withGroup: boolean) => ({
+  sourceRequestId,
+  ...(b.id ? { id: b.id } : {}),
+  name: b.name.trim(),
+  ...(b.active !== undefined ? { active: b.active } : {}),
+  ...(b.tallyName !== undefined ? { tallyName: b.tallyName.trim() || null } : {}),
+  ...(withGroup && b.group !== undefined ? { group: b.group.trim() || null } : {}),
+});
 /** cash_lists:manage. A retried add with the same key returns the first; the same values again change nothing. */
 export const saveBank = (b: CashListBody, sourceRequestId = newRequestId('bank')) =>
-  request(ENDPOINTS.officeCash.banks, { method: 'PUT', body: listBody(b, sourceRequestId), schema: CashBankSchema });
+  request(ENDPOINTS.officeCash.banks, { method: 'PUT', body: listBody(b, sourceRequestId, false), schema: CashBankSchema });
 export const saveExpenseHead = (b: CashListBody, sourceRequestId = newRequestId('head')) =>
-  request(ENDPOINTS.officeCash.heads, { method: 'PUT', body: listBody(b, sourceRequestId), schema: ExpenseHeadSchema });
+  request(ENDPOINTS.officeCash.heads, { method: 'PUT', body: listBody(b, sourceRequestId, true), schema: ExpenseHeadSchema });
 
 // ---------------------------------------------------------------- World Market (WM-) links and dormant items (inventory-godown-service)
 
@@ -397,19 +397,6 @@ export interface ApiWmLinks {
   applies: boolean;
   counts: z.infer<typeof WmCountsSchema>;
   rows: ApiWmLinkRow[];
-}
-
-/** GET /inventory/items/world-market (admin:settings:manage or view): every link, flagged ones first, page after page. */
-export async function listWorldMarketLinks(signal?: AbortSignal): Promise<ApiWmLinks> {
-  const rows: ApiWmLinkRow[] = [];
-  let first: z.infer<typeof WmLinksPageSchema> | null = null;
-  for (let page = 1; page <= 50; page++) {
-    const res = await request(ENDPOINTS.inventory.worldMarket, { query: { page, limit: 100 }, signal, schema: WmLinksPageSchema });
-    first ??= res;
-    rows.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return { applies: first?.applies ?? false, counts: first?.counts ?? { EXACT: 0, NORMALISED: 0, MANUAL: 0, WM_ONLY: 0, NONE: 0, check: 0 }, rows };
 }
 
 /** Which links a World Market page holds: every link, the flagged ones, or one kind. */

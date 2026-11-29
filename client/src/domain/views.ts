@@ -4,8 +4,11 @@
 import type {
   CashHandover,
   Channel,
+  ClaimTag,
   CollectionOwner,
   Company,
+  CreditAllowanceKind,
+  CreditAllowanceStatus,
   Customer,
   DeliveryTrip,
   DiscrepancyReason,
@@ -26,6 +29,13 @@ export interface OrderLineView extends OrderItem {
   item: Omit<StockItem, 'lastPurchaseRate'>;
   godown: Godown;
   batch: ItemBatch | null;
+  /** 0.1.0 (A10): the line's claim tag, with the person who tagged it. */
+  claim?: ClaimTagView | null;
+}
+
+/** 0.1.0 (A10): a claim tag with the person who tagged it (a stand-in named by the id when the staff directory is not loaded). */
+export interface ClaimTagView extends ClaimTag {
+  byUser: User | null;
 }
 
 export interface ReceiptView extends Receipt {
@@ -66,6 +76,22 @@ export interface OrderView extends Omit<SalesOrder, 'items'> {
   itemCount?: number;
   /** The 19 Nov 2026 update order-list rows: delivered after the wanted-by day (null: not delivered or no wanted-by day). Absent elsewhere. */
   deliveredLate?: boolean | null;
+  /**
+   * Release 0.1.0 (S2): passed under the supervisor's allowance (null: not). Only the order itself (GET /orders/:id) carries
+   * it; absent on a register row, a pick card or a trip stop.
+   */
+  passedUnderAllowance?: OrderAllowanceView | null;
+  /** 0.1.0 (A10): the claim tag on the whole sale, with the person who tagged it (the order itself only). */
+  claim?: ClaimTagView | null;
+}
+
+/** Release 0.1.0 (S2): the supervisor's allowance an order passed under. */
+export interface OrderAllowanceView {
+  allowanceId: string;
+  /** The credit the allowance covers on the order (creditAllowanceAmount). */
+  coveredUpTo: number;
+  /** The allowance as it is now, with what this order counted against it; null when the service could not read it. */
+  allowance: { kind: CreditAllowanceKind; label: string; status: CreditAllowanceStatus; counted: number; leftToday: number } | null;
 }
 
 /** A cheque the driver collected on delivery (C1), for the counter to verify at handover. */
@@ -153,4 +179,10 @@ export interface ItemView extends StockItem {
   batches: ItemBatch[];
   /** Earliest expiry among batches that still have sellable stock. */
   nextExpiry: string | null;
+  /**
+   * 0.1.0 (A8), on an item from the item search: the earliest unexpired batch with free stock in the godown searched for (else
+   * the book's active godowns), its expiry date and days left; null when there is none, absent elsewhere.
+   */
+  earliestExpiry?: string | null;
+  earliestDaysLeft?: number | null;
 }

@@ -35,10 +35,11 @@ describe('getGeo', () => {
 });
 
 describe('stampLines', () => {
-  const at = new Date(2026, 10, 19, 15, 4);
+  // 15:04 in India on 19 Nov 2026, stamped in the business zone whatever zone the phone is set to
+  const at = new Date('2026-11-19T09:34:00.000Z');
   it('stamps the title, the date with its year, and the position', () => {
     const [first, second] = stampLines('POD INV-1', geoText({ latitude: 8.5, longitude: 76.9, accuracy: 5 }), at);
-    expect(first).toMatch(/^POD INV-1 · 19 Nov 2026/);
+    expect(first).toBe('POD INV-1 · 19 Nov 2026, 3:04 pm');
     expect(second).toBe('GPS 8.5000° N, 76.9000° E (±5 m)');
   });
   it('says the location is unavailable when there is none', () => {

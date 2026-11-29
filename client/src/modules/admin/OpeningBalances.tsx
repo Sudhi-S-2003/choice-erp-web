@@ -10,7 +10,8 @@ import type { ApiOpeningPreview, OpeningKind } from '../../api/opening';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useAdminActions } from '../../hooks/useAdminActions';
 import { useAction, useOpeningStatus } from '../../hooks/useApi';
-import { countOf, formatDateTime, formatINR } from '../../lib/format';
+import { countOf, formatINR } from '../../lib/format';
+import { formatInstant } from '../../lib/time';
 import { OPENING_KIND_LABEL } from '../../domain/opening';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
@@ -19,7 +20,7 @@ import { AdminOnly, SettingsShell } from './SettingsPage';
 const KINDS: OpeningKind[] = ['STOCK', 'CUSTOMER_BILLS', 'SUPPLIER_BILLS', 'CASH_BANK'];
 const HINT: Record<OpeningKind, string> = {
   STOCK: 'item (SKU or Tally name), godown (code or name), qty, rate; batch and expiry (YYYY-MM-DD) optional.',
-  CUSTOMER_BILLS: 'customer (code or Tally ledger name), bill_ref, bill_date, due_date (blank = bill date + credit days), amount — one row per open bill.',
+  CUSTOMER_BILLS: 'customer (code or Tally ledger name), bill_ref, bill_date, due_date (blank = worked out from the bill date and the customer’s credit terms, days or cycle), amount — one row per open bill.',
   SUPPLIER_BILLS: "supplier (code or Tally ledger name), bill_no (the supplier's), bill_date, due_date (blank = + payment terms), amount.",
   CASH_BANK: 'account (the Tally ledger), kind CASH or BANK, amount (negative for an overdraft).',
 };
@@ -122,7 +123,7 @@ function OpeningScreen() {
       )}
       {locked && (
         <div className="mb-4 flex items-center gap-2.5 rounded-xl bg-slate-50 p-3 text-xs text-slate-700 ring-1 ring-inset ring-slate-200">
-          <Lock className="h-4 w-4 shrink-0" /> Go-live marked {formatDateTime(status!.goLiveAt!)}
+          <Lock className="h-4 w-4 shrink-0" /> Go-live marked {formatInstant(status!.goLiveAt!)}
           {status!.goLiveBy ? ` by ${status!.goLiveBy}` : ''}: opening balances are locked.
         </div>
       )}
@@ -263,7 +264,7 @@ function OpeningScreen() {
                   <b className="text-slate-800">{i.label}</b> · {countOf(i.rows, 'row')}{i.replaced ? ' · replaced earlier entries' : ''}
                 </span>
                 <span>
-                  {money(i.total)} · {formatDateTime(i.at)} · {i.byName}
+                  {money(i.total)} · {formatInstant(i.at)} · {i.byName}
                 </span>
               </li>
             ))}

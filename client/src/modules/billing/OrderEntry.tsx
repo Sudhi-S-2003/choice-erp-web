@@ -5,35 +5,41 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { useNavigate } from 'react-router-dom';
 import { Combobox, tokenMatch } from '../../components/Combobox';
 import { DormantBadge } from '../../components/ItemFilters';
-import { Badge, Button, CodeChip, CreditStageBadge, DateField, Modal, NumberInput, Segmented, Select, StatusBadge, cx, Table, TableScroll, TBody, TD, TH, THead, Tooltip, TR } from '../../components/ui';
+import { Badge, Button, CodeChip, CreditStageBadge, DateField, Modal, NumberInput, Segmented, Select, StatusBadge, cx, Table, TableScroll, TBody, TD, TextArea, TH, THead, Tooltip, TR } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { invoiceSeries } from '../../api/billingViews';
-import type { OrderWarning } from '../../api/orders';
+import { customerInactiveMessage, customerInactiveWords, type OrderWarning } from '../../api/orders';
 import { useSession as useAuthSession } from '../../auth/session';
 import type { CompanyCode } from '../../types';
 import { DESK_ACCESS } from '../../auth/deskAccess';
-import { useAction, useCreditCheck, useCustomer, useCustomerPicker, useCustomerPrices, useGodowns, useItemPicker, useItemViews, useNumbering, useOrder, usePricePreview, useSettings } from '../../hooks/useApi';
+import { useAction, useCreditCheck, useCustomer, useCustomerPicker, useGodowns, useItemPicker, useItemViews, useNumbering, useOrder, usePricePreview, useSettings } from '../../hooks/useApi';
 import { useDebouncedValue } from '../../hooks/useDebounce';
 import { SM_UP, useMediaQuery } from '../../hooks/useMediaQuery';
 import { stepQuantity } from '../../lib/quantity';
 import { useBillingActions } from '../../hooks/useBillingActions';
 import { lineAmounts, orderTotals, round2, round3 } from '../../lib/calc';
-import { countOf, formatDate, formatDateTime, formatINR, formatLedger, formatQty, formatSigned } from '../../lib/format';
+import { countOf, formatINR, formatLedger, formatQty, formatSigned } from '../../lib/format';
+import { formatRate, rateOf, rateProblem, RATE_STEP } from '../../lib/rate';
+import { addDays, businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 import { mainGodownOf, shortGodown, usableGodowns } from '../../lib/godown';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
-import { CHANNEL_LABEL, CHANNEL_SERIES, CHANNELS, channelPriceLevel } from '../../domain/channels';
+import { CHANNEL_LABEL, CHANNEL_SERIES, CHANNELS } from '../../domain/channels';
+import { levelChain, levelOf } from '../../domain/priceLevels';
 import { rankItems } from '../../domain/lookups';
 import type { CreditCheck } from '../../domain/orders';
-import { DISCOUNT_REASONS, DISCOUNT_REASON_LABEL, LEVEL_LABEL, RATE_REASONS, RATE_REASON_LABEL, limitText, type LineCheck, type PriceCheckInput } from '../../domain/pricing';
+import { DISCOUNT_REASONS, DISCOUNT_REASON_LABEL, RATE_REASONS, RATE_REASON_LABEL, limitText, type LineCheck, type PriceCheckInput } from '../../domain/pricing';
 import type { CustomerView, ItemView, OrderView } from '../../domain/views';
 import { useDraftOrder, type DraftLine } from '../../store/draftOrder';
 import { toast } from '../../store/toast';
 import type { Channel, DiscountReason, PaymentMode, PriceLevel, RateReason } from '../../types';
 import { DocumentTotals } from '../../components/DocumentTotals';
 import { CreditPanel, InvoiceModal, NearExpiryChip, PaymentModal, StockGlance, totalsOf, type CounterPayment } from './shared';
+import { BatchChoice, ItemExpiryBadge } from './BatchChoice';
+import { shelfLifeShortWords, shelfNoteMissing } from '../../domain/batchChoice';
+import { useLevelName, usePriceLevels } from '../../hooks/usePriceLevels';
+import { readOwnPrices, useOwnPrices } from '../../hooks/useCustomerPrices';
 
-const PRICE_LEVELS: PriceLevel[] = ['INSTITUTIONAL', 'Cash & Carry', 'Retail', 'Lulu', 'MRP'];
-const PRICE_LEVEL_OPTIONS = PRICE_LEVELS.map((p) => ({ value: p, label: p }));
+const NO_PRICES: ReadonlyMap<string, number> = new Map();
 const RATE_REASON_OPTIONS = RATE_REASONS.map((r) => ({ value: r, label: RATE_REASON_LABEL[r] }));
 const DISCOUNT_REASON_OPTIONS = DISCOUNT_REASONS.map((r) => ({ value: r, label: DISCOUNT_REASON_LABEL[r] }));
 const NO_CUSTOMERS: CustomerView[] = [];
@@ -46,8 +52,8 @@ const rankMatches = (options: ItemView[], q: string) => {
   const seen = new Set(ranked.map((i) => i.id));
   return [...ranked, ...options.filter((i) => !seen.has(i.id) && tokenMatch(q, i.name, i.sku, i.hsnCode, i.shortCode, i.brand))];
 };
-const DAY_MS = 24 * 60 * 60 * 1000;
-const isoDay = (offset = 0) => new Date(Date.now() + offset * DAY_MS).toLocaleDateString('en-CA');
+/** A business date `offset` days from today in the business zone. */
+const isoDay = (offset = 0) => addDays(businessToday(), offset);
 
 interface ComputedLine extends DraftLine {
   item: ItemView | null;
@@ -86,7 +92,8 @@ export default function OrderEntry() {
   const [pickedCustomer, setPickedCustomer] = useState<CustomerView | null>(null);
   const [showDormant, setShowDormant] = useState(false);
   const [itemText, setItemText] = useState('');
-  const { data: itemMatches } = useItemPicker(useDebouncedValue(itemText), { showDormant });
+  // The order's godown (0.1.0, A8): each match's near-expiry badge is of that godown
+  const { data: itemMatches } = useItemPicker(useDebouncedValue(itemText), { showDormant, godownId: draft.godownId || undefined });
   const searchable = itemMatches?.rows ?? NO_ITEMS;
   // The items the lines hold: the picker's copy at once, then each read by id with its live stock and next expiry
   const [pickedItems, setPickedItems] = useState<ReadonlyMap<string, ItemView>>(new Map());
@@ -137,27 +144,51 @@ export default function OrderEntry() {
   const discount = round2(Math.max(0, Number(draft.discountAmount) || 0));
   const totals = orderTotals(validLines.map((l) => l.amounts!), 0, discount);
   const stockBlocked = validLines.some((l) => l.overBy > 0);
+  // A selling rate has up to 4 decimals: one with more is said under its box and goes nowhere, not even to the price check
+  const rateRefused = validLines.some((l) => rateProblem(l.unitPrice));
   // A3: customer prices for this customer, and the server's live check of every rate and the discount (reasons
   // needed, holds, margin warnings). Billing gets flags only; cost and margin % come back only for those roles.
-  const { data: customerPriceRows = [] } = useCustomerPrices(draft.customerId);
-  const customerPrice = useMemo(() => new Map(customerPriceRows.map((p) => [p.itemId, p.unitPrice])), [customerPriceRows]);
+  const mayReadPrices = actor.can(DESK_ACCESS.customerPricesView);
+  const { data: customerPrice = NO_PRICES } = useOwnPrices(draft.customerId, mayReadPrices);
+  // 0.1.0 (P6e): the book's levels, each with the one it falls back to
+  const { data: levels } = usePriceLevels();
+  const levelName = useLevelName();
+  const levelOptions = useMemo(() => {
+    const open = (levels ?? []).filter((l) => l.active || l.code === draft.priceLevel).map((l) => ({ value: l.code, label: l.fallback ? `${l.name} (else ${l.fallback.name})` : l.name }));
+    return open.some((o) => o.value === draft.priceLevel) ? open : [{ value: draft.priceLevel, label: levelName(draft.priceLevel) }, ...open];
+  }, [levels, draft.priceLevel, levelName]);
   const previewInput: PriceCheckInput | null = useMemo(
     () =>
-      customer && validLines.length
+      customer && validLines.length && !rateRefused
         ? {
             customerId: customer.id,
+            ...(draft.orderId ? { orderId: draft.orderId } : {}),
             priceLevel: draft.priceLevel,
-            items: validLines.map((l) => ({ lineId: l.key, itemId: l.itemId!, quantity: l.qty, unitPrice: l.price, rateReason: l.rateReason ?? null, rateNote: l.rateNote ?? null })),
+            // 0.1.0: each line's godown (A6: the guard walks the same godown as the order) and its batch choice (A7)
+            items: validLines.map((l) => ({
+              lineId: l.key,
+              itemId: l.itemId!,
+              godownId: l.godownId,
+              quantity: l.qty,
+              unitPrice: l.price,
+              rateReason: l.rateReason ?? null,
+              rateNote: l.rateNote ?? null,
+              chosenBatchId: l.chosenBatchId ?? null,
+              shelfNote: l.shelfNote ?? null,
+            })),
             discountAmount: discount,
             discountReason: draft.discountReason,
             discountNote: draft.discountNote,
           }
         : null,
-    [customer, validLines, draft.priceLevel, discount, draft.discountReason, draft.discountNote],
+    [customer, validLines, rateRefused, draft.orderId, draft.priceLevel, discount, draft.discountReason, draft.discountNote],
   );
   const { data: priceCheck } = usePricePreview(previewInput, actor.id);
   const lineCheck = (key: string): LineCheck | undefined => priceCheck?.lines.find((x) => x.lineId === key);
   const pricesReady = !previewInput || (!!priceCheck && priceCheck.missing.length === 0);
+  // 0.1.0 (A7): a chosen batch short of the customer's minimum needs its shelf note before the order goes (the preview's
+  // `missing` says so too, once its answer for the typed note is back)
+  const shelfBlocked = validLines.some((l) => !!l.chosenBatchId && !!lineCheck(l.key)?.shortShelf && shelfNoteMissing(l.shelfNote));
   // An edit already approved for these prices is not held again (the service checks the approval exactly).
   const priceHold = !!previewInput && !!priceCheck?.needsApproval && !(editing && editedOrder?.priceApproval);
   // The receivables service's own check with this order added
@@ -166,7 +197,10 @@ export default function OrderEntry() {
   const coveredByOverride = !!editedOrder?.creditOverrideApproved && editedOrder.creditApprovedAmount != null && totals.grandTotal <= editedOrder.creditApprovedAmount;
   const creditRechecked = !editing || !editedOrder || totals.grandTotal > editedOrder.grandTotal || editedOrder.status === 'CREDIT_HOLD' || editedOrder.status === 'DISCREPANCY_FLAGGED';
   const willHold = !!credit && credit.applies && credit.stage === 'BLOCK' && validLines.length > 0 && creditRechecked && !coveredByOverride;
-  const canSubmit = !!customer && validLines.length > 0 && !stockBlocked && (!channelChanged || draft.channelReason.trim().length >= 3) && pricesReady;
+  // M3: a new order for a deactivated customer is refused (409 CUSTOMER_INACTIVE), so it is not offered; an order or a draft
+  // already placed for them goes on
+  const inactiveCustomer = !!customer && !customer.active && !draft.orderId;
+  const canSubmit = !!customer && validLines.length > 0 && !stockBlocked && (!channelChanged || draft.channelReason.trim().length >= 3) && pricesReady && !shelfBlocked && !rateRefused && !inactiveCustomer;
 
   // A likely duplicate (the same customer and items lately) is the order service's own check: its POSSIBLE_DUPLICATE
   // warning comes back with the saved order (onSubmit below)
@@ -195,30 +229,54 @@ export default function OrderEntry() {
   // A3: the price that applies — the customer's own price, else the order's level; an item with no price stays blank
   // for billing to type (with a reason).
   const priceFor = useCallback(
-    (item: ItemView, level: PriceLevel, own: Map<string, number> = customerPrice) => {
-      const p = own.get(item.id) ?? item.prices[level];
+    (item: ItemView, level: PriceLevel, own: ReadonlyMap<string, number> = customerPrice) => {
+      const p =
+        own.get(item.id) ??
+        levelChain(levels ?? [], level)
+          .map((code) => item.prices[code])
+          .find((x) => x != null);
       return p ? String(p) : '';
     },
-    [customerPrice],
+    [customerPrice, levels],
   );
-  const repriced = (level: PriceLevel, own: Map<string, number> = customerPrice) =>
+  // A rate this screen filled in itself, where the service's check has another price that applies (a wider rule, a price just worked
+  // out again): taken once. What a person typed, or gave a reason for, is never touched
+  const filled = useRef(new Set<string>());
+  const corrected = useRef(new Set<string>());
+  useEffect(() => {
+    for (const l of useDraftOrder.getState().lines) {
+      const c = priceCheck?.lines.find((x) => x.lineId === l.key);
+      const item = l.itemId ? itemById.get(l.itemId) : null;
+      if (!filled.current.has(l.key) || !c || !item || c.itemId !== l.itemId || c.listPrice == null || l.rateReason) continue;
+      const mark = `${l.key}|${l.itemId}|${draft.customerId}|${draft.priceLevel}`;
+      if (corrected.current.has(mark) || l.unitPrice !== priceFor(item, draft.priceLevel) || rateOf(l.unitPrice) === c.listPrice) continue;
+      corrected.current.add(mark);
+      draft.updateLine(l.key, { unitPrice: String(c.listPrice) });
+    }
+  }, [priceCheck, priceFor, itemById, draft]);
+  const repriced = (level: PriceLevel, own: ReadonlyMap<string, number> = customerPrice) =>
     draft.lines.map((l) => {
       const item = l.itemId ? itemById.get(l.itemId) : null;
-      return item ? { ...l, unitPrice: priceFor(item, level, own), rateReason: null, rateNote: '' } : l;
+      if (!item) return l;
+      filled.current.add(l.key);
+      return { ...l, unitPrice: priceFor(item, level, own), rateReason: null, rateNote: '' };
     });
 
   const selectCustomer = async (c: CustomerView) => {
     setPickedCustomer(c);
+    // A refusal for the customer before (deactivated) does not stand for this one
+    submit.reset();
+    counterSale.reset();
     const delivery = c.customerType !== 'WALKIN';
-    const level = channelPriceLevel(c, c.channel);
+    const level = levelOf(c, c.channel);
     // The customer's own prices (pricing:view): without them, or if they cannot be read, the level's prices apply and the
     // customer is still chosen
-    let own = new Map<string, number>();
-    if (actor.can(DESK_ACCESS.customerPricesView)) {
+    let own: ReadonlyMap<string, number> = NO_PRICES;
+    if (mayReadPrices) {
       try {
-        own = new Map((await billing.customerPrices(c.id)).map((p) => [p.itemId, p.unitPrice]));
+        own = new Map((await readOwnPrices(c.id)).map((p) => [p.itemId, p.price]));
       } catch (e) {
-        toast.warning(`Could not read ${c.name}'s own prices, so the ${LEVEL_LABEL[level]} prices apply.${e instanceof Error ? ` ${e.message}` : ''}`);
+        toast.warning(`Could not read ${c.name}'s own prices, so the ${levelName(level)} prices apply.${e instanceof Error ? ` ${e.message}` : ''}`);
       }
     }
     draft.set({
@@ -238,10 +296,10 @@ export default function OrderEntry() {
 
   const changePriceLevel = (level: PriceLevel) => draft.set({ priceLevel: level, lines: repriced(level) });
 
-  /** A2: another channel for this order resets the price level to that channel's default (A3: Lulu → the Lulu list). */
+  /** A2: another channel for this order resets the price level: the customer's own, else that channel's. */
   const changeChannel = (next: Channel) => {
     if (!customer) return;
-    const level = channelPriceLevel(customer, next);
+    const level = levelOf(customer, next);
     draft.set({
       channel: next === customer.channel ? null : next,
       channelReason: next === customer.channel ? '' : draft.channelReason,
@@ -299,8 +357,12 @@ export default function OrderEntry() {
     creditRequestNote: requestNote.trim() || undefined,
     ...discountPayload(),
     submitToInventory,
-    items: validLines.map((l) => ({ itemId: l.itemId!, godownId: l.godownId, quantity: l.qty, unitPrice: l.price, ...reasonOf(l) })),
+    items: validLines.map((l) => ({ itemId: l.itemId!, godownId: l.godownId, quantity: l.qty, unitPrice: l.price, ...reasonOf(l), ...batchOf(l) })),
   });
+  /** 0.1.0 (A7): the line's batch choice (null: earliest expiry) and, with a chosen batch, its shelf note. */
+  function batchOf(l: ComputedLine) {
+    return { chosenBatchId: l.chosenBatchId ?? null, shelfNote: l.chosenBatchId ? l.shelfNote?.trim() || null : null };
+  }
   /** A3: a line's rate reason travels only when its rate differs from the price that applies. */
   function reasonOf(l: ComputedLine) {
     const needs = lineCheck(l.key)?.needsReason ?? !!l.rateReason;
@@ -310,7 +372,9 @@ export default function OrderEntry() {
     return { discountAmount: discount, discountReason: discount > 0 ? draft.discountReason : null, discountNote: discount > 0 ? draft.discountNote.trim() || undefined : undefined };
   }
 
-  const submit = useAction((submitToInventory: boolean) => billing.createOrder(payload(submitToInventory), actor.id));
+  // 409 CUSTOMER_INACTIVE (M3): said in plain words, in the toast and above the buttons
+  const inactiveWords = (e: Error) => customerInactiveMessage(e, customer?.name);
+  const submit = useAction((submitToInventory: boolean) => billing.createOrder(payload(submitToInventory), actor.id), inactiveWords);
   const saveEdit = useAction(() =>
     billing.adjustOrder(
       draft.orderId!,
@@ -319,7 +383,7 @@ export default function OrderEntry() {
         priceLevel: draft.priceLevel,
         creditRequestNote: requestNote.trim() || undefined,
         ...discountPayload(),
-        adjustedItems: validLines.map((l) => ({ ...(lineIds.has(l.key) && { lineId: l.key }), itemId: l.itemId!, godownId: l.godownId, quantity: l.qty, unitPrice: l.price, ...reasonOf(l) })),
+        adjustedItems: validLines.map((l) => ({ ...(lineIds.has(l.key) && { lineId: l.key }), itemId: l.itemId!, godownId: l.godownId, quantity: l.qty, unitPrice: l.price, ...reasonOf(l), ...batchOf(l) })),
       },
       actor.id,
     ),
@@ -337,7 +401,17 @@ export default function OrderEntry() {
       },
     });
   };
-  const counterSale = useAction((p: CounterPayment) => billing.counterSale(payload(false), p, actor.id));
+  // 409 SHELF_LIFE_SHORT (0.1.0, A7): which line, and its days left against the customer's minimum, said above the buttons
+  const counterSale = useAction((p: CounterPayment) => billing.counterSale(payload(false), p, actor.id), (e) => inactiveWords(e) ?? shelfShortOf(e)?.lead ?? null);
+  const inactiveRefusal = customerInactiveMessage(submit.error, customer?.name) ?? customerInactiveMessage(counterSale.error, customer?.name);
+  /** The counter's shelf-life refusal in words, each line named by its place on screen and its item. */
+  function shelfShortOf(e: unknown) {
+    return shelfLifeShortWords(e, (index) => {
+      const l = validLines[index];
+      return l?.item ? { lineNo: lines.findIndex((x) => x.key === l.key) + 1, name: l.item.name, uom: l.item.primaryUom } : null;
+    });
+  }
+  const shelfRefusal = shelfShortOf(counterSale.error);
 
   const onSubmit = () => {
     if (!canSubmit || submit.isPending) return;
@@ -349,7 +423,7 @@ export default function OrderEntry() {
         draft.reset();
         // Live: the order service spots a likely duplicate (same customer and items lately); it never blocks the save
         for (const w of (o as { warnings?: OrderWarning[] }).warnings ?? []) {
-          if (w.code === 'POSSIBLE_DUPLICATE') toast.warning(`Possible duplicate of ${w.orderNo} (${w.status.replace(/_/g, ' ').toLowerCase()}, raised ${formatDateTime(w.at)}).`);
+          if (w.code === 'POSSIBLE_DUPLICATE') toast.warning(`Possible duplicate of ${w.orderNo} (${w.status.replace(/_/g, ' ').toLowerCase()}, raised ${formatInstant(w.at)}).`);
         }
       },
     });
@@ -388,7 +462,9 @@ export default function OrderEntry() {
       onQueryChange={setItemText}
       onSelect={(i) => {
         setPickedItems((m) => new Map(m).set(i.id, i));
-        draft.updateLine(l.key, { itemId: i.id, unitPrice: priceFor(i, draft.priceLevel), rateReason: null, rateNote: '' });
+        filled.current.add(l.key);
+        // Another item: its own batches, so the line's batch choice starts over (earliest expiry first)
+        draft.updateLine(l.key, { itemId: i.id, unitPrice: priceFor(i, draft.priceLevel), rateReason: null, rateNote: '', ...(i.id !== l.itemId && { chosenBatchId: null, shelfNote: '' }) });
         setFocusNext(`${l.key}:qty`);
       }}
       onEnterClosed={() => l.item && setFocusNext(`${l.key}:qty`)}
@@ -404,16 +480,36 @@ export default function OrderEntry() {
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <StockGlance stock={i.stock} uom={i.primaryUom} precision={i.uomPrecision} />
-            <NearExpiryChip iso={i.nextExpiry} />
+            {/* 0.1.0 (A8): the earliest unexpired batch with free stock in the order's godown */}
+            <ItemExpiryBadge item={i} nearExpiryDays={settings?.nearExpiryDays} />
           </div>
         </div>
       )}
     />
   );
-  /** Under the item: its near expiry, and the split offer when the godown cannot supply the quantity. */
-  const lineAlerts = (l: ComputedLine) => (
+  /**
+   * Under the item: its near expiry, the line's batch (0.1.0, A7: earliest expiry first unless one is chosen, with the shelf
+   * note a short batch needs), and the split offer when the godown cannot supply the quantity.
+   */
+  const lineAlerts = (l: ComputedLine, idx: number) => (
     <>
       {l.item && <div className="mt-1">{<NearExpiryChip iso={l.item.nextExpiry} />}</div>}
+      {l.item && l.itemId && (
+        <BatchChoice
+          lineNo={idx + 1}
+          itemId={l.itemId}
+          godownId={l.godownId}
+          uom={l.item.primaryUom}
+          precision={l.item.uomPrecision}
+          minShelfLifeDays={customer?.minShelfLifeDays}
+          customerName={customer?.name}
+          value={l.chosenBatchId ?? null}
+          shelfNote={l.shelfNote ?? ''}
+          check={lineCheck(l.key)}
+          onChange={(chosenBatchId) => draft.updateLine(l.key, { chosenBatchId, ...(chosenBatchId === null && { shelfNote: '' }) })}
+          onShelfNote={(shelfNote) => draft.updateLine(l.key, { shelfNote })}
+        />
+      )}
       {l.overBy > 0 && l.item && (
         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-amber-800">
           <AlertTriangle className="h-3.5 w-3.5" />
@@ -427,7 +523,13 @@ export default function OrderEntry() {
     </>
   );
   const godownPicker = (l: ComputedLine, idx: number) => (
-    <Select ariaLabel={`Godown, line ${idx + 1}`} value={l.godownId} onChange={(godownId) => draft.updateLine(l.key, { godownId })} options={pickable.map((g) => ({ value: g.id, label: shortGodown(g.name) }))} />
+    <Select
+      ariaLabel={`Godown, line ${idx + 1}`}
+      value={l.godownId}
+      // Another godown holds other batches: the line's batch choice starts over (0.1.0, A7)
+      onChange={(godownId) => draft.updateLine(l.key, { godownId, ...(godownId !== l.godownId && { chosenBatchId: null, shelfNote: '' }) })}
+      options={pickable.map((g) => ({ value: g.id, label: shortGodown(g.name) }))}
+    />
   );
   const qtyInput = (l: ComputedLine, idx: number, className?: string) => (
     <NumberInput
@@ -456,7 +558,7 @@ export default function OrderEntry() {
       }}
       aria-label={`Rate, line ${idx + 1}`}
       min={0}
-      step="0.01"
+      step={RATE_STEP}
       className={cx('text-right tabular-nums', className)}
       value={l.unitPrice}
       onChange={(e) => draft.updateLine(l.key, { unitPrice: e.target.value })}
@@ -480,6 +582,7 @@ export default function OrderEntry() {
         note={l.rateNote ?? ''}
         onReason={(rateReason) => draft.updateLine(l.key, { rateReason })}
         onNote={(rateNote) => draft.updateLine(l.key, { rateNote })}
+        onUse={(price) => draft.updateLine(l.key, { unitPrice: String(price), rateReason: null, rateNote: '' })}
       />
     );
   };
@@ -609,7 +712,7 @@ export default function OrderEntry() {
               <label htmlFor="order-price-level" className="label">
                 Price level
               </label>
-              <Select id="order-price-level" value={draft.priceLevel} onChange={(v) => changePriceLevel(v as PriceLevel)} options={PRICE_LEVEL_OPTIONS} />
+              <Select id="order-price-level" value={draft.priceLevel} onChange={(v) => changePriceLevel(v)} options={levelOptions} />
             </div>
             <fieldset disabled={editing} className={cx('contents', editing && '[&>div]:opacity-60')}>
             <div>
@@ -671,7 +774,8 @@ export default function OrderEntry() {
 
         <section className={cx('card p-5', credit?.stage === 'BLOCK' && credit.applies ? 'ring-1 ring-rose-200' : credit?.stage === 'WARN' ? 'ring-1 ring-amber-200' : '')}>
           {customer && credit ? (
-            <CreditPanel customer={customer} credit={credit} />
+            // With what the customer's supervisor's allowance has left today, when there is one (0.1.0, S2)
+            <CreditPanel customer={customer} credit={credit} allowance />
           ) : (
             <div className="flex h-full min-h-[160px] flex-col items-center justify-center gap-2 text-center text-sm text-slate-400">
               <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">₹</span>
@@ -694,27 +798,29 @@ export default function OrderEntry() {
         {wide ? (
         <TableScroll label="Line items">
           {/* An entry grid: compact rows; the field cells keep the table's padding, and the text cells beside them sit a
-              little lower so their text lines up with the text in the fields. The columns keep their own widths. */}
-          <Table density="compact" className="min-w-[980px]">
+              little lower so their text lines up with the text in the fields. The columns keep their own widths, and the
+              table's minimum is worked out from them (fixed columns + 14rem for the product): 1,108 px, so the whole line
+              shows beside the summary at 1440 px. A hand-set 1,180 px hid Rate, GST and Amount there (27 Nov 2026). */}
+          <Table density="compact" flexMin="14rem">
             <THead>
-              <TH className="w-10">#</TH>
+              <TH width="2.5rem">#</TH>
               <TH>Product / SKU</TH>
-              <TH className="w-32">Godown</TH>
-              <TH>Available</TH>
-              <TH numeric className="w-24">
+              <TH width="8.5rem">Godown</TH>
+              <TH width="10.5rem">Available</TH>
+              <TH numeric width="6.5rem">
                 Qty
               </TH>
-              <TH className="w-14">UOM</TH>
-              <TH numeric className="w-28">
+              <TH width="3.75rem">UOM</TH>
+              <TH numeric width="8.5rem">
                 Rate
               </TH>
-              <TH align="center" className="w-16">
+              <TH align="center" width="4rem">
                 GST
               </TH>
-              <TH numeric className="w-32">
+              <TH numeric width="8.5rem">
                 Amount
               </TH>
-              <TH className="w-10" />
+              <TH width="2.5rem" />
             </THead>
             <TBody>
               {lines.map((l, idx) => {
@@ -727,7 +833,7 @@ export default function OrderEntry() {
                       </TD>
                       <TD>
                         {itemPicker(l)}
-                        {lineAlerts(l)}
+                        {lineAlerts(l, idx)}
                       </TD>
                       <TD>{godownPicker(l, idx)}</TD>
                       <TD flush className="px-2 py-2.5">
@@ -739,6 +845,7 @@ export default function OrderEntry() {
                       </TD>
                       <TD>
                         {rateInput(l, idx)}
+                        {l.item && rateProblem(l.unitPrice) && <p className="mt-1 text-right text-[11px] text-rose-700">{rateProblem(l.unitPrice)}</p>}
                         {l.item && customer && <PriceSourceChip check={lineCheck(l.key)} level={draft.priceLevel} />}
                       </TD>
                       <TD flush align="center" className="px-2 py-3">
@@ -786,7 +893,7 @@ export default function OrderEntry() {
                     )}
                   </div>
                   {itemPicker(l)}
-                  {lineAlerts(l)}
+                  {lineAlerts(l, idx)}
                   <div className="mt-3 space-y-3">
                     {/* A <div>, not a wrapping <label>: the picker carries its own name, and a click in its open list must
                         not reach a label and reopen it */}
@@ -828,6 +935,7 @@ export default function OrderEntry() {
                       <div className="min-w-0">
                         <span className="label">Rate</span>
                         {rateInput(l, idx, 'h-12')}
+                        {l.item && rateProblem(l.unitPrice) && <p className="mt-1 text-right text-[11px] text-rose-700">{rateProblem(l.unitPrice)}</p>}
                         {l.item && customer && <PriceSourceChip check={lineCheck(l.key)} level={draft.priceLevel} />}
                       </div>
                       <div className="min-w-0 text-right">
@@ -860,12 +968,37 @@ export default function OrderEntry() {
       {/* ---------- Footer ---------- */}
       <section className="card flex flex-wrap items-start justify-between gap-6 p-5">
         <div className="max-w-xl flex-1 space-y-3">
+          {(inactiveRefusal || inactiveCustomer) && (
+            <div role="alert">
+              <Alert tone="rose" icon={<AlertTriangle className="h-4 w-4" />}>
+                <b>Customer deactivated.</b> {inactiveRefusal ?? customerInactiveWords(customer?.name)}
+              </Alert>
+            </div>
+          )}
+          {shelfRefusal && (
+            <div role="alert">
+              <Alert tone="rose" icon={<AlertTriangle className="h-4 w-4" />}>
+                <b>Shelf life too short for an instant counter sale.</b> {shelfRefusal.lead}
+                <ul className="mt-1 list-disc pl-5">
+                  {shelfRefusal.lines.map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
+                <div className="mt-1 text-xs">{shelfRefusal.next}</div>
+              </Alert>
+            </div>
+          )}
+          {shelfBlocked && (
+            <Alert tone="amber" icon={<AlertTriangle className="h-4 w-4" />}>
+              <b>Short shelf life.</b> A chosen batch has fewer days left than {customer?.name ?? 'the customer'} takes: give the reason under that line (at least 3 characters) before submitting.
+            </Alert>
+          )}
           {willHold && customer && credit && (
             <Alert tone="rose" icon={<AlertTriangle className="h-4 w-4" />}>
               <b>Credit blocked — this order will go on Credit Hold.</b> {credit.reasons.filter((r) => !r.includes('%')).join(' · ')}. Stock is still reserved while the supervisor decides.
-              <textarea
-                className="input mt-2 bg-white"
-                rows={2}
+              <TextArea
+                className="mt-2 bg-white"
+                minRows={2}
                 placeholder="Reason for the supervisor (e.g. customer promised payment Friday)"
                 value={requestNote}
                 onChange={(e) => setRequestNote(e.target.value)}
@@ -931,7 +1064,7 @@ export default function OrderEntry() {
             <Button variant="ghost" onClick={draft.reset}>
               Clear
             </Button>
-            <Button variant="secondary" offline="pause" onClick={onSaveDraft} disabled={!customer || validLines.length === 0} busy={submit.isPending && submit.variables === false} busyLabel="Saving draft…">
+            <Button variant="secondary" offline="pause" onClick={onSaveDraft} disabled={!customer || validLines.length === 0 || rateRefused || inactiveCustomer} busy={submit.isPending && submit.variables === false} busyLabel="Saving draft…">
               <Save className="h-4 w-4" /> Save draft
             </Button>
             {/* POST /orders/counter-sale (order:counter_sale): shown only to those it lets through */}
@@ -965,6 +1098,11 @@ export default function OrderEntry() {
               draft.reset();
               toast.success(`${o.invoiceNo ?? o.orderNo}: counter sale paid; the invoice is ready to print.`);
               if (o.changeDue > 0) toast.info(`Return change: ${formatINR(o.changeDue)}`);
+            },
+            // Taking payment cannot help a deactivated customer, nor a batch short of the customer's minimum shelf life: the
+            // dialog closes and the screen says why
+            onError: (e) => {
+              if (customerInactiveMessage(e) || shelfShortOf(e)) setPayOpen(false);
             },
           })
         }
@@ -1022,33 +1160,45 @@ export default function OrderEntry() {
   );
 }
 
-/** A3: which price applies to the line — the customer's own, the order's level, or none yet. */
+/** Which price applies to the line: the customer's own, a wider rule's, the order's level's or a fallback's, or none yet; and whether it is being updated. */
 function PriceSourceChip({ check, level }: { check: LineCheck | undefined; level: PriceLevel }) {
+  const levelName = useLevelName();
   if (!check) return null;
-  const text =
-    check.source === 'CUSTOMER'
-      ? `Customer ${formatINR(check.listPrice!)}${check.customer?.sampleCount ? ` · ${check.customer.sampleCount}× to ${check.customer.lastDate ? formatDate(check.customer.lastDate) : ''}` : ''}`
+  const at = check.priceLevelCode ?? level;
+  const state = check.priceState === 'UPDATING' ? ' · being updated' : check.priceState === 'STOPPED' ? ' · its update stopped: tell the supervisor' : '';
+  const from =
+    check.source === 'CUSTOMER_RULE'
+      ? `${check.priceLabel ?? 'Customer rule'} ${formatRate(check.listPrice!)}`
+      : check.source === 'CUSTOMER'
+      ? `Customer ${formatRate(check.listPrice!)}${check.customer?.sampleCount ? ` · ${check.customer.sampleCount}× to ${check.customer.lastDate ? formatBusinessDate(check.customer.lastDate) : ''}` : ''}`
       : check.source === 'LEVEL'
-        ? `${LEVEL_LABEL[level]} ${formatINR(check.listPrice!)}`
+        ? `${levelName(at)} ${formatRate(check.listPrice!)}${check.fallback ? ` (${levelName(level)} has none)` : ''}`
         : 'No list price';
+  const text = from + state;
+  const own = check.source === 'CUSTOMER' || check.source === 'CUSTOMER_RULE';
   return (
     // The whole label shows, wrapped in the narrow rate column; the tooltip (hover, focus or a tap) adds where a customer rate came from
     <Tooltip content={check.source === 'CUSTOMER' && check.customer?.sampleCount ? `${text}. The customer's most frequent sampled rate: ${countOf(check.customer.sampleCount, 'invoice line')}, last on ${check.customer.lastDate}` : text} focusable block className="mt-1">
-      <span className={cx('block break-words text-right text-[11px] leading-snug', check.source === 'CUSTOMER' ? 'text-indigo-700' : check.source === 'NONE' ? 'text-amber-700' : 'text-slate-400')}>{text}</span>
+      <span className={cx('block break-words text-right text-[11px] leading-snug', own ? 'text-indigo-700' : check.source === 'NONE' || check.fallback ? 'text-amber-700' : 'text-slate-500')}>{text}</span>
     </Tooltip>
   );
 }
 
 /** A3: a rate other than the price that applies — the reason (presets + note) and what it triggers. Never a cost. */
-function RateNote({ check: c, reason, note, onReason, onNote }: { check: LineCheck; reason: RateReason | null; note: string; onReason: (r: RateReason | null) => void; onNote: (n: string) => void }) {
+function RateNote({ check: c, reason, note, onReason, onNote, onUse }: { check: LineCheck; reason: RateReason | null; note: string; onReason: (r: RateReason | null) => void; onNote: (n: string) => void; onUse: (price: number) => void }) {
   const missing = c.reasonMissing;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs">
       {c.listPrice != null && c.needsReason && (
         <Badge tone={c.cutHold ? 'rose' : c.above ? 'indigo' : 'amber'}>
           {c.deviationPct! > 0 ? '+' : ''}
-          {c.deviationPct}% vs {c.source === 'CUSTOMER' ? 'customer' : 'list'} {formatINR(c.listPrice)}
+          {c.deviationPct}% vs {c.source === 'CUSTOMER' || c.source === 'CUSTOMER_RULE' ? 'customer' : 'list'} {formatRate(c.listPrice)}
         </Badge>
+      )}
+      {c.listPrice != null && c.needsReason && (
+        <button type="button" className="min-h-[28px] font-semibold text-brand-700 hover:underline" onClick={() => onUse(c.listPrice!)}>
+          Use {formatRate(c.listPrice)}
+        </button>
       )}
       {c.cutHold && <Badge tone="rose">more than the allowed cut · needs supervisor approval</Badge>}
       {c.belowCost && <Badge tone="rose">below cost (needs supervisor approval)</Badge>}

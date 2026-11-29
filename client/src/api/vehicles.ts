@@ -5,9 +5,9 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { PageMetaSchema } from './paging';
 
 const text = z.string().nullish();
-const PageMetaSchema = z.object({ totalItems: z.number(), totalPages: z.number(), currentPage: z.number(), limit: z.number(), hasNextPage: z.boolean(), hasPrevPage: z.boolean() });
 
 export const VEHICLE_OWNERSHIP = ['OWN', 'HIRED'] as const;
 export const FUEL_TYPES = ['DIESEL', 'PETROL', 'CNG', 'ELECTRIC'] as const;
@@ -53,6 +53,7 @@ const VehicleDetailSchema = z.object({
   retiredReason: text,
   yardName: text,
   journeys: z.number(),
+  journeysCapped: z.boolean().optional(),
   maintenance: z
     .object({ id: z.string(), reason: z.string(), startedAt: z.string(), startedBy: z.string(), expectedBackOn: text, workshop: text })
     .nullable(),
@@ -130,8 +131,9 @@ export const startMaintenance = (id: string, body: { reason: string; expectedBac
   request(pathOf(ENDPOINTS.fleet.vehicleMaintenance, { id }), { body, schema: VehicleDetailSchema });
 export const endMaintenance = (id: string, body: { odometer: number; cost?: number; workshop?: string; note?: string }) =>
   request(pathOf(ENDPOINTS.fleet.vehicleMaintenanceEnd, { id }), { body, schema: VehicleDetailSchema });
-export const listMaintenance = (id: string, q: { page: number; limit: number }, signal?: AbortSignal) =>
-  request(pathOf(ENDPOINTS.fleet.vehicleMaintenance, { id }), { query: q, signal, schema: MaintenancePageSchema });
+// `from`, `to`: business days the stay began (startedAt), both included
+export const listMaintenance = (id: string, q: { page: number; limit: number; from?: string; to?: string }, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.fleet.vehicleMaintenance, { id }), { query: { ...q, from: q.from || undefined, to: q.to || undefined }, signal, schema: MaintenancePageSchema });
 
 export const listVehiclePapers = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.fleet.vehicleDocuments, { id }), { signal, schema: PapersSchema });
 export interface PaperBody {
@@ -163,3 +165,70 @@ export function regNumberOf(input: string): string | null {
   const [, state, district, series, number] = std;
   return [state, district.padStart(2, '0'), series, number.padStart(4, '0')].filter(Boolean).join('-');
 }
+
+// ---------------------------------------------------------------- web 0.1.0: a vehicle's history
+// GET /fleet/vehicles/:id/history (dispatch:manifest_assign or logistics:fleet_manage), fleet.service.ts history, read 26 Nov
+// 2026: one stream of what happened to the vehicle, newest first: trips assigned, started and closed, a yard that did not
+// match, moves between yards, transfers out and in, added, edited, retired and back, the workshop. Filters: `eventType` (a
+// comma list), `from`/`to` (business dates on the event). Yards come as names, the person as an id.
+
+export const VEHICLE_EVENTS = [
+  'TRIP_ASSIGNED',
+  'TRIP_STARTED',
+  'TRIP_CLOSED',
+  'YARD_MISMATCH',
+  'RELOCATED',
+  'TRANSFER_DISPATCHED',
+  'TRANSFER_RECEIVED',
+  'ADDED',
+  'EDITED',
+  'RETIRED',
+  'REINSTATED',
+  'MAINTENANCE_STARTED',
+  'MAINTENANCE_ENDED',
+] as const;
+export type VehicleEvent = (typeof VEHICLE_EVENTS)[number];
+export const VEHICLE_EVENT_LABEL: Record<VehicleEvent, string> = {
+  TRIP_ASSIGNED: 'Given a trip',
+  TRIP_STARTED: 'Trip started',
+  TRIP_CLOSED: 'Trip closed',
+  YARD_MISMATCH: 'Taken from another yard',
+  RELOCATED: 'Moved to another yard',
+  TRANSFER_DISPATCHED: 'Left on a transfer',
+  TRANSFER_RECEIVED: 'Arrived on a transfer',
+  ADDED: 'Added',
+  EDITED: 'Details changed',
+  RETIRED: 'Retired',
+  REINSTATED: 'Back in service',
+  MAINTENANCE_STARTED: 'Into the workshop',
+  MAINTENANCE_ENDED: 'Back from the workshop',
+};
+
+const HistorySchema = z.object({
+  id: z.string(),
+  eventType: z.string(),
+  tripId: text,
+  tripNumber: text,
+  fromYard: text,
+  toYard: text,
+  odometer: z.number().nullish(),
+  reason: text,
+  byUserId: text,
+  at: z.string(),
+});
+export type VehicleHistoryEntry = z.infer<typeof HistorySchema>;
+const HistoryPageSchema = z.object({ items: z.array(HistorySchema), pagination: PageMetaSchema });
+
+export interface VehicleHistoryFilters {
+  eventType?: VehicleEvent | '';
+  from?: string;
+  to?: string;
+}
+
+/** GET /fleet/vehicles/:id/history: one page, newest first. */
+export const listVehicleHistory = (id: string, f: VehicleHistoryFilters, q: { page: number; limit: number }, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.screens010.vehicleHistory, { id }), {
+    query: { page: q.page, limit: Math.min(Math.max(1, q.limit), 100), eventType: f.eventType || undefined, from: f.from || undefined, to: f.to || undefined, sortOrder: 'desc' },
+    signal,
+    schema: HistoryPageSchema,
+  });

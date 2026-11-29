@@ -3,8 +3,8 @@
 // range, collection owner, grouping or page is shown: another range no longer reshuffles them.
 import type { ColumnKind } from '../../domain/reports';
 
-/** Amounts, quantities, counts and percentages: right-aligned figures. */
-export const isNumericKind = (k?: ColumnKind) => k === 'money' || k === 'qty' || k === 'int' || k === 'pct';
+/** Amounts, rates, quantities, counts and percentages: right-aligned figures. */
+export const isNumericKind = (k?: ColumnKind) => k === 'money' || k === 'rate' || k === 'qty' || k === 'int' || k === 'pct';
 
 /** Document numbers: a column wide enough to keep them on one line. */
 const DOC_NUMBERS = new Set(['invoiceNo', 'orderNo', 'receiptNo', 'cnNo', 'poNo', 'grnNo', 'countNo', 'voucherNo', 'supplierBillNo', 'billRef', 'docNo', 'ref', 'batchNumber']);
@@ -38,6 +38,7 @@ export function reportColumnWidth(c: ColumnShape): string {
   switch (c.kind) {
     case 'money':
       return '9.5rem';
+    case 'rate':
     case 'qty':
       return '8rem';
     case 'int':

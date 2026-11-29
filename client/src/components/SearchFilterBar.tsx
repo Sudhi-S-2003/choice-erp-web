@@ -8,12 +8,18 @@
 // was, so choosing another never moves the search box or wraps the strip. Keys: Ctrl+F goes to the search box (the
 // catalogue's `filter` key), Esc in it clears what was typed; the dropdowns keep a select's keys (Select.tsx). Every
 // control is a real input, dropdown or button: mouse, touch and keyboard alike.
-import { Search, SlidersHorizontal, X } from 'lucide-react';
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
+// Date ranges (`dates`): each a DateRangeField in the strip ("Any bill date" until one is chosen), a pill once set ("Bill
+// date: 1 Nov to 26 Nov 2026", with its remove button), and on a phone a section of the Filters sheet with the quick
+// ranges and two date fields. A date range counts as one filter in the button's badge and goes with "Clear filters".
+import { ChevronDown, Search, SlidersHorizontal, X } from 'lucide-react';
+import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useKeys } from '../keyboard/useKeys';
+import { DATE_PRESETS, DateRangeField, EMPTY_RANGE, formatRange, isRangeSet, RangeEditor, type DatePreset, type DateRange } from './DateRangeField';
 import { Dialog } from './Dialog';
-import { SEARCH_FROM, SearchSelect } from './SearchSelect';
+import { Menu } from './Menu';
+import { moreMatches, SEARCH_FROM, SearchSelect } from './SearchSelect';
 import { Select } from './Select';
+import { ToggleChip } from './ToggleChip';
 import { Button, cx } from './ui';
 
 export interface FilterOption {
@@ -31,43 +37,209 @@ export interface FilterFacet {
   allValue?: string;
   /** Its label. Default: "All (<label>)". */
   allLabel?: string;
+  /** Kept in the strip on desktop even when the bar folds the rest under "More filters" (the list's main dimension). */
+  inline?: boolean;
+  /**
+   * The choices come from a server search (a customer, an item, a supplier, a role): `options` is the last answer, `onSearch`
+   * gets what is typed, `selectedName` names the chosen one when the last answer does not hold it (from the address). The
+   * filter then folds, sits in the phone's sheet and shows as a pill like any other (29 Nov 2026: such pickers sat outside the
+   * bar, never folding or clearing with it).
+   */
+  search?: { onSearch: (text: string) => void; loading?: boolean; total?: number; capped?: boolean; selectedName?: string | null; /** The search box's hint ("Name, code, phone or GSTIN"). */ placeholder?: string };
+}
+
+/** A date range filter: "Bill date", "Due date". */
+export interface DateFacet {
+  /** Unique in the bar; default the label. */
+  id?: string;
+  label: string;
+  value: DateRange;
+  onChange: (value: DateRange) => void;
+  min?: string;
+  max?: string;
+  /** The quick ranges; default DATE_PRESETS.default (or `ahead` with `lookAhead`). */
+  presets?: readonly DatePreset[];
+  /** Future days are the usual choice (due dates, deliveries, validity). */
+  lookAhead?: boolean;
+  /** The empty field's words when "Any <label>" does not read well (a verb label such as "Received"). */
+  placeholder?: string;
+  /** Kept in the strip on desktop even when the rest fold under "More filters". */
+  inline?: boolean;
+}
+
+/**
+ * A single choice shown as chips in the bar (an order's status): "All" first, then each choice with its count. Choices with a
+ * count of 0 fold under "More" (Orders had 17 chips over two lines, most at 0; 27 Nov 2026), unless one of them is chosen.
+ */
+export interface ChipFacet {
+  id: string;
+  label: string;
+  value: string;
+  options: readonly { value: string; label: string; count?: number | null }[];
+  onChange: (value: string) => void;
+  /** The choice that means "no filter" (shown first). Default: ''. */
+  allValue?: string;
+  /** Its label. Default: "All". */
+  allLabel?: string;
+  /** The total for "All". */
+  allCount?: number | null;
+  /** The choice the list opens on when it is not "All" (purchase orders open on Open, bills on To pay): being on it is not a
+   *  filter, and "Clear filters" comes back to it. Default: `allValue`. */
+  defaultValue?: string;
+}
+
+/** An on/off switch that widens or narrows the list ("Show deactivated"): a checkbox, not a dropdown of two. */
+export interface ToggleFacet {
+  id: string;
+  label: string;
+  value: boolean;
+  onChange: (value: boolean) => void;
+  /** Kept in the strip on desktop even when the rest fold under "More filters". */
+  inline?: boolean;
+}
+
+/**
+ * How many filters (dropdowns, date ranges and switches together) the desktop strip shows before folding: up to this many
+ * stay in the row; from one more, the first INLINE_WHEN_FOLDED stay and the rest go under "More filters (n)". 29 Nov 2026
+ * (owner's review: pages showing every filter at once): three fit one line beside the search at 1264 px; a fourth wrapped
+ * the strip onto a second line of dropdowns.
+ */
+export const INLINE_MAX = 3;
+export const INLINE_WHEN_FOLDED = 2;
+
+/**
+ * Which filters the desktop strip shows, by key (`f:<id>`, `d:<id>`, `t:<id>`), in the bar's order: dropdowns, then dates,
+ * then switches. Those marked `inline` always stay; the rest fill the row in order. Everything shows when it fits.
+ */
+export function stripKeys(items: readonly { key: string; inline?: boolean }[], max = INLINE_MAX, folded = INLINE_WHEN_FOLDED): Set<string> {
+  if (items.length <= max) return new Set(items.map((i) => i.key));
+  const keep = new Set(items.filter((i) => i.inline).map((i) => i.key));
+  for (const i of items) if (keep.size < folded && !keep.has(i.key)) keep.add(i.key);
+  return keep;
+}
+
+/** The list's size, said beside the filters: "86 orders", "1,000+ orders". */
+export interface ResultCount {
+  total: number | null | undefined;
+  capped?: boolean;
+  /** Singular and plural: ['order', 'orders']. */
+  noun: readonly [string, string];
+  loading?: boolean;
 }
 
 export interface SearchFilterBarProps {
-  search: {
+  /** The search box; left out on a list whose API takes no search (the notification inbox). */
+  search?: {
     value: string;
     onChange: (value: string) => void;
     placeholder?: string;
     /** For screen readers when the placeholder is not enough. Default: the placeholder, else "Search". */
     label?: string;
   };
+  /** A control before the search (the inbox's All / Unread / Read), on every width. */
+  lead?: ReactNode;
   filters?: readonly FilterFacet[];
+  /** Date range filters, after the dropdowns. */
+  dates?: readonly DateFacet[];
+  /** A status as chips, on their own row under the strip (on every width: they are the main way in). */
+  chips?: ChipFacet;
+  /** On/off switches, after the dates (in the sheet on a phone). */
+  toggles?: readonly ToggleFacet[];
+  /** The list's size, on the line under the strip with "Clear filters"; the phone sheet's button says it too. */
+  count?: ResultCount;
+  /**
+   * Clears every filter in one go (useListFilters' `clear`, or the screen's own single write). Give it whenever the filters live
+   * in the address: calling each control's change in turn writes the address several times in one click, and a screen that
+   * writes with its own setSearchParams keeps only the last of them (27 Nov 2026).
+   */
+  onClear?: () => void;
   /** The screen's buttons, on the right (they wrap under the search on a phone). */
   actions?: ReactNode;
+  /**
+   * Filters in force that have no control in the bar (a dashboard drill-down's "Billed by Anu", several stages from a link):
+   * shown with the other pills, each with its remove button, and cleared by "Clear filters" (give `onClear` then).
+   */
+  pills?: readonly { id: string; text: string; onRemove: () => void }[];
   /** The name the Ctrl+F key is listed under in the help overlay. Default: "List". */
   keysName?: string;
   className?: string;
 }
 
 const allOf = (f: FilterFacet) => f.allValue ?? '';
+/** The search box: grows to fill its row; from 640 px never laid out under 22rem beside the filters (they wrap first); on a phone 14rem beside the Filters button, as before. */
+export const SEARCH_BOX = 'relative min-w-0 flex-1 basis-56 sm:basis-[22rem]';
+/** A date facet's key, also used in element ids (so no spaces). */
+const dateKey = (d: DateFacet) => (d.id ?? d.label).replace(/[^A-Za-z0-9_-]/g, '-');
 
-export function SearchFilterBar({ search, filters = [], actions, keysName = 'List', className }: SearchFilterBarProps) {
+export function SearchFilterBar({ search, lead, filters = [], dates = [], chips, toggles = [], count, onClear, actions, pills = [], keysName = 'List', className }: SearchFilterBarProps) {
   const searchRef = useRef<HTMLInputElement>(null);
-  const [sheetOpen, setSheetOpen] = useState(false);
+  // The chips row is memoised by its content; its choice goes through this one stable callback to the latest onChange
+  const chipsNow = useRef(chips);
+  chipsNow.current = chips;
+  const pickChip = useCallback((value: string) => chipsNow.current?.onChange(value), []);
+  // 'all': the phone's Filters sheet (every filter); 'more': the desktop's More filters (those the strip folds away)
+  const [sheet, setSheet] = useState<'all' | 'more' | null>(null);
+  const sheetOpen = sheet !== null;
+  const setSheetOpen = (open: boolean) => setSheet(open ? 'all' : null);
   const id = useId();
-  const active = filters.filter((f) => f.value !== allOf(f));
-  const label = search.label ?? search.placeholder ?? 'Search';
-
-  useKeys(keysName, [{ id: 'filter', run: () => searchRef.current?.focus() }]);
-
-  const clearAll = () => {
-    for (const f of active) f.onChange(allOf(f));
+  const inStrip = useMemo(
+    () =>
+      stripKeys([
+        ...filters.map((f) => ({ key: `f:${f.id}`, inline: f.inline })),
+        ...dates.map((d) => ({ key: `d:${dateKey(d)}`, inline: d.inline })),
+        ...toggles.map((t) => ({ key: `t:${t.id}`, inline: t.inline })),
+      ]),
+    [filters, dates, toggles],
+  );
+  const folded = {
+    filters: filters.filter((f) => !inStrip.has(`f:${f.id}`)),
+    dates: dates.filter((d) => !inStrip.has(`d:${dateKey(d)}`)),
+    toggles: toggles.filter((t) => !inStrip.has(`t:${t.id}`)),
   };
+  const foldedCount = folded.filters.length + folded.dates.length + folded.toggles.length;
+  const foldedActive =
+    folded.filters.filter((f) => f.value !== allOf(f)).length + folded.dates.filter((d) => isRangeSet(d.value)).length + folded.toggles.filter((t) => t.value).length;
+  // What the sheet lists: every filter on a phone, the folded ones from the desktop's More filters
+  const shown = sheet === 'more' ? folded : { filters, dates, toggles };
+  const active = filters.filter((f) => f.value !== allOf(f));
+  const activeDates = dates.filter((d) => isRangeSet(d.value));
+  const activeToggles = toggles.filter((t) => t.value);
+  const chipRest = chips ? (chips.defaultValue ?? chips.allValue ?? '') : '';
+  const chipOn = !!chips && chips.value !== chipRest;
+  // In the phone's Filters button: what the sheet holds (the chips and the search stay in view, so they are not counted there)
+  const inSheet = active.length + activeDates.length + activeToggles.length;
+  // Everything that narrows the list, the search and the chips included: "Clear filters" shows from the first one
+  const narrowing = inSheet + (chipOn ? 1 : 0) + (search?.value.trim() ? 1 : 0) + pills.length;
+  const label = search?.label ?? search?.placeholder ?? 'Search';
+
+  // Without a search box the key is not this list's: false lets it go on to whatever else has it
+  useKeys(keysName, [{ id: 'filter', run: () => (searchRef.current ? searchRef.current.focus() : false) }]);
+
+  // Every narrowing at once: the search, the chips, the dropdowns, the dates and the switches (27 Nov 2026: it cleared only the
+  // dropdowns and dates, and showed only from two of them)
+  const clearAll = () => {
+    if (onClear) {
+      onClear();
+      return;
+    }
+    if (search?.value) search.onChange('');
+    if (chips && chipOn) chips.onChange(chipRest);
+    for (const f of active) f.onChange(allOf(f));
+    for (const d of activeDates) d.onChange(EMPTY_RANGE);
+    for (const t of activeToggles) t.onChange(false);
+    for (const p of pills) p.onRemove();
+  };
+  const countText = count ? resultCountText(count) : null;
 
   return (
     <div className={cx('min-w-0 space-y-2', className)}>
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-0 flex-1 basis-56">
+        {lead}
+        {/* The search box keeps room for a long placeholder ("e-Way Bill no, invoice, buyer or vehicle", 22rem): a line wraps
+            by each item's basis, so the filters after it move to the next row before it gets narrower, on every screen. On a
+            phone it keeps 14rem beside the Filters button (the filters are in the sheet there); the strip never scrolls sideways. */}
+        {search && (
+        <div className={SEARCH_BOX}>
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
           <input
             ref={searchRef}
@@ -99,14 +271,41 @@ export function SearchFilterBar({ search, filters = [], actions, keysName = 'Lis
             </button>
           )}
         </div>
+        )}
 
-        {/* From 640 px: the filters in the strip */}
-        {filters.map((f) => (
+        {/* From 640 px: the filters in the strip (up to INLINE_MAX; past it the first two, the rest under More filters) */}
+        {filters.filter((f) => inStrip.has(`f:${f.id}`)).map((f) => (
           <FacetSelect key={f.id} facet={f} id={`${id}-${f.id}`} stripOnly />
         ))}
 
+        {/* From 640 px: the date ranges in the strip, wide enough for "15 Dec 2025 – 10 Jan 2026" so a choice never moves it */}
+        {dates.filter((d) => inStrip.has(`d:${dateKey(d)}`)).map((d) => (
+          <div key={dateKey(d)} className="hidden sm:block">
+            <DateRangeField
+              id={`${id}-date-${dateKey(d)}`}
+              label={d.label}
+              value={d.value}
+              onChange={d.onChange}
+              min={d.min}
+              max={d.max}
+              presets={d.presets}
+              lookAhead={d.lookAhead}
+              placeholder={d.placeholder}
+              className="w-[15.5rem] [@media(pointer:coarse)]:min-h-[48px]"
+            />
+          </div>
+        ))}
+
+        {/* From 640 px: the switches, after the dates */}
+        {toggles.filter((t) => inStrip.has(`t:${t.id}`)).map((t) => (
+          <label key={t.id} className="hidden min-h-[36px] cursor-pointer items-center gap-2 rounded-lg px-1 text-sm text-slate-700 sm:inline-flex [@media(pointer:coarse)]:min-h-[48px]">
+            <input type="checkbox" className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500" checked={t.value} onChange={(e) => t.onChange(e.target.checked)} />
+            {t.label}
+          </label>
+        ))}
+
         {/* On a phone: one button, the filters in a sheet */}
-        {filters.length > 0 && (
+        {(filters.length > 0 || dates.length > 0 || toggles.length > 0) && (
           <button
             type="button"
             onClick={() => setSheetOpen(true)}
@@ -115,32 +314,57 @@ export function SearchFilterBar({ search, filters = [], actions, keysName = 'Lis
           >
             <SlidersHorizontal className="h-4 w-4" aria-hidden />
             Filters
-            {active.length > 0 && <span className="rounded-full bg-brand-600 px-1.5 text-[11px] font-bold leading-5 text-white">{active.length}</span>}
+            {inSheet > 0 && <span className="rounded-full bg-brand-600 px-1.5 text-[11px] font-bold leading-5 text-white">{inSheet}</span>}
+          </button>
+        )}
+
+        {/* From 640 px: the filters the strip folds away, in the same sheet; the badge counts those of them in force */}
+        {foldedCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setSheet('more')}
+            className="hidden min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 sm:inline-flex [@media(pointer:coarse)]:min-h-[48px]"
+            aria-haspopup="dialog"
+          >
+            <SlidersHorizontal className="h-4 w-4" aria-hidden />
+            More filters
+            {foldedActive > 0 && <span className="rounded-full bg-brand-600 px-1.5 text-[11px] font-bold leading-5 text-white">{foldedActive}</span>}
           </button>
         )}
 
         {actions && <div className="flex flex-wrap items-center gap-2 sm:ml-auto">{actions}</div>}
       </div>
 
-      {active.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5" aria-label="Filters in use">
-          {active.map((f) => (
-            <span key={f.id} className="inline-flex max-w-full items-center gap-1 rounded-full bg-brand-50 py-0.5 pl-2.5 pr-1 text-xs font-medium text-brand-800 ring-1 ring-inset ring-brand-200">
-              <span className="truncate">
-                {f.label}: {f.options.find((o) => o.value === f.value)?.label ?? f.value}
-              </span>
-              <button
-                type="button"
-                onClick={() => f.onChange(allOf(f))}
-                className="rounded-full p-0.5 hover:bg-brand-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:p-1.5"
-                aria-label={`Remove the ${f.label} filter`}
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+      {chips && <StatusChips facet={chips} onPick={pickChip} />}
+
+      {/* One line under the strip: the list's size, the filters in force as pills, and "Clear filters" from the first one */}
+      {(countText || narrowing > 0) && (
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filters in use">
+          {countText && (
+            <span className="mr-1 text-sm font-medium tabular-nums text-slate-700" aria-live="polite">
+              {countText}
             </span>
+          )}
+          {active.map((f) => {
+            const text = `${f.label}: ${f.options.find((o) => o.value === f.value)?.label ?? f.search?.selectedName ?? '…'}`;
+            return <FilterPill key={f.id} text={text} onRemove={() => f.onChange(allOf(f))} />;
+          })}
+          {activeDates.map((d) => {
+            const text = `${d.label}: ${formatRange(d.value, 'text')}`;
+            return <FilterPill key={`date-${dateKey(d)}`} text={text} onRemove={() => d.onChange(EMPTY_RANGE)} />;
+          })}
+          {activeToggles.map((t) => (
+            <FilterPill key={`toggle-${t.id}`} text={t.label} onRemove={() => t.onChange(false)} />
           ))}
-          {active.length > 1 && (
-            <button type="button" onClick={clearAll} className="rounded px-1.5 text-xs font-semibold text-brand-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
+          {pills.map((p) => (
+            <FilterPill key={`pill-${p.id}`} text={p.text} onRemove={p.onRemove} />
+          ))}
+          {narrowing > 0 && (
+            <button
+              type="button"
+              onClick={clearAll}
+              className="inline-flex min-h-[32px] items-center rounded-lg px-2 text-sm font-semibold text-brand-700 hover:bg-brand-50 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[44px]"
+            >
               Clear filters
             </button>
           )}
@@ -150,29 +374,49 @@ export function SearchFilterBar({ search, filters = [], actions, keysName = 'Lis
       <Dialog
         open={sheetOpen}
         onClose={() => setSheetOpen(false)}
-        title="Filters"
+        title={sheet === 'more' ? 'More filters' : 'Filters'}
         size="sm"
         footer={
           <>
-            {active.length > 0 && (
+            {narrowing > 0 && (
               <Button variant="secondary" offline="ok" onClick={clearAll}>
                 Clear filters
               </Button>
             )}
+            {/* Filters apply as they are chosen; the button says what the list now holds */}
             <Button data-primary offline="ok" onClick={() => setSheetOpen(false)}>
-              Show results
+              {count && !count.loading && count.total != null ? `Show ${resultCountText(count)}` : 'Show results'}
             </Button>
           </>
         }
       >
         <div className="space-y-4">
-          {filters.map((f) => (
+          {shown.filters.map((f) => (
             <div key={f.id}>
               <label htmlFor={`${id}-sheet-${f.id}`} className="mb-1 block text-sm font-medium text-slate-700">
                 {f.label}
               </label>
               <FacetSelect facet={f} id={`${id}-sheet-${f.id}`} className="w-full" labelled />
             </div>
+          ))}
+          {shown.dates.map((d) => (
+            <fieldset key={dateKey(d)} className="min-w-0">
+              <legend className="mb-1 block text-sm font-medium text-slate-700">{d.label}</legend>
+              <RangeEditor
+                idBase={`${id}-sheet-date-${dateKey(d)}`}
+                value={d.value}
+                onChange={(r) => d.onChange(r)}
+                presets={d.presets ?? (d.lookAhead ? DATE_PRESETS.ahead : DATE_PRESETS.default)}
+                min={d.min}
+                max={d.max}
+              />
+            </fieldset>
+          ))}
+          {shown.toggles.map((t) => (
+            <label key={t.id} className="flex min-h-[48px] cursor-pointer items-center gap-3 text-sm font-medium text-slate-700">
+              <input type="checkbox" className="h-5 w-5 rounded border-slate-300 text-brand-600 focus:ring-brand-500" checked={t.value} onChange={(e) => t.onChange(e.target.checked)} />
+              {t.label}
+            </label>
           ))}
         </div>
       </Dialog>
@@ -189,6 +433,23 @@ function FacetSelect({ facet: f, id, className, labelled, stripOnly }: { facet: 
   const all = allOf(f);
   // "All (...)" first, then the facet's own choices
   const options = useMemo(() => [{ value: all, label: f.allLabel ?? `All (${f.label.toLowerCase()})` }, ...f.options.filter((o) => o.value !== all)], [all, f.allLabel, f.label, f.options]);
+  if (f.search)
+    return (
+      <SearchSelect
+        id={id}
+        value={f.value}
+        onChange={f.onChange}
+        options={options}
+        search
+        onSearch={f.search.onSearch}
+        loading={f.search.loading}
+        selectedLabel={f.search.selectedName ?? undefined}
+        searchPlaceholder={f.search.placeholder}
+        more={moreMatches(f.options.length, f.search.total, f.search.capped)}
+        ariaLabel={labelled ? undefined : f.label}
+        className={cx('min-w-[12rem] [@media(pointer:coarse)]:min-h-[48px]', stripOnly ? 'hidden w-auto max-w-[18rem] sm:flex' : 'w-full', className)}
+      />
+    );
   if (options.length > SEARCH_FROM)
     return (
       <SearchSelect
@@ -228,3 +489,114 @@ function FacetSelect({ facet: f, id, className, labelled, stripOnly }: { facet: 
 /** A label's width as the field shows it: the text (16 px under a finger, as `.input` there), 10 px padding on the left,
  *  and 36 px for the chevron, its gap, the right padding and the border on the right. No height: it only sets the width. */
 const FACET_SIZER = 'invisible col-start-1 row-start-1 h-0 overflow-hidden whitespace-nowrap pl-2.5 pr-9 text-sm [@media(pointer:coarse)]:text-base';
+
+/** "86 orders", "1 order", "1,000+ orders"; null while there is no total to say. */
+export function resultCountText(c: ResultCount): string | null {
+  if (c.total == null) return null;
+  const n = c.total.toLocaleString('en-IN');
+  return c.capped ? `${n}+ ${c.noun[1]}` : `${n} ${c.total === 1 ? c.noun[0] : c.noun[1]}`;
+}
+
+/**
+ * A filter in force: its name and value, and a remove button that is 24 px with a mouse and 44 px under a finger (WCAG 2.2
+ * target size; it was 18 px), named with the value so a screen reader says what goes ("Remove Status: Credit hold").
+ */
+function FilterPill({ text, onRemove }: { text: string; onRemove: () => void }) {
+  return (
+    <span className="inline-flex max-w-full items-center gap-0.5 rounded-full bg-brand-50 py-0.5 pl-2.5 pr-0.5 text-xs font-medium text-brand-800 ring-1 ring-inset ring-brand-200">
+      <span className="truncate">{text}</span>
+      <button
+        type="button"
+        onClick={onRemove}
+        className="-my-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-brand-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:-my-3 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+        aria-label={`Remove ${text}`}
+      >
+        <X className="h-3.5 w-3.5" aria-hidden />
+      </button>
+    </span>
+  );
+}
+
+/** The choices a chip row shows: every one with a count, the chosen one, and those whose count is unknown. */
+/**
+ * How many choices a status row shows besides "All": 6 from 640 px, 3 on a phone. 29 Nov 2026 (owner's review): the activity
+ * log drew 25 area chips over four rows, because only the empty ones folded; and "More" opened them all in the row again.
+ */
+export const CHIP_MAX = 6;
+export const CHIP_MAX_PHONE = 3;
+
+/**
+ * The choices shown as chips: those with rows (or an unknown count), and when there are more than `max`, the busiest `max` in the
+ * screen's own order. The chosen one always shows. The rest go under "More (n)".
+ */
+export function visibleChips(facet: ChipFacet, max = CHIP_MAX) {
+  const all = facet.allValue ?? '';
+  const live = facet.options.filter((o) => o.value !== all && (o.value === facet.value || o.count == null || o.count > 0));
+  if (live.length <= max) return live;
+  // An unknown count ranks first: it may be the busiest; the sort is stable, so equal counts keep the screen's order
+  const ranked = [...live].sort((a, b) => (b.count ?? Number.POSITIVE_INFINITY) - (a.count ?? Number.POSITIVE_INFINITY));
+  const keep = new Set(ranked.slice(0, max).map((o) => o.value));
+  keep.add(facet.value);
+  return live.filter((o) => keep.has(o.value));
+}
+
+const MORE_CHIPS =
+  'inline-flex min-h-[36px] items-center gap-1 rounded-full px-2.5 text-xs font-semibold text-brand-700 hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[44px]';
+
+/**
+ * The status chips: All first, then the busiest choices (CHIP_MAX, CHIP_MAX_PHONE on a phone), the rest in a "More (n)" menu
+ * with their counts; choosing one there puts it in the row. One row on every width. Memoised: typing in the search beside it
+ * does not draw it again.
+ */
+const StatusChips = memo(function StatusChips({ facet, onPick }: { facet: ChipFacet; onPick: (value: string) => void }) {
+  const all = facet.allValue ?? '';
+  const { desk, phone } = useMemo(() => ({ desk: visibleChips(facet, CHIP_MAX), phone: new Set(visibleChips(facet, CHIP_MAX_PHONE).map((o) => o.value)) }), [facet]);
+  const others = (shown: (o: ChipFacet['options'][number]) => boolean) => facet.options.filter((o) => o.value !== all && !shown(o));
+  const deskShown = new Set(desk.map((o) => o.value));
+  const deskMore = others((o) => deskShown.has(o.value));
+  const phoneMore = others((o) => phone.has(o.value));
+  const chip = (value: string, text: string, n: number | null | undefined) => (
+    <ToggleChip key={value || 'all'} on={facet.value === value} onClick={() => onPick(value)}>
+      {text}
+      {n != null && <span className="ml-1.5 tabular-nums opacity-75">{n.toLocaleString('en-IN')}</span>}
+    </ToggleChip>
+  );
+  const more = (list: typeof facet.options, className: string) =>
+    list.length > 0 && (
+      <span className={className}>
+        <Menu
+          label={
+            <span className="inline-flex items-center gap-1">
+              More ({list.length}) <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          }
+          ariaLabel={`More ${facet.label.toLowerCase()} choices`}
+          align="start"
+          buttonClassName={MORE_CHIPS}
+          items={list.map((o) => ({ key: o.value, label: o.label, text: o.label, hint: o.count != null ? o.count.toLocaleString('en-IN') : undefined, onSelect: () => onPick(o.value) }))}
+        />
+      </span>
+    );
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={facet.label}>
+      {chip(all, facet.allLabel ?? 'All', facet.allCount)}
+      {desk.map((o) => (
+        // Past the phone's three: from 640 px only (they are in the phone's More menu)
+        <span key={o.value} className={phone.has(o.value) ? 'contents' : 'contents max-sm:hidden'}>
+          {chip(o.value, o.label, o.count)}
+        </span>
+      ))}
+      {more(deskMore, 'max-sm:hidden')}
+      {more(phoneMore, 'sm:hidden')}
+    </div>
+  );
+}, sameChips);
+
+/** Two chip rows draw the same: the same choices, counts, labels and chosen value (the callbacks go through `onPick`). */
+export function sameChips(a: { facet: ChipFacet; onPick: unknown }, b: { facet: ChipFacet; onPick: unknown }): boolean {
+  const x = a.facet;
+  const y = b.facet;
+  if (a.onPick !== b.onPick || x.value !== y.value || x.label !== y.label || x.allValue !== y.allValue || x.allLabel !== y.allLabel || x.allCount !== y.allCount) return false;
+  if (x.options.length !== y.options.length) return false;
+  return x.options.every((o, n) => o.value === y.options[n].value && o.label === y.options[n].label && o.count === y.options[n].count);
+}

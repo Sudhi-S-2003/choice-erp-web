@@ -4,7 +4,7 @@
 // write. The godown's inspection is not here: it waits in the phone outbox (store/outbox.ts, api/inventoryLive.ts).
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import type { ArrivalBody, BillBody, PaymentBody, SavePoBody, SupplierBody } from '../api/procurement';
+import type { ArrivalBody, BillBody, CostRule, PaymentBody, SavePoBody, SupplierBody } from '../api/procurement';
 import { toBillView, toGrnView, toPaymentView, toPoView, toSupplierView, type PurchaseLookups } from '../api/procurementViews';
 import type { PurchaseActions } from '../domain/answers';
 import type { ReceiveIncomingForm } from '../domain/intercompany';
@@ -33,6 +33,13 @@ export function supplierBody(f: SupplierInput, previous?: OpeningNow): SupplierB
     email: f.email.trim(),
     paymentTermsDays: f.paymentTermsDays,
     ...(changed ? { openingBalance: balance, ...(f.openingAsOf ? { openingAsOf: f.openingAsOf } : {}) } : {}),
+    // 0.1.0 (M4): what the form holds, blank cleared; what it leaves out stays as it is
+    ...(f.tallyName !== undefined ? { tallyName: opt(f.tallyName) ?? null } : {}),
+    ...(f.bankName !== undefined ? { bankName: opt(f.bankName) ?? null } : {}),
+    ...(f.bankAccountNo !== undefined ? { bankAccountNo: opt(f.bankAccountNo) ?? null } : {}),
+    ...(f.bankIfsc !== undefined ? { bankIfsc: opt(f.bankIfsc)?.toUpperCase() ?? null } : {}),
+    ...(f.bankBranch !== undefined ? { bankBranch: opt(f.bankBranch) ?? null } : {}),
+    ...(f.sisterCompany !== undefined ? { sisterCompany: f.sisterCompany } : {}),
   };
 }
 
@@ -56,12 +63,23 @@ export const arrivalBody = (f: GrnArrivalInput): ArrivalBody => ({
   lines: f.lines.filter((l) => l.qty > 0).map((l) => ({ poLineId: l.poLineId, qty: l.qty })),
 });
 
-export const billBody = (f: PurchaseBillInput): BillBody => ({
+/** A bill as the form fills it, with each asked line's cost rule (S3 A6; domain/costRule.ts withCostRules). */
+export type BillInput = Omit<PurchaseBillInput, 'lines'> & { lines: (PurchaseBillInput['lines'][number] & { costRule?: CostRule; costRuleReason?: string })[] };
+
+/** The bill as the service takes it: the cost rule only on the lines that carry one, the reason only beside a rule. */
+export const billBody = (f: BillInput): BillBody => ({
   supplierId: f.supplierId,
   supplierBillNo: f.supplierBillNo.trim(),
   billDate: f.billDate,
   grnIds: f.grnIds,
-  lines: f.lines.map((l) => ({ poLineId: l.poLineId, qty: l.qty, rate: l.rate, gstRate: l.gstRate })),
+  lines: f.lines.map((l) => ({
+    poLineId: l.poLineId,
+    qty: l.qty,
+    rate: l.rate,
+    gstRate: l.gstRate,
+    ...(l.costRule ? { costRule: l.costRule } : {}),
+    ...(l.costRule && l.costRule !== 'AVERAGE' && l.costRuleReason?.trim() ? { costRuleReason: l.costRuleReason.trim() } : {}),
+  })),
   ...(f.supplierTotal != null ? { supplierTotal: f.supplierTotal } : {}),
   ...(opt(f.note) ? { note: opt(f.note) } : {}),
 });
@@ -106,7 +124,7 @@ function liveActions(getLookups: () => Promise<PurchaseLookups>, refresh: () => 
         return { poId: r.createdPoId, grnId: r.createdGrnId ?? '', grnNo: r.grnNo ?? '' };
       }),
     billIncoming: (id: string, note: string | undefined, _actorId: string) => write(async (b) => toBillView(await b.billIncoming(id, note), await getLookups())),
-    enterBill: (body: unknown, _actorId: string) => write(async (b) => toBillView(await b.createBill(billBody(body as PurchaseBillInput)), await getLookups())),
+    enterBill: (body: unknown, _actorId: string) => write(async (b) => toBillView(await b.createBill(billBody(body as BillInput)), await getLookups())),
     acceptBill: (id: string, note: string, _actorId: string) => write(async (b) => toBillView(await b.acceptBillDifference(id, note), await getLookups())),
     cancelBill: (id: string, note: string, _actorId: string) => write(async (b) => toBillView(await b.cancelBill(id, note), await getLookups())),
     paySupplier: (body: unknown, _actorId: string) => write(async (b) => toPaymentView(await b.recordPayment(paymentBody(body as SupplierPaymentInput)), await getLookups())),

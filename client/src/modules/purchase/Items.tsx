@@ -1,17 +1,27 @@
 // The purchase desk's Items page: the item master, searched and paged on the server. With product:master_manage (purchase
 // and the supervisor) an item is added or edited here, and the master is exported as a CSV, edited and imported again
-// after a preview. A GST rate or HSN change needs a reason: orders and bills keep the rate on their lines, so it applies
-// to new ones only. Without the permission the page reads only (the MD).
+// after a preview. The brand, category, group and unit are chosen from their own lists (Brands, groups & units). A GST rate or
+// HSN change needs a reason: orders and bills keep the rate on their lines, so it applies to new ones only. With
+// admin:settings:manage the open book's own Tally names are edited here too (M10). Without either the page reads only (the MD).
+// 27 Nov 2026: the search and "Show dormant items" live in the address (?q=, ?dormant=1) and sit in the shared filter bar,
+// with the count under it (it was in the subtitle) and Clear filters on an empty search.
 import { Download, Package, Plus, Upload } from 'lucide-react';
-import { useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { STORAGE_ZONES, ZONE_LABEL, type ItemBody, type ItemImportPreview, type StorageZone } from '../../api/itemMaster';
+import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { STORAGE_ZONES, ZONE_LABEL, type ItemBody, type ItemImportPreview, type ItemView, type StorageZone } from '../../api/itemMaster';
 import type { LiveItem } from '../../api/masters';
+import type { TaxonKind } from '../../api/taxa';
 import { DESK_ACCESS } from '../../auth/deskAccess';
+import { useSession } from '../../auth/session';
 import { KeyTable, type Column } from '../../components/KeyTable';
+import { TaxonPicker, UnitPicker } from '../../components/MasterPicker';
 import { Pagination } from '../../components/Pagination';
-import { Badge, Button, Dialog, EmptyState, ErrorBox, PageHeader, ResultsRegion, Select, Table, TableScroll, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { flag, text, useListFilters } from '../../hooks/useListFilters';
+import { Badge, Button, ButtonKey, Field, Dialog, ErrorBox, PageHeader, ResultsRegion, Select, Table, TableScroll, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction } from '../../hooks/useApi';
+import { useGodowns } from '../../hooks/useApi';
+import { useAppMutation } from '../../hooks/useAppMutation';
 import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from '../../hooks/useDebounce';
 import { useItemMasterActions, useItemMasterPage } from '../../hooks/useItemMaster';
 import { usePageState } from '../../hooks/usePager';
@@ -19,18 +29,22 @@ import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
 import { downloadCsv } from '../../lib/csv';
 import { countOf, formatINR, formatQty } from '../../lib/format';
+import { purchaseRateOf, purchaseRateProblem, rateOf, rateProblem } from '../../lib/rate';
 import { toast } from '../../store/toast';
 import { GST_RATE_CHOICES } from './purchaseRules';
+import { businessToday } from '../../lib/time';
 
 const rowKey = (i: LiveItem) => i.id;
 const zoneOf = (z: string | null | undefined): StorageZone => ((STORAGE_ZONES as readonly string[]).includes(z ?? '') ? (z as StorageZone) : 'DRY');
 
 export default function Items() {
-  const canManage = useActor().can(DESK_ACCESS.itemMasterManage);
+  const actor = useActor();
+  const canManage = actor.can(DESK_ACCESS.itemMasterManage);
+  const canTally = actor.can(DESK_ACCESS.itemTallyNames);
+  const canOpen = canManage || canTally;
   const actions = useItemMasterActions();
-  const [q, setQ] = useState('');
-  const [showDormant, setShowDormant] = useState(false);
-  const searchRef = useRef<HTMLInputElement>(null);
+  const f = useListFilters({ q: text(undefined, 100), showDormant: flag('dormant') });
+  const { q, showDormant } = f.values;
   const tableWrap = useRef<HTMLDivElement>(null);
   const search = useDebouncedValue(q.trim(), SEARCH_DEBOUNCE_MS);
   const pages = usePageState(`${search}|${showDormant}`);
@@ -38,15 +52,13 @@ export default function Items() {
   const [editing, setEditing] = useState<LiveItem | 'new' | null>(null);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
-  useKeys('Items', [
-    { id: 'filter', run: () => searchRef.current?.focus() },
-    ...(canManage ? [{ id: 'create' as const, run: () => setEditing('new') }] : []),
-  ]);
+  // Ctrl+F to the search is the filter bar's (keysName "Items")
+  useKeys('Items', canManage ? [{ id: 'create' as const, run: () => setEditing('new') }] : []);
 
   const exportAll = async () => {
     setExporting(true);
     try {
-      const name = `items_${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })}.csv`;
+      const name = `items_${businessToday()}.csv`;
       downloadCsv(name, await actions.exportCsv());
       toast.success(`${name} downloaded.`);
     } catch (e) {
@@ -92,7 +104,7 @@ export default function Items() {
       <PageHeader
         eyebrow="Purchase"
         title="Items"
-        subtitle={paged.data ? `${countOf(total, 'item')}${search ? ' matching the search' : ''}${showDormant ? ', dormant included' : ''}` : 'The item master: names, HSN, GST rate, MRP, unit and storage.'}
+        subtitle="The item master: names, HSN, GST rate, MRP, unit and storage."
         actions={
           canManage && (
             <>
@@ -103,37 +115,28 @@ export default function Items() {
                 <Upload className="h-4 w-4" /> Import CSV
               </Button>
               <Button onClick={() => setEditing('new')} offline="ok">
-                <Plus className="h-4 w-4" /> Add item <kbd className="kbd ml-1 bg-white/15 text-white ring-white/30">{keyHint('create')}</kbd>
+                <Plus className="h-4 w-4" /> Add item <ButtonKey>{keyHint('create')}</ButtonKey>
               </Button>
             </>
           )
         }
       />
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="min-w-[14rem] max-w-md flex-1">
-          <span className="label">
-            Search <kbd className="kbd ml-1">{keyHint('filter')}</kbd>
-          </span>
-          <input
-            ref={searchRef}
-            className="input"
-            type="search"
-            placeholder="Name, SKU, brand, HSN, code or barcode"
-            value={q}
-            maxLength={100}
-            onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                tableWrap.current?.querySelector<HTMLElement>('table, [data-row]')?.focus();
-              }
-            }}
-          />
-        </label>
-        <label className="flex items-center gap-2 text-sm text-slate-700 [@media(pointer:coarse)]:min-h-[48px]">
-          <input type="checkbox" className="h-4 w-4" checked={showDormant} onChange={(e) => setShowDormant(e.target.checked)} />
-          Show dormant items
-        </label>
+      {/* Down arrow in the search box goes to the table, as before the shared bar (caught here as it bubbles) */}
+      <div
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' && (e.target as HTMLElement).matches('input[type="search"]')) {
+            e.preventDefault();
+            tableWrap.current?.querySelector<HTMLElement>('table, [data-row]')?.focus();
+          }
+        }}
+      >
+        <SearchFilterBar
+        onClear={f.clear}
+          search={{ value: q, onChange: (v) => f.set('q', v), placeholder: 'Name, SKU, brand, HSN, code or barcode', label: 'Search items' }}
+          toggles={[{ id: 'dormant', label: 'Show dormant items', value: showDormant, onChange: (v) => f.set('showDormant', v) }]}
+          count={{ total: paged.data ? total : null, capped: paged.data?.capped, noun: ['item', 'items'] }}
+          keysName="Items"
+        />
       </div>
       {/* The results keep their place while the search changes: the search box never moves. KeyTable gives its table no
           room of its own, so the wrapper sets the table's least width (the columns' widths plus room for the name) */}
@@ -145,32 +148,35 @@ export default function Items() {
             rows={paged.data?.rows}
             columns={columns}
             rowKey={rowKey}
-            onOpen={canManage ? (i) => setEditing(i) : undefined}
+            onOpen={canOpen ? (i) => setEditing(i) : undefined}
             loading={paged.isFetching}
             muted={(i) => i.dormant}
             empty={
               !paged.isLoading &&
               !paged.error && (
-                <EmptyState
-                  icon={Package}
-                  title={search ? 'No item matches the search.' : 'No items yet.'}
-                  description={search ? 'Search looks at the name, SKU, brand, HSN, the 3-letter code and the barcode.' : undefined}
-                  action={
-                    canManage && !search ? (
+                <FilteredEmpty
+                  filtered={!!search}
+                  noun="items"
+                  onClear={f.clear}
+                  hint="Search looks at the name, SKU, brand, HSN, the 3-letter code and the barcode. Check the spelling, or clear the filters."
+                  empty={{
+                    icon: Package,
+                    title: 'No items yet.',
+                    action: canManage ? (
                       <Button onClick={() => setEditing('new')} offline="ok">
                         Add item
                       </Button>
-                    ) : undefined
-                  }
+                    ) : undefined,
+                  }}
                 />
               )
             }
           />
         </div>
-        {canManage && (paged.data?.rows.length ?? 0) > 0 && <p className="text-xs text-slate-500">Open an item to edit it. Its prices are set in Price lists, its Tally names and 3-letter code in their own screens.</p>}
-        <Pagination page={pages.page} pageSize={pages.pageSize} total={total} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="items" loading={paged.isFetching} />
+        {canOpen && (paged.data?.rows.length ?? 0) > 0 && <p className="text-xs text-slate-500">Open an item to edit it. Its prices are set in Price lists, its 3-letter code in Product codes.</p>}
+        <Pagination page={pages.page} pageSize={pages.pageSize} total={total} more={paged.data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="items" loading={paged.isFetching} />
       </ResultsRegion>
-      {editing && <ItemForm item={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
+      {editing && <ItemForm item={editing === 'new' ? undefined : editing} canManage={canManage} canTally={canTally} onClose={() => setEditing(null)} />}
       {importing && <ImportItems onClose={() => setImporting(false)} />}
     </div>
   );
@@ -178,122 +184,141 @@ export default function Items() {
 
 // ---------------------------------------------------------------- add and edit
 
-/**
- * A form field with its label and its message. `htmlFor` names a control by its id from a <label> beside it, for a control
- * that must not sit inside a <label> (Select: a click in its open list would reach the label and open it again).
- */
-function Field({ label, hint, problem, children, wide, htmlFor }: { label: string; hint?: ReactNode; problem?: string; children: ReactNode; wide?: boolean; htmlFor?: string }) {
-  const message = problem ? <span className="mt-1 block text-xs text-rose-700">{problem}</span> : hint ? <span className="mt-1 block text-xs text-slate-500">{hint}</span> : null;
-  if (htmlFor) {
-    return (
-      <div className={cx('block', wide && 'sm:col-span-2')}>
-        <label htmlFor={htmlFor} className="label">
-          {label}
-        </label>
-        {children}
-        {message}
-      </div>
-    );
-  }
-  return (
-    <label className={cx('block', wide && 'sm:col-span-2')}>
-      <span className="label">{label}</span>
-      {children}
-      {message}
-    </label>
-  );
-}
-
-const DECIMAL_CHOICES = [0, 1, 2, 3].map((d) => ({ value: String(d), label: String(d) }));
 const ZONE_CHOICES = STORAGE_ZONES.map((z) => ({ value: z, label: ZONE_LABEL[z] }));
 
 const amount = (raw: string) => Number(raw.replace(/[₹,\s]/g, ''));
 const twoDecimals = (raw: string) => !raw.includes('.') || raw.split('.')[1].length <= 2;
 
-/** Add an item (no `item`), or edit one. */
-function ItemForm({ item, onClose }: { item?: LiveItem; onClose: () => void }) {
+/** The longest Tally name the service takes. */
+const TALLY_NAME_MAX = 80;
+const WM_PREFIX = /^WM-/i;
+
+/** Add an item (no `item`), or edit one: its fields with `canManage`, the open book's Tally names with `canTally`. */
+function ItemForm({ item, canManage, canTally, onClose }: { item?: LiveItem; canManage: boolean; canTally: boolean; onClose: () => void }) {
   const actions = useItemMasterActions();
   const [requestId] = useState(() => `item-${crypto.randomUUID()}`);
   const [name, setName] = useState(item?.name ?? '');
-  const [brand, setBrand] = useState(item?.brand ?? '');
-  const [category, setCategory] = useState(item?.category ?? '');
-  const [group, setGroup] = useState(item?.group ?? '');
+  const [brandId, setBrandId] = useState(item?.brandId ?? '');
+  const [categoryId, setCategoryId] = useState(item?.categoryId ?? '');
+  const [groupId, setGroupId] = useState(item?.groupId ?? '');
   const [hsn, setHsn] = useState(item?.hsnCode ?? '');
   const [gst, setGst] = useState(item ? String(item.gstRate) : '');
   const [mrp, setMrp] = useState(item ? item.mrp.toFixed(2) : '');
-  const [unit, setUnit] = useState(item?.primaryUom ?? '');
-  const [decimals, setDecimals] = useState(item ? String(item.uomPrecision) : '0');
+  const [unitId, setUnitId] = useState(item?.unitId ?? '');
   const [reorder, setReorder] = useState(item ? String(item.reorderLevel) : '0');
   const [zone, setZone] = useState<StorageZone>(zoneOf(item?.storageZone));
   const [barcode, setBarcode] = useState(item?.barcode ?? '');
   const [purchaseRate, setPurchaseRate] = useState('');
   const [sellingPrice, setSellingPrice] = useState('');
   const [reason, setReason] = useState('');
+  // This book's Tally names, on an item that exists
+  const book = useSession((s) => s.activeCompany);
+  const tally = !!item && canTally;
+  const { data: godowns } = useGodowns(tally);
+  const wmOnly = item?.wmLink === 'WM_ONLY';
+  const hasWm = !!item?.wmTallyName || !!godowns?.some((g) => g.tallyPosting === 'WM_ITEMS');
+  const [tallyName, setTallyName] = useState(item?.tallyName ?? '');
+  const [wmTallyName, setWmTallyName] = useState(item?.wmTallyName ?? '');
+  const [tallyReason, setTallyReason] = useState('');
+  // The fields are saved and the Tally names were refused (the form stays open)
+  const [itemSaved, setItemSaved] = useState(false);
   const [tried, setTried] = useState(false);
   const fieldId = useId();
 
-  const taxChanges = !!item && (Number(gst) !== item.gstRate || hsn.trim() !== (item.hsnCode ?? ''));
+  const taxChanges = !!item && canManage && (Number(gst) !== item.gstRate || hsn.trim() !== (item.hsnCode ?? ''));
+  const tallyDirty = tally && (tallyName.trim() !== (item.tallyName ?? '') || wmTallyName.trim() !== (item.wmTallyName ?? ''));
   const problems: Record<string, string> = {};
   if (name.trim().length < 3) problems.name = 'At least 3 letters.';
-  if (!group.trim()) problems.group = 'The group it sits in (Dairy, Frozen meat…).';
+  if (!groupId) problems.group = 'Choose the group it sits in.';
   if (!/^(\d{4}|\d{6}|\d{8})$/.test(hsn.trim())) problems.hsn = '4, 6 or 8 digits.';
   if (gst === '') problems.gst = 'Choose the rate.';
   if (!(amount(mrp) > 0) || !twoDecimals(mrp)) problems.mrp = 'An amount in rupees, at most 2 decimals.';
-  if (!unit.trim()) problems.unit = 'Kg, Nos, Pack, Ltr…';
+  if (!unitId) problems.unit = 'Choose the unit it is kept in.';
   if (!(Number(reorder) >= 0)) problems.reorder = 'A quantity of 0 or more.';
   if (barcode.trim() && !/^[0-9A-Za-z.-]{4,32}$/.test(barcode.trim())) problems.barcode = '4 to 32 letters and digits, no spaces.';
   if (!item) {
-    if (!(amount(purchaseRate) > 0) || !twoDecimals(purchaseRate)) problems.purchaseRate = 'What this book pays, in rupees.';
-    if (!(amount(sellingPrice) > 0) || !twoDecimals(sellingPrice)) problems.sellingPrice = 'Every price list starts here.';
-    else if (amount(sellingPrice) < amount(purchaseRate)) problems.sellingPrice = 'Not below the purchase rate.';
-    else if (amount(mrp) > 0 && amount(sellingPrice) > amount(mrp)) problems.sellingPrice = 'Not above the MRP.';
+    if (!((purchaseRateOf(purchaseRate) ?? 0) > 0)) problems.purchaseRate = purchaseRateProblem(purchaseRate) ?? 'What this book pays, in rupees.';
+    if (!((rateOf(sellingPrice) ?? 0) > 0)) problems.sellingPrice = rateProblem(sellingPrice) ?? 'Every price list starts here.';
+    else if (rateOf(sellingPrice)! < (purchaseRateOf(purchaseRate) ?? 0)) problems.sellingPrice = 'Not below the purchase rate.';
+    else if (amount(mrp) > 0 && rateOf(sellingPrice)! > amount(mrp)) problems.sellingPrice = 'Not above the MRP.';
   }
   if (taxChanges && reason.trim().length < 3) problems.reason = 'Say why, for the record.';
+  // Someone who may only set the Tally names is not shown the item's own fields
+  if (!canManage) for (const k of Object.keys(problems)) delete problems[k];
+  if (tallyDirty && WM_PREFIX.test(tallyName.trim())) problems.tallyName = 'A WM- name goes in the World Market field.';
+  if (tallyDirty && wmTallyName.trim() && !WM_PREFIX.test(wmTallyName.trim())) problems.wmTallyName = 'It starts with WM-, as Tally names it.';
   const show = (k: string) => (tried ? problems[k] : undefined);
 
   const body: ItemBody = {
     name: name.trim(),
-    brand: brand.trim() || null,
-    category: category.trim() || null,
-    group: group.trim(),
+    brandId: brandId || null,
+    categoryId: categoryId || null,
+    groupId,
     hsnCode: hsn.trim(),
     gstRate: Number(gst),
     mrp: amount(mrp),
-    primaryUom: unit.trim(),
-    uomPrecision: Number(decimals),
+    unitId,
     reorderLevel: Number(reorder),
     storageZone: zone,
     barcode: barcode.trim() || null,
   };
-  const save = useAction(() =>
-    item
-      ? actions.update(item.id, { ...body, ...(taxChanges ? { reason: reason.trim() } : {}) })
-      : actions.create({
+  const fieldsDirty = item
+    ? canManage &&
+      (name !== item.name ||
+        brandId !== (item.brandId ?? '') ||
+        categoryId !== (item.categoryId ?? '') ||
+        groupId !== (item.groupId ?? '') ||
+        hsn !== (item.hsnCode ?? '') ||
+        gst !== String(item.gstRate) ||
+        mrp !== item.mrp.toFixed(2) ||
+        unitId !== (item.unitId ?? '') ||
+        reorder !== String(item.reorderLevel) ||
+        zone !== zoneOf(item.storageZone) ||
+        barcode !== (item.barcode ?? ''))
+    : !!(name || brandId || categoryId || groupId || hsn || gst || mrp || unitId || barcode || purchaseRate || sellingPrice);
+  const save = useAppMutation(
+    async (): Promise<ItemView> => {
+      if (!item) {
+        return actions.create({
           sourceRequestId: requestId,
           ...body,
-          brand: body.brand ?? undefined,
-          category: body.category ?? undefined,
+          brandId: body.brandId ?? undefined,
+          categoryId: body.categoryId ?? undefined,
           barcode: body.barcode ?? undefined,
-          purchaseRate: amount(purchaseRate),
-          sellingPrice: amount(sellingPrice),
-        }),
+          purchaseRate: purchaseRateOf(purchaseRate)!,
+          sellingPrice: rateOf(sellingPrice)!,
+        });
+      }
+      let saved: ItemView = item;
+      if (fieldsDirty) {
+        // Sent again after a refused Tally name it changes nothing more
+        saved = await actions.update(item.id, { ...body, ...(taxChanges ? { reason: reason.trim() } : {}) });
+        setItemSaved(true);
+      }
+      return tallyDirty ? actions.tallyNames(item.id, { tallyName, wmTallyName, reason: tallyReason }) : saved;
+    },
+    {
+      quietError: true,
+      success: (saved) => (item ? `${saved.name} saved.` : `${saved.name} added as ${saved.sku}.`),
+      onSuccess: onClose,
+    },
   );
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
     setTried(true);
     if (Object.keys(problems).length || save.isPending) return;
-    save.mutate(undefined, {
-      onSuccess: (saved) => {
-        toast.success(item ? `${saved.name} saved.` : `${saved.name} added as ${saved.sku}.`);
-        onClose();
-      },
-    });
+    setItemSaved(false);
+    save.mutate();
   };
   useKeys('Item form', [{ id: 'save', run: () => submit() }]);
 
-  const dirty = item
-    ? name !== item.name || brand !== (item.brand ?? '') || category !== (item.category ?? '') || group !== (item.group ?? '') || hsn !== (item.hsnCode ?? '') || gst !== String(item.gstRate) || mrp !== item.mrp.toFixed(2) || unit !== item.primaryUom || decimals !== String(item.uomPrecision) || reorder !== String(item.reorderLevel) || zone !== zoneOf(item.storageZone) || barcode !== (item.barcode ?? '')
-    : !!(name || brand || category || group || hsn || gst || mrp || unit || barcode || purchaseRate || sellingPrice);
+  const dirty = fieldsDirty || tallyDirty;
+  // A picker has its label beside it: a click in its open list must not reach the label and open it again
+  const taxonField = (kind: TaxonKind, label: string, value: string, set: (id: string) => void, chosen: string | null | undefined, none?: string, problem?: string) => (
+    <Field label={label} problem={problem} htmlFor={`${fieldId}-${kind}`}>
+      <TaxonPicker kind={kind} id={`${fieldId}-${kind}`} value={value} onChange={set} name={chosen} none={none} invalid={!!problem} />
+    </Field>
+  );
   return (
     <Dialog
       open
@@ -309,62 +334,83 @@ function ItemForm({ item, onClose }: { item?: LiveItem; onClose: () => void }) {
             Cancel
           </Button>
           <Button type="submit" form="item-form" busy={save.isPending} busyLabel="Saving…" data-primary>
-            {item ? 'Save' : 'Add item'} <kbd className="kbd ml-1 bg-white/15 text-white ring-white/30">{keyHint('save')}</kbd>
+            {item ? 'Save' : 'Add item'} <ButtonKey>{keyHint('save')}</ButtonKey>
           </Button>
         </>
       }
     >
       <form id="item-form" noValidate onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
-        <Field label="Name" problem={show('name')} wide>
-          <input className="input" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} data-autofocus />
-        </Field>
-        <Field label="Brand">
-          <input className="input" value={brand} maxLength={60} onChange={(e) => setBrand(e.target.value)} />
-        </Field>
-        <Field label="Category">
-          <input className="input" value={category} maxLength={60} onChange={(e) => setCategory(e.target.value)} />
-        </Field>
-        <Field label="Group" problem={show('group')}>
-          <input className="input" value={group} maxLength={40} onChange={(e) => setGroup(e.target.value)} />
-        </Field>
-        <Field label="HSN" problem={show('hsn')}>
-          <input className="input font-mono" inputMode="numeric" value={hsn} maxLength={8} onChange={(e) => setHsn(e.target.value.replace(/\D/g, ''))} />
-        </Field>
-        <Field label="GST rate" problem={show('gst')} htmlFor={`${fieldId}-gst`}>
-          <Select id={`${fieldId}-gst`} value={gst} onChange={setGst} options={GST_RATE_CHOICES} placeholder="Choose…" />
-        </Field>
-        <Field label="MRP (₹)" problem={show('mrp')}>
-          <input className="input text-right" inputMode="decimal" value={mrp} onChange={(e) => setMrp(e.target.value)} />
-        </Field>
-        {taxChanges && (
-          <Field label="Why the GST rate or HSN changes" problem={show('reason')} hint="Applies to new orders and bills only: those already made keep their rate." wide>
-            <input className="input" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} placeholder="Rate changed by a GST notification" />
-          </Field>
-        )}
-        <Field label="Unit" problem={show('unit')}>
-          <input className="input" value={unit} maxLength={20} onChange={(e) => setUnit(e.target.value)} placeholder="Kg" />
-        </Field>
-        <Field label="Unit decimals" hint="0 for whole packs; 3 for weighed goods." htmlFor={`${fieldId}-decimals`}>
-          <Select id={`${fieldId}-decimals`} value={decimals} onChange={setDecimals} options={DECIMAL_CHOICES} />
-        </Field>
-        <Field label="Reorder level" problem={show('reorder')} hint="Available stock below this shows on the reorder list.">
-          <input className="input text-right" inputMode="decimal" value={reorder} onChange={(e) => setReorder(e.target.value)} />
-        </Field>
-        <Field label="Storage" htmlFor={`${fieldId}-zone`}>
-          <Select id={`${fieldId}-zone`} value={zone} onChange={(z) => setZone(zoneOf(z))} options={ZONE_CHOICES} />
-        </Field>
-        <Field label="Barcode" problem={show('barcode')} hint="As printed on the carton; scanned at picking.">
-          <input className="input font-mono" value={barcode} maxLength={32} onChange={(e) => setBarcode(e.target.value)} autoComplete="off" spellCheck={false} />
-        </Field>
-        {!item && (
+        {canManage && (
           <>
-            <Field label="Purchase rate (₹)" problem={show('purchaseRate')}>
-              <input className="input text-right" inputMode="decimal" value={purchaseRate} onChange={(e) => setPurchaseRate(e.target.value)} />
+            <Field label="Name" problem={show('name')} wide>
+              <input className="input" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} data-autofocus />
             </Field>
-            <Field label="Selling price (₹)" problem={show('sellingPrice')}>
-              <input className="input text-right" inputMode="decimal" value={sellingPrice} onChange={(e) => setSellingPrice(e.target.value)} />
+            {taxonField('BRAND', 'Brand', brandId, setBrandId, item?.brand, 'No brand')}
+            {taxonField('CATEGORY', 'Category', categoryId, setCategoryId, item?.category, 'No category')}
+            {taxonField('GROUP', 'Group', groupId, setGroupId, item?.group, undefined, show('group'))}
+            <Field label="HSN" problem={show('hsn')}>
+              <input className="input font-mono" inputMode="numeric" value={hsn} maxLength={8} onChange={(e) => setHsn(e.target.value.replace(/\D/g, ''))} />
             </Field>
+            <Field label="GST rate" problem={show('gst')} htmlFor={`${fieldId}-gst`}>
+              <Select id={`${fieldId}-gst`} value={gst} onChange={setGst} options={GST_RATE_CHOICES} placeholder="Choose…" />
+            </Field>
+            <Field label="MRP (₹)" problem={show('mrp')}>
+              <input className="input text-right" inputMode="decimal" value={mrp} onChange={(e) => setMrp(e.target.value)} />
+            </Field>
+            {taxChanges && (
+              <Field label="Why the GST rate or HSN changes" problem={show('reason')} hint="Applies to new orders and bills only: those already made keep their rate." wide>
+                <input className="input" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} placeholder="Rate changed by a GST notification" />
+              </Field>
+            )}
+            <Field label="Unit" problem={show('unit')} hint="Its decimals are the unit's own, set in Brands, groups & units." htmlFor={`${fieldId}-unit`}>
+              <UnitPicker id={`${fieldId}-unit`} value={unitId} onChange={setUnitId} name={item?.primaryUom} invalid={!!show('unit')} />
+            </Field>
+            <Field label="Reorder level" problem={show('reorder')} hint="Available stock below this shows on the reorder list.">
+              <input className="input text-right" inputMode="decimal" value={reorder} onChange={(e) => setReorder(e.target.value)} />
+            </Field>
+            <Field label="Storage" htmlFor={`${fieldId}-zone`}>
+              <Select id={`${fieldId}-zone`} value={zone} onChange={(z) => setZone(zoneOf(z))} options={ZONE_CHOICES} />
+            </Field>
+            <Field label="Barcode" problem={show('barcode')} hint="As printed on the carton; scanned at picking.">
+              <input className="input font-mono" value={barcode} maxLength={32} onChange={(e) => setBarcode(e.target.value)} autoComplete="off" spellCheck={false} />
+            </Field>
+            {!item && (
+              <>
+                <Field label="Purchase rate (₹)" problem={show('purchaseRate')}>
+                  <input className="input text-right" inputMode="decimal" value={purchaseRate} onChange={(e) => setPurchaseRate(e.target.value)} />
+                </Field>
+                <Field label="Selling price (₹)" problem={show('sellingPrice')}>
+                  <input className="input text-right" inputMode="decimal" value={sellingPrice} onChange={(e) => setSellingPrice(e.target.value)} />
+                </Field>
+              </>
+            )}
           </>
+        )}
+        {tally && (
+          <fieldset className="border-t border-slate-200 pt-4 sm:col-span-2">
+            <legend className="sr-only">Names in {book}&apos;s Tally</legend>
+            <p className="mb-2 text-sm font-semibold text-slate-900">Names in {book}&apos;s Tally</p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Tally name" problem={show('tallyName')} hint={wmOnly ? 'In Tally it is only World Market stock: it has no plain name.' : "Left empty: the item's own name."}>
+                <input className="input" value={tallyName} maxLength={TALLY_NAME_MAX} disabled={wmOnly && !item.tallyName} onChange={(e) => setTallyName(e.target.value)} data-autofocus={canManage ? undefined : true} />
+              </Field>
+              {hasWm && (
+                <Field label="World Market name (WM-)" problem={show('wmTallyName')} hint={wmOnly ? 'Its only Tally item: it cannot be cleared.' : 'Left empty: WM- and the Tally name.'}>
+                  <input className="input" value={wmTallyName} maxLength={TALLY_NAME_MAX} onChange={(e) => setWmTallyName(e.target.value)} />
+                </Field>
+              )}
+              {tallyDirty && (
+                <Field label="Why the Tally names change (optional)" wide>
+                  <input className="input" value={tallyReason} maxLength={200} onChange={(e) => setTallyReason(e.target.value)} placeholder="Renamed in Tally" />
+                </Field>
+              )}
+            </div>
+          </fieldset>
+        )}
+        {save.error && (
+          <div className="sm:col-span-2">
+            <ErrorBox error={save.error}>{itemSaved ? `The item's fields are saved, its Tally names are not. ${save.error.message}` : save.error.message}</ErrorBox>
+          </div>
         )}
       </form>
     </Dialog>
@@ -373,6 +419,7 @@ function ItemForm({ item, onClose }: { item?: LiveItem; onClose: () => void }) {
 
 // ---------------------------------------------------------------- import
 
+const KIND_LABEL: Record<TaxonKind, string> = { BRAND: 'Brand', CATEGORY: 'Category', GROUP: 'Group' };
 const ACTION_LABEL = { NEW: 'New item', UPDATE: 'Changed', UNCHANGED: 'Unchanged' } as const;
 
 function ImportItems({ onClose }: { onClose: () => void }) {
@@ -384,7 +431,12 @@ function ImportItems({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [reading, setReading] = useState(false);
-  const post = useAction(() => actions.importCsv(text!, preview?.needsReason ? reason : undefined));
+  const [createMissing, setCreateMissing] = useState(false);
+  const post = useAppMutation(() => actions.importCsv(text!, { createMissing, reason: preview?.needsReason ? reason : undefined }), {
+    quietError: true,
+    success: (r) => `${countOf(r.created, 'item')} added, ${countOf(r.updated, 'item')} changed${r.listsAdded ? `, ${countOf(r.listsAdded, 'list name')} added` : ''}.`,
+    onSuccess: onClose,
+  });
 
   const downloadSample = async () => {
     try {
@@ -400,8 +452,16 @@ function ImportItems({ onClose }: { onClose: () => void }) {
     const t = await file.text();
     setName(file.name);
     setText(t);
+    setCreateMissing(false);
+    await check(t, false);
+  };
+  // The file checked again, with or without adding the names the lists do not have: nothing is saved either way
+  const check = async (t: string, create: boolean) => {
+    setReading(true);
+    post.reset();
     try {
-      setPreview(await actions.preview(t));
+      setPreview(await actions.preview(t, create));
+      setCreateMissing(create);
       setError(null);
     } catch (e) {
       setPreview(null);
@@ -411,13 +471,6 @@ function ImportItems({ onClose }: { onClose: () => void }) {
     }
   };
   const ready = !!preview && preview.invalid === 0 && preview.creates + preview.updates > 0 && (!preview.needsReason || reason.trim().length >= 3);
-  const confirm = () =>
-    post.mutate(undefined, {
-      onSuccess: (r) => {
-        toast.success(`${countOf(r.created, 'item')} added, ${countOf(r.updated, 'item')} changed.`);
-        onClose();
-      },
-    });
 
   return (
     <Dialog
@@ -433,7 +486,7 @@ function ImportItems({ onClose }: { onClose: () => void }) {
           <Button variant="secondary" onClick={onClose} disabled={post.isPending} offline="ok">
             Cancel
           </Button>
-          <Button onClick={confirm} disabled={!ready} busy={post.isPending} busyLabel="Importing…" data-primary>
+          <Button onClick={() => post.mutate()} disabled={!ready || reading} busy={post.isPending} busyLabel="Importing…" data-primary>
             Confirm import
           </Button>
         </>
@@ -450,9 +503,9 @@ function ImportItems({ onClose }: { onClose: () => void }) {
           </Button>
         </div>
         <p className="text-xs text-slate-600">
-          <b>Columns:</b> sku, name, brand, category, group, hsn_code, gst_rate, mrp, unit, unit_decimals, reorder_level, storage_zone (DRY, CHILLED or FROZEN), barcode, purchase_rate, selling_price. A new item needs every one
-          but brand, category, reorder_level, storage_zone and barcode; purchase_rate and selling_price are for new items only (prices are changed in Price lists). Brand, category and barcode are cleared on the item, not by
-          the file.
+          <b>Columns:</b> sku, name, brand, category, group, hsn_code, gst_rate, mrp, unit, reorder_level, storage_zone (DRY, CHILLED or FROZEN), barcode, purchase_rate, selling_price. A new item needs every one
+          but brand, category, reorder_level, storage_zone and barcode; purchase_rate and selling_price are for new items only (prices are changed in Price lists). Brand,
+          category and barcode are cleared on the item, not by the file. A unit is one of the units list, by its code.
         </p>
         {error && <div className="rounded-xl bg-rose-50 px-3 py-2 text-rose-800" role="alert">{error}</div>}
         {preview && (
@@ -465,6 +518,23 @@ function ImportItems({ onClose }: { onClose: () => void }) {
               <Badge tone="slate">{preview.unchanged} unchanged</Badge>
             </div>
             {preview.invalid > 0 && <p className="text-rose-700">The file is refused until every row is fixed. Refused rows come first.</p>}
+            {preview.missing.length > 0 && (
+              <div className="rounded-xl bg-amber-50 px-3 py-2.5 text-amber-950 ring-1 ring-inset ring-amber-200">
+                <p className="font-medium">{createMissing ? 'Added to the lists with this import:' : 'Not on the lists:'}</p>
+                <ul className="mt-1 space-y-0.5 text-xs">
+                  {preview.missing.map((m) => (
+                    <li key={`${m.kind}-${m.name}`}>
+                      {KIND_LABEL[m.kind]} <b>{m.name}</b> ({countOf(m.rows, 'row')})
+                    </li>
+                  ))}
+                  {preview.missingMore > 0 && <li>and {preview.missingMore.toLocaleString('en-IN')} more</li>}
+                </ul>
+                <label className="mt-2 flex items-center gap-2 [@media(pointer:coarse)]:min-h-[48px]">
+                  <input type="checkbox" className="h-4 w-4" checked={createMissing} disabled={reading || post.isPending} onChange={(e) => void check(text!, e.target.checked)} />
+                  Add them to the lists. Check the spelling first: a misspelt name becomes a new one.
+                </label>
+              </div>
+            )}
             {/* No box of its own to scroll down in: the dialog's body is the one scroller */}
             <TableScroll label="Rows of the file" className="rounded-xl border border-slate-200">
               <Table density="compact" className="text-xs">
@@ -498,6 +568,7 @@ function ImportItems({ onClose }: { onClose: () => void }) {
                 </TBody>
               </Table>
             </TableScroll>
+            {post.error && <ErrorBox error={post.error} />}
             {preview.needsReason && (
               <label className="block">
                 <span className="label">Why GST rates or HSN codes change (logged)</span>

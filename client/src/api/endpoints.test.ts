@@ -5,10 +5,21 @@ import { allEndpoints, ENDPOINTS, pathOf } from './endpoints';
 // The backend's routes, without their methods: `GET /staff/users/:id` → `/staff/users/:id`
 const backendPaths = new Set(Object.keys(ROUTES).map((key) => key.slice(key.indexOf(' ') + 1)));
 
+/**
+ * Paths of the agreed contract that a service is building at the same time as the web (named, with the work they belong to).
+ * Each leaves this list in the change whose `npm run sync-routes` brings its route: the test below fails until then.
+ */
+const AWAITING_BACKEND: readonly string[] = [];
+
 describe('ENDPOINTS', () => {
   it('names only routes the backend has', () => {
-    const unknown = allEndpoints().filter((p) => !backendPaths.has(p));
+    const unknown = allEndpoints().filter((p) => !backendPaths.has(p) && !AWAITING_BACKEND.includes(p));
     expect(unknown).toEqual([]);
+  });
+
+  it('waits only for routes the backend does not have yet (remove one once sync-routes brings it)', () => {
+    expect(AWAITING_BACKEND.filter((p) => backendPaths.has(p))).toEqual([]);
+    expect(AWAITING_BACKEND.filter((p) => !allEndpoints().includes(p as never))).toEqual([]);
   });
 
   it('names each path once', () => {

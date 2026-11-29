@@ -9,29 +9,41 @@ import { ApiError } from './errors';
 import { recheckOrder } from './orders';
 import { completeTrip, deliverOrder, flagLoadLine, getRunSheet, getTrip, markLoaded, signOffLoad, startTrip, type DeliverBody } from './logistics';
 import { inspectGrn, type InspectBody } from './procurement';
-import {
-  createStockDoc,
-  createTransfer,
-  inspectReturn,
-  logDamage,
-  receiveTransfer,
-  submitCount,
-  verifyPick,
-  type CreateTransferBody,
-  type InspectReturnBody,
-  type LogDamageBody,
-  type RaiseStockDocBody,
-  type VerifyBody,
-} from './inventory';
+import { createStockDoc, createTransfer, type CreateTransferBody, inspectReturn, type InspectReturnBody, logDamage, type LogDamageBody, type RaiseStockDocBody, receiveTransfer, countParts, saveCountLines, submitCount, type CountPart, type VerifyBody, verifyPick } from './inventory';
 
 export interface LiveCallContext {
   requestKey: string;
 }
 
 /** The verify form as the screen fills it: one result per line, whose `orderItemId` is the pick lineId. */
-interface VerifyForm {
-  verificationResults: { orderItemId: string; verifiedQty: number; isDiscrepancy: boolean; reason?: VerifyBody['verificationResults'][number]['reason']; notes?: string; scannedBarcode?: string }[];
+export interface VerifyForm {
+  verificationResults: {
+    orderItemId: string;
+    verifiedQty: number;
+    isDiscrepancy: boolean;
+    reason?: VerifyBody['verificationResults'][number]['reason'];
+    /** WRONG_BATCH: the batch the godown really picked (S3 A7). */
+    pickedBatchId?: string;
+    notes?: string;
+    scannedBarcode?: string;
+  }[];
 }
+
+/**
+ * The pick as the service takes it: the reason and notes only on a flagged line, and the picked batch only with WRONG_BATCH
+ * (the service refuses a picked batch for any other reason, and WRONG_BATCH without one).
+ */
+export const verifyBody = (body: VerifyForm): VerifyBody => ({
+  verificationResults: body.verificationResults.map((r) => ({
+    lineId: r.orderItemId,
+    verifiedQty: r.verifiedQty,
+    isDiscrepancy: r.isDiscrepancy,
+    ...(r.isDiscrepancy && r.reason ? { reason: r.reason } : {}),
+    ...(r.isDiscrepancy && r.reason === 'WRONG_BATCH' && r.pickedBatchId ? { pickedBatchId: r.pickedBatchId } : {}),
+    ...(r.isDiscrepancy && r.notes?.trim() ? { notes: r.notes.trim() } : {}),
+    ...(r.scannedBarcode ? { scannedBarcode: r.scannedBarcode } : {}),
+  })),
+});
 
 /** The inspection form as the godown screen fills it: every receiving note line. */
 interface InspectForm {
@@ -133,26 +145,18 @@ export const liveOutboxOps = {
       throw e;
     }
   },
-  verifyOrder: (_ctx: LiveCallContext, orderId: string, body: unknown, _actorId: string) =>
-    verifyPick(orderId, {
-      verificationResults: (body as VerifyForm).verificationResults.map((r) => ({
-        lineId: r.orderItemId,
-        verifiedQty: r.verifiedQty,
-        isDiscrepancy: r.isDiscrepancy,
-        ...(r.isDiscrepancy && r.reason ? { reason: r.reason } : {}),
-        ...(r.isDiscrepancy && r.notes?.trim() ? { notes: r.notes.trim() } : {}),
-        ...(r.scannedBarcode ? { scannedBarcode: r.scannedBarcode } : {}),
-      })),
-    }),
+  verifyOrder: (_ctx: LiveCallContext, orderId: string, body: unknown, _actorId: string) => verifyPick(orderId, verifyBody(body as VerifyForm)),
   requestRecheck: (_ctx: LiveCallContext, orderId: string, reason: string, _actorId: string) => recheckOrder(orderId, reason),
   inspectReturn: (ctx: LiveCallContext, returnId: string, body: unknown, _actorId: string) => inspectReturn(returnId, body as InspectReturnBody, ctx.requestKey),
   raiseStockDoc: (ctx: LiveCallContext, body: unknown, _actorId: string) => createStockDoc(body as RaiseStockDocBody, ctx.requestKey),
-  // The screen counts by line; a live sheet's line ids are its batches (api/inventoryViews.ts toCountSheet)
-  submitCount: (_ctx: LiveCallContext, countId: string, body: unknown, _actorId: string) =>
-    submitCount(
-      countId,
-      (body as { lines: { lineId: string; countedQty: number }[] }).lines.map((l) => ({ batchId: l.lineId, countedQty: l.countedQty })),
-    ),
+  // A part of the sheet as it was counted, under the part's own key: a replay changes nothing
+  saveCountLines: (_ctx: LiveCallContext, countId: string, part: CountPart, _actorId: string) => saveCountLines(countId, part),
+  // The sheet is saved in parts before; the submit carries no lines. An item queued by an older version of the app carries
+  // the whole sheet instead ({ lines }): its lines are saved first, in parts under the item's key, then it is submitted
+  submitCount: async (ctx: LiveCallContext, countId: string, body: { lines: { lineId: string; countedQty: number }[] } | null, _actorId: string) => {
+    for (const part of countParts((body?.lines ?? []).map((l) => ({ batchId: l.lineId, countedQty: l.countedQty })), ctx.requestKey)) await saveCountLines(countId, part);
+    return submitCount(countId);
+  },
   logDamage: (ctx: LiveCallContext, body: unknown, _actorId: string) => logDamage(body as LogDamageBody, ctx.requestKey),
   createTransfer: (ctx: LiveCallContext, body: unknown, _actorId: string) => createTransfer(body as CreateTransferBody, ctx.requestKey),
   receiveTransfer: (_ctx: LiveCallContext, transferId: string, parkedAtYardId: string, _actorId: string) => receiveTransfer(transferId, parkedAtYardId),
@@ -166,14 +170,16 @@ export {
   getCountsDue,
   getDispatchFleet,
   getPickCard,
-  getPickingQueue,
+  countPickingQueue,
+  listPickingQueue,
   getReturn,
   getTransfer,
   getTransferVehicles,
   listDamage,
+  listItemBatches,
   listReturns,
   listStockDocs,
   listTransfers,
-  listYards,
+  listParkingYards,
   startCount,
 } from './inventory';

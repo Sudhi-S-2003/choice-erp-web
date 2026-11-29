@@ -15,18 +15,12 @@
 //   is taken from; receiving takes only the yard it is parked at (the whole challan).
 import { z } from 'zod';
 import { request, type Query } from './client';
-import { refusesParam } from './errors';
+import { isApiError, refusesParam } from './errors';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { PageMetaSchema, totalOf } from './paging';
+import type { DiscrepancyReason } from '../types';
 
 const text = z.string().nullish();
-const PageMetaSchema = z.object({
-  totalItems: z.number(),
-  totalPages: z.number(),
-  currentPage: z.number(),
-  limit: z.number(),
-  hasNextPage: z.boolean(),
-  hasPrevPage: z.boolean(),
-});
 const ListPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]);
 const byId = (id: string) => ({ id });
 
@@ -44,6 +38,8 @@ const PickLineSchema = z.object({
   uomPrecision: z.number(),
   batchId: z.string(),
   batchNumber: z.string(),
+  /** S3 A6: the lot (1 for the first). */
+  lot: z.number().optional(),
   expiryDate: z.string(),
   daysToExpiry: z.number(),
   godownId: z.string(),
@@ -109,7 +105,9 @@ export interface VerifyBody {
     verifiedQty: number;
     /** Short means flagged: a short count without the flag is refused. */
     isDiscrepancy: boolean;
-    reason?: 'DAMAGED' | 'SHORTAGE' | 'WRONG_BRAND_BATCH' | 'EXPIRED';
+    reason?: DiscrepancyReason;
+    /** WRONG_BATCH only, and required with it: the batch really picked (the line's item at its godown, any lot, expired included). */
+    pickedBatchId?: string;
     notes?: string;
     /** Compared with the batch's bin label; skipped when the batch has no bin. */
     scannedBinCode?: string;
@@ -130,6 +128,7 @@ const DamageRowSchema = z.object({
   godownName: z.string(),
   batchId: z.string(),
   batchNumber: z.string(),
+  lot: z.number().nullish(),
   binCode: text,
   quantity: z.number(),
   category: z.enum(['PEST_DAMAGE', 'CARTON_CRUSHED', 'LEAKING', 'SEAL_BROKEN', 'EXPIRED']),
@@ -177,6 +176,7 @@ const AlertsSchema = z.object({
         z.object({
           batchId: z.string(),
           batchNumber: z.string(),
+          lot: z.number().nullish(),
           itemId: z.string(),
           sku: z.string(),
           itemName: z.string(),
@@ -206,7 +206,10 @@ export type ApiAlerts = z.infer<typeof AlertsSchema>;
 const BatchRowSchema = z.object({
   id: z.string(),
   batchNumber: z.string(),
+  /** S3 A6: the lot (1 for the first), shown as "B-123 (lot 2)" when more than 1. */
+  lot: z.number().optional(),
   expiryDate: z.string(),
+  daysToExpiry: z.number().optional(),
   item: z.object({ id: z.string() }),
   godown: z.object({ id: z.string() }),
   physical: z.number(),
@@ -223,8 +226,10 @@ const GodownRefSchema = z.object({ id: z.string(), code: z.string(), name: z.str
 
 const CountLineSchema = z.object({
   id: z.string(),
+  lineNo: z.number(),
   batchId: z.string(),
   batchNumber: z.string(),
+  lot: z.number().nullish(),
   expiryDate: z.string(),
   binCode: text,
   itemId: z.string(),
@@ -233,13 +238,25 @@ const CountLineSchema = z.object({
   uom: z.string(),
   uomPrecision: z.number(),
   countedQty: z.number().nullable(),
+  countedAt: text,
   /** Only on the supervisor's view of a submitted count. */
   systemQty: z.number().nullish(),
   variance: z.number().nullish(),
+  /** Only for those who see cost. */
   varianceValue: z.number().optional(),
+  postedAt: text,
+  /** Why the variance could not go into stock (only=HELD). */
+  heldReason: text,
 });
+export type ApiCountLine = z.infer<typeof CountLineSchema>;
 
-export const CountSheetSchema = z.object({
+/** The ADJ- documents an approved count posted: the latest approval's first, at most 500 lines each. */
+const CountAdjustmentSchema = z.object({ docId: z.string(), docNo: z.string(), run: z.number().nullable(), lines: z.number().nullable() });
+/** How far an approved count's posting is; stopped: it waits for a person (Jobs). */
+const CountProgressSchema = z.object({ toPost: z.number(), posted: z.number(), held: z.number(), stopped: z.boolean() });
+
+/** A count's head: the counter's (blind) has no variance figures; the supervisor's, once submitted, has them. */
+export const CountHeadSchema = z.object({
   id: z.string(),
   countNo: z.string(),
   scheduleId: text,
@@ -248,7 +265,7 @@ export const CountSheetSchema = z.object({
   scopeText: z.string(),
   godown: GodownRefSchema,
   dueDate: z.string(),
-  status: z.enum(['OPEN', 'AWAITING_APPROVAL', 'APPROVED', 'REJECTED', 'MATCHED']),
+  status: z.enum(['OPEN', 'AWAITING_APPROVAL', 'APPROVING', 'APPROVED', 'REJECTED', 'MATCHED']),
   assignedTo: z.string(),
   assigneeName: text,
   startedAt: z.string(),
@@ -260,12 +277,27 @@ export const CountSheetSchema = z.object({
   decidedByName: text,
   decidedAt: text,
   decisionNote: text,
-  lines: z.array(CountLineSchema),
+  lineCount: z.number(),
+  countedLines: z.number(),
+  varianceLines: z.number().optional(),
+  postedLines: z.number().optional(),
+  heldLines: z.number().optional(),
+  /** Net variance at cost: only for those who see cost. */
+  varianceValue: z.number().optional(),
+  progress: CountProgressSchema.nullish(),
+  adjustments: z.array(CountAdjustmentSchema).optional(),
 });
+export type ApiCountHead = z.infer<typeof CountHeadSchema>;
+
+/** A count and one page of its sheet. */
+export const CountSheetSchema = CountHeadSchema.extend({ lines: z.array(CountLineSchema), pagination: PageMetaSchema, nextCursor: z.string().nullable() });
 export type ApiCountSheet = z.infer<typeof CountSheetSchema>;
 
+/** Which lines a page of the sheet shows: VARIANCE and HELD are the supervisor's (the counter's sheet is blind). */
+export type CountSheetFilter = 'UNCOUNTED' | 'VARIANCE' | 'HELD';
+
 const CountsDueSchema = z.object({
-  due: z.array(z.object({ scheduleId: z.string(), name: z.string(), scope: z.string(), dueDate: z.string(), assignedTo: z.string(), assigneeName: text, batches: z.number() })),
+  due: z.array(z.object({ scheduleId: z.string(), name: z.string(), scope: z.string(), dueDate: z.string(), assignedTo: z.string(), assigneeName: text, batches: z.number(), batchesCapped: z.boolean().optional() })),
   open: z.array(z.object({ countId: z.string(), countNo: z.string(), name: z.string(), dueDate: z.string(), assignedTo: z.string(), assigneeName: text, lines: z.number(), counted: z.number() })),
   count: z.number(),
 });
@@ -284,12 +316,13 @@ const ReturnLineSchema = z.object({
   godownId: text,
   batchId: text,
   batchNumber: text,
+  lot: z.number().nullish(),
   goodQty: z.number().nullable(),
   damagedQty: z.number().nullable(),
   notReceivedQty: z.number().nullable(),
   note: text,
   tallyStockItem: text,
-  batches: z.array(z.object({ id: z.string(), godownId: z.string(), batchNumber: z.string(), expiryDate: z.string() })),
+  batches: z.array(z.object({ id: z.string(), godownId: z.string(), batchNumber: z.string(), lot: z.number().nullish(), expiryDate: z.string() })),
 });
 
 export const ReturnInspectionSchema = z.object({
@@ -343,6 +376,7 @@ const StockDocLineSchema = z.object({
   uom: z.string(),
   uomPrecision: z.number(),
   batchNumber: z.string(),
+  lot: z.number().nullish(),
   expiryDate: z.string(),
   qty: z.number(),
   physicalBefore: z.number().nullable(),
@@ -405,6 +439,7 @@ const TransferLineSchema = z.object({
   uom: z.string(),
   batchId: z.string(),
   batchNumber: z.string(),
+  lot: z.number().nullish(),
   expiryDate: z.string(),
   qty: z.number(),
   value: z.number().optional(),
@@ -499,15 +534,45 @@ const TransferVehiclesSchema = z.object({ vehicles: z.array(TransferVehicleSchem
 
 // ---------------------------------------------------------------- the calls
 
-/** GET /inventory/queue (inventory:pick_view): PENDING and RECHECK cards, counter pickups and urgent first. */
-export async function getPickingQueue(signal?: AbortSignal): Promise<ApiPickTask[]> {
-  const out: ApiPickTask[] = [];
-  for (let page = 1; page <= 20; page++) {
-    const res = await request(ENDPOINTS.inventory.queue, { query: { page, limit: 100 }, signal, schema: PickQueueSchema });
-    out.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return out;
+/** What GET /inventory/queue filters on (PickingQueueQueryDto); `from` / `to` are business days on wantedBy. */
+export interface PickingQueueQuery {
+  page: number;
+  limit: number;
+  godownId?: string;
+  customerId?: string;
+  priority?: readonly ('URGENT' | 'STANDARD')[];
+  status?: readonly ('PENDING' | 'RECHECK')[];
+  deliveryRequired?: boolean;
+  /** Order number or customer name. */
+  search?: string;
+  from?: string;
+  to?: string;
+}
+
+const pickingQueueQuery = (q: PickingQueueQuery): Query => ({
+  page: q.page,
+  limit: Math.min(Math.max(1, q.limit), 100),
+  godownId: q.godownId || undefined,
+  customerId: q.customerId || undefined,
+  priority: q.priority?.length ? q.priority.join(',') : undefined,
+  status: q.status?.length ? q.status.join(',') : undefined,
+  deliveryRequired: q.deliveryRequired,
+  search: q.search?.trim() || undefined,
+  from: q.from || undefined,
+  to: q.to || undefined,
+});
+
+/**
+ * GET /inventory/queue (inventory:pick_view), one page: PENDING and RECHECK cards, counter pickups first, then urgent, then
+ * the soonest wanted-by day, then the oldest, with the server's count of every card matching the filters (page 1 counts, up
+ * to 1,000: `totalCapped`).
+ */
+export const listPickingQueue = (q: PickingQueueQuery, signal?: AbortSignal) => request(ENDPOINTS.inventory.queue, { query: pickingQueueQuery(q), signal, schema: PickQueueSchema });
+
+/** How many cards wait in the queue for these filters: one row asked for, the server's total read (the tab badge, the header). */
+export async function countPickingQueue(q: Omit<PickingQueueQuery, 'page' | 'limit'> = {}, signal?: AbortSignal): Promise<{ total: number; capped: boolean }> {
+  const res = await listPickingQueue({ ...q, page: 1, limit: 1 }, signal);
+  return totalOf(res.pagination);
 }
 
 /** What GET /inventory/picked filters on (PickedQueryDto); `from` / `to` are business days on verifiedAt. */
@@ -572,8 +637,8 @@ export interface AlertsPageQuery {
   itemId?: string;
   /** Low stock: SKU or item name, or the exact 3-letter code. Near expiry: batch number, SKU or item name. */
   search?: string;
-  brand?: string;
-  category?: string;
+  brandId?: string;
+  categoryId?: string;
 }
 
 /** The query one alerts page sends: empty filters left out, so an older service sees only what it knows. */
@@ -584,8 +649,8 @@ export const alertsQuery = (q: AlertsPageQuery): Query => ({
   godownId: q.godownId || undefined,
   itemId: q.itemId || undefined,
   search: q.search?.trim().slice(0, 100) || undefined,
-  brand: q.brand || undefined,
-  category: q.category || undefined,
+  brandId: q.brandId || undefined,
+  categoryId: q.categoryId || undefined,
 });
 
 /**
@@ -608,6 +673,17 @@ export async function getAlertsPageCompat(q: AlertsPageQuery, signal?: AbortSign
   }
 }
 
+/** The most batches the wrong-batch choice lists for one item at one godown: the route's own page limit. */
+export const LINE_BATCH_LIMIT = 100;
+
+/**
+ * GET /inventory/batches for one item at one godown (S3 A7, the pick's WRONG_BATCH): every batch of it with stock on the shelf,
+ * expired and reserved ones included (what was picked is always recorded), first expiry first, one page of up to 100. No cost.
+ * Without `godownId`, the item's batches in every godown of the book (a stock document from quarantine).
+ */
+export const listItemBatches = (q: { itemId: string; godownId?: string }, signal?: AbortSignal) =>
+  request(ENDPOINTS.inventory.batches, { query: { itemId: q.itemId, godownId: q.godownId || undefined, page: 1, limit: LINE_BATCH_LIMIT }, signal, schema: BatchPageSchema });
+
 /** GET /inventory/batches: every batch with stock, page after page (first expiry first). */
 export async function listAllBatches(signal?: AbortSignal): Promise<ApiBatchRow[]> {
   const out: ApiBatchRow[] = [];
@@ -622,16 +698,51 @@ export async function listAllBatches(signal?: AbortSignal): Promise<ApiBatchRow[
 /** GET /inventory/stocktake/counts-due (inventory:stocktake or _approve): schedules due and counts in progress, mine. */
 export const getCountsDue = (signal?: AbortSignal) => request(ENDPOINTS.inventory.countsDue, { query: { mine: true }, signal, schema: CountsDueSchema });
 
-/** GET /inventory/stocktake/counts/:id: the counter's blind sheet, or the supervisor's view once submitted. */
-export const getCount = (countId: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.inventory.count, byId(countId)), { signal, schema: CountSheetSchema });
+/**
+ * GET /inventory/stocktake/counts/:id, one page of the sheet in its own order: the counter's blind sheet, or the supervisor's
+ * view once submitted. `only` narrows it (the lines left to count; a variance; held back from stock).
+ */
+export const getCount = (countId: string, q: { page: number; limit: number; only?: CountSheetFilter }, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.inventory.count, byId(countId)), { query: { page: q.page, limit: Math.min(Math.max(1, q.limit), 100), only: q.only }, signal, schema: CountSheetSchema });
 
 /** POST /inventory/stocktake/schedules/:id/start (the assignee, on or after the due date): opens the count, or returns the open one. */
-export const startCount = (scheduleId: string) =>
-  request(pathOf(ENDPOINTS.inventory.countStart, byId(scheduleId)), { method: 'POST', schema: CountSheetSchema.omit({ assigneeName: true, decidedBy: true, decidedByName: true, decidedAt: true, decisionNote: true }) });
+export const startCount = (scheduleId: string) => request(pathOf(ENDPOINTS.inventory.countStart, byId(scheduleId)), { method: 'POST', schema: CountHeadSchema });
 
-/** POST /inventory/stocktake/counts/:id/submit (inventory:stocktake BY NAME): the whole sheet, every batch once. Not idempotent. */
-export const submitCount = (countId: string, countedLines: { batchId: string; countedQty: number }[]) =>
-  request(pathOf(ENDPOINTS.inventory.countSubmit, byId(countId)), { body: { countedLines }, schema: SubmitCountResultSchema });
+/** The most lines one saved part carries. */
+export const COUNT_PART_LINES = 200;
+export interface CountPart {
+  /** This part's own key: sent again (its answer was lost), it changes nothing. */
+  sourceRequestId: string;
+  countedLines: { batchId: string; countedQty: number }[];
+}
+const CountSavedSchema = z.object({ counted: z.number(), total: z.number() });
+
+/** PUT /inventory/stocktake/counts/:id/lines (inventory:stocktake BY NAME): a part of the sheet, compared with the stock at that moment. */
+export const saveCountLines = (countId: string, part: CountPart) =>
+  request(pathOf(ENDPOINTS.inventory.countLines, byId(countId)), { method: 'PUT', body: part, schema: CountSavedSchema });
+
+/** Counted lines in parts of at most COUNT_PART_LINES, each with a key of its own made from `key`. */
+export function countParts(lines: CountPart['countedLines'], key: string): CountPart[] {
+  const parts: CountPart[] = [];
+  for (let i = 0; i < lines.length; i += COUNT_PART_LINES) parts.push({ sourceRequestId: lines.length > COUNT_PART_LINES ? `${key}-${parts.length + 1}` : key, countedLines: lines.slice(i, i + COUNT_PART_LINES) });
+  return parts;
+}
+
+/** POST /inventory/stocktake/counts/:id/submit (inventory:stocktake BY NAME), no body: the sheet counted to its last line. Sent again, it answers the same. */
+export const submitCount = (countId: string) => request(pathOf(ENDPOINTS.inventory.countSubmit, byId(countId)), { method: 'POST', schema: SubmitCountResultSchema });
+
+/** The batches a refused submit names (400 COUNT_EVERY_LINE): how many are left, the first 50, and whether there are more. */
+const MissingLinesSchema = z.object({
+  missing: z.number(),
+  missingLines: z.array(z.object({ batchId: z.string(), itemName: z.string(), batchNumber: z.string(), lot: z.number().nullish() })),
+  more: z.boolean(),
+});
+export type CountMissing = z.infer<typeof MissingLinesSchema>;
+export function missingLinesOf(e: unknown): CountMissing | null {
+  if (!isApiError(e) || e.code !== 'COUNT_EVERY_LINE') return null;
+  const parsed = MissingLinesSchema.safeParse(e.details);
+  return parsed.success ? parsed.data : null;
+}
 
 /** GET /inventory/returns (inventory:return_view): waiting first. */
 export const listReturns = (params: Query = {}, signal?: AbortSignal) =>
@@ -666,7 +777,15 @@ export const receiveTransfer = (transferId: string, parkedAtYardId: string) =>
   request(pathOf(ENDPOINTS.inventory.transferReceive, byId(transferId)), { body: { parkedAtYardId }, schema: TransferSchema });
 
 /** GET /fleet/yards (inventory:transfer may read it): the yards a vehicle is taken from or parked at. */
-export const listYards = (signal?: AbortSignal) => request(ENDPOINTS.fleet.yards, { query: { limit: 100 }, signal, schema: YardPageSchema });
+export async function listParkingYards(signal?: AbortSignal): Promise<ApiYard[]> {
+  const out: ApiYard[] = [];
+  for (let page = 1; page <= 5; page++) {
+    const res = await request(ENDPOINTS.fleet.yards, { query: { kind: 'PARKING', page, limit: 100 }, signal, schema: YardPageSchema });
+    out.push(...res.items);
+    if (!res.pagination.hasNextPage) break;
+  }
+  return out;
+}
 
 const DispatchFleetSchema = z.object({
   vehicles: z.array(
@@ -725,6 +844,7 @@ const MovementSchema = z.object({
   ref: text,
   godownId: z.string(),
   batchNumber: text,
+  lot: z.number().nullish(),
   /** Change to physical stock (0 for a quarantine, which moves quarantinedDelta). */
   delta: z.number(),
   quarantinedDelta: z.number(),
@@ -743,30 +863,29 @@ const MovementPageSchema = z.object({
 });
 export interface ApiItemMovements {
   item: z.infer<typeof MovementPageSchema>['item'];
-  /** Physical stock before the first movement shown. */
+  /** Physical stock before the oldest movement on the page. */
   opening: number;
+  /** Physical stock now. */
   closing: number;
-  /** Oldest first. */
+  /** Newest first. */
   rows: ApiMovement[];
-  /** Every movement the item has, shown or not. */
+  /** Every movement the item has, `capped` from 1,000 on. */
   total: number;
+  capped: boolean;
 }
 
-/** The most pages of 100 read: past that, the newest ones are shown. */
-const MOVEMENT_PAGES = 5;
-
-/** GET /inventory/items/:id/movements (inventory:stock_read): oldest first, with the running balance; in one godown or all. */
-export async function getItemMovements(itemId: string, godownId: string | null, signal?: AbortSignal): Promise<ApiItemMovements> {
-  const path = pathOf(ENDPOINTS.inventory.itemMovements, byId(itemId));
-  const page = (n: number) => request(path, { query: { godownId, page: n, limit: 100 }, signal, schema: MovementPageSchema });
-  const first = await page(1);
-  const last = first.pagination.totalPages;
-  const whole = last <= MOVEMENT_PAGES;
-  const from = whole ? 2 : last - MOVEMENT_PAGES + 1;
-  const rest = await Promise.all(Array.from({ length: Math.max(0, last - from + 1) }, (_, i) => page(from + i)));
-  const rows = [...(whole ? first.items : []), ...rest.flatMap((p) => p.items)];
-  const head = rows[0];
-  // All shown: the service's opening; else the balance before the first row shown
-  const opening = whole || !head || head.balanceAfter === null ? first.openingBalance : Math.round((head.balanceAfter - head.delta) * 1000) / 1000;
-  return { item: first.item, opening, closing: first.closingBalance, rows, total: first.pagination.totalItems };
+/**
+ * GET /inventory/items/:id/movements (inventory:stock_read), one page, newest first, each with the running balance after it; in
+ * one godown or all. The balance comes with every page, however deep (by number, then by cursor: paging.ts).
+ */
+// `range`: business days of the movement (createdAt), both included
+export async function getItemMovements(itemId: string, godownId: string | null, page: number, limit: number, signal?: AbortSignal, range: { from?: string; to?: string } = {}): Promise<ApiItemMovements> {
+  const r = await request(pathOf(ENDPOINTS.inventory.itemMovements, byId(itemId)), {
+    query: { godownId, page, limit: Math.min(Math.max(1, limit), 100), sortOrder: 'desc', from: range.from || undefined, to: range.to || undefined },
+    signal,
+    schema: MovementPageSchema,
+  });
+  const oldest = r.items[r.items.length - 1];
+  const opening = oldest && oldest.balanceAfter !== null ? Math.round((oldest.balanceAfter - oldest.delta) * 1000) / 1000 : r.openingBalance;
+  return { item: r.item, opening, closing: r.closingBalance, rows: r.items, ...totalOf(r.pagination) };
 }

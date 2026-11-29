@@ -97,6 +97,8 @@ describe('inventory-godown', () => {
     const r = await approveCount('cnt-1', '');
     expect(r.adjustmentDocNo).toBe('ADJ-00012/26-27');
     expect(countApprovedMessage(r)).toBe('CNT-0007 approved: physical stock adjusted by ADJ-00012/26-27.');
+    expect(countApprovedMessage({ countNo: 'CNT-0007', status: 'APPROVING' })).toContain('going into stock');
+    expect(countApprovedMessage({ countNo: 'CNT-0007', status: 'APPROVED', adjustmentDocNo: 'ADJ-1', heldLines: 3, adjustments: [{ docId: 'a', docNo: 'ADJ-1', run: 1, lines: 500 }, { docId: 'b', docNo: 'ADJ-2', run: 1, lines: 2 }] })).toBe('CNT-0007 approved: physical stock adjusted by 2 documents, ADJ-1 to ADJ-2. 3 batches held back: see why under Held.');
     expect(countApprovedMessage({ countNo: 'CNT-0008', adjustmentDocNo: null })).toBe('CNT-0008 approved: the count matched the books, so no adjustment was posted.');
     const old = CountApprovalSchema.parse({ id: 'cnt-2', countNo: 'CNT-0009', status: 'APPROVED' });
     expect(countApprovedMessage(old)).toBe('CNT-0009 approved: physical stock adjusted.');
@@ -118,8 +120,8 @@ describe('inventory-godown', () => {
   const alerts = (items: unknown[], total: number) => ({ nearExpiryWindowDays: 30, lowStock: { items, pagination: meta(total) }, count: total });
 
   it('the low-stock drill-down sends one item, the search, brand, category and godown, leaving empty ones out', async () => {
-    expect(alertsQuery({ type: 'LOW_STOCK', page: 1, limit: 250, itemId: 'i1', search: '  fri ', brand: '', category: 'Frozen', godownId: '' })).toEqual({
-      type: 'LOW_STOCK', page: 1, limit: 100, godownId: undefined, itemId: 'i1', search: 'fri', brand: undefined, category: 'Frozen',
+    expect(alertsQuery({ type: 'LOW_STOCK', page: 1, limit: 250, itemId: 'i1', search: '  fri ', brandId: '', categoryId: 'cat-1', godownId: '' })).toEqual({
+      type: 'LOW_STOCK', page: 1, limit: 100, godownId: undefined, itemId: 'i1', search: 'fri', brandId: undefined, categoryId: 'cat-1',
     });
     answer(alerts([lowRow], 1));
     const r = await getAlertsPageCompat({ type: 'LOW_STOCK', page: 1, limit: 25, itemId: 'i1' });

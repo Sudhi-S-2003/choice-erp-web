@@ -5,32 +5,41 @@ import { CheckCircle2, ChevronRight, PackageOpen, Undo2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SyncChip } from '../../components/Offline';
-import { Badge, Button, DateField, EmptyState, NumberInput, cx } from '../../components/ui';
+import { Badge, HeroStat, Button, DateField, EmptyState, NumberInput, cx } from '../../components/ui';
 import { PageLoadingIndicator } from '../../components/LoadingStates';
 import { Pagination } from '../../components/Pagination';
 import { DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useGodowns, useReturnInspection } from '../../hooks/useApi';
 import { useReturnPage } from '../../hooks/usePagedLists';
-import { usePageState, usePager } from '../../hooks/usePager';
+import { usePageState } from '../../hooks/usePager';
 import { round3 } from '../../lib/calc';
-import { formatDateTime, formatExpiry, formatQty } from '../../lib/format';
+import { countText, formatQty } from '../../lib/format';
+import { businessToday, formatExpiry, formatInstant } from '../../lib/time';
+import { DateRangeField, isRangeSet } from '../../components/DateRangeField';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { range, useListFilters } from '../../hooks/useListFilters';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import type { ReturnView } from '../../domain/creditNotes';
 import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import { PhoneCardsSkeleton, PhoneReadProblem, PhoneSheetSkeleton, readProblem } from './PhoneSkeletons';
+import { batchLabel } from '../../domain/inventory';
 
 export default function Returns() {
   const navigate = useNavigate();
-  // Waiting: the godown's working list, read whole (up to the service's 100 a page) and paged here.
-  // Signed off: the history, read a page at a time from the server.
-  const queue = useReturnPage({ page: 1, limit: 100, status: 'AWAITING_INSPECTION' });
+  // Waiting, and signed off (the history): each a page at a time from the server
+  const pager = usePageState('', 10);
+  const queue = useReturnPage({ page: pager.page, limit: pager.pageSize, status: 'AWAITING_INSPECTION' });
   const waiting = queue.data?.rows ?? [];
   const toCheck = queue.data?.total ?? waiting.length;
-  const pager = usePager(waiting, '', 10);
-  const hist = usePageState('', 10);
-  const history = useReturnPage({ page: hist.page, limit: hist.pageSize, status: 'INSPECTED' });
+  // The history between two business days (the day the credit note sent the goods back), asked of the server
+  // In the address (27 Nov 2026: lost on refresh and Back before)
+  const f = useListFilters({ credited: range('creditedFrom', 'creditedTo') });
+  const credited = f.values.credited;
+  const dated = isRangeSet(credited);
+  const hist = usePageState(`${credited.from}~${credited.to}`, 10);
+  const history = useReturnPage({ page: hist.page, limit: hist.pageSize, status: 'INSPECTED', from: credited.from, to: credited.to });
   const done = history.data?.rows ?? [];
   const historyRefreshing = history.isFetching && !history.isLoading;
   const queueProblem = readProblem(queue);
@@ -41,10 +50,7 @@ export default function Returns() {
         subtitle="Godown · returns"
         title="Returned goods"
         right={
-          <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="font-display text-2xl font-semibold leading-none">{queue.isLoading ? '–' : toCheck}</div>
-            <div className="text-[11px] uppercase tracking-wider text-white/70">to check</div>
-          </div>
+          <HeroStat label="to check" value={queue.isLoading ? '–' : countText(toCheck, queue.data?.capped)} />
         }
       />
       <MobileSheet wide>
@@ -52,7 +58,7 @@ export default function Returns() {
           <PhoneCardsSkeleton cards={3} label="Loading returns to check…" />
         ) : queueProblem === 'offline' || queueProblem === 'failed' ? (
           <PhoneReadProblem problem={queueProblem} query={queue} what="the returns to check" />
-        ) : waiting.length === 0 ? (
+        ) : toCheck === 0 ? (
           <EmptyState
             icon={PackageOpen}
             title="Nothing to check"
@@ -61,7 +67,7 @@ export default function Returns() {
         ) : (
           <div className="relative">
           <ul className="space-y-3">
-            {pager.rows.map((r) => (
+            {waiting.map((r) => (
               <li key={r.id}>
                 <button type="button" onClick={() => navigate(`/inventory/returns/${r.id}`)} className="card tint-trip flex min-h-[96px] w-full items-center gap-3 p-4 text-left transition active:scale-[0.99]">
                   <div className="min-w-0 flex-1">
@@ -69,7 +75,7 @@ export default function Returns() {
                     <div className="mt-0.5 break-words font-semibold leading-snug text-slate-900">{r.customer.name}</div>
                     <div className="text-xs text-slate-600">
                       {r.invoiceNo ? `Invoice ${r.invoiceNo} · ` : ''}
-                      {r.reasonLabel} · {formatDateTime(r.createdAt)}
+                      {r.reasonLabel} · {formatInstant(r.createdAt)}
                     </div>
                     <div className="mt-1 text-xs text-slate-600">{r.lines.map((l) => `${formatQty(l.returnedQty, l.item.uomPrecision)} ${l.item.primaryUom} ${l.item.name}`).join(' · ')}</div>
                   </div>
@@ -79,7 +85,7 @@ export default function Returns() {
             ))}
           </ul>
           {/* The signed-off bar below takes the [ ] keys only when this list fits on one page */}
-          <Pagination {...pager.bar} noun="returns waiting" />
+          <Pagination page={pager.page} pageSize={pager.pageSize} total={toCheck} more={queue.data?.capped} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} noun="returns waiting" loading={queue.isFetching} />
           </div>
         )}
         {history.isLoading ? (
@@ -87,11 +93,17 @@ export default function Returns() {
             <h2 className="mb-2 px-1 text-sm font-semibold text-slate-700">Signed off</h2>
             <PhoneCardsSkeleton cards={2} label="Loading signed-off returns…" />
           </section>
-        ) : done.length > 0 && (
+        ) : (done.length > 0 || dated) && (
           <section className="mt-5">
             <h2 className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-slate-700">
               Signed off <Badge tone="emerald">{(history.data?.total ?? done.length).toLocaleString('en-IN')}</Badge>
             </h2>
+            <DateRangeField label="Credited" placeholder="Credited any day" value={credited} onChange={(r) => f.set('credited', r)} max={businessToday()} large className="mb-3" />
+            {dated && done.length === 0 && (
+              <div className="card">
+                <FilteredEmpty compact filtered noun="signed-off returns" onClear={f.clear} empty={{ title: 'No return was signed off.' }} />
+              </div>
+            )}
             <div className="relative">
             <PageLoadingIndicator active={historyRefreshing} />
             <ul className="space-y-2">
@@ -103,7 +115,7 @@ export default function Returns() {
                   </div>
                   <div className="break-words text-slate-700">{r.customer.name}</div>
                   <div className="text-xs text-slate-600">
-                    {r.inspectedByName} · {formatDateTime(r.inspectedAt!)}
+                    {r.inspectedByName} · {formatInstant(r.inspectedAt!)}
                   </div>
                 </li>
               ))}
@@ -111,12 +123,12 @@ export default function Returns() {
             <Pagination
               page={hist.page}
               pageSize={hist.pageSize}
-              total={history.data?.total ?? 0}
+              total={history.data?.total ?? 0} more={history.data?.capped}
               onPageChange={hist.setPage}
               onPageSizeChange={hist.setPageSize}
               noun="inspected returns"
               loading={historyRefreshing}
-              keyboard={pager.total <= pager.pageSize}
+              keyboard={toCheck <= pager.pageSize}
             />
             </div>
           </section>
@@ -263,7 +275,7 @@ export function InspectReturn() {
               <ul className="mt-2 space-y-1 text-sm text-slate-700">
                 {r.lines.map((l) => (
                   <li key={l.id}>
-                    {l.item.name}: {l.goodQty} good, {l.damagedQty} damaged, {l.notReceivedQty} not received{l.batchNumber ? ` · ${l.batchNumber}` : ''}
+                    {l.item.name}: {l.goodQty} good, {l.damagedQty} damaged, {l.notReceivedQty} not received{l.batchNumber ? ` · ${batchLabel({ batchNumber: l.batchNumber, lot: l.lot })}` : ''}
                   </li>
                 ))}
               </ul>
@@ -337,7 +349,7 @@ export function InspectReturn() {
                           {batches.map((b) => (
                             <label key={b.id} className={cx('flex min-h-[48px] cursor-pointer items-center gap-3 rounded-lg border px-3 py-2', c.batchId === b.id ? 'border-blue-500 bg-blue-50' : 'border-slate-200')}>
                               <input type="radio" className="h-4 w-4" name={`batch-${l.id}`} checked={c.batchId === b.id} onChange={() => patch(l.id, { batchId: b.id })} />
-                              <span className="font-mono text-sm font-semibold">{b.batchNumber}</span>
+                              <span className="font-mono text-sm font-semibold">{batchLabel(b)}</span>
                               <span className="text-xs text-slate-600">Exp {formatExpiry(b.expiryDate)}</span>
                             </label>
                           ))}
@@ -347,7 +359,7 @@ export function InspectReturn() {
                           </label>
                           {c.batchId === NEW_BATCH && (
                             <div className="grid grid-cols-2 gap-2">
-                              <input className="input-lg" placeholder="Batch number" aria-label="New batch number" value={c.newBatch} onChange={(e) => patch(l.id, { newBatch: e.target.value })} />
+                              <input className="input-lg" placeholder="Batch number" aria-label="New batch number" value={c.newBatch} maxLength={60} onChange={(e) => patch(l.id, { newBatch: e.target.value })} />
                               <DateField large ariaLabel="New batch expiry" value={c.expiry} onChange={(expiry) => patch(l.id, { expiry })} />
                             </div>
                           )}

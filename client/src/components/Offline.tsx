@@ -4,7 +4,8 @@
 import { CloudOff, CloudUpload, RotateCcw, Trash2, Wifi, WifiOff } from 'lucide-react';
 import { useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { countOf, formatDateTime } from '../lib/format';
+import { countOf } from '../lib/format';
+import { formatInstant } from '../lib/time';
 import type { OutboxItem } from '../lib/outbox';
 import { useSession } from '../auth/session';
 import { isPhoneApp, useNetwork } from '../store/network';
@@ -105,7 +106,7 @@ export function OutboxSheet({ open, onClose }: { open: boolean; onClose: () => v
                     <Badge tone={item.status === 'FAILED' ? 'rose' : 'amber'}>{STATUS_TEXT(item, blockedBy)}</Badge>
                   </div>
                   <div className="mt-0.5 text-xs text-slate-500">
-                    Saved on this phone {formatDateTime(item.createdAt)} · {item.company ?? company}
+                    Saved on this phone {formatInstant(item.createdAt)} · {item.company ?? company}
                   </div>
                   {item.status === 'FAILED' && (
                     <>

@@ -71,6 +71,14 @@ export const KEYS = {
   confirmYes: { keys: ['Y', 'Ctrl+A'], does: 'In a confirmation: yes, do it', tally: 'Yes; Accept', group: 'Dialogs', inFields: false },
   confirmNo: { keys: ['N', 'Esc'], does: 'In a confirmation: no, cancel', tally: 'No', group: 'Dialogs', inFields: false },
   noteNewLine: { keys: ['Shift+Enter'], does: 'In a note: a new line (Enter confirms)', group: 'Dialogs', inFields: true },
+  // The credit approval's dialog (modules/admin/ApproveCreditDialog.tsx): radio buttons, so the browser's own arrows. Listed, not bound
+  approveChoice: {
+    keys: ['Up', 'Down', 'Left', 'Right'],
+    does: 'Approving a credit hold: move between this bill only, an allowance for today and a standing allowance (the first has the focus); Tab to the amount and the last day; Enter approves; Esc cancels, asking first if you typed an amount or a day',
+    group: 'Dialogs',
+    inFields: false,
+    repeat: true,
+  },
 
   // Menus (the profile menu, row actions, the role switch)
   menuOpen: { keys: ['Enter', 'Space', 'Down', 'Up'], does: 'On a menu button: open the menu (Up opens it at the last item)', group: 'Menus', inFields: false },
@@ -78,14 +86,16 @@ export const KEYS = {
   menuClose: { keys: ['Esc'], does: 'Close the menu or the notifications panel and go back to its button', group: 'Menus', inFields: false },
 
   // Forms
-  save: { keys: ['Ctrl+A'], does: "Save, in these forms: change password, add or edit a person, a person's roles and books, a role you may edit, a vehicle, its papers, sending it to the workshop and back in service, an item and a customer (every other form: Tab to its save button and press Enter); in those fields select text with Shift+Home or Shift+End", tally: 'Accept', group: 'Forms', inFields: true },
+  save: { keys: ['Ctrl+A'], does: "Save, in these forms: change password, add or edit a person, a person's roles and books, a role you may edit, a vehicle, its papers, sending it to the workshop and back in service, an item, a customer, a customer's credit terms, a customer's minimum shelf life, a claim tag on a sale, a change to a credit allowance, an e-mail template's draft, its details, an e-mail layout, the e-mail settings and a post's draft (every other form: Tab to its save button and press Enter); in those fields select text with Shift+Home or Shift+End", tally: 'Accept', group: 'Forms', inFields: true },
   nextField: { keys: ['Enter'], does: 'Next field: on a new order line (item, quantity, rate, then the next line), and in the sign-in, password and person forms, where Enter on the last field sends the form', tally: 'Next field; accept', group: 'Forms', inFields: true },
   oneLineSave: { keys: ['Enter'], does: "In a one-line form (a customer's e-mail address, a product code, a transfer line): add or save it", tally: 'Accept', group: 'Forms', inFields: true },
   clearField: { keys: ['Esc'], does: 'In a search box or a sign-in field: clear what you typed; in a type-ahead picker, close its list first (in an edit form, Esc asks before discarding)', tally: 'Remove what was typed', group: 'Forms', inFields: true },
 
   // Lists and tables
   filter: { keys: ['Ctrl+F'], does: "Go to this list's search box (a list without one leaves Ctrl+F to the browser's find)", tally: 'Filter', group: 'Lists', inFields: true },
-  create: { keys: ['Alt+C'], does: "Create a new one from this list (a person, a role, a vehicle, an item, a customer; on a vehicle's page, a paper)", tally: 'Create a master', group: 'Lists', inFields: true },
+  /** Web 0.1.0 (support-service contract section 15): a guide's own search, which also covers parts not loaded yet. Not Ctrl+F: that stays the browser's find on a guide. */
+  findInGuide: { keys: ['/'], does: 'A post: go to "Search in this post" (Ctrl+F stays the find of the browser)', group: 'Screens', inFields: false },
+  create: { keys: ['Alt+C'], does: "Create a new one from this list (a person, a role, a vehicle, an item, a customer, an e-mail template, an e-mail layout, a post, a reader group, a tag; on a vehicle's page, a paper)", tally: 'Create a master', group: 'Lists', inFields: true },
   searchToList: { keys: ['Down'], does: 'From the search box of the staff, roles, vehicles and items lists: into the list', group: 'Lists', inFields: true },
   rowMove: { keys: ['Down', 'Up', 'Home', 'End'], does: "Next, previous, first and last row, in the lists you Tab into as one table: staff, roles, vehicles, a vehicle's papers and workshop visits, items, signed-in devices", tally: 'Next and previous line', group: 'Lists', inFields: false, repeat: true },
   rowOpen: { keys: ['Enter', 'Space'], does: 'Open the row: in those lists the highlighted one; in any other table, Tab to the row first', tally: 'Drill down', group: 'Lists', inFields: false },
@@ -99,6 +109,11 @@ export const KEYS = {
   chartRead: { keys: ['Left', 'Right', 'Home', 'End'], does: 'MD dashboard chart (Tab to it): read each day', group: 'Screens', inFields: false, repeat: true },
   chartOpen: { keys: ['Enter'], does: 'MD dashboard chart: open the day you are on', group: 'Screens', inFields: false },
   chartHide: { keys: ['Esc'], does: "MD dashboard chart: hide the day's figures", group: 'Screens', inFields: false },
+  // The e-mail template editor (modules/email/TemplateEditor.tsx). TallyPrime has no key for these; none is a browser's
+  // or a Tally key (Ctrl+Space is the editors' "suggest" key; Alt+Left and Alt+Right stay the browser's Back and Forward)
+  insertValue: { keys: ['Ctrl+Space'], does: 'E-mail template: put a value ({{...}}) where you are typing, chosen from the values the system fills in and the values the caller sends', group: 'Screens', inFields: true },
+  blockMove: { keys: ['Alt+Up', 'Alt+Down'], does: 'E-mail template and post editor: move the block you are in up or down (in a template, also a detail row or a table column)', group: 'Screens', inFields: true },
+  templatePublish: { keys: ['Ctrl+Enter'], does: 'E-mail template: publish the saved draft as the live version, asking for the change note (for those who publish)', group: 'Screens', inFields: true },
 } as const satisfies Record<string, KeyDef>;
 
 export type KeyId = keyof typeof KEYS;

@@ -2,6 +2,7 @@
 // ageing: the status and payment-mode labels and the shapes the purchase screens read.
 import type { BillFlag, Company, PurchaseBill, PurchaseBillLine, PurchaseBillStatus, StockItem, Supplier, SupplierPayMode, SupplierPayment, User } from '../types';
 import type { AgeBucket, BucketTotal } from './collections';
+import type { CostRule } from '../api/procurement';
 
 export const BILL_STATUS_LABEL: Record<PurchaseBillStatus, string> = {
   OPENING: 'Opening balance',
@@ -79,6 +80,10 @@ export interface SupplierLedgerEntry {
 }
 
 export interface SupplierView extends Supplier {
+  /** 0.1.0 (M4): false for one deactivated: no new purchase order; its bills, payments and ledger go on. */
+  active: boolean;
+  deactivatedAt: string | null;
+  deactivateReason: string | null;
   interState: boolean;
   outstanding: number;
   overdue: number;
@@ -102,8 +107,12 @@ export interface SupplierLedger {
 /** The line fields a payer without the rate permissions does not get: null when the answer left them out. */
 export type BillRateField = 'rate' | 'taxableAmount' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'lineTotal' | 'expectedRate';
 
-/** A saved bill's line: the rates and amounts null for a payer who may not see them (the screen shows a dash). */
-export type BillLineView = Omit<PurchaseBillLine, BillRateField> & { [K in BillRateField]: number | null } & { item: StockItem };
+/**
+ * A saved bill's line: the rates and amounts null for a payer who may not see them (the screen shows a dash). S3 A6: how the
+ * bill's rate applied to the lot of its receipts (D-B1), and why when not the average; null from a bill entered before 0.1.0.
+ * Neither is cost, so every reader of the bill gets them.
+ */
+export type BillLineView = Omit<PurchaseBillLine, BillRateField> & { [K in BillRateField]: number | null } & { item: StockItem; costRule: CostRule | null; costRuleReason: string | null };
 
 /** A saved bill's difference: its values null for a payer who may not see them (only its kind and item come). */
 export type BillFlagView = Omit<BillFlag, 'expected' | 'billed' | 'amount'> & { expected: number | null; billed: number | null; amount: number | null };

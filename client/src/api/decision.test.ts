@@ -28,6 +28,8 @@ describe('decide', () => {
 
   it('resets a book that is not the person’s', () => {
     expect(decide(403, 'COMPANY_NOT_ALLOWED', ENDPOINTS.customers.list)).toBe('reset-company');
+    // One Tally holds both books: the refusal is about the other one, so the book on screen stays
+    expect(decide(403, 'COMPANY_NOT_ALLOWED', '/tally/connections/c1/resume')).toBe('show');
   });
 
   it('treats a missing permission as forbidden, never as a sign-out', () => {

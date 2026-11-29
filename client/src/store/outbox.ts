@@ -181,10 +181,10 @@ export function useQueuedAction<TArgs, R>(build: (args: TArgs) => QueuedCall<R>)
   });
   return {
     isPending: m.isPending,
-    mutate(args: TArgs, opts?: { onSuccess?: (r: R) => void; onQueued?: () => void }) {
+    mutate(args: TArgs, opts?: { onSuccess?: (r: R) => void; onQueued?: () => void; onError?: (e: Error) => void }) {
       const online = useNetwork.getState().online;
       if (online && !outbox.items().some(ownsItem)) {
-        m.mutate(args, { onSuccess: opts?.onSuccess });
+        m.mutate(args, { onSuccess: opts?.onSuccess, onError: opts?.onError });
         return;
       }
       const call = build(args);

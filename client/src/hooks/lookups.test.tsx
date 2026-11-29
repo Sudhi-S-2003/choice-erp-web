@@ -63,8 +63,8 @@ const signIn = (permissions: string[], company: string | null = 'FS') => {
 // The services' answers, with what the joins and the views read
 const page = (items: unknown[]) => ({ items, pagination: { totalItems: items.length, totalPages: 1, currentPage: 1, limit: 100, hasNextPage: false, hasPrevPage: false } });
 const CUSTOMER = {
-  id: 'cust-105', code: 'FSC-105', name: 'Technocity Food Court', customerType: 'HORECA', gstin: null, creditLimit: 0, currentOutstanding: 0, creditDays: 0,
-  defaultPriceLevel: 'INSTITUTIONAL', channel: 'INSTITUTIONAL', seriesPrefix: 'FW', availableCredit: 0, isOverdue: false, standing: { bills: [] },
+  id: 'cust-105', code: 'FSC-105', name: 'Technocity Food Court', customerType: 'HORECA', gstin: null, creditLimit: 0, currentOutstanding: 0, creditDays: 0, creditCycle: null, active: true,
+  priceLevelId: null, priceLevelCode: null, channel: 'INSTITUTIONAL', seriesPrefix: 'FW', availableCredit: 0, isOverdue: false, standing: { bills: [] },
 };
 const ITEM = { id: 'item-1', sku: '2M-WHITE', name: '2M WHITE COMPOUND CHIPS 1KG', primaryUom: 'Kg', uomPrecision: 3, gstRate: 18, mrp: 0, reorderLevel: 0, dormant: false, prices: {}, stock: { godowns: {}, totalAvailable: 5 } };
 const BATCH = { id: 'bat-1', item: { id: 'item-1' }, godown: { id: 'gdn-1' }, batchNumber: 'B-1', expiryDate: '2027-01-31', physical: 5, reserved: 0, quarantined: 0 };

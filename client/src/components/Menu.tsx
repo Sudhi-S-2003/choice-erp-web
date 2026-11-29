@@ -40,6 +40,13 @@ const choosable = (i: MenuItem) => !i.kind && !i.disabled;
 /** React 18's types do not know the `popover` attribute yet; React passes it to the element as it is. */
 const POPOVER_AUTO = { popover: 'auto' } as Record<string, string>;
 
+/**
+ * The look of a menu button that sits beside the page's other buttons ("Actions"): a secondary button, 48 px under a finger. One
+ * style (29 Nov 2026: four screens each carried their own copy, two of them 36 px on a touch screen).
+ */
+export const MENU_BUTTON =
+  'inline-flex h-9 items-center rounded-xl bg-white px-3.5 text-sm font-semibold text-slate-700 shadow-sm ring-1 ring-inset ring-slate-300 hover:bg-slate-50 [@media(pointer:coarse)]:h-12';
+
 export function Menu({ label, ariaLabel, items, align = 'end', buttonClassName, width = 'w-72' }: MenuProps) {
   const id = useId();
   const button = useRef<HTMLButtonElement>(null);

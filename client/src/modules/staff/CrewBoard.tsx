@@ -10,7 +10,8 @@ import { SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed } from '../../components/messages';
 import { Badge, CodeChip, EmptyState, PageHeader, cx } from '../../components/ui';
 import { useCrewBoard } from '../../hooks/useApi';
-import { countOf, formatDate, formatQty } from '../../lib/format';
+import { countOf, formatQty } from '../../lib/format';
+import { formatBusinessDate } from '../../lib/time';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 
 const STAGE_TONE: Record<CrewStage, string> = {
@@ -124,7 +125,7 @@ function OrderRow({ o }: { o: CrewOrder }) {
           )}
         </div>
       )}
-      {(o.stage === 'WAITING_PICK' || o.stage === 'RECHECK') && o.wantedBy ? <div className="mt-0.5 text-[11px] text-slate-400">Wanted by {formatDate(o.wantedBy)}</div> : null}
+      {(o.stage === 'WAITING_PICK' || o.stage === 'RECHECK') && o.wantedBy ? <div className="mt-0.5 text-[11px] text-slate-400">Wanted by {formatBusinessDate(o.wantedBy)}</div> : null}
       <Toggle open={open} onClick={() => setOpen(!open)} label={`Items of ${o.invoiceNo ?? o.orderNo}: ${o.itemCount}`}>
         Items · {o.itemCount}
       </Toggle>
@@ -197,6 +198,11 @@ export default function CrewBoard({ desktop }: { desktop?: boolean }) {
           </button>
         ))}
       </div>
+      {board.truncated && (
+        <p role="status" className="rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">
+          More is under way than this board holds: some orders or trips do not show here.
+        </p>
+      )}
       {total === 0 && !board.stages.some((s) => s.trips.length) ? (
         <EmptyState icon={<UsersRound className="h-7 w-7" />} title="Nothing moving yet today" hint="Orders show here from the moment billing sends them to the godown." />
       ) : (
@@ -226,14 +232,14 @@ export default function CrewBoard({ desktop }: { desktop?: boolean }) {
   if (desktop) {
     return (
       <div className="mx-auto max-w-3xl">
-        <PageHeader eyebrow={`Today · ${formatDate(board.date)}`} title="Crew board" subtitle={SUBTITLE} />
+        <PageHeader eyebrow={`Today · ${formatBusinessDate(board.date)}`} title="Crew board" subtitle={SUBTITLE} />
         {body}
       </div>
     );
   }
   return (
     <>
-      <MobileHeader title="Crew board" subtitle={`Today · ${formatDate(board.date)}`} variant={pathname.startsWith('/driver') ? 'driver' : 'brand'} />
+      <MobileHeader title="Crew board" subtitle={`Today · ${formatBusinessDate(board.date)}`} variant={pathname.startsWith('/driver') ? 'driver' : 'brand'} />
       <MobileSheet wide>{body}</MobileSheet>
     </>
   );

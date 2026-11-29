@@ -23,7 +23,6 @@ export {
   getCounterDay,
   getCreditNote,
   getCustomerLedger,
-  getCustomerPrices,
   getMyCash,
   getOfficeCashSummary,
   listCreditableInvoices,
@@ -36,10 +35,10 @@ export {
   receiveHandover,
   recordCollection,
   recordContra,
+  reverseOfficeVoucher,
   setOffCreditNote,
   // A2: who owes what, and the customer's channel and collection owner
   assignCustomerOwner,
-  listReceivables,
   setCustomerChannel,
 } from './receivables';
 export { toCustomerView as liveCustomerView } from './masterViews';
@@ -48,7 +47,8 @@ export {
   getCount,
   getCountsDue,
   getPickCard,
-  getPickingQueue,
+  countPickingQueue,
+  listPickingQueue,
   getReturn,
   getTransfer,
   getTransferVehicles,
@@ -56,7 +56,7 @@ export {
   listReturns,
   listStockDocs,
   listTransfers,
-  listYards,
+  listParkingYards,
   startCount,
 } from './inventory';
 export { request } from './client';
@@ -75,15 +75,10 @@ export {
   getGrn,
   getInspectionQueue,
   getPo,
-  getReorderList,
   getRules,
   getSupplierLedger,
-  listBills,
-  listGrns,
-  listIncoming,
-  listPayments,
   listPos,
-  listSuppliers,
+
   listUnbilledGrns,
   previewBill,
   previewReorder,
@@ -104,7 +99,6 @@ export {
   claimLoadCheck,
   completeTrip,
   createTrip,
-  createYard,
   deliverOrder,
   flagLoadLine,
   getCounterPickups,
@@ -119,8 +113,6 @@ export {
   getVehicleLocations,
   markLoaded,
   releaseTrip,
-  removeYard,
-  renameYard,
   revokeFromTrip,
   setVehicleYard,
   signOffLoad,
@@ -143,7 +135,7 @@ export {
   createSchedule,
   getPriceReview,
   getStockTake,
-  listCreditOverrides,
+  listCreditOverridePage,
   rejectCount,
   rejectCredit,
   rejectCreditNote,
@@ -152,6 +144,8 @@ export {
   rejectStockDoc,
   setScheduleActive,
 } from './approvals';
+// Release 0.1.0 (S2): the supervisor's credit allowances
+export { changeCreditAllowance, getAllowanceLeft, listCreditAllowances, revokeCreditAllowance } from './creditAllowances';
 export {
   cancelScheduledPrice,
   createGodown,
@@ -160,13 +154,10 @@ export {
   getPriceHistory,
   importPriceCsv,
   listAdminGodowns,
-  listOwners,
-  listPriceLists,
+
   moveGodown,
   previewPriceCsv,
   priceSampleCsv,
-  removeCustomerPrice,
-  setCustomerPrice,
   setListPrice,
   setOwnerStaff,
   updateCompany,
@@ -175,26 +166,9 @@ export {
   updateNumbering,
   updatePriceRules,
 } from './settings';
-// Stage 7: customer e-mail
-export {
-  getEmailMessage,
-  getEmailSettings,
-  getOutbox,
-  listCustomersWithoutEmail,
-  listEmailTemplates,
-  listNotices,
-  previewEmailTemplate,
-  previewNotice,
-  requeueEmails,
-  resetEmailTemplate,
-  runScheduledEmails,
-  saveEmailTemplate,
-  sendNotice,
-  updateCustomerEmail,
-  updateEmailSettings,
-} from './email';
+// E-mail loads in a chunk of its own (hooks/useEmail.ts, hooks/useEmailActions.ts import api/email.ts)
 // Stage 7: the MD's figures
-export { downloadActivityCsv, downloadReportCsv, getActivity, getDashboard, getReport, listReports, refreshDashboard } from './analytics';
+export { downloadActivityCsv, downloadReportCsv, getDashboard, listReports, refreshDashboard } from './analytics';
 // Stage 7: scan & identify
 export {
   analyseDocument,
@@ -205,8 +179,6 @@ export {
   getDocument,
   getDocumentFile,
   listDocuments,
-  listProductGroups,
-  listProductRequests,
   processDocument,
   rejectDocument,
   rejectProduct,
@@ -220,6 +192,9 @@ export {
   downloadTallyXml,
   fixTallyJob,
   getNotYetInTally,
+  listNightly,
+  listTallyDifferences,
+  listTallyJobs,
   getTallyChip,
   getTallyConsole,
   getTallyJob,
@@ -250,6 +225,24 @@ export {
   retryEInvoice,
   retryEwayBill,
 } from './compliance';
+// Web 0.1.0 (26 Nov 2026): the statutory registers and actions (billing > e-Invoices & e-Way Bills), GSTR-3B, exports, 2B import
+export {
+  cancelEInvoice,
+  cancelEwayBill,
+  downloadGstr1Csv,
+  downloadGstr2bCsv,
+  downloadGstr3bCsv,
+  extendEwayBill,
+  getEInvoice,
+  getEwayBill,
+  getGstr3bSummary,
+  importGstr2b,
+  listEInvoiceQueue,
+  listEInvoices,
+  listEwayBills,
+  listEwayQueue,
+  updateEwayVehicle,
+} from './compliance';
 // Stage 8: one page of each register (server-side paging)
 export { listOrders, listOrdersFor } from './orders';
 export { listOfficeCashEntries } from './receivables';
@@ -258,7 +251,8 @@ export { listBillPage, listGrnPage, listPaymentPage, listPoPage } from './procur
 export { findBills, findBillsFor, findPayment, getReorderListCounted, getSupplierLedgerPage, listIncomingPage, listSupplierPage, listSupplierPageFor, searchSuppliers } from './procurement';
 export { getActivityPage, getReportPage } from './analytics';
 // Stage 9: the supervisor's lists, World Market links, opening balances and the stock ledger
-export { confirmWmLink, getCashLists, linkWm, listWorldMarketLinks, saveBank, saveExpenseHead, setItemDormant, unlinkWm } from './settings';
+export { listOwners } from './owners';
+export { confirmWmLink, getCashLists, linkWm, saveBank, saveExpenseHead, setItemDormant, unlinkWm } from './settings';
 export { downloadOpeningSample, getOpeningStatus, markGoLive, postOpening, previewOpening } from './opening';
 export { getItemMovements } from './inventory';
 // The vehicle master (logistics:vehicle_manage writes): the supervisor's Vehicles pages
@@ -266,7 +260,7 @@ export { getVehicle, listExpiringPapers, listMaintenance, listVehiclePapers, lis
 export { listItemPage } from './itemMaster';
 // Review 19 Nov 2026: the supervisor's lists paged on the server (hooks/useSupervisorPages.ts)
 export { listPriceListPage, listWorldMarketPage } from './settings';
-export { listCountPage } from './approvals';
+export { listCountPage, listSchedulePage, updateSchedule } from './approvals';
 // Review 19 Nov 2026: billing's customers and dues paged on the server, with the book's summary (hooks/usePagedLists.ts)
 export { listReceivablesPage } from './receivables';
 // The 19 Nov 2026 update: receivables filters and summaries, one receipt by id, the ledger newest first
@@ -280,3 +274,6 @@ export { listPicked } from './inventory';
 export { listProductRequestPage } from './scan';
 export { listItemStockPage } from './masters';
 export { toItemView as liveItemView } from './masterViews';
+// Release 0.1.0, step 3 (A7, A8, A10): the batch picker, the near-expiry list, the wrong-batch actions and the claim tags
+export { getClaimSuggestion, getOrderClaimSuggestion, pickLineAgain, tagClaim, takePickedBatch, untagClaim } from './orders';
+export { listNearExpiry, listOrderBatches } from './billingStock';

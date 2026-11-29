@@ -3,7 +3,7 @@
 // casts. What the live service does not keep on a row (the line count, the created document's number) is null.
 import type { LineAnalysis, ScanAnalysis } from '../domain/scan';
 import type { ExtractedLine, ProductRequestStatus, ScanConversionLine, ScanKind, ScanStatus } from '../types';
-import { fromApiLevel, type OrderLookups } from './billingViews';
+import type { OrderLookups } from './billingViews';
 import type { ApiAnalysis, ApiDocument, ApiDocumentRow, ApiDocumentStatus, ApiLineAnalysis, ApiProductRequest, ApiScanLine } from './scan';
 
 /** The scan statuses, and the service's two more: still being read, and could not be read. */
@@ -38,6 +38,8 @@ export interface ScanRowView {
 }
 
 export interface ScanDetailView extends ScanRowView {
+  /** Web 0.1.0: approved as read (VERIFIED) but not yet linked or converted: a link goes straight to the record. */
+  verified?: boolean;
   /** `url` is null: the original is fetched on its own with the book's header (api/scan getDocumentFile). */
   file: { name: string; mimeType: string; url: string | null };
   extraction: {
@@ -65,6 +67,8 @@ export interface ProductRequestView {
   gstRate: number;
   hsnCode: string;
   shortCode: string | null;
+  /** Null: not on the list yet. */
+  groupId: string | null;
   group: string;
   /** Only for someone who may see cost. */
   purchaseRate: number | null;
@@ -103,8 +107,14 @@ function stateOf(status: ApiDocument['status'], reading: boolean, needsReview: b
   return needsReview ? 'NEEDS_REVIEW' : 'READ';
 }
 
-const createdOf = (d: { createdOrderId?: string | null; createdBillId?: string | null }): ScanRowView['created'] =>
-  d.createdOrderId ? { kind: 'ORDER', id: d.createdOrderId, no: null } : d.createdBillId ? { kind: 'BILL', id: d.createdBillId, no: null } : null;
+/** What was made from the scan, or (web 0.1.0) the order or bill it was linked to (its references). */
+const createdOf = (d: { createdOrderId?: string | null; createdBillId?: string | null; references?: { referenceType: string; referenceId: string }[] | null }): ScanRowView['created'] =>
+  d.createdOrderId ? { kind: 'ORDER', id: d.createdOrderId, no: null } : d.createdBillId ? { kind: 'BILL', id: d.createdBillId, no: null } : linkedOf(d.references);
+
+function linkedOf(refs: { referenceType: string; referenceId: string }[] | null | undefined): ScanRowView['created'] {
+  const r = refs?.find((x) => x.referenceType === 'ORDER' || x.referenceType === 'PURCHASE_BILL');
+  return r ? { kind: r.referenceType === 'ORDER' ? 'ORDER' : 'BILL', id: r.referenceId, no: null } : null;
+}
 
 /** A live list row. An upload not yet claimed by the reader (never read, no reader) counts as being read. */
 export function toScanRow(r: ApiDocumentRow): ScanRowView {
@@ -168,11 +178,14 @@ const toLineAnalysis = (l: ApiLineAnalysis): LineAnalysis => ({
   suggestion: l.suggestion
     ? {
         name: l.suggestion.name,
+        unitId: l.suggestion.unitId ?? null,
         primaryUom: l.suggestion.primaryUom,
         gstRate: l.suggestion.gstRate ?? null,
         hsnCode: l.suggestion.hsnCode,
         shortCode: l.suggestion.shortCode ?? null,
+        groupId: l.suggestion.groupId ?? null,
         group: l.suggestion.group,
+        groupIsNew: l.suggestion.groupIsNew ?? false,
         purchaseRate: l.suggestion.purchaseRate ?? null,
         sellingPrice: l.suggestion.sellingPrice ?? null,
         taxFrom: l.suggestion.taxFrom,
@@ -183,7 +196,7 @@ const toLineAnalysis = (l: ApiLineAnalysis): LineAnalysis => ({
 
 export const toScanAnalysis = (a: ApiAnalysis): ScanAnalysis => ({
   party: { partyId: a.party.partyId ?? null, confidence: a.party.confidence, reason: a.party.reason, candidates: a.party.candidates, needsChoice: a.party.needsChoice, chosen: a.party.chosen },
-  priceLevel: a.priceLevel ? fromApiLevel(a.priceLevel) : null,
+  priceLevel: a.priceLevel ?? null,
   lines: a.lines.map(toLineAnalysis),
   grn: a.grn
     ? {
@@ -224,6 +237,7 @@ export function toScanDetail({ doc: d, analysis }: { doc: ApiDocument; analysis:
     docNo: w.invoiceNumber ?? null,
     lines: w.lineItems.length,
     created: createdOf(d),
+    verified: d.status === 'VERIFIED',
     scannedBy: person(d.uploadedBy),
     scannedAt: d.createdAt,
     confirmedBy: person(d.linkedBy ?? d.verifiedBy),
@@ -258,6 +272,7 @@ export const toProductRequest = (r: ApiProductRequest): ProductRequestView => ({
   gstRate: r.gstRate,
   hsnCode: r.hsnCode,
   shortCode: r.shortCode ?? null,
+  groupId: r.groupId ?? null,
   group: r.group,
   purchaseRate: r.purchaseRate ?? null,
   sellingPrice: r.sellingPrice ?? null,

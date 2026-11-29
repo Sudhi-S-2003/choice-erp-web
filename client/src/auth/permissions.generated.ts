@@ -13,6 +13,7 @@ export const PERMISSION_LIST = [
   { code: "audit:trail_view", module: "Reporting & Admin", name: "View Audit Logs", action: "READ", description: "View append-only system audit logs" },
   { code: "auth:external_client_manage", module: "Reporting & Admin", name: "Manage External Apps", action: "UPDATE", description: "Create, disable, enable and revoke external apps such as the Tally connector, and retire their keys. Supervisor only: no role but the ADMIN wildcard holds it" },
   { code: "billing:invoices:read", module: "Billing & Accounts", name: "View Statutory Invoices", action: "READ", description: "Download tax invoice, e-Invoice and e-Way Bill PDFs" },
+  { code: "blog:post_manage", module: "Blog", name: "Manage blog posts", action: "UPDATE", description: "Write, edit, publish and unpublish blog posts (support-service), and choose who may read each: signed-in staff, chosen readers or anyone. Reading a published post needs no permission. Supervisor only by default: no role but the ADMIN wildcard holds it" },
   { code: "cash_desk:close", module: "Billing & Accounts", name: "Close Daily Cash Desk", action: "EXECUTE", description: "Lock and finalize daily counter cash drawer" },
   { code: "cash_desk:reconcile", module: "Billing & Accounts", name: "Reconcile Cash Drawer", action: "EXECUTE", description: "Perform physical cash tally isolating ₹4,000 float" },
   { code: "cash_lists:manage", module: "Billing & Accounts", name: "Manage Banks & Expense Heads", action: "UPDATE", description: "Change the bank list and expense heads. Supervisor only: no role but the ADMIN wildcard holds it" },
@@ -27,12 +28,14 @@ export const PERMISSION_LIST = [
   { code: "customer:credit_note_reverse", module: "Billing & Accounts", name: "Reverse Credit Notes", action: "OVERRIDE", description: "Reverse an issued credit note with a reason. Supervisor only: no role but the ADMIN wildcard holds it" },
   { code: "customer:credit_note_set_off", module: "Billing & Accounts", name: "Set Off Credit", action: "EXECUTE", description: "Set credit held on account against open bills" },
   { code: "customer:credit_note_view", module: "Billing & Accounts", name: "View Credit Notes", action: "READ", description: "View credit notes and the invoices that can take one. Never shows cost" },
+  { code: "customer:credit_terms_manage", module: "Billing & Accounts", name: "Manage Credit Terms", action: "UPDATE", description: "Change a customer's credit days, credit cycle and credit limit, with a reason (release 0.1.0, S2)" },
   { code: "customer:ledger_view", module: "Billing & Accounts", name: "View Customer Ledger", action: "READ", description: "View bill-wise ageing and ledger statements" },
   { code: "customer:manage", module: "Billing & Accounts", name: "Manage Customers", action: "UPDATE", description: "Create or edit customer credit limits and price tiers" },
   { code: "customer:owner_assign", module: "Billing & Accounts", name: "Assign Collection Owners", action: "UPDATE", description: "Assign one customer or many to a collection owner. Supervisor only: no role but the ADMIN wildcard holds it" },
   { code: "customer:pricing_manage", module: "Pricing", name: "Manage Customer Prices", action: "UPDATE", description: "Set or remove customer-specific fixed prices" },
   { code: "customer:read", module: "Billing & Accounts", name: "View Customer Master", action: "READ", description: "Access customer directory, balance, and credit standing" },
   { code: "customer:return_flag_ack", module: "Billing & Accounts", name: "Acknowledge Return Flag", action: "EXECUTE", description: "Acknowledge goods credited but flagged as not received" },
+  { code: "customer:shelf_life_manage", module: "Billing & Accounts", name: "Manage Minimum Shelf Life", action: "UPDATE", description: "Set the minimum shelf life a customer accepts, in days, with a reason (release 0.1.0, S3)" },
   { code: "customer:tally_group_sync", module: "Tally Sync", name: "Tally Group Moved", action: "UPDATE", description: "Clear a customer's pending Tally group once the ledger moved in Tally. tally-sync-service's service token only: no staff role can hold it" },
   { code: "delivery:cash_collect", module: "Logistics & Dispatch", name: "Collect COD Cash", action: "EXECUTE", description: "Collect cash on delivery and record receipt" },
   { code: "delivery:cheque_photo_upload", module: "Logistics & Dispatch", name: "Upload Cheque Photo", action: "EXECUTE", description: "Upload customer payment cheque photo from road" },
@@ -50,7 +53,10 @@ export const PERMISSION_LIST = [
   { code: "email:notice_send", module: "Notification & Email", name: "Send Customer Notices", action: "EXECUTE", description: "Preview and send manual ledger balance or holiday notices" },
   { code: "email:outbox_manage", module: "Notification & Email", name: "Manage Email Queue", action: "EXECUTE", description: "Trigger manual sweeps and retry failed delivery notices" },
   { code: "email:outbox_view", module: "Notification & Email", name: "View Email Outbox", action: "READ", description: "View queued, sent, and failed transactional emails" },
-  { code: "email:template_manage", module: "Notification & Email", name: "Manage Email Templates", action: "UPDATE", description: "Configure SMTP and edit transactional email templates" },
+  { code: "email:send", module: "Notification & Email", name: "Send Email by API", action: "EXECUTE", description: "Send a custom e-mail template through POST /email/messages. Service tokens only: no staff role can hold it, and each template names the services allowed to send it" },
+  { code: "email:settings_manage", module: "Notification & Email", name: "Manage Email Settings", action: "UPDATE", description: "Change the sender name and address, the reply-to, the link allow-list and the reminder rules, and pause or resume sending. Every change is told to the holders of this code" },
+  { code: "email:template_manage", module: "Notification & Email", name: "Manage Email Templates", action: "UPDATE", description: "Edit e-mail layouts and template drafts, preview them, read versions and send a test to yourself. Publishing needs email:template_publish" },
+  { code: "email:template_publish", module: "Notification & Email", name: "Publish Email Templates", action: "EXECUTE", description: "Publish a template draft as the live version, and archive or delete a custom template: the checker to email:template_manage's maker" },
   { code: "inventory:damage_log", module: "Inventory", name: "Record Damaged Stock", action: "CREATE", description: "Record ad-hoc damaged stock and quarantine items" },
   { code: "inventory:discrepancy_flag", module: "Inventory", name: "Flag Pick Shortage", action: "EXECUTE", description: "Flag shortages, damaged goods, or batch mismatches" },
   { code: "inventory:pick_verify", module: "Inventory", name: "Verify Pick Items", action: "UPDATE", description: "Confirm physical pick quantities from godown bins" },
@@ -72,8 +78,10 @@ export const PERMISSION_LIST = [
   { code: "office_cash:reverse", module: "Billing & Accounts", name: "Reverse Office Cash Vouchers", action: "OVERRIDE", description: "Reverse an office cash voucher with a reason. Supervisor only: no role but the ADMIN wildcard holds it" },
   { code: "office_cash:view", module: "Billing & Accounts", name: "View Office Cash", action: "READ", description: "View the office cash book, vouchers and balance" },
   { code: "order:cancel", module: "Sales & Orders", name: "Cancel Order", action: "EXECUTE", description: "Cancel an active sales order" },
+  { code: "order:claim_tag", module: "Sales & Orders", name: "Tag Claims", action: "UPDATE", description: "Tag an invoiced sale or line as claimable from a brand or supplier, with the expected amount (release 0.1.0, S3)" },
   { code: "order:counter_sale", module: "Sales & Orders", name: "Counter Cash Sale", action: "CREATE", description: "Process direct walk-in cash desk retail sales" },
   { code: "order:create", module: "Sales & Orders", name: "Create Sales Order", action: "CREATE", description: "Create a new sales order or direct sale" },
+  { code: "order:credit_allowance_view", module: "Sales & Orders", name: "View Credit Allowances", action: "READ", description: "See the supervisor's credit allowances and their uses, read-only. Granting, changing and revoking need order:credit_override (release 0.1.0, S2)" },
   { code: "order:credit_override", module: "Sales & Orders", name: "Approve Credit Override", action: "OVERRIDE", description: "Approve an order placed on credit hold" },
   { code: "order:read", module: "Sales & Orders", name: "View Sales Orders", action: "READ", description: "View sales orders, order items, and receipts" },
   { code: "order:update", module: "Sales & Orders", name: "Modify Sales Order", action: "UPDATE", description: "Modify quantities or prices on unlocked orders" },
@@ -82,6 +90,8 @@ export const PERMISSION_LIST = [
   { code: "pricing:approve", module: "Pricing", name: "Approve Price Holds", action: "EXECUTE", description: "Approve or reject orders held in PRICE_HOLD" },
   { code: "pricing:cost_view", module: "Pricing", name: "View Cost & Margin", action: "READ", description: "View item purchase costs and margin percentages" },
   { code: "pricing:manage", module: "Pricing", name: "Manage Price Lists", action: "UPDATE", description: "Create, update or schedule list rates, and import or export price list CSVs" },
+  { code: "pricing:rate_changes_ack", module: "Pricing", name: "Mark Rate Changes Seen", action: "UPDATE", description: "Mark entries in the rate-change log as seen (release 0.1.0, S3)" },
+  { code: "pricing:rate_changes_view", module: "Pricing", name: "View Rate Changes", action: "READ", description: "See the log of price list, customer price, purchase cost and invoice rate changes. Cost figures also need pricing:cost_view (release 0.1.0, S3)" },
   { code: "pricing:view", module: "Pricing", name: "View Price Lists", action: "READ", description: "View price lists and customer prices, never cost" },
   { code: "product:approval_manage", module: "Compliance & OCR", name: "Approve OCR Products", action: "EXECUTE", description: "Review and approve OCR unmatched product requests" },
   { code: "product:master_manage", module: "Inventory", name: "Manage the Item Master", action: "UPDATE", description: "Add items and edit the item master (name, brand, category, group, HSN, GST rate, MRP, unit, reorder level, storage zone, barcode), and import items from CSV. A GST rate or HSN change needs a reason and applies to new orders and bills only" },
@@ -97,6 +107,7 @@ export const PERMISSION_LIST = [
   { code: "purchase:supplier_read", module: "Procurement", name: "View Suppliers", action: "READ", description: "View supplier records and payment terms" },
   { code: "purchase:voucher_pay", module: "Procurement", name: "Issue Payment Voucher", action: "CREATE", description: "Issue payment voucher to settle supplier payables" },
   { code: "receivables:collect", module: "Billing & Accounts", name: "Receive Payment", action: "CREATE", description: "Record payment receipts against open invoices" },
+  { code: "reports:claims_view", module: "Reporting & Admin", name: "View Possible Claims", action: "READ", description: "View sales made at a loss and sales tagged as claimable, with their amounts. Shows cost (release 0.1.0, S3)" },
   { code: "reports:executive_dashboard", module: "Reporting & Admin", name: "Executive Dashboard", action: "READ", description: "View high-level executive MD business metrics" },
   { code: "reports:margin_view", module: "Reporting & Admin", name: "View Margin Reports", action: "READ", description: "View margin by item, brand or customer" },
   { code: "reports:purchase_view", module: "Reporting & Admin", name: "View Purchase Analytics", action: "READ", description: "View supplier payables and procurement trends" },
@@ -124,7 +135,7 @@ export type Permission = (typeof PERMISSION_LIST)[number]['code'];
 export type PermissionDef = (typeof PERMISSION_LIST)[number];
 export type PermissionAction = PermissionDef['action'];
 
-export const PERMISSION_COUNT = 114;
+export const PERMISSION_COUNT = 125;
 
 /** The catalogue by code: `PERMISSIONS_BY_CODE["admin:users:manage"].name`. */
 export const PERMISSIONS_BY_CODE: Readonly<Record<Permission, PermissionDef>> = Object.freeze(
@@ -132,13 +143,13 @@ export const PERMISSIONS_BY_CODE: Readonly<Record<Permission, PermissionDef>> = 
 );
 
 /** The modules, in the backend's order: the role matrix's groups. */
-export const PERMISSION_MODULES = ["Pricing","Reporting & Admin","Sales & Orders","Inventory","Logistics & Dispatch","Billing & Accounts","Procurement","Compliance & OCR","Notification & Email","Staff & Operations","Tally Sync"] as const;
+export const PERMISSION_MODULES = ["Pricing","Reporting & Admin","Sales & Orders","Inventory","Logistics & Dispatch","Billing & Accounts","Procurement","Compliance & OCR","Notification & Email","Staff & Operations","Tally Sync","Blog"] as const;
 
 /** Held only by external apps (the Tally connector): no staff role may hold them. */
 export const EXTERNAL_ONLY_PERMISSIONS: readonly Permission[] = ["tally_agent:jobs", "tally_agent:upload", "tally_agent:status"];
 
 /** Carried only by another service's own token: no staff role may hold them. */
-export const SERVICE_ONLY_PERMISSIONS: readonly Permission[] = ["customer:tally_group_sync", "notification:staff_security_mail"];
+export const SERVICE_ONLY_PERMISSIONS: readonly Permission[] = ["customer:tally_group_sync", "notification:staff_security_mail", "email:send"];
 
 /** Every code no role may hold: a role editor lists them but cannot grant them. */
 export const NO_ROLE_PERMISSIONS: readonly Permission[] = [...EXTERNAL_ONLY_PERMISSIONS, ...SERVICE_ONLY_PERMISSIONS];

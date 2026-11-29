@@ -3,8 +3,7 @@
 // vehicle movement. Dispatch takes stock out of the sending godown; the receiving godown
 // confirms receipt to land it there as the same batch.
 import { ArrowRight, ArrowRightLeft, PackageCheck, Plus, Trash2, Truck } from 'lucide-react';
-import { useId, useState } from 'react';
-import { Combobox, tokenMatch } from '../../components/Combobox';
+import { useCallback, useEffect, useId, useState } from 'react';
 import { countOf, shortName } from '../../lib/format';
 import { SyncChip } from '../../components/Offline';
 import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
@@ -14,13 +13,19 @@ import { Pagination } from '../../components/Pagination';
 import { YardPicker } from '../../components/YardPicker';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useBillingLookups, useGodowns, useItems, useTransferVehicles, useYards } from '../../hooks/useApi';
-import { useTransfer } from '../../hooks/useGodownPages';
+import { useBillingLookups, useGodowns, useTransferVehicles, useYards } from '../../hooks/useApi';
+import { useItemBatchesAt, useTransfer } from '../../hooks/useGodownPages';
+import { ItemSearchField } from '../../components/ItemSearchField';
+import type { ItemBatch } from '../../types';
 import { useTransferPage } from '../../hooks/usePagedLists';
-import { usePageState, usePager } from '../../hooks/usePager';
+import { usePageState } from '../../hooks/usePager';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 import { round3 } from '../../lib/calc';
-import { formatDateTime, formatExpiry, formatINR, formatQty } from '../../lib/format';
+import { formatINR, formatQty, countText } from '../../lib/format';
+import { businessToday, formatExpiry, formatInstant } from '../../lib/time';
+import { DateRangeField, isRangeSet } from '../../components/DateRangeField';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { range, useListFilters } from '../../hooks/useListFilters';
 import { shortGodown } from '../../lib/godown';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import type { ApiTransfer } from '../../api/inventory';
@@ -33,11 +38,16 @@ import { toast } from '../../store/toast';
 import { TransferDocuments } from '../documents/Downloads';
 import { groupEwb } from '../documents/Sheets';
 import { TallyChip } from '../../components/TallyChip';
+import { batchLabel } from '../../domain/inventory';
 
 interface Line {
   batchId: string;
   qty: number;
 }
+
+/** What a line shows (its product and batch as they were when it was added); kept apart, as `lines` is what is sent. */
+type LineInfo = Record<string, { item: ItemView; batch: ItemBatch }>;
+const NO_BATCHES: ItemBatch[] = [];
 
 export default function Transfers() {
   const actor = useActor();
@@ -47,17 +57,20 @@ export default function Transfers() {
   // A1: transfers stay within the open company: its active godowns only.
   const { data: allGodowns = [] } = useGodowns();
   const godowns = allGodowns.filter((g) => g.active !== false);
-  const { data: items = [] } = useItems('');
   // The godown's own vehicle list (inventory:transfer): the fleet lists are dispatch's
   const vehicleList = useTransferVehicles();
   const vehicles = vehicleList.data ?? [];
-  // On the road: a short working list read whole (every one in transit, up to the service's 100 a page) and paged here.
-  // Received: the history, read a page at a time from the server.
-  const road = useTransferPage({ page: 1, limit: 100, status: 'IN_TRANSIT' });
+  // On the road, and received (the history): each a page at a time from the server
+  const roadPager = usePageState('', 10);
+  const road = useTransferPage({ page: roadPager.page, limit: roadPager.pageSize, status: 'IN_TRANSIT' });
   const inTransit = road.data?.rows ?? [];
-  const roadPager = usePager(inTransit, '', 10);
-  const hist = usePageState('', 10);
-  const history = useTransferPage({ page: hist.page, limit: hist.pageSize, status: 'RECEIVED' });
+  // The history between two business days (the day the transfer was made), asked of the server
+  // In the address (27 Nov 2026: lost on refresh and Back before)
+  const f = useListFilters({ sent: range('sentFrom', 'sentTo') });
+  const sent = f.values.sent;
+  const dated = isRangeSet(sent);
+  const hist = usePageState(`${sent.from}~${sent.to}`, 10);
+  const history = useTransferPage({ page: hist.page, limit: hist.pageSize, status: 'RECEIVED', from: sent.from, to: sent.to });
   const received = history.data?.rows ?? [];
   const historyRefreshing = history.isFetching && !history.isLoading;
   // The first two active godowns until the person picks others (the godowns load from the API)
@@ -65,10 +78,13 @@ export default function Transfers() {
   const [pickedTo, setToId] = useState('');
   const fromId = godowns.some((g) => g.id === pickedFrom) ? pickedFrom : (godowns[0]?.id ?? '');
   const toId = pickedTo !== fromId && godowns.some((g) => g.id === pickedTo) ? pickedTo : (godowns.find((g) => g.id !== fromId)?.id ?? '');
-  const [itemId, setItemId] = useState<string | null>(null);
+  // The product is searched on the server as you type, and only its batches in the sending godown are read (29 Nov 2026:
+  // every item and every batch of the book were read before)
+  const [item, setItem] = useState<ItemView | null>(null);
   const [batchId, setBatchId] = useState<string | null>(null);
   const [qty, setQty] = useState('');
   const [lines, setLines] = useState<Line[]>([]);
+  const [lineInfo, setLineInfo] = useState<LineInfo>({});
   const [vehicleId, setVehicleId] = useState('');
   const [yardId, setYardId] = useState('');
   const { data: yards = [] } = useYards();
@@ -79,23 +95,22 @@ export default function Transfers() {
   // The transfer just dispatched, as the service answered it: lines, value and e-Way Bill (a list row carries none of them)
   const [latestRaw, setLatestRaw] = useState<ApiTransfer | null>(null);
 
-  const batchInfo = (id: string) => {
-    for (const i of items) {
-      const b = i.batches.find((x) => x.id === id);
-      if (b) return { item: i, batch: b };
-    }
-    return null;
-  };
+  // First expiry first: the server's own order
+  const batchesQ = useItemBatchesAt(item?.id, fromId, canMove);
+  const batches = batchesQ.data ?? NO_BATCHES;
   const free = (id: string) => {
-    const info = batchInfo(id);
-    if (!info) return 0;
-    const b = info.batch;
+    const b = batches.find((x) => x.id === id) ?? lineInfo[id]?.batch;
+    if (!b) return 0;
     const added = lines.filter((l) => l.batchId === id).reduce((s, l) => s + l.qty, 0);
     return round3(b.qtyPhysical - b.qtyReservedInProgress - b.qtyQuarantinedDamaged - added);
   };
-
-  const item = items.find((i) => i.id === itemId) ?? null;
-  const batches = (item?.batches.filter((b) => b.godownId === fromId) ?? []).sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+  // A product with nothing free in the sending godown is listed but cannot be chosen
+  const nothingFree = useCallback((i: ItemView) => ((i.stock.find((s) => s.godownId === fromId)?.available ?? 0) > 0 ? null : 'Nothing free in this godown'), [fromId]);
+  // A product just chosen: its first batch to expire with stock still free
+  const firstFree = item && batchId === null ? batches.find((b) => free(b.id) > 0)?.id : undefined;
+  useEffect(() => {
+    if (firstFree) setBatchId(firstFree);
+  }, [firstFree]);
   const q = Number(qty);
   const qtyError =
     batchId && qty !== ''
@@ -110,15 +125,18 @@ export default function Transfers() {
     setFromId(id);
     if (toId === id) setToId(godowns.find((g) => g.id !== id)?.id ?? '');
     setLines([]);
-    setItemId(null);
+    setLineInfo({});
+    setItem(null);
     setBatchId(null);
   };
 
   const addLine = () => {
-    if (!batchId || qtyError || !q) return;
+    const batch = batches.find((b) => b.id === batchId);
+    if (!batchId || !batch || !item || qtyError || !q) return;
+    setLineInfo((m) => ({ ...m, [batchId]: { item, batch } }));
     setLines((ls) => (ls.some((l) => l.batchId === batchId) ? ls.map((l) => (l.batchId === batchId ? { ...l, qty: round3(l.qty + q) } : l)) : [...ls, { batchId, qty: q }]));
     setQty('');
-    setItemId(null);
+    setItem(null);
     setBatchId(null);
   };
 
@@ -160,7 +178,7 @@ export default function Transfers() {
 
   // An estimate from the item master's last purchase rate: only when every line's item came with its cost (the godown
   // has no cost view, so its items carry none); the challan itself is valued by the service at dispatch
-  const rates = lines.map((l) => batchInfo(l.batchId)?.item.lastPurchaseRate ?? 0);
+  const rates = lines.map((l) => lineInfo[l.batchId]?.item.lastPurchaseRate ?? 0);
   const lineValue = rates.every((r) => r > 0) ? lines.reduce((s, l, i) => s + l.qty * rates[i], 0) : null;
   // The one just dispatched stays at the top until the list shows it received (it left the transfers on the road)
   const latest = latestRaw ? toTransferView(latestRaw, lookups) : null;
@@ -210,31 +228,29 @@ export default function Transfers() {
 
             <div className="space-y-3 rounded-xl bg-slate-50 p-3 ring-1 ring-inset ring-slate-200">
               <div>
-                <span className="label">Product</span>
-                <Combobox<ItemView>
-                  options={items.filter((i) => i.batches.some((b) => b.godownId === fromId && free(b.id) > 0))}
-                  value={item}
-                  getKey={(i) => i.id}
-                  getLabel={(i) => `${i.sku} — ${i.name}`}
-                  filter={(i, query) => tokenMatch(query, i.sku, i.name)}
-                  onSelect={(i) => {
-                    setItemId(i.id);
-                    const first = i.batches.filter((b) => b.godownId === fromId && free(b.id) > 0).sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))[0];
-                    setBatchId(first?.id ?? null);
+                {/* A <label> beside the field, not round it: a click in the open list must not reach the field again */}
+                <label htmlFor="transfer-product" className="label">
+                  Product
+                </label>
+                <ItemSearchField
+                  id="transfer-product"
+                  large
+                  value={item?.id ?? null}
+                  selectedName={item?.name}
+                  godownId={fromId}
+                  unavailable={nothingFree}
+                  onChange={(i) => {
+                    setItem(i);
+                    setBatchId(null);
                   }}
-                  placeholder="Search item name or SKU…"
-                  inputClassName="min-h-[48px] text-base"
-                  renderOption={(i) => (
-                    <div className="flex justify-between gap-2">
-                      <span className="font-medium">{i.name}</span>
-                      <span className="font-mono text-xs text-slate-600">{i.sku}</span>
-                    </div>
-                  )}
                 />
               </div>
-              {item && (
+              {item && batchesQ.isLoading && <p className="text-sm text-slate-600">Loading its batches…</p>}
+              {item && batchesQ.isError && <PhoneReadProblem problem={readProblem(batchesQ) === 'offline' ? 'offline' : 'failed'} query={batchesQ} what="the batches" />}
+              {item && batchesQ.isSuccess && (
                 <div className="space-y-2">
                   <span className="label">Batch (first expiry first)</span>
+                  {batches.length === 0 && <p className="text-sm text-slate-600">None of this product is on the shelf in this godown.</p>}
                   {batches.map((b) => (
                     <button
                       key={b.id}
@@ -248,7 +264,7 @@ export default function Transfers() {
                       )}
                     >
                       <span>
-                        <span className="font-mono font-semibold">{b.batchNumber}</span>
+                        <span className="font-mono font-semibold">{batchLabel(b)}</span>
                         <span className="ml-2 text-xs text-slate-600">Exp {formatExpiry(b.expiryDate)}</span>
                       </span>
                       <span className="text-xs text-slate-600">
@@ -279,13 +295,14 @@ export default function Transfers() {
             {lines.length > 0 && (
               <ul className="divide-y divide-slate-100 rounded-xl ring-1 ring-slate-200">
                 {lines.map((l) => {
-                  const info = batchInfo(l.batchId)!;
+                  const info = lineInfo[l.batchId];
+                  if (!info) return null;
                   return (
                     <li key={l.batchId} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
                       <div className="min-w-0">
                         <div className="break-words font-medium">{info.item.name}</div>
                         <div className="break-words text-xs text-slate-600">
-                          Batch {info.batch.batchNumber} · {formatQty(l.qty, info.item.uomPrecision)} {info.item.primaryUom}
+                          Batch {batchLabel(info.batch)} · {formatQty(l.qty, info.item.uomPrecision)} {info.item.primaryUom}
                         </div>
                       </div>
                       <button type="button" className="inline-flex h-12 w-12 items-center justify-center rounded-lg text-slate-600 hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((x) => x.batchId !== l.batchId))}>
@@ -353,7 +370,7 @@ export default function Transfers() {
 
           <section>
             <h2 className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-slate-900">
-              <ArrowRightLeft className="h-4 w-4" /> In transit {!road.isLoading && <Badge tone={onRoadCount ? 'amber' : 'slate'}>{onRoadCount}</Badge>}
+              <ArrowRightLeft className="h-4 w-4" /> In transit {!road.isLoading && <Badge tone={onRoadCount ? 'amber' : 'slate'}>{countText(onRoadCount, road.data?.capped)}</Badge>}
             </h2>
             {queuedTransfers.map((i) => (
               <div key={i.id} className="card mb-3 flex flex-wrap items-center justify-between gap-2 p-4 text-sm">
@@ -365,28 +382,34 @@ export default function Transfers() {
               <PhoneCardsSkeleton cards={2} label="Loading transfers on the road…" />
             ) : roadProblem === 'offline' || roadProblem === 'failed' ? (
               <PhoneReadProblem problem={roadProblem} query={road} what="the transfers on the road" />
-            ) : inTransit.length === 0 ? (
+            ) : onRoadCount === 0 ? (
               <p className="card p-4 text-sm text-slate-600">
                 Nothing on the road between godowns.{canMove && ' A transfer you dispatch above shows here until the other godown confirms it.'}
               </p>
             ) : (
               <div className="relative">
                 <div className="space-y-3">
-                  {roadPager.rows.map((t) => (
+                  {inTransit.map((t) => (
                     <TransferCard key={t.id} t={t} actorId={actor.id} canMove={canMove} />
                   ))}
                 </div>
                 {/* The history bar below takes the [ ] keys only when this list fits on one page */}
-                <Pagination {...roadPager.bar} noun="transfers on the road" />
+                <Pagination page={roadPager.page} pageSize={roadPager.pageSize} total={onRoadCount} more={road.data?.capped} onPageChange={roadPager.setPage} onPageSizeChange={roadPager.setPageSize} noun="transfers on the road" loading={road.isFetching} />
               </div>
             )}
           </section>
 
-          {(history.isLoading || received.length > 0) && (
+          {(history.isLoading || received.length > 0 || dated) && (
             <section>
               <h2 className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-slate-900">
-                Received {history.data && history.data.total > 0 && <Badge tone="emerald">{history.data.total.toLocaleString('en-IN')}</Badge>}
+                Received {history.data && history.data.total > 0 && <Badge tone="emerald">{countText(history.data.total, history.data.capped)}</Badge>}
               </h2>
+              <DateRangeField label="Sent" placeholder="Sent any day" value={sent} onChange={(r) => f.set('sent', r)} max={businessToday()} large className="mb-3" />
+              {dated && !history.isLoading && received.length === 0 && (
+                <div className="card">
+                  <FilteredEmpty compact filtered noun="received transfers" onClear={f.clear} empty={{ title: 'No transfer has been received.' }} />
+                </div>
+              )}
               {history.isLoading ? (
                 <PhoneCardsSkeleton cards={2} label="Loading received transfers…" />
               ) : (
@@ -400,12 +423,12 @@ export default function Transfers() {
                   <Pagination
                     page={hist.page}
                     pageSize={hist.pageSize}
-                    total={history.data?.total ?? 0}
+                    total={history.data?.total ?? 0} more={history.data?.capped}
                     onPageChange={hist.setPage}
                     onPageSizeChange={hist.setPageSize}
                     noun="received transfers"
                     loading={historyRefreshing}
-                    keyboard={roadPager.total <= roadPager.pageSize}
+                    keyboard={onRoadCount <= roadPager.pageSize}
                   />
                 </div>
               )}
@@ -468,8 +491,8 @@ function TransferCard({ t: row, actorId, canMove }: { t: TransferView; actorId: 
             </span>
           ) : null}
           <div className="text-xs text-slate-600">
-            Sent {formatDateTime(t.createdAt)} by {t.createdByUser ? shortName(t.createdByUser.fullName) : '—'}
-            {t.receivedAt && ` · received ${formatDateTime(t.receivedAt)} by ${t.receivedByUser ? shortName(t.receivedByUser.fullName) : '—'}`}
+            Sent {formatInstant(t.createdAt)} by {t.createdByUser ? shortName(t.createdByUser.fullName) : '—'}
+            {t.receivedAt && ` · received ${formatInstant(t.receivedAt)} by ${t.receivedByUser ? shortName(t.receivedByUser.fullName) : '—'}`}
             {t.ewayBill && ` · EWB ${groupEwb(t.ewayBill.ewbNo)}`}
           </div>
           {t.takenFromYard && (

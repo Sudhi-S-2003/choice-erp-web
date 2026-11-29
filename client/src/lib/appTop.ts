@@ -26,6 +26,28 @@ export function measureAppTop(elements: Iterable<Pick<HTMLElement, 'getClientRec
 /** The height the app's top bars cover, in px (0 before any bar is drawn). */
 export const appTop = () => current;
 
+/** Of these bars, the drawn one whose bottom edge is lowest (the edge the page's content starts under), or null. */
+export function lowestBar<T extends Pick<HTMLElement, 'getClientRects' | 'getBoundingClientRect'>>(elements: Iterable<T>): T | null {
+  let found: T | null = null;
+  let bottom = -Infinity;
+  for (const el of elements) {
+    if (!el.getClientRects().length) continue;
+    const b = el.getBoundingClientRect().bottom;
+    if (b >= bottom) {
+      bottom = b;
+      found = el;
+    }
+  }
+  return found;
+}
+
+/**
+ * The registered top bar the page's content starts under, or null when none is drawn. Something that must sit exactly on
+ * the bar's lower edge (the guide's reading progress) is drawn inside it, not at a measured height: the bar is sticky, so
+ * it is the containing block, and the line follows the bar's own width (the content column beside a side menu).
+ */
+export const appBarElement = (): HTMLElement | null => lowestBar(bars);
+
 /** Called with the new height whenever it changes; returns the function that stops listening. */
 export function onAppTopChange(listener: (top: number) => void): () => void {
   listeners.add(listener);

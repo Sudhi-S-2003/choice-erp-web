@@ -11,6 +11,7 @@
 import { z } from 'zod';
 import { request, type Query } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { PageMetaSchema, totalOf } from './paging';
 
 /** The most a list returns per page: these services refuse `limit` above 100. */
 export const MASTER_PAGE_SIZE = 100;
@@ -18,14 +19,7 @@ export const MASTER_PAGE_SIZE = 100;
 const MAX_PAGES = 50;
 
 // Customer, inventory and compliance services page as `currentPage`, not auth-staff-service's `page`.
-const ServicePaginationSchema = z.object({
-  totalItems: z.number(),
-  totalPages: z.number(),
-  currentPage: z.number(),
-  limit: z.number(),
-  hasNextPage: z.boolean(),
-  hasPrevPage: z.boolean(),
-});
+const ServicePaginationSchema = PageMetaSchema;
 
 type ServicePagination = z.infer<typeof ServicePaginationSchema>;
 
@@ -77,6 +71,14 @@ const StandingSchema = z.object({
 
 const OwnerSchema = z.object({ id: z.string(), name: z.string(), title: text, tallyGroup: text, staffUserId: text });
 
+/** 0.1.0 (S2): the customer's credit cycle (`Customer.creditCycle`, S2-BUILD-CONTRACT.md section 1); null means Days. */
+export const CreditCycleSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('MONTHLY'), payDay: z.number() }),
+  z.object({ kind: z.literal('HALF_MONTHLY'), firstPayDay: z.number(), secondPayDay: z.number() }),
+  z.object({ kind: z.literal('WEEKLY'), periodEndDay: z.number(), payDay: z.number() }),
+  z.object({ kind: z.literal('CUSTOM'), periodDays: z.number(), payAfterDays: z.number(), startDate: z.string() }),
+]);
+
 export const LiveCustomerSchema = z.object({
   id: z.string(),
   companyId: z.string(),
@@ -106,8 +108,15 @@ export const LiveCustomerSchema = z.object({
   availableCredit: z.number(),
   isOverdue: z.boolean(),
   creditDays: z.number(),
-  /** INSTITUTIONAL, CASH_AND_CARRY, RETAIL, LULU or MRP. */
-  defaultPriceLevel: z.string(),
+  /** Null for Days (`creditDays` per bill). */
+  creditCycle: CreditCycleSchema.nullable(),
+  /** 0.1.0 (A7): the fewest days of shelf life a batch must have left for this customer, 0 to 365 (0: none). An older service leaves it out. */
+  minShelfLifeDays: z.number().nullish(),
+  /** 0.1.0 (M3): false once deactivated (left out of lists, pickers and new orders, kept for history). */
+  active: z.boolean(),
+  /** The customer's own price level; null: its channel's (P6e). */
+  priceLevelId: text,
+  priceLevelCode: text,
   email: text,
   standing: StandingSchema,
   updatedAt: text,
@@ -131,7 +140,10 @@ export const LiveItemSchema = z.object({
   sku: z.string(),
   barcode: text,
   name: z.string(),
+  /** 0.1.0 (M6): the brand, category and group by id, and their names as the lists have them now. */
+  brandId: text,
   brand: text,
+  categoryId: text,
   category: text,
   dormant: z.boolean(),
   tallyName: text,
@@ -140,6 +152,8 @@ export const LiveItemSchema = z.object({
   wmLink: text,
   wmCheck: z.boolean().nullish(),
   wmNote: text,
+  /** 0.1.0 (M7): the unit by id, its code and its decimals. */
+  unitId: text,
   primaryUom: z.string(),
   uomPrecision: z.number(),
   hsnCode: text,
@@ -149,8 +163,15 @@ export const LiveItemSchema = z.object({
   lastPurchaseRate: z.number().nullish(),
   reorderLevel: z.number(),
   shortCode: text,
+  groupId: text,
   group: text,
   storageZone: text,
+  /**
+   * 0.1.0 (A8), the item search only (GET /inventory/items): the expiry date (YYYY-MM-DD) and days left of the earliest
+   * unexpired batch with free stock, in the godown asked for (else the book's active godowns); null when there is none.
+   */
+  earliestExpiry: text,
+  earliestDaysLeft: z.number().nullish(),
   /** The price in force per level: MRP, INSTITUTIONAL, CASH_AND_CARRY, RETAIL, LULU. */
   prices: z.record(z.number().nullable()),
   stock: z.object({
@@ -165,6 +186,8 @@ export type LiveItem = z.infer<typeof LiveItemSchema>;
 const LiveBatchSchema = z.object({
   id: z.string(),
   batchNumber: z.string(),
+  /** 0.1.0 (A6): the lot within the batch number; shown as "B-123 (lot 2)" when more than 1. */
+  lot: z.number().optional(),
   expiryDate: z.string(),
   godown: z.object({ id: z.string() }),
   physical: z.number(),
@@ -204,6 +227,8 @@ export const LiveCompanySchema = z.object({
   id: z.string(),
   code: z.string(),
   name: z.string(),
+  // P9e (choice-doc plans/DATES-AND-TIME.md section 12): the company's IANA business zone, set for the deployment
+  businessTimeZone: z.string(),
   tallyName: text,
   gstin: text,
   pan: text,
@@ -282,9 +307,17 @@ const CompanyListSchema = z.array(LiveCompanySchema);
 /** An empty search is no search: the service would match everything anyway, and the URL stays cacheable. */
 const searchOf = (query?: string) => query?.trim() || undefined;
 
-/** GET /customers: the whole directory, or the customers matching `query` (name, code, phone, GSTIN, area). */
-export function listCustomers(query?: string, signal?: AbortSignal): Promise<LiveCustomer[]> {
-  return allPages((q) => request(ENDPOINTS.customers.list, { query: q, signal, schema: CustomerPageSchema }), { search: searchOf(query), sortBy: 'name', sortOrder: 'asc' });
+/**
+ * GET /customers: the whole directory, or the customers matching `query` (name, code, phone, GSTIN, area). The service leaves
+ * deactivated customers out (M3); `includeInactive` asks for them too, for a directory that names old documents.
+ */
+export function listCustomers(query?: string, signal?: AbortSignal, options: { includeInactive?: boolean } = {}): Promise<LiveCustomer[]> {
+  return allPages((q) => request(ENDPOINTS.customers.list, { query: q, signal, schema: CustomerPageSchema }), {
+    search: searchOf(query),
+    includeInactive: options.includeInactive || undefined,
+    sortBy: 'name',
+    sortOrder: 'asc',
+  });
 }
 
 /** GET /customers/:id, with the credit standing. Another book's customer is refused as not found. */
@@ -300,14 +333,15 @@ export function listItems(query?: string, signal?: AbortSignal): Promise<LiveIte
   return allPages((q) => request(ENDPOINTS.inventory.items, { query: q, signal, schema: ItemPageSchema }), { search: searchOf(query), showDormant: true, sortBy: 'name', sortOrder: 'asc' });
 }
 
-/** GET /inventory/items, one page by name with the server's filters (SearchItemsQueryDto: search, brand, category, showDormant) and the total. */
-export async function listItemStockPage(q: { page: number; limit: number; search?: string; brand?: string; category?: string; showDormant?: boolean }, signal?: AbortSignal) {
+/** GET /inventory/items, one page by name with the server's filters (SearchItemsQueryDto: search, brandId, categoryId, showDormant) and the total. */
+export async function listItemStockPage(q: { page: number; limit: number; search?: string; brandId?: string; categoryId?: string; showDormant?: boolean; godownId?: string }, signal?: AbortSignal) {
   const res = await request(ENDPOINTS.inventory.items, {
-    query: { page: q.page, limit: q.limit, search: searchOf(q.search), brand: q.brand, category: q.category, showDormant: q.showDormant ?? true, sortBy: 'name', sortOrder: 'asc' },
+    // godownId (0.1.0, A8): the order line's godown, for each item's earliest expiry there
+    query: { page: q.page, limit: q.limit, search: searchOf(q.search), brandId: q.brandId, categoryId: q.categoryId, showDormant: q.showDormant ?? true, ...(q.godownId ? { godownId: q.godownId } : {}), sortBy: 'name', sortOrder: 'asc' },
     signal,
     schema: ItemPageSchema,
   });
-  return { rows: res.items, total: res.pagination.totalItems };
+  return { rows: res.items, ...totalOf(res.pagination) };
 }
 
 // ---------------------------------------------------------------- searchable dropdowns (one page of matches)
@@ -321,18 +355,20 @@ export interface PickerPage<T> {
   rows: T[];
   /** Every match on the server: more than `rows` means "type to narrow". */
   total: number;
+  /** That many or more. */
+  capped?: boolean;
 }
 
 /** GET /customers?search= (customer:read): name, code, phone or GSTIN; the first PICKER_PAGE by name. */
 export async function searchCustomers(query: string, signal?: AbortSignal): Promise<PickerPage<LiveCustomer>> {
   const res = await request(ENDPOINTS.customers.list, { query: { search: searchOf(query), sortBy: 'name', sortOrder: 'asc', page: 1, limit: PICKER_PAGE }, signal, schema: CustomerPageSchema });
-  return { rows: res.items, total: res.pagination.totalItems };
+  return { rows: res.items, ...totalOf(res.pagination) };
 }
 
 /** GET /inventory/items?search= (inventory:stock_read or order:create): each word in name, SKU, brand, HSN or 3-letter code. */
 export async function searchItems(query: string, signal?: AbortSignal): Promise<PickerPage<LiveItem>> {
   const res = await request(ENDPOINTS.inventory.items, { query: { search: searchOf(query), showDormant: true, sortBy: 'name', sortOrder: 'asc', page: 1, limit: PICKER_PAGE }, signal, schema: ItemPageSchema });
-  return { rows: res.items, total: res.pagination.totalItems };
+  return { rows: res.items, ...totalOf(res.pagination) };
 }
 
 /** GET /inventory/items/:id, with its batches and next expiry. */

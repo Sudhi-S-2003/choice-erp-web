@@ -13,7 +13,7 @@ export interface Screen {
   route: string;
   /** From the access map (the backend route's permissions). Left out: everyone signed in. */
   anyOf?: Rule;
-  group: 'Supervisor' | 'You' | 'Help';
+  group: 'Supervisor' | 'You' | 'Blog' | 'Help';
   /** Other words people type in Go To. */
   keywords?: string;
 }
@@ -25,6 +25,8 @@ export const SCREENS: readonly Screen[] = [
   { key: 'notifications', label: 'Notifications', route: '/notifications', group: 'You', keywords: 'alerts inbox bell announcements messages approvals' },
   { key: 'account', label: 'My account', route: '/account', group: 'You', keywords: 'password sessions devices profile' },
   { key: 'shortcuts', label: 'Keyboard shortcuts', route: '/help/shortcuts', group: 'Help', keywords: 'keys help tally cheat sheet' },
+  // Web 0.1.0: the blog (support-service), for everyone signed in; it also opens without a session (real/RealApp.tsx)
+  { key: 'guides', label: 'Posts', route: '/blogs', group: 'Blog', keywords: 'blog post posts news updates how to articles guide guides tally connector' },
 ];
 
 export const screensFor = (held: ReadonlySet<string>) => SCREENS.filter((s) => !s.anyOf || allows(held, s.anyOf));

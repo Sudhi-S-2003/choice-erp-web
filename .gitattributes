@@ -2,3 +2,5 @@
 *.pdf binary
 *.png binary
 *.jpg binary
+# The shared date cases (P9): byte-identical with every service, LF only (the tests check the hash)
+client/src/test/fixtures/dates.golden.json text eol=lf

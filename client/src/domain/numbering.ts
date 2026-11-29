@@ -3,7 +3,7 @@
 import type { InvoiceSeriesKey, NumberSeries } from '../types';
 
 /** Counters that restart every financial year (they carry the /yy-yy suffix). */
-export const FY_KEYS = ['INST', 'RET', 'LULU', 'CN', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY', 'SC', 'SCN', 'ADJ', 'WO', 'REL', 'CMD', 'CTR', 'PCV'] as const;
+export const FY_KEYS = ['INST', 'RET', 'LULU', 'CN', 'RCT', 'DC', 'PO', 'GRN', 'PB', 'PAY', 'SC', 'SCN', 'ADJ', 'WO', 'REL', 'CMD', 'CTR', 'PCV', 'NPR', 'NTC'] as const;
 export type FyKey = (typeof FY_KEYS)[number];
 
 /** Prefix as printed: CW, FR, CLU… for invoices, the key itself (RCT, DC, PO…) for the rest. */

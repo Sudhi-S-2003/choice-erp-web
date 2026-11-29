@@ -123,6 +123,23 @@ export interface TableProps extends TableHTMLAttributes<HTMLTableElement> {
   density?: TableDensity;
   /** Every column's width, in order: a <colgroup> and a fixed layout. Default: the `width`s of the TH in THead. */
   widths?: readonly ColumnWidth[];
+  /** The least each column without a width (the name: customer, item, supplier) may get. Default 12rem. */
+  flexMin?: string;
+}
+
+/**
+ * The least a fixed-layout table may be: its fixed columns plus `flexMin` for every column without a width, and never less than a
+ * `min-w-[NNNpx]` the screen gives. 27 Nov 2026 (the owner's screenshot): a fixed layout never widens a column for its content,
+ * so a hand-written minimum a little short left the name column ~140 px and long item names painted over the next column. The
+ * table now works it out itself, for every list.
+ */
+export function fixedTableMin(cols: readonly ColumnWidth[], flexMin: string, className?: string): string {
+  const fixed = cols.filter(Boolean) as string[];
+  const flexible = cols.length - fixed.length;
+  const parts = [...fixed, ...Array.from({ length: flexible }, () => flexMin)];
+  const sum = parts.length === 1 ? parts[0] : `calc(${parts.join(' + ')})`;
+  const own = /(?:^|\s)min-w-\[(\d+(?:\.\d+)?(?:px|rem))\]/.exec(className ?? '')?.[1];
+  return own ? `max(${own}, ${sum})` : sum;
 }
 
 /** The `width`s of the header cells written in THead (one row), column by column; null when none has one. */
@@ -151,14 +168,19 @@ export const ownTextSize = (className?: string) => /(^|\s)([\w-]+:)*!?text-(xs|s
  * The table itself: full width, body text size. Give it a `min-w-[...]` inside a TableScroll so columns never squash.
  * With column widths (TH `width`, or `widths`) it lays out from a <colgroup>, so the rows cannot move the columns.
  */
-export const Table = forwardRef<HTMLTableElement, TableProps>(function Table({ density = 'normal', widths, className, children, ...rest }, ref) {
+export const Table = forwardRef<HTMLTableElement, TableProps>(function Table({ density = 'normal', widths, flexMin = '12rem', className, children, style, ...rest }, ref) {
   const cols = widths && widths.some(Boolean) ? widths : headWidths(children);
   // A size in `className` (`text-xs` for a small sheet) replaces the body size: both on one element, Tailwind's order
   // would let text-sm win whatever was written
   const size = ownTextSize(className) ? undefined : 'text-sm';
+  // A fixed layout gets the minimum its columns need (see fixedTableMin): the name column never squeezed under its content
+  const computed = cols ? fixedTableMin(cols, flexMin, className) : undefined;
+  // A minimum given in `style` (KeyTable's `minWidth`) counts too: the larger of the two
+  const given = style?.minWidth;
+  const minWidth = computed && given != null ? `max(${typeof given === 'number' ? `${given}px` : given}, ${computed})` : computed;
   return (
     <Density.Provider value={density}>
-      <table ref={ref} data-density={density} data-layout={cols ? 'fixed' : undefined} className={cx('w-full', size, className)} {...rest}>
+      <table ref={ref} data-density={density} data-layout={cols ? 'fixed' : undefined} className={cx('w-full', size, className)} style={minWidth ? { ...style, minWidth } : style} {...rest}>
         {cols && (
           <colgroup>
             {cols.map((w, i) => (

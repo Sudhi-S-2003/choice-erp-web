@@ -2,12 +2,12 @@
 import { ChevronRight, ShieldCheck, Truck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { countOf, shortName } from '../../lib/format';
-import { Badge, EmptyState, TripBadge, cx } from '../../components/ui';
+import { Badge, HeroStat, EmptyState, TripBadge, cx } from '../../components/ui';
 import { Pagination } from '../../components/Pagination';
 import { useActor } from '../../hooks/useActor';
 import { useLoadingTrips } from '../../hooks/useApi';
 import { usePager } from '../../hooks/usePager';
-import { formatDateTime } from '../../lib/format';
+import { formatInstant } from '../../lib/time';
 import { unitsSummary } from '../../lib/units';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { MyDesk } from '../staff/MyDesk';
@@ -41,10 +41,7 @@ export default function LoadingTrips() {
         subtitle={`Security · ${user ? shortName(user.fullName) : ''}`}
         title="Load check"
         right={
-          <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="font-display text-2xl font-semibold leading-none">{tripsQ.data ? waiting : '–'}</div>
-            <div className="text-[11px] uppercase tracking-wider text-white/70">to check</div>
-          </div>
+          <HeroStat label="to check" value={tripsQ.data ? waiting : '–'} />
         }
       />
       <MobileSheet>
@@ -93,7 +90,7 @@ export default function LoadingTrips() {
                           {p.ticked}/{p.lines}
                         </span>
                       </div>
-                      {t.status === 'LOAD_CHECKED' && t.loadCheckedAt && <div className="mt-1 text-[11px] text-violet-700">Signed off {formatDateTime(t.loadCheckedAt)} · waiting for billing to release</div>}
+                      {t.status === 'LOAD_CHECKED' && t.loadCheckedAt && <div className="mt-1 text-[11px] text-violet-700">Signed off {formatInstant(t.loadCheckedAt)} · waiting for billing to release</div>}
                     </div>
                     <ChevronRight className="h-6 w-6 shrink-0 text-slate-300" />
                   </Link>

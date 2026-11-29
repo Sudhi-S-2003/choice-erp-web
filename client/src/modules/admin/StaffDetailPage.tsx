@@ -3,15 +3,16 @@
 // as a button where it is most used.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Loader2, MoreHorizontal } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { rolesApi, staffApi, type Account, type ResetResult, type Role } from '../../api/staff';
+import { staffApi, type Account, type ResetResult } from '../../api/staff';
 import { ACCESS } from '../../auth/access';
 import { useSession } from '../../auth/session';
 import { useAllows } from '../../auth/useAccess';
-import { Menu, type MenuItem } from '../../components/Menu';
-import { Badge, Button, ErrorBox, PageHeader, SkeletonRows } from '../../components/ui';
-import { formatDateTime } from '../../lib/format';
+import { Menu, MENU_BUTTON, type MenuItem } from '../../components/Menu';
+import { Badge, Button, DetailRow, ErrorBox, PageHeader, SkeletonRows } from '../../components/ui';
+import { licenceChip } from '../../domain/licence';
+import { formatDay, formatInstant } from '../../lib/time';
 import { companyName } from '../../real/companies';
 import { confirm } from '../../store/confirm';
 import { askNote } from '../../store/noteDialog';
@@ -22,8 +23,6 @@ import { refreshStaff } from './staffCache';
 import { TemporaryPasswordDialog } from './TemporaryPasswordDialog';
 import { withStaffWords } from './words';
 
-const NO_ROLES: readonly Role[] = [];
-
 export function StaffDetailPage() {
   const { id = '' } = useParams();
   const queryClient = useQueryClient();
@@ -31,9 +30,8 @@ export function StaffDetailPage() {
   const may = useAllows();
   const myId = useSession((s) => s.me?.id);
   const account = useQuery({ queryKey: ['staff', 'one', id], queryFn: ({ signal }) => staffApi.get(id, signal) });
-  // The role list is the roles screen's route (GET /admin/roles): asked only by those who may read it
+  // The roles dialog searches GET /admin/roles itself (RolePicker.tsx), so only those who may read it change roles
   const canReadRoles = may(ACCESS.rolesScreen);
-  const roles = useQuery({ queryKey: ['roles', 'all'], queryFn: ({ signal }) => rolesApi.all(signal), enabled: canReadRoles, staleTime: 5 * 60_000 });
   const [editing, setEditing] = useState<null | 'details' | 'access'>(null);
   const [reset, setReset] = useState<ResetResult | null>(null);
 
@@ -53,7 +51,7 @@ export function StaffDetailPage() {
     onSuccess: (r) => {
       void queryClient.invalidateQueries({ queryKey: ['staff', 'one', id] });
       if (r.method === 'TEMPORARY_PASSWORD') setReset(r);
-      else if (r.codeSent) toast.success(`A code was e-mailed${r.expiresAt ? `; it works until ${formatDateTime(r.expiresAt)}` : ''}.`);
+      else if (r.codeSent) toast.success(`A code was e-mailed${r.expiresAt ? `; it works until ${formatInstant(r.expiresAt)}` : ''}.`);
       else toast.warning(`The e-mail could not be sent (${r.mailStatus ?? 'unknown'}). Use a temporary password instead.`);
     },
     onError: failed,
@@ -110,9 +108,10 @@ export function StaffDetailPage() {
   // The API refuses a reset or a disable of your own account (OWN_ACCOUNT): your own password changes under My account
   const own = !!myId && a.id === myId;
   const canReset = may(ACCESS.staffResetPassword) && !own;
+  const licence = licenceChip(a.licenceExpiry);
   const accessLabel = editsRoles && editsBooks ? 'Roles and books' : editsRoles ? 'Roles' : 'Books';
   const actions: MenuItem[] = [
-    ...(may(ACCESS.staffEdit) ? [{ key: 'details', label: 'Edit details', text: 'Edit details', hint: 'Name, e-mail, phone', onSelect: () => setEditing('details') }] : []),
+    ...(may(ACCESS.staffEdit) ? [{ key: 'details', label: 'Edit details', text: 'Edit details', hint: 'Name, e-mail, phone, driving licence', onSelect: () => setEditing('details') }] : []),
     ...(canAccess ? [{ key: 'access', label: accessLabel, text: accessLabel, onSelect: () => setEditing('access') }] : []),
     ...(canReset
       ? [
@@ -141,6 +140,7 @@ export function StaffDetailPage() {
             <span className="font-mono">{a.username}</span>
             {a.isActive ? <Badge tone="emerald" dot>Active</Badge> : <Badge tone="slate">Disabled</Badge>}
             {a.mustChangePassword && <Badge tone="amber">Must set a password</Badge>}
+            {licence && <Badge tone={licence.tone}>{licence.text}</Badge>}
           </span>
         }
         actions={
@@ -162,7 +162,7 @@ export function StaffDetailPage() {
                   <MoreHorizontal className="h-4 w-4" /> Actions
                 </span>
               }
-              buttonClassName="inline-flex h-9 items-center rounded-xl bg-white px-3.5 text-sm font-semibold text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50"
+              buttonClassName={MENU_BUTTON}
               items={actions}
             />}
           </>
@@ -170,9 +170,15 @@ export function StaffDetailPage() {
       />
 
       <section className="card divide-y divide-slate-100">
-        <Row label="E-mail">{a.email}</Row>
-        <Row label="Phone">{a.phone ?? '—'}</Row>
-        <Row label="Roles">
+        <DetailRow label="E-mail">{a.email}</DetailRow>
+        <DetailRow label="Phone">{a.phone ?? '—'}</DetailRow>
+        {(a.isDriver || a.licenceNo || a.licenceExpiry) && (
+          <DetailRow label="Driving licence">
+            {a.licenceNo ? <span className="font-mono">{a.licenceNo}</span> : <span className="text-slate-500">No number recorded</span>}
+            <span className="block text-slate-600">{a.licenceExpiry ? `Good until ${formatDay(a.licenceExpiry)}` : 'No expiry date recorded'}</span>
+          </DetailRow>
+        )}
+        <DetailRow label="Roles">
           {a.roles.map((r, i) => (
             <span key={r.id}>
               {i > 0 && ', '}
@@ -180,27 +186,27 @@ export function StaffDetailPage() {
               {r.id === a.role.id && a.roles.length > 1 && <span className="text-slate-500"> (main)</span>}
             </span>
           ))}
-        </Row>
-        <Row label="Books">{a.companies.map((c) => `${companyName(c)} (${c})`).join(', ')}</Row>
-        <Row label="Signed in on">{a.activeSessions === 0 ? 'No device now' : `${a.activeSessions} ${a.activeSessions === 1 ? 'device' : 'devices'}`}</Row>
-        <Row label="Last sign-in">{a.lastLoginAt ? formatDateTime(a.lastLoginAt) : 'Never'}</Row>
-        <Row label="Password">
+        </DetailRow>
+        <DetailRow label="Books">{a.companies.map((c) => `${companyName(c)} (${c})`).join(', ')}</DetailRow>
+        <DetailRow label="Signed in on">{a.activeSessions === 0 ? 'No device now' : `${a.activeSessions} ${a.activeSessions === 1 ? 'device' : 'devices'}`}</DetailRow>
+        <DetailRow label="Last sign-in">{a.lastLoginAt ? formatInstant(a.lastLoginAt) : 'Never'}</DetailRow>
+        <DetailRow label="Password">
           {a.mustChangePassword
-            ? `Temporary${a.temporaryPasswordExpiresAt ? `, works until ${formatDateTime(a.temporaryPasswordExpiresAt)}` : ''}`
+            ? `Temporary${a.temporaryPasswordExpiresAt ? `, works until ${formatInstant(a.temporaryPasswordExpiresAt)}` : ''}`
             : a.passwordChangedAt
-              ? `Set ${formatDateTime(a.passwordChangedAt)}`
+              ? `Set ${formatInstant(a.passwordChangedAt)}`
               : 'Set'}
-        </Row>
-        <Row label="Added">
-          {formatDateTime(a.createdAt)}
+        </DetailRow>
+        <DetailRow label="Added">
+          {formatInstant(a.createdAt)}
           {a.createdBy && <span className="text-slate-500"> by {a.createdBy.name}</span>}
-        </Row>
+        </DetailRow>
         {!a.isActive && (
-          <Row label="Disabled">
-            {a.disabledAt ? formatDateTime(a.disabledAt) : ''}
+          <DetailRow label="Disabled">
+            {a.disabledAt ? formatInstant(a.disabledAt) : ''}
             {a.disabledBy && <span className="text-slate-500"> by {a.disabledBy.name}</span>}
             {a.disabledReason && <span className="block text-slate-600">"{a.disabledReason}"</span>}
-          </Row>
+          </DetailRow>
         )}
       </section>
 
@@ -208,7 +214,6 @@ export function StaffDetailPage() {
       <RolesBooksDialog
         open={editing === 'access'}
         account={a}
-        roles={roles.data ?? NO_ROLES}
         editRoles={editsRoles}
         editBooks={editsBooks}
         onClose={() => setEditing(null)}
@@ -228,14 +233,5 @@ export function StaffDetailPage() {
         />
       )}
     </>
-  );
-}
-
-function Row({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="grid gap-1 px-5 py-3 sm:grid-cols-[180px_1fr] sm:gap-4">
-      <div className="text-label-sm font-semibold uppercase tracking-wider text-slate-500">{label}</div>
-      <div className="text-sm text-slate-900">{children}</div>
-    </div>
   );
 }

@@ -3,20 +3,33 @@ import { AlertTriangle, Ban, CheckCircle2, Plus, Replace, Send, Trash2 } from 'l
 import { useMemo, useState } from 'react';
 import { Combobox, tokenMatch } from '../../components/Combobox';
 import { shortName } from '../../lib/format';
-import { Badge, Button, CodeChip, EmptyState, NumberInput, PageHeader, PriorityBadge, SkeletonTable, cx } from '../../components/ui';
+import { Badge, Button, CodeChip, EmptyState, NumberInput, PageHeader, PriorityBadge, Segmented, SkeletonTable, cx } from '../../components/ui';
+import { useSearchParams } from 'react-router-dom';
+import { DiscrepancyLog } from './DiscrepancyLog';
 import { useActor } from '../../hooks/useActor';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { LoadFailed, Notice } from '../../components/messages';
-import { useAction, useCreditCheck, useGodowns, useItemPicker, useItemViews, useOrder, useOrders } from '../../hooks/useApi';
+import { useAction, useCreditCheck, useGodowns, useItemPicker, useItemViews, useOrder } from '../../hooks/useApi';
+import { useOrderPage, useSettled } from '../../hooks/usePagedLists';
+import { usePageState, useStayOnLastPage } from '../../hooks/usePager';
+import { text, useListFilters } from '../../hooks/useListFilters';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { Pagination } from '../../components/Pagination';
 import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useBillingActions } from '../../hooks/useBillingActions';
 import { lineAmounts, orderTotals, round3 } from '../../lib/calc';
-import { formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { formatINR, formatQty } from '../../lib/format';
+import { formatRate } from '../../lib/rate';
+import { formatInstant } from '../../lib/time';
 import { shortGodown } from '../../lib/godown';
-import { DISCREPANCY_LABELS } from '../../domain/inventory';
+import { discrepancyLabel } from '../../domain/batchChoice';
 import type { ItemView, OrderLineView, OrderView } from '../../domain/views';
 import { toast } from '../../store/toast';
 import { askNote } from '../../store/noteDialog';
+import { isWrongBatchLine, WrongBatchActions } from './WrongBatch';
+import { usePriceLevels } from '../../hooks/usePriceLevels';
+import { levelChain } from '../../domain/priceLevels';
 
 interface EditLine {
   key: string;
@@ -31,22 +44,94 @@ interface EditLine {
 let k = 0;
 const newKey = () => `edit-${k++}`;
 
+/**
+ * Billing > Discrepancies. Web 0.1.0: two views for whoever may read the pick discrepancy log (GET /inventory/discrepancies):
+ * the flagged orders to settle (as before) and the log of every flagged line (?view=log, ./DiscrepancyLog.tsx).
+ */
 export default function DiscrepancyQueue() {
-  const { data: orders = [], isLoading, error, refetch } = useOrders(['DISCREPANCY_FLAGGED']);
+  const [params, setParams] = useSearchParams();
+  const actor = useActor();
+  const readsLog = actor.can(DESK_ACCESS.pickDiscrepancyLog);
+  const view = readsLog && params.get('view') === 'log' ? 'log' : 'queue';
   return (
     <div>
-      <PageHeader eyebrow="Billing" title="Discrepancy resolution" subtitle="Orders the godown pushed back. Adjust, substitute or split, then re-submit." />
-      {error && orders.length === 0 ? (
+      <PageHeader
+        eyebrow="Billing"
+        title="Discrepancy resolution"
+        subtitle={view === 'log' ? 'Every line the godown flagged while checking a pick, newest first.' : 'Orders the godown pushed back. Adjust, substitute or split, then re-submit.'}
+      />
+      {readsLog && (
+        <div className="mb-4">
+          <Segmented<'queue' | 'log'>
+            ariaLabel="View"
+            value={view}
+            onChange={(v) => setParams(v === 'log' ? { view: 'log' } : {}, { replace: true })}
+            options={[
+              { value: 'queue', label: 'To settle' },
+              { value: 'log', label: 'Discrepancy log' },
+            ]}
+          />
+        </div>
+      )}
+      {view === 'log' ? <DiscrepancyLog /> : <FlaggedOrders />}
+    </div>
+  );
+}
+
+/** Flagged orders a page: each card reads its order whole and holds a form, so a page is kept short. */
+const FLAGGED_PAGE_SIZES = [5, 10, 25] as const;
+const NO_ORDERS: OrderView[] = [];
+
+/**
+ * The orders the godown flagged, a page at a time from the server, newest first, with its search on order number or customer
+ * in the address (29 Nov 2026: up to 1,000 flagged orders were read at once). A settled order leaves the list, and the page
+ * stays on the last one there is.
+ */
+function FlaggedOrders() {
+  const f = useListFilters({ q: text() });
+  const search = useSettled(f.values.q.trim());
+  const pages = usePageState(search, FLAGGED_PAGE_SIZES[0]);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderPage({ page: pages.page, limit: pages.pageSize, status: 'DISCREPANCY_FLAGGED', search });
+  const orders = data?.rows ?? NO_ORDERS;
+  const total = data?.total ?? 0;
+  useStayOnLastPage(pages, total, !!data && !isPlaceholderData && orders.length === 0);
+  return (
+    <div>
+      {(total > 0 || search) && (
+        <SearchFilterBar
+          className="mb-4"
+          search={{ value: f.values.q, onChange: (v) => f.set('q', v), placeholder: 'Order number or customer', label: 'Search the flagged orders' }}
+          count={{ total: isLoading ? null : total, capped: data?.capped, noun: ['flagged order', 'flagged orders'] }}
+          onClear={f.clear}
+          keysName="Flagged orders"
+        />
+      )}
+      {error && !data ? (
         <LoadFailed error={error} onRetry={refetch} what="the flagged orders" />
       ) : isLoading ? (
         <SkeletonTable columns={5} rows={4} widths={[2.4, 1, 1, 1, 1.2]} label="Loading the flagged orders…" />
       ) : orders.length === 0 ? (
-        <EmptyState icon={<CheckCircle2 className="h-7 w-7" />} title="No flagged orders" hint="When inventory flags a shortage, damage or wrong brand, the order lands here instantly — no paper loop." />
+        search ? (
+          <FilteredEmpty filtered noun="flagged orders" onClear={f.clear} empty={{ title: 'No flagged orders' }} />
+        ) : (
+          <EmptyState icon={<CheckCircle2 className="h-7 w-7" />} title="No flagged orders" hint="When the godown flags a shortage, damage, a wrong brand or a wrong batch, the order lands here at once: no paper loop." />
+        )
       ) : (
-        <div className="space-y-4">
+        <div className="relative space-y-4">
           {orders.map((o) => (
             <DiscrepancyCard key={`${o.id}:${o.updatedAt}`} order={o} />
           ))}
+          <Pagination
+            page={pages.page}
+            pageSize={pages.pageSize}
+            total={total}
+            more={data?.capped}
+            onPageChange={pages.setPage}
+            onPageSizeChange={pages.setPageSize}
+            loading={isFetching && !isLoading}
+            pageSizeOptions={FLAGGED_PAGE_SIZES}
+            noun="orders"
+          />
         </div>
       )}
     </div>
@@ -122,8 +207,16 @@ function DiscrepancyForm({ order }: { order: OrderView }) {
         resubmitToInventory: true,
         adjustedItems: lines
           .filter((l) => Number(l.quantity) > 0)
-          // A3: a kept line keeps billing's reason for its rate; a substitute is priced at the order's level.
-          .map((l) => ({ ...(l.origin && { lineId: l.origin.id, rateReason: l.origin.rateReason ?? null, rateNote: l.origin.rateNote ?? null }), itemId: l.itemId, godownId: l.godownId, quantity: Number(l.quantity), unitPrice: l.unitPrice })),
+          // A3: a kept line keeps billing's reason for its rate; a substitute is priced at the order's level. 0.1.0 (A7): a kept
+          // line on its own godown keeps its batch choice and shelf note (an edit without them removes the choice)
+          .map((l) => ({
+            ...(l.origin && { lineId: l.origin.id, rateReason: l.origin.rateReason ?? null, rateNote: l.origin.rateNote ?? null }),
+            ...(l.origin && l.origin.godownId === l.godownId && l.origin.itemId === l.itemId && { chosenBatchId: l.origin.chosenBatchId ?? null, shelfNote: l.origin.shelfNote ?? null }),
+            itemId: l.itemId,
+            godownId: l.godownId,
+            quantity: Number(l.quantity),
+            unitPrice: l.unitPrice,
+          })),
       },
       actor.id,
     ),
@@ -145,6 +238,7 @@ function DiscrepancyForm({ order }: { order: OrderView }) {
   const totals = orderTotals(valid.map((l) => lineAmounts(Number(l.quantity), l.unitPrice, itemById.get(l.itemId)!.gstRate, order.isInterState)), 0, order.discountAmount ?? 0);
   const overStock = lines.some((l) => (demand.get(`${l.itemId}|${l.godownId}`) ?? 0) > availableFor(l.itemId, l.godownId));
   const unresolved = lines.some((l) => !l.resolved);
+  const { data: levels } = usePriceLevels();
   const customer = order.customer;
   // The receivables service's own credit check with the re-submitted total
   const { data: credit } = useCreditCheck(customer.id, totals.grandTotal, order.paymentMode === 'CREDIT');
@@ -192,7 +286,7 @@ function DiscrepancyForm({ order }: { order: OrderView }) {
       next.splice(i + 1, 0, { ...line, key: newKey() });
       return next;
     });
-  const priceAtLevel = (item: ItemView) => item.prices[order.priceLevel] ?? item.mrp;
+  const priceAtLevel = (item: ItemView) => levelChain(levels ?? [], order.priceLevel).map((c) => item.prices[c]).find((p) => p != null) ?? item.mrp;
 
   return (
     <section className="card overflow-hidden border-alert-200">
@@ -202,7 +296,7 @@ function DiscrepancyForm({ order }: { order: OrderView }) {
           <PriorityBadge priority={order.priority} />
           <span className="font-semibold">{customer.name}</span>
           <Badge tone="amber">
-            <AlertTriangle className="h-3 w-3" /> Flagged {order.discrepancyFlaggedAt && formatDateTime(order.discrepancyFlaggedAt)}
+            <AlertTriangle className="h-3 w-3" /> Flagged {order.discrepancyFlaggedAt && formatInstant(order.discrepancyFlaggedAt)}
           </Badge>
         </div>
         <div className="text-xs text-slate-500">
@@ -228,7 +322,7 @@ function DiscrepancyForm({ order }: { order: OrderView }) {
                     {!o && <Badge tone="blue" className="ml-2">Added</Badge>}
                   </div>
                   <div className="text-xs text-slate-500">
-                    {shortGodown(godowns.find((g) => g.id === l.godownId)?.name ?? '')} · {formatINR(l.unitPrice)} · {item.gstRate}% GST · available to this order:{' '}
+                    {shortGodown(godowns.find((g) => g.id === l.godownId)?.name ?? '')} · {formatRate(l.unitPrice)} · {item.gstRate}% GST · available to this order:{' '}
                     {formatQty(avail, item.uomPrecision)} {item.primaryUom}
                   </div>
                 </div>
@@ -251,13 +345,20 @@ function DiscrepancyForm({ order }: { order: OrderView }) {
                 <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">
                   <div className="flex flex-wrap gap-x-4">
                     <span>
-                      <b>Issue:</b> {o.discrepancyReason ? DISCREPANCY_LABELS[o.discrepancyReason] : '—'}
+                      <b>Issue:</b> {discrepancyLabel(o.discrepancyReason)}
                     </span>
                     <span>
                       <b>Requested:</b> {formatQty(o.requestedQty, item.uomPrecision)} · <b>Found sound:</b> {formatQty(o.verifiedQty ?? 0, item.uomPrecision)}
                     </span>
                   </div>
                   {o.discrepancyNotes && <div className="mt-0.5 italic">“{o.discrepancyNotes}”</div>}
+                  {/* 0.1.0 (A7): a wrong batch: take what the godown picked, or have it picked again (each resubmits the order) */}
+                  {isWrongBatchLine(o) && (
+                    <>
+                      <WrongBatchActions order={order} line={o} />
+                      <div className="mt-2 text-xs text-rose-700">Or change the line here and re-submit the order.</div>
+                    </>
+                  )}
                   <div className="mt-2 flex flex-wrap gap-2">
                     <Button size="sm" variant="success" offline="ok" onClick={() => patch(l.key, { quantity: String(o.verifiedQty ?? 0), resolved: true })}>
                       <CheckCircle2 className="h-3.5 w-3.5" /> Accept inventory qty (change to {formatQty(o.verifiedQty ?? 0, item.uomPrecision)})

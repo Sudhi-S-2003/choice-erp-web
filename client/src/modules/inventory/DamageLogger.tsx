@@ -1,28 +1,33 @@
 // Screen I.3: Standalone Ad-Hoc Damaged & Expiry Logger (prd-requirements.md §3, frontend-ui-spec.md §4.5)
-// Godown alerts open it pre-filled: ?batch=<id>&category=EXPIRED[&qty=<available>].
+// Godown alerts open it pre-filled: ?batch=<id>&item=<id>&godown=<id>&category=EXPIRED[&qty=<available>].
 import { BellRing, Bug, Clock, Droplets, PackageX, ShieldOff, Box } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Combobox, tokenMatch } from '../../components/Combobox';
 import { shortName } from '../../lib/format';
 import { SyncChip } from '../../components/Offline';
-import { Button, NumberInput, Pagination, cx } from '../../components/ui';
+import { Button, NumberInput, Pagination, TextArea, cx } from '../../components/ui';
 import { PageLoadingIndicator } from '../../components/LoadingStates';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { usePageState } from '../../hooks/usePager';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { useActor } from '../../hooks/useActor';
-import { useGodowns, useItems } from '../../hooks/useApi';
-import { useDamagePage } from '../../hooks/useGodownPages';
+import { useGodowns, useItemViews } from '../../hooks/useApi';
+import { useDamagePage, useItemBatchesAt } from '../../hooks/useGodownPages';
+import { ItemSearchField, physicalAt } from '../../components/ItemSearchField';
 import { round3 } from '../../lib/calc';
-import { formatDate, formatDateTime, formatQty } from '../../lib/format';
+import { formatQty, countText } from '../../lib/format';
+import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
+import { DateRangeField, isRangeSet } from '../../components/DateRangeField';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { range, useListFilters } from '../../hooks/useListFilters';
 import { mainGodownOf, shortGodown, usableGodowns } from '../../lib/godown';
 import type { ItemView } from '../../domain/views';
 import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
-import type { DamageCategory } from '../../types';
+import type { DamageCategory, ItemBatch } from '../../types';
 import { ExpiryBadge } from './PickVerify';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
+import { batchLabel } from '../../domain/inventory';
 
 export const DAMAGE_CATEGORIES: { value: DamageCategory; label: string; icon: ReactNode }[] = [
   { value: 'PEST_DAMAGE', label: 'Pest Damage', icon: <Bug className="h-5 w-5" /> },
@@ -32,6 +37,7 @@ export const DAMAGE_CATEGORIES: { value: DamageCategory; label: string; icon: Re
   { value: 'EXPIRED', label: 'Expired', icon: <Clock className="h-5 w-5" /> },
 ];
 
+const NO_BATCHES: ItemBatch[] = [];
 const categoryLabel = (c: DamageCategory) => DAMAGE_CATEGORIES.find((x) => x.value === c)?.label ?? c;
 
 export default function DamageLogger() {
@@ -39,45 +45,78 @@ export default function DamageLogger() {
   // Quarantining is inventory:damage_log's (POST /inventory/damage-log): anyone else who opens the desk sees the log only
   const canLog = actor.can(DESK_ACCESS.damageLog);
   const { data: godowns = [] } = useGodowns();
-  const { data: items = [] } = useItems('');
   // The log, newest first, a page at a time from the server (10 a page), with the server's count of every entry
-  const logPage = usePageState('', 10);
-  const logQ = useDamagePage({ page: logPage.page, limit: logPage.pageSize });
+  // Logged between two business days, asked of the server; in the address (27 Nov 2026: lost on refresh and Back before)
+  const f = useListFilters({ logged: range('loggedFrom', 'loggedTo') });
+  const logged = f.values.logged;
+  const logPage = usePageState(`${logged.from}~${logged.to}`, 10);
+  const logQ = useDamagePage({ page: logPage.page, limit: logPage.pageSize, from: logged.from, to: logged.to });
   const logs = logQ.data?.rows ?? [];
   const logProblem = readProblem(logQ);
   // The book's main godown until the person picks another (the godowns load from the API)
   const [pickedGodown, setGodownId] = useState<string | null>(null);
   const godownId = pickedGodown ?? mainGodownOf(godowns);
+  // The product is searched on the server as you type and its batches read for the chosen godown only (29 Nov 2026: every item
+  // and every batch of the book were read before). The product chosen from the list is kept as found; one opened from an alert
+  // is read by id.
   const [itemId, setItemId] = useState<string | null>(null);
+  const [picked, setPicked] = useState<ItemView | null>(null);
   const [batchId, setBatchId] = useState<string | null>(null);
   const [qty, setQty] = useState('');
   const [category, setCategory] = useState<DamageCategory | null>(null);
   const [remarks, setRemarks] = useState('');
   const [params, setParams] = useSearchParams();
-  const [prefilled, setPrefilled] = useState<string | null>(null);
+  // The alert this form was opened from: its batch, and whether its remark is still to be written once the batch has loaded
+  const [prefill, setPrefill] = useState<{ batchId: string; expired: boolean } | null>(null);
 
-  // Pre-fill from a godown alert once the item list has loaded, then drop the query so a refresh starts clean.
+  // Pre-fill from a godown alert (?batch=&item=&godown=&category=&qty=), then drop the query so a refresh starts clean
   useEffect(() => {
     const batchParam = params.get('batch');
-    if (!batchParam || items.length === 0) return;
-    const owner = items.find((i) => i.batches.some((b) => b.id === batchParam));
-    const b = owner?.batches.find((x) => x.id === batchParam);
-    if (owner && b) {
-      setGodownId(b.godownId);
-      setItemId(owner.id);
-      setBatchId(b.id);
+    if (!batchParam) return;
+    const itemParam = params.get('item');
+    const godownParam = params.get('godown');
+    if (itemParam && godownParam) {
+      setGodownId(godownParam);
+      setItemId(itemParam);
+      setPicked(null);
+      setBatchId(batchParam);
       const cat = params.get('category') as DamageCategory | null;
       if (cat && DAMAGE_CATEGORIES.some((c) => c.value === cat)) setCategory(cat);
       setQty(params.get('qty') ?? '');
-      setRemarks(cat === 'EXPIRED' ? `Batch ${b.batchNumber} past or near expiry (${formatDate(b.expiryDate)}); pulled from the rack.` : '');
-      setPrefilled(`${owner.name} · ${b.batchNumber}`);
+      setRemarks('');
+      setPrefill({ batchId: batchParam, expired: cat === 'EXPIRED' });
     }
-    setParams({}, { replace: true });
-  }, [params, items, setParams]);
+    // Only the alert's own keys go: the log's days stay
+    setParams(
+      (p) => {
+        const q = new URLSearchParams(p);
+        for (const k of ['batch', 'item', 'godown', 'category', 'qty']) q.delete(k);
+        return q;
+      },
+      { replace: true },
+    );
+  }, [params, setParams]);
 
-  const item = items.find((i) => i.id === itemId) ?? null;
-  const batches = item?.batches.filter((b) => b.godownId === godownId) ?? [];
+  const viewIds = useMemo(() => (itemId && picked?.id !== itemId ? [itemId] : []), [itemId, picked]);
+  const views = useItemViews(viewIds);
+  const item = (picked?.id === itemId ? picked : itemId ? views.items.get(itemId) : null) ?? null;
+  const batchesQ = useItemBatchesAt(itemId, godownId, canLog);
+  const batches = batchesQ.data ?? NO_BATCHES;
   const batch = batches.find((b) => b.id === batchId) ?? null;
+  // A product with nothing on the shelf of this godown is listed but cannot be chosen
+  const noStockHere = useCallback((i: ItemView) => (physicalAt(i, godownId) > 0 ? null : 'No stock in this godown'), [godownId]);
+
+  // A product or godown just chosen: its first batch to expire (the server's order), as the form always took
+  useEffect(() => {
+    if (itemId && batchId === null && batches.length > 0) setBatchId(batches[0].id);
+  }, [itemId, batchId, batches]);
+  // The alert's remark, once its batch has loaded (its number and expiry are the batch's)
+  useEffect(() => {
+    if (!prefill?.expired || !batch || batch.id !== prefill.batchId) return;
+    setRemarks((r) => r || `Batch ${batchLabel(batch)} past or near expiry (${formatBusinessDate(batch.expiryDate)}); pulled from the rack.`);
+    setPrefill({ batchId: prefill.batchId, expired: false });
+  }, [prefill, batch]);
+  const prefilled = prefill && item && batch && batch.id === prefill.batchId ? `${item.name} · ${batchLabel(batch)}` : null;
   const available = batch ? round3(batch.qtyPhysical - batch.qtyReservedInProgress - batch.qtyQuarantinedDamaged) : 0;
   const q = Number(qty);
   const qtyError = qty !== '' && (q <= 0 || q > available) ? `Enter between 0 and ${formatQty(available, item?.uomPrecision ?? 0)}` : null;
@@ -85,13 +124,13 @@ export default function DamageLogger() {
   // D (offline mode): a damage entry waits in the outbox without a connection.
   const queuedLogs = useOutbox((s) => s.items).filter((i) => i.op === 'logDamage');
   const log = useQueuedAction(() =>
-    queued('logDamage', [{ godownId, batchId, quantity: q, category, remarks }, actor.id], `Quarantine ${formatQty(q, item?.uomPrecision ?? 0)} ${item?.primaryUom ?? ''} ${item?.name ?? ''} (${batch?.batchNumber ?? ''})`, [`batch:${batchId}`]),
+    queued('logDamage', [{ godownId, batchId, quantity: q, category, remarks }, actor.id], `Quarantine ${formatQty(q, item?.uomPrecision ?? 0)} ${item?.primaryUom ?? ''} ${item?.name ?? ''} (${batch ? batchLabel(batch) : ''})`, [`batch:${batchId}`]),
   );
   const clear = () => {
     setQty('');
     setCategory(null);
     setRemarks('');
-    setPrefilled(null);
+    setPrefill(null);
   };
 
   const submit = () =>
@@ -99,7 +138,7 @@ export default function DamageLogger() {
       onQueued: clear,
       onSuccess: () => {
         toast.success(
-          `${formatQty(q, item!.uomPrecision)} ${item!.primaryUom} quarantined from ${batch!.batchNumber}. Available: ${formatQty(available, item!.uomPrecision)} → ${formatQty(round3(available - q), item!.uomPrecision)} ${item!.primaryUom}`,
+          `${formatQty(q, item!.uomPrecision)} ${item!.primaryUom} quarantined from ${batchLabel(batch!)}. Available: ${formatQty(available, item!.uomPrecision)} → ${formatQty(round3(available - q), item!.uomPrecision)} ${item!.primaryUom}`,
         );
         clear();
       },
@@ -151,32 +190,31 @@ export default function DamageLogger() {
         </div>
 
         <div>
-          <span className="label">Product</span>
-          <Combobox<ItemView>
-            options={items.filter((i) => i.batches.some((b) => b.godownId === godownId))}
-            value={item}
-            getKey={(i) => i.id}
-            getLabel={(i) => `${i.sku} — ${i.name}`}
-            filter={(i, query) => tokenMatch(query, i.sku, i.name)}
-            onSelect={(i) => {
+          {/* A <label> beside the field, not round it: a click in the open list must not reach the field again */}
+          <label htmlFor="damage-product" className="label">
+            Product
+          </label>
+          <ItemSearchField
+            id="damage-product"
+            large
+            value={itemId}
+            selectedName={item?.name}
+            godownId={godownId}
+            unavailable={noStockHere}
+            onChange={(i) => {
+              setPicked(i);
               setItemId(i.id);
-              const first = i.batches.filter((b) => b.godownId === godownId).sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))[0];
-              setBatchId(first?.id ?? null);
+              setBatchId(null);
             }}
-            placeholder="Search item name or SKU…"
-            inputClassName="min-h-[48px] text-base"
-            renderOption={(i) => (
-              <div className="flex justify-between gap-2">
-                <span className="font-medium">{i.name}</span>
-                <span className="font-mono text-xs text-slate-600">{i.sku}</span>
-              </div>
-            )}
           />
         </div>
 
         {item && (
           <div>
             <span className="label">Batch</span>
+            {batchesQ.isLoading && <p className="text-sm text-slate-600">Loading its batches…</p>}
+            {batchesQ.isError && <PhoneReadProblem problem={readProblem(batchesQ) === 'offline' ? 'offline' : 'failed'} query={batchesQ} what="the batches" />}
+            {batchesQ.isSuccess && batches.length === 0 && <p className="text-sm text-slate-600">None of this product is on the shelf in this godown.</p>}
             <div className="space-y-2">
               {batches.map((b) => {
                 const avail = round3(b.qtyPhysical - b.qtyReservedInProgress - b.qtyQuarantinedDamaged);
@@ -188,7 +226,7 @@ export default function DamageLogger() {
                     <input type="radio" name="batch" className="h-4 w-4" checked={batchId === b.id} onChange={() => setBatchId(b.id)} />
                     <div className="flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-semibold">{b.batchNumber}</span>
+                        <span className="font-mono font-semibold">{batchLabel(b)}</span>
                         <ExpiryBadge iso={b.expiryDate} />
                       </div>
                       <div className="text-xs text-slate-600 tabular-nums">
@@ -241,7 +279,7 @@ export default function DamageLogger() {
             </div>
             <label className="block">
               <span className="label">Remarks</span>
-              <textarea className="input text-base" rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Carton crushed during pallet restack. 2 packets ruptured." />
+              <TextArea large minRows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Carton crushed during pallet restack. 2 packets ruptured." />
             </label>
             <Button size="xl" variant="danger" className="w-full" disabled={!q || !!qtyError || !category} busy={log.isPending} busyLabel="Quarantining…" onClick={submit}>
               <PackageX className="h-5 w-5" /> Log Damaged Stock & Quarantine
@@ -253,14 +291,21 @@ export default function DamageLogger() {
 
       <section>
         <h2 className="mb-2 px-1 text-sm font-semibold text-slate-900">
-          Recent damage log{logQ.data && logQ.data.total > 0 && <span className="font-normal text-slate-600"> · {logQ.data.total.toLocaleString('en-IN')}</span>}
+          Recent damage log{logQ.data && logQ.data.total > 0 && <span className="font-normal text-slate-600"> · {countText(logQ.data.total, logQ.data.capped)}</span>}
         </h2>
+        <DateRangeField label="Logged" placeholder="Logged any day" value={logged} onChange={(r) => f.set('logged', r)} max={businessToday()} large className="mb-3" />
         {logProblem === 'loading' ? (
           <PhoneCardsSkeleton cards={2} label="Loading the damage log…" />
         ) : logProblem === 'offline' || logProblem === 'failed' ? (
           <PhoneReadProblem problem={logProblem} query={logQ} what="the damage log" />
         ) : logs.length === 0 ? (
-          <p className="text-sm text-slate-600">Nothing quarantined yet.</p>
+          isRangeSet(logged) ? (
+            <div className="card">
+              <FilteredEmpty compact filtered noun="damage entries" onClear={f.clear} empty={{ title: 'Nothing quarantined yet.' }} />
+            </div>
+          ) : (
+            <p className="text-sm text-slate-600">Nothing quarantined yet.</p>
+          )
         ) : (
           <div className="relative">
           <PageLoadingIndicator active={logQ.isFetching && !logQ.isLoading} />
@@ -274,7 +319,7 @@ export default function DamageLogger() {
                   </span>
                 </div>
                 <div className="text-xs text-slate-600">
-                  {categoryLabel(l.category)} · {shortGodown(l.godown.name)} · {l.batch.batchNumber} · {l.user ? shortName(l.user.fullName) : ''} · {formatDateTime(l.loggedAt)}
+                  {categoryLabel(l.category)} · {shortGodown(l.godown.name)} · {batchLabel(l.batch)} · {l.user ? shortName(l.user.fullName) : ''} · {formatInstant(l.loggedAt)}
                 </div>
                 {l.remarks && <div className="text-xs italic text-slate-600">“{l.remarks}”</div>}
               </li>
@@ -283,7 +328,7 @@ export default function DamageLogger() {
           <Pagination
             page={logPage.page}
             pageSize={logPage.pageSize}
-            total={logQ.data?.total ?? 0}
+            total={logQ.data?.total ?? 0} more={logQ.data?.capped}
             onPageChange={logPage.setPage}
             onPageSizeChange={logPage.setPageSize}
             loading={logQ.isFetching && !logQ.isLoading}

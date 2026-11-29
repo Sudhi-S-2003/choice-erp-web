@@ -24,6 +24,8 @@ export const ENDPOINTS = {
     sessions: '/auth/sessions',
     session: '/auth/sessions/:id',
     revokeOtherSessions: '/auth/sessions/revoke-others',
+    /** P9e: the person's own display time zone (PATCH, { displayTimeZone }: an IANA name, or null for the company's zone). */
+    mePreferences: '/auth/me/preferences',
   },
   /** auth-staff-service: staff accounts. */
   staff: {
@@ -47,6 +49,10 @@ export const ENDPOINTS = {
   admin: {
     roles: '/admin/roles',
     role: '/admin/roles/:id',
+    /** 0.1.0 (M5): the name (PUT, with a reason); left out of pickers and back again, each with a reason. */
+    roleName: '/admin/roles/:id/name',
+    roleDeactivate: '/admin/roles/:id/deactivate',
+    roleReactivate: '/admin/roles/:id/reactivate',
     permissions: '/admin/permissions',
   },
   /** customer-receivables-service (port 4002): the customer master, a customer's ledger, credit and own prices. */
@@ -56,7 +62,28 @@ export const ENDPOINTS = {
     ledger: '/customers/:id/ledger',
     creditCheck: '/customers/:id/credit-check',
     prices: '/customers/:id/prices',
+    products: '/customers/:id/products',
+    pricesCsv: '/customers/:id/prices.csv',
+    pricesImport: '/customers/:id/prices/import',
+    pricesImportPreview: '/customers/:id/prices/import/preview',
+    priceHistory: '/customers/:id/price-history',
+    priceRefreshes: '/customers/:id/price-refreshes',
+    priceRules: '/customers/:id/price-rules',
+    priceRule: '/customers/:id/price-rules/:ruleId',
+    priceRuleDeactivate: '/customers/:id/price-rules/:ruleId/deactivate',
+    priceRuleReactivate: '/customers/:id/price-rules/:ruleId/reactivate',
+    bookRefreshes: '/customer-price-jobs/refreshes',
+    refreshResume: '/customer-price-jobs/refreshes/:id/resume',
     channel: '/customers/:id/channel',
+    /** 0.1.0 (S2): credit days, cycle and limit with a reason (customer:credit_terms_manage). */
+    creditTerms: '/customers/:id/credit-terms',
+    /** 0.1.0 (A7): the minimum shelf life a batch must have left for the customer, with a reason (customer:shelf_life_manage). */
+    shelfLife: '/customers/:id/shelf-life',
+    /** 0.1.0 (M3): left out of lists, pickers and new orders, and back again, each with a reason (customer:manage). */
+    deactivate: '/customers/:id/deactivate',
+    reactivate: '/customers/:id/reactivate',
+    /** 0.1.0 (M3): the sister company this ledger stands for, or none, with a reason (admin:settings:manage). */
+    sisterCompany: '/customers/:id/sister-company',
     owner: '/customers/owner',
     /** The customer master by CSV (customer:manage): this book's customers, a sample, an import previewed first. */
     exportCsv: '/customers/export.csv',
@@ -86,6 +113,23 @@ export const ENDPOINTS = {
     counterComplete: '/orders/:id/counter-complete',
     receipts: '/orders/receipts',
     priceSettings: '/orders/price-settings',
+    /** 0.1.0 (S2): the supervisor's credit allowances, page by page (order:credit_override or order:credit_allowance_view). */
+    creditAllowances: '/orders/credit-allowances',
+    /** 0.1.0 (S2): what the customer's allowance has left today, for order entry and the order (order:create). */
+    creditAllowanceLeft: '/orders/credit-allowances/left',
+    /** 0.1.0 (S2): PUT changes the amount a day or a standing allowance's last day, with a reason (order:credit_override). */
+    creditAllowance: '/orders/credit-allowances/:id',
+    /** 0.1.0 (S2): ends it now, with a reason (order:credit_override). */
+    creditAllowanceRevoke: '/orders/credit-allowances/:id/revoke',
+    /** 0.1.0 (A7): a WRONG_BATCH line takes the batch the godown picked, or is picked again (order:update). */
+    usePickedBatch: '/orders/:id/lines/:lineId/use-picked-batch',
+    pickAgain: '/orders/:id/lines/:lineId/pick-again',
+    /** 0.1.0 (A10): POST tags, DELETE untags the whole sale or one line for a claim; the line's supplier prefill (order:claim_tag). */
+    claim: '/orders/:id/claim',
+    lineClaim: '/orders/:id/lines/:lineId/claim',
+    claimSuggestion: '/orders/:id/lines/:lineId/claim-suggestion',
+    /** 0.1.0 (A10): the whole sale's supplier and brand prefill, in one call (order:claim_tag). */
+    orderClaimSuggestion: '/orders/:id/claim-suggestion',
   },
   /** customer-receivables-service (port 4002): collections, receipts and credit notes. */
   receivables: {
@@ -144,6 +188,11 @@ export const ENDPOINTS = {
     openingConfirm: '/inventory/opening/confirm',
     openingGoLive: '/inventory/opening/go-live',
     godowns: '/inventory/godowns',
+    /** 0.1.0 (M2): a godown's bins by code (GET), a new one (POST); a bin's code, zone and label; deactivated and back with a reason. */
+    godownBins: '/inventory/godowns/:id/bins',
+    bin: '/inventory/bins/:id',
+    binDeactivate: '/inventory/bins/:id/deactivate',
+    binReactivate: '/inventory/bins/:id/reactivate',
     batches: '/inventory/batches',
     alerts: '/inventory/alerts',
     damageLog: '/inventory/damage-log',
@@ -154,6 +203,8 @@ export const ENDPOINTS = {
     verify: '/inventory/orders/:id/verify',
     countsDue: '/inventory/stocktake/counts-due',
     count: '/inventory/stocktake/counts/:id',
+    /** A part of a count's sheet, as it was counted (PUT, at most 200 lines). */
+    countLines: '/inventory/stocktake/counts/:id/lines',
     countSubmit: '/inventory/stocktake/counts/:id/submit',
     countStart: '/inventory/stocktake/schedules/:id/start',
     returns: '/inventory/returns',
@@ -162,6 +213,32 @@ export const ENDPOINTS = {
     transfers: '/inventory/transfers',
     transfer: '/inventory/transfers/:id',
     transferReceive: '/inventory/transfers/:id/receive',
+    /** 0.1.0 (A7): the batches billing may choose for an order line, without cost (order:create or inventory:stock_read). */
+    orderBatches: '/inventory/order-batches',
+    /** 0.1.0 (A8): batches near expiry, on their last day or expired, keyset paged, without cost (billing's near-expiry list). */
+    nearExpiry: '/inventory/near-expiry',
+    /** 0.1.0 (A9): Supervisor > Rate changes: the log (keyset, no total), marking entries seen, and the menu's unseen count. */
+    rateChanges: '/inventory/rate-changes',
+    rateChangesSeen: '/inventory/rate-changes/seen',
+    rateChangesUnseen: '/inventory/rate-changes/unseen-count',
+    /** 0.1.0 (M6): brands, categories and product groups, one kind a call (`kind`), by name. */
+    taxa: '/inventory/taxa',
+    taxon: '/inventory/taxa/:id',
+    taxonMerge: '/inventory/taxa/:id/merge',
+    taxonDeactivate: '/inventory/taxa/:id/deactivate',
+    taxonReactivate: '/inventory/taxa/:id/reactivate',
+    /** 0.1.0 (M7): the units items are measured in, and the GST unit quantity codes (UQC) they report under. */
+    units: '/inventory/units',
+    unit: '/inventory/units/:id',
+    unitDeactivate: '/inventory/units/:id/deactivate',
+    unitReactivate: '/inventory/units/:id/reactivate',
+    unitUqc: '/inventory/units/uqc',
+    /** 0.1.0 (M10): this book's own Tally names for an item (admin:settings:manage). */
+    itemTallyNames: '/inventory/items/:id/tally-names',
+    /** 0.1.0 (A8): the service's background jobs (admin:settings:manage or :view) and the resume of parked work (manage only). */
+    jobs: '/inventory/jobs',
+    jobCursorResume: '/inventory/jobs/:runId/cursors/:partition/resume',
+    jobChunkResume: '/inventory/jobs/:runId/chunks/:startKey/resume',
   },
   /** inventory-godown-service (port 4004): stock documents (adjustments, write-offs, releases), under their own path. */
   stockDocs: {
@@ -171,6 +248,9 @@ export const ENDPOINTS = {
   fleet: {
     yards: '/fleet/yards',
     yard: '/fleet/yards/:id',
+    /** 0.1.0 (M15): removed with a reason (replaces DELETE), and back in use with one. */
+    yardDeactivate: '/fleet/yards/:id/deactivate',
+    yardReinstate: '/fleet/yards/:id/reinstate',
     vehicles: '/fleet/vehicles',
     /** The G2G transfer form's vehicle picker (inventory:transfer): read only, the form's fields only. */
     transferVehicles: '/fleet/transfer-vehicles',
@@ -252,6 +332,13 @@ export const ENDPOINTS = {
     incomingBill: '/purchase/incoming/:id/bill',
     suppliers: '/purchase/suppliers',
     supplier: '/purchase/suppliers/:id',
+    /** 0.1.0 (M4): left out of pickers and new purchase orders and back again, each with a reason; the master by CSV. */
+    supplierDeactivate: '/purchase/suppliers/:id/deactivate',
+    supplierReactivate: '/purchase/suppliers/:id/reactivate',
+    supplierExportCsv: '/purchase/suppliers/export.csv',
+    supplierSampleCsv: '/purchase/suppliers/sample.csv',
+    supplierImportPreview: '/purchase/suppliers/import/preview',
+    supplierImport: '/purchase/suppliers/import',
     supplierLedger: '/purchase/suppliers/:id/ledger',
     unbilledGrns: '/purchase/suppliers/:id/unbilled-grns',
     openingStatus: '/purchase/suppliers/opening/status',
@@ -291,6 +378,8 @@ export const ENDPOINTS = {
     countApprove: '/inventory/stocktake/counts/:id/approve',
     countReject: '/inventory/stocktake/counts/:id/reject',
     schedules: '/inventory/stocktake/schedules',
+    /** PUT: the whole editable schedule (refused while a count from it runs). */
+    schedule: '/inventory/stocktake/schedules/:id',
     scheduleActive: '/inventory/stocktake/schedules/:id/active',
   },
   /** The supervisor's settings: godowns, price lists, customer prices and collection owners (Stage 6). */
@@ -301,31 +390,64 @@ export const ENDPOINTS = {
     priceListsCsv: '/inventory/price-lists.csv',
     priceSampleCsv: '/inventory/price-lists/sample.csv',
     priceHistory: '/inventory/price-lists/:itemId/history',
+    priceLevels: '/inventory/price-levels',
+    priceLevel: '/inventory/price-levels/:id',
+    priceLevelDeactivate: '/inventory/price-levels/:id/deactivate',
+    priceLevelReactivate: '/inventory/price-levels/:id/reactivate',
     priceSet: '/inventory/price-lists/:itemId',
     priceScheduled: '/inventory/price-lists/:itemId/scheduled',
     priceImportPreview: '/inventory/price-lists/import/preview',
     priceImport: '/inventory/price-lists/import',
-    customerPrice: '/customers/:id/prices/:itemId',
     owners: '/owners',
+    /** 0.1.0 (M1): PUT name, title and Tally group; deactivated and back with a reason. */
+    owner: '/owners/:id',
+    ownerDeactivate: '/owners/:id/deactivate',
+    ownerReactivate: '/owners/:id/reactivate',
     ownerStaff: '/owners/:id/staff',
   },
   /**
-   * notification-email-service (port 4009): the outbox, the sender and switches, templates and notices (Stage 7). A
-   * customer's address is on customer-receivables-service.
+   * notification-email-service (port 4009), the e-mail template engine (P8, release 0.1.0): the outbox of frozen messages,
+   * templates with their drafts and versions, layouts, the settings, suppressed addresses, notice opt-outs and notices. A
+   * customer's own address is on customer-receivables-service. The send API (POST /email/messages, its dry run) and a
+   * version's JSON Schema are for services, not screens.
    */
   email: {
-    outbox: '/email/outbox',
-    message: '/email/outbox/:id',
-    requeue: '/email/outbox/requeue',
-    runScheduled: '/email/outbox/run-scheduled',
+    messages: '/email/messages',
+    message: '/email/messages/:id',
+    messageResend: '/email/messages/:id/resend',
+    messageCancel: '/email/messages/:id/cancel',
+    requeue: '/email/messages/requeue',
+    runScheduled: '/email/messages/run-scheduled',
     withoutEmail: '/email/customers-without-email',
     settings: '/email/settings',
+    settingsPause: '/email/settings/pause',
+    settingsResume: '/email/settings/resume',
     templates: '/email/templates',
-    template: '/email/templates/:event',
-    templatePreview: '/email/templates/:event/preview',
-    templateReset: '/email/templates/:event/reset',
+    /** 0.1.0: the services a custom template may name as its senders, for the form. */
+    templateCallers: '/email/template-callers',
+    template: '/email/templates/:key',
+    templateDraft: '/email/templates/:key/draft',
+    templateDraftReset: '/email/templates/:key/draft/reset',
+    templateValidate: '/email/templates/:key/validate',
+    templatePreview: '/email/templates/:key/preview',
+    templatePublish: '/email/templates/:key/publish',
+    templateTest: '/email/templates/:key/test',
+    templateVersions: '/email/templates/:key/versions',
+    templateVersion: '/email/templates/:key/versions/:n',
+    templateRestore: '/email/templates/:key/versions/:n/restore',
+    variables: '/email/variables',
+    /** Public: an e-mail's HTML for the sandboxed frame, by the token an answer gives (frameUrl), for 5 minutes. */
+    frame: '/email/frame/:token',
+    layouts: '/email/layouts',
+    layout: '/email/layouts/:key',
+    layoutPreview: '/email/layouts/:key/preview',
+    suppressions: '/email/suppressions',
+    suppression: '/email/suppressions/:id',
+    optOuts: '/email/opt-outs',
+    optOut: '/email/opt-outs/:customerId',
     notices: '/notices',
     noticePreview: '/notices/preview',
+    noticeResume: '/notices/:id/resume',
     customerEmail: '/customers/:id/email',
   },
   /**
@@ -341,6 +463,9 @@ export const ENDPOINTS = {
     all: '/notifications',
     one: '/notifications/:id',
     recipients: '/notifications/:id/recipients',
+    /** 0.1.0: the fan-outs' job status (admin:settings:manage or :view) and the resume of a parked broadcast (a notice's is email.noticeResume). */
+    jobs: '/notifications/jobs',
+    resume: '/notifications/:id/resume',
   },
   /** analytics-reporting-service: the MD dashboard, the report registry and its CSVs, the activity log (Stage 7). */
   analytics: {
@@ -351,6 +476,13 @@ export const ENDPOINTS = {
     reportCsv: '/reports/:reportId/export.csv',
     activity: '/activity',
     activityCsv: '/activity/export.csv',
+    /** 0.1.0 (A10): Possible claims, its own controller (reports:claims_view): keyset pages and the streamed CSV. */
+    claims: '/reports/CLAIMS',
+    claimsCsv: '/reports/CLAIMS/export.csv',
+    /** 0.1.0: the sale-facts sweep's job status (admin:settings:manage or :view) and the resume of parked work (manage only). */
+    jobs: '/analytics/jobs',
+    jobCursorResume: '/analytics/jobs/:runId/cursors/:partition/resume',
+    jobChunkResume: '/analytics/jobs/:runId/chunks/:startKey/resume',
   },
   /** document-scan-service (port 4008): scanned customer orders and supplier bills, and new-product requests (Stage 7). */
   scan: {
@@ -363,6 +495,7 @@ export const ENDPOINTS = {
     convertOrder: '/documents/:id/convert-order',
     convertBill: '/documents/:id/convert-bill',
     productGroups: '/products/groups',
+    productUnits: '/products/units',
     productRequests: '/products/requests',
     productApprove: '/products/requests/:id/approve',
     productReject: '/products/requests/:id/reject',
@@ -371,6 +504,22 @@ export const ENDPOINTS = {
   tally: {
     chips: '/tally/chips',
     notYet: '/tally/not-yet',
+    freshness: '/tally/freshness',
+    jobs: '/tally/jobs',
+    differences: '/tally/differences',
+    pull: '/tally/pull',
+    pullResume: '/tally/pull/:id/resume',
+    series: '/tally/series',
+    seriesExpected: '/tally/series-expected',
+    voucherTypes: '/tally/voucher-types',
+    mapping: '/tally/mapping',
+    nameFixes: '/tally/name-fixes',
+    nameFix: '/tally/name-fixes/:id',
+    connections: '/tally/connections',
+    connectionResume: '/tally/connections/:id/resume',
+    connectionRelease: '/tally/connections/:id/release',
+    connectionDisable: '/tally/connections/:id/disable',
+    connectionMode: '/tally/connections/:id/mode',
     console: '/tally/console',
     sister: '/tally/sister',
     search: '/tally/search',
@@ -390,6 +539,15 @@ export const ENDPOINTS = {
     syncStart: '/tally/sync-start',
     tenderBank: '/tally/tender-banks/:mode',
   },
+  /** auth-staff-service: the external apps (P6b), the Tally connector of each Tally PC. */
+  externalClients: {
+    list: '/auth/external-clients',
+    one: '/auth/external-clients/:id',
+    disable: '/auth/external-clients/:id/disable',
+    enable: '/auth/external-clients/:id/enable',
+    revokeTokens: '/auth/external-clients/:id/revoke-tokens',
+    retireKey: '/auth/external-clients/:id/keys/:kid/retire',
+  },
   /** compliance-einvoice-service: an order's e-Invoice and e-Way Bill, the document PDFs and the GST returns (Stage 7). */
   documents: {
     einvoices: '/compliance/einvoices',
@@ -403,6 +561,102 @@ export const ENDPOINTS = {
     ewayRetry: '/compliance/eway-bills/:id/retry',
     gstr1: '/compliance/gst/gstr-1/summary',
     gstr2bMatch: '/compliance/gst/gstr-2b/match',
+  },
+  /**
+   * compliance-einvoice-service, web 0.1.0 (26 Nov 2026): the statutory documents' registers and actions (billing >
+   * e-Invoices & e-Way Bills) and the rest of the GST returns (GSTR-3B, the CSV exports, the GSTR-2B import).
+   */
+  statutory: {
+    einvoiceQueue: '/compliance/einvoices/queue',
+    einvoiceCancel: '/compliance/einvoices/:id/cancel',
+    ewayBill: '/compliance/eway-bills/:id',
+    ewayQueue: '/compliance/eway-bills/queue',
+    ewayVehicle: '/compliance/eway-bills/:id/vehicle',
+    ewayExtend: '/compliance/eway-bills/:id/extend',
+    ewayCancel: '/compliance/eway-bills/:id/cancel',
+    gstr3b: '/compliance/gst/gstr-3b/summary',
+    gstr1Export: '/compliance/gst/gstr-1/export',
+    gstr3bExport: '/compliance/gst/gstr-3b/export',
+    gstr2bExport: '/compliance/gst/gstr-2b/export',
+    gstr2bImport: '/compliance/gst/gstr-2b/import',
+  },
+  /**
+   * Web 0.1.0 (26 Nov 2026, the remaining screens): auth's staff audit log and account security; analytics' area catalogue
+   * and day-end figures; office cash reversal and the price jobs (customer-receivables); the licence job's resume and a real
+   * recipient's system values (notification); scan review's verify and link; the pick discrepancy log and the code lookup
+   * (inventory); a vehicle's history, the stop order and the manifest PDF (logistics).
+   */
+  screens010: {
+    staffAudit: '/staff/audit',
+    revokeAllSessions: '/auth/sessions/revoke-all',
+    forgetRememberedDevices: '/auth/remember-me/revoke-all',
+    activityAreas: '/activity/areas',
+    snapshots: '/analytics/snapshots',
+    officeCashReverse: '/office-cash/:id/reverse',
+    priceJobs: '/customer-price-jobs',
+    priceJobCursorResume: '/customer-price-jobs/:runId/cursors/:partition/resume',
+    notificationJobCursorResume: '/notifications/jobs/:runId/cursors/:partition/resume',
+    emailResolveVariables: '/email/variables/resolve',
+    scanVerify: '/documents/:id/verify',
+    scanLink: '/documents/:id/link',
+    pickDiscrepancies: '/inventory/discrepancies',
+    itemLookup: '/inventory/items/lookup',
+    vehicleHistory: '/fleet/vehicles/:id/history',
+    tripSequence: '/dispatch/trips/:id/sequence',
+    tripManifestPdf: '/logistics/trips/:id/manifest/pdf',
+  },
+  /**
+   * support-service (port 4012, web 0.1.0, 26 Nov 2026; plans/0.1.0/SUPPORT-SERVICE-CONTRACT.md): the guides (blogs). Readers:
+   * the published guides (signed in: every visibility the person may read; `public`: published PUBLIC guides, no session).
+   * Managers (blog:post_manage): every article, drafts, publish and unpublish, the revisions, the audience of a guide for
+   * chosen readers, and the reader groups with their members.
+   */
+  blogs: {
+    list: '/blogs',
+    one: '/blogs/:slug',
+    publicList: '/blogs/public',
+    publicOne: '/blogs/public/:slug',
+    manage: '/blogs/manage',
+    manageOne: '/blogs/manage/:id',
+    publish: '/blogs/manage/:id/publish',
+    unpublish: '/blogs/manage/:id/unpublish',
+    revisions: '/blogs/manage/:id/revisions',
+    audience: '/blogs/manage/:id/audience',
+    groups: '/blogs/groups',
+    group: '/blogs/groups/:id',
+    groupDeactivate: '/blogs/groups/:id/deactivate',
+    groupReactivate: '/blogs/groups/:id/reactivate',
+    groupMembers: '/blogs/groups/:id/members',
+    groupMembersRemove: '/blogs/groups/:id/members/remove',
+    // Contract section 11: screenshots, helpful-or-not, and one earlier version to restore
+    image: '/blogs/images/:id',
+    publicImage: '/blogs/public/images/:id',
+    imageUpload: '/blogs/manage/images',
+    feedback: '/blogs/:slug/feedback',
+    feedbackList: '/blogs/manage/:id/feedback',
+    revision: '/blogs/manage/:id/revisions/:version',
+    // Contract section 12: tags (readers' search and filter; the manage page)
+    tags: '/blogs/tags',
+    publicTags: '/blogs/public/tags',
+    manageTags: '/blogs/manage/tags',
+    manageTag: '/blogs/manage/tags/:id',
+    tagDeactivate: '/blogs/manage/tags/:id/deactivate',
+    tagReactivate: '/blogs/manage/tags/:id/reactivate',
+    tagMerge: '/blogs/manage/tags/:id/merge',
+    // Contract section 14: a guide in sections (readers page through bodies and search inside one guide; writers edit one section)
+    sections: '/blogs/:slug/sections',
+    publicSections: '/blogs/public/:slug/sections',
+    find: '/blogs/:slug/find',
+    publicFind: '/blogs/public/:slug/find',
+    draftSections: '/blogs/manage/:id/sections',
+    draftSection: '/blogs/manage/:id/sections/:sectionId',
+    sectionMove: '/blogs/manage/:id/sections/:sectionId/move',
+    sectionRemove: '/blogs/manage/:id/sections/:sectionId/remove',
+    sectionImport: '/blogs/manage/:id/sections/import',
+    revisionRestore: '/blogs/manage/:id/revisions/:version/restore',
+    // Contract section 16.6: a guide's audience changed in steps (add or remove), not sent back whole
+    audienceAdd: '/blogs/manage/:id/audience/add',
+    audienceRemove: '/blogs/manage/:id/audience/remove',
   },
 } as const;
 

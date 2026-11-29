@@ -54,18 +54,18 @@ describe('price lists, one page', () => {
       levels: { INSTITUTIONAL: cell, CASH_AND_CARRY: cell, RETAIL: cell, LULU: { ...cell, price: null } },
       customerPrices: 0,
     };
-    answer({ date: '2026-11-19', total: 1240, blank: { INSTITUTIONAL: 0, CASH_AND_CARRY: 3, RETAIL: 0, LULU: 9 }, items: [row], pagination: meta(3, 7, 151, 25) });
-    const p = await listPriceListPage({ search: ' white ', brand: '2 M', blankOn: 'LULU', page: 3, limit: 25 });
+    answer({ date: '2026-11-19', total: 1240, levels: [], blank: { INSTITUTIONAL: 0, CASH_AND_CARRY: 3, RETAIL: 0, LULU: 9 }, items: [row], pagination: meta(3, 7, 151, 25) });
+    const p = await listPriceListPage({ search: ' white ', brandId: 'brd-1', blankOn: 'LULU', page: 3, limit: 25 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(urlOf().pathname).toBe('/api/inventory/price-lists');
-    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ search: 'white', brand: '2 M', blankOn: 'LULU', page: '3', limit: '25' });
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ search: 'white', brandId: 'brd-1', blankOn: 'LULU', page: '3', limit: '25' });
     expect(p.totalItems).toBe(151);
     expect(p.total).toBe(1240);
     expect(p.rows).toHaveLength(1);
   });
 
   it('never asks for more than 100 rows a page', async () => {
-    answer({ date: '2026-11-19', total: 0, blank: { INSTITUTIONAL: 0, CASH_AND_CARRY: 0, RETAIL: 0, LULU: 0 }, items: [], pagination: meta(1, 1, 0, 100) });
+    answer({ date: '2026-11-19', total: 0, levels: [], blank: { INSTITUTIONAL: 0, CASH_AND_CARRY: 0, RETAIL: 0, LULU: 0 }, items: [], pagination: meta(1, 1, 0, 100) });
     await listPriceListPage({ page: 1, limit: 250 });
     expect(urlOf().searchParams.get('limit')).toBe('100');
   });
@@ -78,7 +78,13 @@ describe('stock-take counts, one page', () => {
     scheduleId: 's1',
     name: 'Oils',
     scopeText: 'Oils at Main',
-    godown: { id: 'g1', name: 'Main' },
+    godown: { id: 'g1', code: 'MAIN', name: 'Main' },
+    blind: false,
+    lineCount: 3,
+    countedLines: 3,
+    varianceLines: 1,
+    postedLines: 0,
+    heldLines: 0,
     dueDate: '2026-11-12',
     status,
     assignedTo: 'usr-manoj',
@@ -86,27 +92,28 @@ describe('stock-take counts, one page', () => {
     assigneeName: 'Manoj K',
     ...extra,
   });
-  const line = { id: 'l1', batchId: 'b1', batchNumber: 'MC-881', expiryDate: '2027-10-31', itemId: 'i1', itemName: 'Fries', uom: 'Kg', uomPrecision: 3, countedQty: 102, systemQty: 101, variance: 1 };
+  const line = { id: 'l1', lineNo: 1, sku: 'S1', batchId: 'b1', batchNumber: 'MC-881', expiryDate: '2027-10-31', itemId: 'i1', itemName: 'Fries', uom: 'Kg', uomPrecision: 3, countedQty: 102, systemQty: 101, variance: 1 };
 
   it('asks for the waiting status by page; a waiting count gets its lines from the overview, else on its own', async () => {
     answer({ items: [count('c1', 'AWAITING_APPROVAL'), count('c2', 'AWAITING_APPROVAL')], pagination: meta(1, 3, 23, 10) });
-    answer({ awaitingApproval: [count('c1', 'AWAITING_APPROVAL', { lines: [line] })], groups: [] });
-    answer(count('c2', 'AWAITING_APPROVAL', { lines: [{ ...line, id: 'l2' }] }));
+    answer({ health: { approving: 0, heldCounts: 0 }, awaitingApproval: [count('c1', 'AWAITING_APPROVAL', { lines: [line] })], approving: [], held: [] });
+    answer(count('c2', 'AWAITING_APPROVAL', { lines: [{ ...line, id: 'l2' }], pagination: meta(1, 1, 1, 20), nextCursor: null }));
     const r = await listCountPage({ status: COUNTS_WAITING, page: 1, limit: 10 });
     expect(urlOf(0).pathname).toBe('/api/inventory/stocktake/counts');
     expect(Object.fromEntries(urlOf(0).searchParams)).toEqual({ status: 'AWAITING_APPROVAL', page: '1', limit: '10' });
     expect(urlOf(1).pathname).toBe('/api/inventory/stocktake/overview');
     expect(urlOf(2).pathname).toBe('/api/inventory/stocktake/counts/c2');
+    expect(urlOf(2).searchParams.get('only')).toBe('VARIANCE');
     expect(r.total).toBe(23);
     expect(r.items.map((c) => c.lines?.[0]?.id)).toEqual(['l1', 'l2']);
     expect(r.items[0].assigneeName).toBe('Manoj K');
   });
 
-  it('the counts done are one call: open, matched, approved and rejected', async () => {
+  it('the counts done are one call: open, going into stock, matched, approved and rejected', async () => {
     answer({ items: [count('c3', 'APPROVED'), count('c4', 'OPEN')], pagination: meta(2, 2, 12, 10) });
     const r = await listCountPage({ status: COUNTS_DONE, page: 2, limit: 10 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(urlOf().searchParams.get('status')).toBe('OPEN,MATCHED,APPROVED,REJECTED');
+    expect(urlOf().searchParams.get('status')).toBe('OPEN,APPROVING,MATCHED,APPROVED,REJECTED');
     expect(r.total).toBe(12);
     expect(r.items).toHaveLength(2);
   });

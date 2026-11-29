@@ -2,6 +2,7 @@
 // The Tally posting labels and the godown form's schema.
 import { z } from 'zod';
 import type { Godown } from '../types';
+import { ZONES } from './bins';
 
 export const TALLY_POSTING_LABEL: Record<NonNullable<Godown['tallyPosting']>, string> = {
   MAIN_LOCATION: 'Main Location (the plain stock item)',
@@ -14,8 +15,9 @@ export const godownSchema = z.object({
     .string()
     .trim()
     .toUpperCase()
-    .regex(/^GDN-[A-Z0-9]{2,8}$/, 'Code is GDN- and 2–8 letters or digits, e.g. GDN-WM'),
+    .regex(/^(GDN-)?[A-Z0-9]{2,8}$/, 'Code is 2–8 letters or digits, with GDN- before them or not, e.g. WM or GDN-WM'),
   address: z.string().trim().min(4, 'Enter the address printed on e-Way Bills and challans'),
   pincode: z.string().trim().regex(/^\d{6}$/, 'Pincode is 6 digits'),
   tallyPosting: z.enum(['MAIN_LOCATION', 'WM_ITEMS']),
+  zones: z.array(z.enum(ZONES)).min(1, 'Tick at least one zone'),
 });

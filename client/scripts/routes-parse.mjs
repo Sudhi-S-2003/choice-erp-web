@@ -166,7 +166,12 @@ export function parseService(serviceDir) {
   const files = sourceFiles(path.join(serviceDir, 'src'));
   const texts = files.map((f) => readFileSync(f, 'utf8'));
   const consts = collectConstants(texts);
-  return files.flatMap((f, i) => (texts[i].includes('@Controller(') ? parseControllers(texts[i], consts, path.relative(serviceDir, f)) : []));
+  // Two controllers may each keep a list of their own under one name (READERS): the file's own constant wins there
+  const own = (text) => {
+    const local = collectConstants([text]);
+    return { objects: new Map([...consts.objects, ...local.objects]), scalars: new Map([...consts.scalars, ...local.scalars]), arrays: new Map([...consts.arrays, ...local.arrays]) };
+  };
+  return files.flatMap((f, i) => (texts[i].includes('@Controller(') ? parseControllers(texts[i], own(texts[i]), path.relative(serviceDir, f)) : []));
 }
 
 /** The generated module: one entry per route, sorted, with the service that owns it. */

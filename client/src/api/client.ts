@@ -1,9 +1,13 @@
 // The one way the app calls the API. Cookies carry the session (`credentials: 'include'`): this code never sees, stores or
 // sends a token. Every refusal becomes an ApiError; what happens next follows the decision table in ./decision.ts.
-import type { ZodType } from 'zod';
+import type { ZodType, ZodTypeDef } from 'zod';
+
+/** A schema that checks an answer into T; what it reads may have another shape (a transform reshapes it). */
+type AnswerSchema<T> = ZodType<T, ZodTypeDef, unknown>;
 import { config } from '../config';
 import { decide, isPublicAuthPath } from './decision';
 import { ApiError, errorFromResponse, UNREACHABLE_MESSAGE } from './errors';
+import { pagedGet } from './paging';
 
 export type Query = Record<string, string | number | boolean | null | undefined>;
 
@@ -16,9 +20,11 @@ export interface RequestOptions<T> {
   /** The book for this call. Left out: the session's active book (none on the public auth routes). `null`: no header. */
   company?: string | null;
   /** Checks the answer's shape. Fields the schema does not name are dropped, so a token in an answer is never kept. */
-  schema?: ZodType<T>;
+  schema?: AnswerSchema<T>;
   /** Never refresh after a 401 (the refresh code's own check of `/auth/me`, made while it holds the refresh lock). */
   noRefresh?: boolean;
+  /** `If-Match: "<revision>"`: the version of a record this write was made from (an e-mail template's draft), so a newer one is refused, never overwritten. */
+  ifMatch?: number;
 }
 
 export type RefreshOutcome = 'ok' | 'ended' | 'offline';
@@ -63,11 +69,21 @@ export async function download(path: string, opts: Pick<RequestOptions<unknown>,
   }
 }
 
-async function send<T>(path: string, opts: Exchange & { schema?: ZodType<T> }): Promise<T> {
-  const res = await exchange(path, opts, false);
-  const data = unwrap(await readBody(res));
-  return opts.schema ? check(opts.schema, data, path, res) : (data as T);
+async function send<T>(path: string, opts: Exchange & { schema?: AnswerSchema<T> }): Promise<T> {
+  let last: Response | undefined;
+  const call = async (query: Query | undefined) => {
+    last = await exchange(path, { ...opts, query }, false);
+    return unwrap(await readBody(last));
+  };
+  // A list read by page number goes past the depth the service numbers on its own (paging.ts)
+  const { query } = opts;
+  const paged = (opts.method ?? 'GET') === 'GET' && opts.body === undefined && !opts.form && query?.page !== undefined && query.page !== null && !query.cursor;
+  const data = paged ? await pagedGet({ company: bookOf(path, opts), path, query: query!, send: call }) : await call(query);
+  return opts.schema ? check(opts.schema, data, path, last!) : (data as T);
 }
+
+/** The book a call is for: the one named, else the session's (none on the public auth routes). */
+const bookOf = (path: string, opts: Pick<Exchange, 'company'>) => (opts.company === undefined ? (isPublicAuthPath(path) ? null : hooks.activeCompany()) : opts.company);
 
 interface Exchange extends Omit<RequestOptions<unknown>, 'schema'> {
   /** A multipart body, sent as it is. */
@@ -80,8 +96,9 @@ async function exchange(path: string, opts: Exchange, retried: boolean): Promise
   const hasBody = opts.body !== undefined;
   const headers: Record<string, string> = { Accept: opts.accept ?? 'application/json' };
   if (hasBody) headers['Content-Type'] = 'application/json';
-  const company = opts.company === undefined ? (isPublicAuthPath(path) ? null : hooks.activeCompany()) : opts.company;
+  const company = bookOf(path, opts);
   if (company) headers['X-Company-Id'] = company;
+  if (opts.ifMatch !== undefined) headers['If-Match'] = `"${Math.max(0, Math.floor(opts.ifMatch))}"`;
 
   let res: Response;
   try {
@@ -155,7 +172,7 @@ function unwrap(body: unknown): unknown {
   return body;
 }
 
-function check<T>(schema: ZodType<T>, data: unknown, path: string, res: Response): T {
+function check<T>(schema: AnswerSchema<T>, data: unknown, path: string, res: Response): T {
   const parsed = schema.safeParse(data);
   if (parsed.success) return parsed.data;
   // Only where the shape differs, never the data itself: an answer can hold a person's details

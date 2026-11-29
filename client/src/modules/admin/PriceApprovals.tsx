@@ -1,33 +1,48 @@
 // A3: orders held for price approval — a rate cut beyond the setting, a line below cost, or a discount above billing's
 // limit. Like the credit hold: the supervisor approves with a note (the credit check runs next) or rejects back to Draft.
-// Each line shows its cost, rate and margin: this screen is for the supervisor and the MD only.
-import { BadgePercent, MessageSquareQuote, ShieldCheck, Undo2 } from 'lucide-react';
+// Each line shows its cost, rate and margin: this screen is for the supervisor and the MD only. 0.1.0 (A7): a short-shelf
+// hold also lists each short batch the approval accepts, with its days left against the customer's minimum and billing's
+// reason (ShortShelfPanel).
+import { BadgePercent, CalendarClock, MessageSquareQuote, ShieldCheck, Undo2 } from 'lucide-react';
 import { useState } from 'react';
 import { SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
 import { countOf, shortName } from '../../lib/format';
-import { Avatar, Badge, Button, EmptyState, PageHeader, PriorityBadge, Table, TableScroll, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
+import { Avatar, Badge, Button, EmptyState, PageHeader, PriorityBadge, Table, TableScroll, TBody, TD, TH, TextArea, THead, TR, cx } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { grossMargin } from '../../api/adminViews';
-import { useAction, useOrder, useOrders, usePriceReview, useSettings } from '../../hooks/useApi';
-import { usePager } from '../../hooks/usePager';
-import { formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { useAction, useOrder, usePriceReview, useSettings } from '../../hooks/useApi';
+import { useOrderPage, useSettled } from '../../hooks/usePagedLists';
+import { text, useListFilters } from '../../hooks/useListFilters';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { usePageState, useStayOnLastPage } from '../../hooks/usePager';
+import { formatINR, formatQty } from '../../lib/format';
+import { formatRate } from '../../lib/rate';
+import { formatBusinessDate, formatInstant } from '../../lib/time';
 import { useAdminActions } from '../../hooks/useAdminActions';
-import { DISCOUNT_REASON_LABEL, LEVEL_LABEL, RATE_REASON_LABEL, limitText } from '../../domain/pricing';
+import { DISCOUNT_REASON_LABEL, RATE_REASON_LABEL, limitText } from '../../domain/pricing';
+import { dayWords, shortShelfFromCheck, shortShelfFromOrder, shortShelfHold, type ShortShelfLine } from '../../domain/batchChoice';
 import type { OrderView } from '../../domain/views';
 import { toast } from '../../store/toast';
 import { CARD_PAGE_SIZES, DecisionGridSkeleton } from './CreditOverrides';
+import { useLevelName } from '../../hooks/usePriceLevels';
 
 const NO_ORDERS: OrderView[] = [];
 
-// The orders in PRICE_HOLD are a bounded queue, held whole and paged here (ten cards a page by default: each reads its
-// order and a price review). A decided order leaves the queue and the page stays on the last one there is.
+// The orders in PRICE_HOLD, a page at a time from the server (ten cards a page by default: each reads its order and a price
+// review), newest first, with the server's search on order number or customer in the address (29 Nov 2026: the queue was read
+// whole, up to 1,000 orders, and paged here). A decided order leaves the queue and the page stays on the last one there is.
 export default function PriceApprovals() {
-  const { data, isLoading, error, refetch } = useOrders(['PRICE_HOLD']);
-  const holds = data ?? NO_ORDERS;
-  const pager = usePager(holds, '', CARD_PAGE_SIZES[0]);
+  const f = useListFilters({ q: text() });
+  const search = useSettled(f.values.q.trim());
+  const pages = usePageState(search, CARD_PAGE_SIZES[0]);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderPage({ page: pages.page, limit: pages.pageSize, status: 'PRICE_HOLD', search });
+  const holds = data?.rows ?? NO_ORDERS;
+  const total = data?.total ?? 0;
+  useStayOnLastPage(pages, total, !!data && !isPlaceholderData && holds.length === 0);
   return (
     <div>
       <PageHeader
@@ -35,24 +50,47 @@ export default function PriceApprovals() {
         title="Price approvals"
         subtitle="Orders whose rates or discount need you: a cut beyond the allowed %, a line below cost, or a discount above billing's limit. Stock stays reserved while you decide."
       />
+      {(total > 0 || search) && (
+        <SearchFilterBar
+          className="mb-4"
+          search={{ value: f.values.q, onChange: (v) => f.set('q', v), placeholder: 'Order number or customer', label: 'Search the orders waiting for price approval' }}
+          count={{ total: isLoading ? null : total, capped: data?.capped, noun: ['order', 'orders'] }}
+          onClear={f.clear}
+          keysName="Price approvals"
+        />
+      )}
       {isLoading ? (
         <DecisionGridSkeleton />
       ) : error && !data ? (
         <LoadFailed error={error} onRetry={refetch} what="the orders waiting for price approval" />
       ) : holds.length === 0 ? (
-        <EmptyState
-          icon={BadgePercent}
-          title="No orders waiting for price approval"
-          description="Nothing needs your sign-off. When billing cuts a rate beyond the allowed %, sells a line below cost or gives a discount above its limit, the order waits here for you."
-        />
+        search ? (
+          <FilteredEmpty filtered noun="orders" onClear={f.clear} empty={{ title: 'No orders waiting for price approval' }} />
+        ) : (
+          <EmptyState
+            icon={BadgePercent}
+            title="No orders waiting for price approval"
+            description="Nothing needs your sign-off. When billing cuts a rate beyond the allowed %, sells a line below cost or gives a discount above its limit, the order waits here for you."
+          />
+        )
       ) : (
         <div className="relative">
           <div className="grid gap-5 xl:grid-cols-2">
-            {pager.rows.map((o) => (
+            {holds.map((o) => (
               <PriceHoldCard key={o.id} order={o} />
             ))}
           </div>
-          <Pagination {...pager.bar} pageSizeOptions={CARD_PAGE_SIZES} noun="orders" />
+          <Pagination
+            page={pages.page}
+            pageSize={pages.pageSize}
+            total={total}
+            more={data?.capped}
+            onPageChange={pages.setPage}
+            onPageSizeChange={pages.setPageSize}
+            loading={isFetching && !isLoading}
+            pageSizeOptions={CARD_PAGE_SIZES}
+            noun="orders"
+          />
         </div>
       )}
     </div>
@@ -60,6 +98,7 @@ export default function PriceApprovals() {
 }
 
 function PriceHoldCard({ order }: { order: OrderView }) {
+  const levelName = useLevelName();
   const admin = useAdminActions();
   const actor = useActor();
   const { data: settings } = useSettings();
@@ -76,6 +115,9 @@ function PriceHoldCard({ order }: { order: OrderView }) {
   const reject = useAction(() => admin.rejectPrice(order.id, note, actor.id));
   const canDecide = actor.heldCan(DESK_ACCESS.priceDecide);
   const check = review?.check;
+  // 0.1.0 (A7): the short-shelf lines, from the review's re-run check (the batches the approval will record), else from the
+  // order's lines for someone who may not read the review (it carries cost)
+  const shortShelf = check ? shortShelfFromCheck(check, o) : full && shortShelfHold(o) ? shortShelfFromOrder(full) : [];
   // Gross margin over the lines whose cost is known (before tax): the review carries cost only for those who may see it
   const margin = check ? grossMargin(check.lines.map((l) => ({ rate: l.rate, cost: l.cost, qty: lineOf(l)?.requestedQty ?? 0 }))) : null;
 
@@ -86,11 +128,11 @@ function PriceHoldCard({ order }: { order: OrderView }) {
           <div className="flex items-center gap-2">
             <span className="font-mono font-semibold">{order.orderNo}</span>
             <PriorityBadge priority={order.priority} />
-            <Badge tone="slate">{LEVEL_LABEL[order.priceLevel]}</Badge>
+            <Badge tone="slate">{levelName(order.priceLevel)}</Badge>
           </div>
           <div className="text-lg font-semibold tracking-tight text-slate-900">{order.customer.name}</div>
           <div className="text-xs text-slate-600">
-            {countOf(order.itemCount ?? order.items.length, 'line')} · {order.deliveryRequired ? 'route delivery' : 'counter pickup'} · {formatDateTime(order.updatedAt)}
+            {countOf(order.itemCount ?? order.items.length, 'line')} · {order.deliveryRequired ? 'route delivery' : 'counter pickup'} · {formatInstant(order.updatedAt)}
           </div>
         </div>
         <div className="text-right">
@@ -105,6 +147,9 @@ function PriceHoldCard({ order }: { order: OrderView }) {
             <li key={r}>• {r}</li>
           ))}
         </ul>
+
+        {/* 0.1.0 (A7): the short-shelf batches this approval accepts, each for its line (priceApproval.shortShelf) */}
+        <ShortShelfPanel lines={shortShelf} fromOrderOnly={!check} />
 
         {!seesCost ? (
           <p className="rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-600 ring-1 ring-slate-200/70">
@@ -140,11 +185,11 @@ function PriceHoldCard({ order }: { order: OrderView }) {
                           )}
                         </TD>
                         <TD numeric>
-                          {l.listPrice != null ? formatINR(l.listPrice) : '—'}
-                          <div className="text-slate-600">{l.source === 'CUSTOMER' ? 'customer' : l.source === 'LEVEL' ? 'list' : 'none'}</div>
+                          {l.listPrice != null ? formatRate(l.listPrice) : '—'}
+                          <div className="text-slate-600">{l.priceLabel || (l.source === 'NONE' ? 'none' : l.source === 'LEVEL' ? 'list' : 'customer')}</div>
                         </TD>
                         <TD numeric className="font-semibold">
-                          {formatINR(l.rate)}
+                          {formatRate(l.rate)}
                           {l.deviationPct != null && l.deviationPct !== 0 && <div className={l.cutHold ? 'text-rose-700' : 'text-slate-600'}>{l.deviationPct > 0 ? '+' : ''}{l.deviationPct}%</div>}
                         </TD>
                         <TD numeric>{l.cost ? formatINR(l.cost) : '—'}</TD>
@@ -192,7 +237,7 @@ function PriceHoldCard({ order }: { order: OrderView }) {
           <>
             <label className="block">
               <span className="label">Decision note (logged)</span>
-              <textarea className="input" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Clearance stock agreed with the MD" />
+              <TextArea minRows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Clearance stock agreed with the MD" />
             </label>
             <div className="flex flex-wrap justify-end gap-2">
               <Button
@@ -220,6 +265,50 @@ function PriceHoldCard({ order }: { order: OrderView }) {
           <p className="text-xs text-slate-600">Only the supervisor approves or rejects prices.</p>
         )}
       </div>
+    </section>
+  );
+}
+
+/**
+ * 0.1.0 (A7): a short-shelf hold's lines, so the supervisor sees what the approval accepts: each line's item, the batch
+ * billing chose (with its lot), its expiry and days left against the customer's minimum, and billing's reason. Approving
+ * records each batch for its line (the service's priceApproval.shortShelf, from its own re-run check: the approve route takes
+ * the note alone), so that batch is not held again; another batch on the line would be. Never a cost.
+ */
+export function ShortShelfPanel({ lines, fromOrderOnly = false }: { lines: readonly ShortShelfLine[]; fromOrderOnly?: boolean }) {
+  if (lines.length === 0) return null;
+  return (
+    <section className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-sm text-amber-950" aria-label="Short shelf life">
+      <div className="mb-1 flex flex-wrap items-center gap-2">
+        <CalendarClock className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <b>Short shelf life</b>
+        <span className="text-xs text-amber-900">Approving accepts each batch below for its line; another batch on the line would be held again.</span>
+      </div>
+      <ul className="divide-y divide-amber-200/70">
+        {lines.map((l) => (
+          <li key={l.lineId ?? l.itemName} className="py-2 first:pt-1 last:pb-0">
+            <div className="break-words font-semibold text-slate-900">{l.itemName}</div>
+            {l.batch ? (
+              <div className="text-xs text-slate-700">
+                Batch <span className="font-mono">{l.batch}</span>
+                {l.expiryDate && `, expires ${formatBusinessDate(l.expiryDate)}`}
+              </div>
+            ) : (
+              <div className="text-xs text-slate-700">The batch billing chose (named in the reasons above)</div>
+            )}
+            {l.daysLeft != null && (
+              <div className="text-xs font-semibold text-rose-700">
+                {dayWords(l.daysLeft)} left{l.minShelfLifeDays ? `; the customer takes at least ${dayWords(l.minShelfLifeDays)}` : ''}
+              </div>
+            )}
+            {l.daysLeft == null && l.minShelfLifeDays ? <div className="text-xs text-slate-700">The customer takes at least {dayWords(l.minShelfLifeDays)}</div> : null}
+            <div className={cx('mt-0.5 break-words text-xs', l.shelfNote ? 'text-slate-800' : 'text-rose-700')}>
+              Billing&rsquo;s reason: {l.shelfNote ? <q>{l.shelfNote}</q> : 'none given'}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {fromOrderOnly && <p className="mt-1 text-xs text-amber-900">The price check with each batch&rsquo;s days left needs the cost permission; the reasons above name them.</p>}
     </section>
   );
 }

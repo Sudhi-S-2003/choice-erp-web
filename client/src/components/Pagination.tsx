@@ -32,6 +32,8 @@ export interface PaginationProps {
   pageSizeOptions?: readonly number[];
   /** More rows exist past `total` (a cursor list not read to the end): "of 200+", and Next stays on. */
   more?: boolean;
+  /** Pages are turned one at a time, the total being known (a list too deep to jump into: a report of thousands of rows). */
+  stepOnly?: boolean;
   /** The next page is on its way: the buttons wait. */
   loading?: boolean;
   /** What the rows are, plural: "orders". */
@@ -88,6 +90,7 @@ export function Pagination({
   onPageSizeChange,
   pageSizeOptions = PAGE_SIZE_OPTIONS,
   more = false,
+  stepOnly = false,
   loading = false,
   noun = 'items',
   keyboard = true,
@@ -209,9 +212,10 @@ export function Pagination({
                 <span className="pager-label">Prev</span>
               </button>
             </Tooltip>
-            {more ? (
+            {more || stepOnly ? (
               <span className="px-2 tabular-nums">
                 Page <b className="text-slate-900">{num(current)}</b>
+                {!more && ` of ${pagesText}`}
               </span>
             ) : (
               pageList(current, pages).map((p, i) =>

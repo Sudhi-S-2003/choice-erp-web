@@ -3,50 +3,24 @@
 // trip is released (or a counter sale paid); here they are read, downloaded and, when a registration failed, tried again.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, FileJson, QrCode, RefreshCw, Truck } from 'lucide-react';
-import QRCode from 'qrcode';
-import { useEffect, useState } from 'react';
-import type { ApiEInvoice, ApiEwayBill } from '../../api/compliance';
+import { useState } from 'react';
 import { isApiError } from '../../api/errors';
 import { allows } from '../../auth/can';
 import { LoadFailed } from '../../components/messages';
 import { ROUTES } from '../../auth/routes.generated';
-import { Badge, MappedBadge, Button, type Tone } from '../../components/ui';
+import { Badge, MappedBadge, Button } from '../../components/ui';
 import { LIVE, useAction } from '../../hooks/useApi';
 import { saveFile } from '../../lib/csv';
-import { formatDate, formatDateTime } from '../../lib/format';
+import { formatBusinessDate, formatInstant } from '../../lib/time';
 import { useSession } from '../../auth/session';
 import { toast } from '../../store/toast';
+import { EINVOICE_LOOK, EWAY_LOOK, EInvoiceDialog, EwayBillDialog, SignedQrImage } from './StatutoryDialogs';
 
 const loadLive = () => import('../../api/billingLive');
 
-const EINVOICE_STATUS: Record<ApiEInvoice['status'], { label: string; tone: Tone }> = {
-  GENERATED: { label: 'Registered', tone: 'emerald' },
-  PENDING_RETRY: { label: 'Waiting to register', tone: 'amber' },
-  DEAD_LETTER: { label: 'Registration failed', tone: 'rose' },
-  NOT_APPLICABLE: { label: 'Not needed (no buyer GSTIN)', tone: 'slate' },
-  CANCELLED: { label: 'Cancelled', tone: 'slate' },
-};
-const EWAY_STATUS: Record<ApiEwayBill['status'], { label: string; tone: Tone }> = {
-  ACTIVE: { label: 'Active', tone: 'emerald' },
-  PART_A: { label: 'Part A only (no vehicle yet)', tone: 'amber' },
-  PENDING_RETRY: { label: 'Waiting to generate', tone: 'amber' },
-  DEAD_LETTER: { label: 'Generation failed', tone: 'rose' },
-  EXPIRED: { label: 'Expired', tone: 'slate' },
-  CANCELLED: { label: 'Cancelled', tone: 'slate' },
-};
-
-/** The signed QR as a picture (the same string the IRP signed; a sandbox stand-in on staging). */
-function SignedQr({ value }: { value: string }) {
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    void QRCode.toDataURL(value, { errorCorrectionLevel: 'M', margin: 1, width: 176 }).then((url) => live && setSrc(url));
-    return () => {
-      live = false;
-    };
-  }, [value]);
-  return src ? <img src={src} alt="Signed e-Invoice QR code" className="h-36 w-36 rounded-lg border border-slate-200 bg-white p-1" /> : <div className="h-36 w-36 rounded-lg bg-slate-100" aria-hidden="true" />;
-}
+// The statuses as the register and the document dialogs show them (StatutoryDialogs.tsx)
+const EINVOICE_STATUS = EINVOICE_LOOK;
+const EWAY_STATUS = EWAY_LOOK;
 
 /** A document read: its row, none (no row for the order, or a 404), or the failure. */
 interface Settled<T> {
@@ -86,6 +60,8 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
   const retryInvoice = useAction(async () => (await loadLive()).retryEInvoice(data!.einvoice!.id));
   const retryEway = useAction(async () => (await loadLive()).retryEwayBill(data!.eway!.id));
   const [busy, setBusy] = useState<string | null>(null);
+  // Web 0.1.0: either document opens in full (cancel within the window, Part B, extend, history)
+  const [openDoc, setOpenDoc] = useState<{ kind: 'einvoice' | 'eway'; id: string } | null>(null);
 
   if (!live) return null;
   const safe = invoiceNo.replace(/[^A-Za-z0-9-]+/g, '-');
@@ -141,7 +117,14 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold text-slate-900">e-Invoice</span>
                   <MappedBadge map={EINVOICE_STATUS} value={e.status} />
+                  {can('GET /compliance/einvoices/:id') && (
+                    <Button size="sm" variant="ghost" offline="ok" onClick={() => setOpenDoc({ kind: 'einvoice', id: e.id })} aria-label={`e-Invoice of ${invoiceNo}: details and cancel`}>
+                      Details
+                    </Button>
+                  )}
                 </div>
+                {/* P9: the invoice's business date as the service stores it, never worked out from the moment */}
+                <div className="text-xs text-slate-700">Invoice date {formatBusinessDate(e.invoiceDate)}</div>
                 {e.irn && (
                   <div className="text-xs text-slate-700">
                     IRN <span className="break-all font-mono">{e.irn}</span>
@@ -150,11 +133,11 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
                 {e.ackNo && (
                   <div className="text-xs text-slate-700">
                     Ack no <span className="font-mono">{e.ackNo}</span>
-                    {e.ackDate && ` · ${formatDateTime(e.ackDate)}`}
+                    {e.ackDate && ` · ${formatInstant(e.ackDate)}`}
                   </div>
                 )}
                 {e.lastError && (e.status === 'PENDING_RETRY' || e.status === 'DEAD_LETTER') && <div className="text-xs text-rose-700">Last attempt: {e.lastError}</div>}
-                {e.status === 'PENDING_RETRY' && e.nextAttemptAt && <div className="text-xs text-slate-600">Next attempt {formatDateTime(e.nextAttemptAt)}</div>}
+                {e.status === 'PENDING_RETRY' && e.nextAttemptAt && <div className="text-xs text-slate-600">Next attempt {formatInstant(e.nextAttemptAt)}</div>}
                 {(e.status === 'PENDING_RETRY' || e.status === 'DEAD_LETTER') && can('POST /compliance/einvoices/:id/retry') && (
                   <Button size="sm" variant="secondary" offline="pause" busy={retryInvoice.isPending} busyLabel="Queuing…" onClick={() => retryInvoice.mutate(undefined, { onSuccess: () => (toast.info(`e-Invoice for ${invoiceNo} queued to register again.`), refresh()) })}>
                     <RefreshCw className="h-4 w-4" /> Try registering again
@@ -171,11 +154,16 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold text-slate-900">e-Way Bill</span>
                   <MappedBadge map={EWAY_STATUS} value={w.status} />
+                  {can('GET /compliance/eway-bills/:id') && (
+                    <Button size="sm" variant="ghost" offline="ok" onClick={() => setOpenDoc({ kind: 'eway', id: w.id })} aria-label={`e-Way Bill of ${invoiceNo}: details, vehicle, extend and cancel`}>
+                      Details
+                    </Button>
+                  )}
                 </div>
                 {w.ewbNo && (
                   <div className="text-xs text-slate-700">
                     EWB no <span className="font-mono">{w.ewbNo}</span>
-                    {w.validUpto && ` · valid until ${formatDate(w.validUpto)}`}
+                    {w.validUpto && ` · valid until ${formatBusinessDate(w.validUpto)}`}
                   </div>
                 )}
                 {w.partB?.vehicleNo && <div className="text-xs text-slate-700">Vehicle {w.partB.vehicleNo}</div>}
@@ -214,9 +202,11 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
               )}
             </div>
           </div>
-          {e?.signedQr && e.status === 'GENERATED' && <SignedQr value={e.signedQr} />}
+          {e?.signedQr && e.status === 'GENERATED' && <SignedQrImage value={e.signedQr} />}
         </div>
       )}
+      <EInvoiceDialog id={openDoc?.kind === 'einvoice' ? openDoc.id : null} onClose={() => setOpenDoc(null)} onOpenEway={(id) => setOpenDoc({ kind: 'eway', id })} />
+      <EwayBillDialog id={openDoc?.kind === 'eway' ? openDoc.id : null} onClose={() => setOpenDoc(null)} />
     </section>
   );
 }

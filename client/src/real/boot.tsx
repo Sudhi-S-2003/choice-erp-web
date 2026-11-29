@@ -4,6 +4,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import { isApiError } from '../api/errors';
+import { forgetPages } from '../api/paging';
 import { useSession, wireSession } from '../auth/session';
 import { RouteErrorScreen } from '../components/ErrorScreen';
 import { loadConfig } from '../config';
@@ -40,7 +41,10 @@ export async function bootReal() {
   });
 
   // Every cached answer belongs to one person and one book
-  wireSession(() => queryClient.clear());
+  wireSession(() => {
+    queryClient.clear();
+    forgetPages();
+  });
 
   // A data router, so a screen with unsaved typing can ask before the person leaves it (useBlocker). RealApp keeps its own
   // <Routes> inside, chosen by the session's state.

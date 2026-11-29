@@ -1,14 +1,13 @@
-// Stage 7's live layer without a server: the e-mail, analytics, scan, Tally and compliance clients send exactly what each
-// service takes (paths, query keys, bodies, the multipart upload, blob downloads), and their answers become the screens'
-// views without casts: missing cost stays null, a live-only status gets its label, a nightly check still waiting shows so.
+// Stage 7's live layer without a server: the analytics, scan, Tally and compliance clients send exactly what each service
+// takes (paths, query keys, bodies, the multipart upload, blob downloads), and their answers become the screens' views
+// without casts: missing cost stays null, a live-only status gets its label, a nightly check still waiting shows so. The
+// e-mail layer moved to the template engine's API in release 0.1.0 (P8): api/emailEngine.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
 import { toActivityView, toDashboardView, toReportView } from './analyticsViews';
-import { downloadReportCsv, getActivity, getDashboard, getReport, type ApiDashboard } from './analytics';
+import { CARD_KEYS, downloadReportCsv, getActivityPage, getDashboard, getReportPage, type ApiCard, type ApiDashboard } from './analytics';
 import { configureClient, fileNameOf } from './client';
 import { findOrderEInvoice } from './compliance';
-import { getOutbox, noticeBody, requeueEmails, updateCustomerEmail, updateEmailSettings } from './email';
-import { toEmailMessageView, toNoticePreviewView, toOutboxView } from './emailViews';
 import { analyseDocument, convertToBill, uploadDocument } from './scan';
 import { toScanDetail, toScanRow } from './scanViews';
 import { getTallyChip, startNightly } from './tally';
@@ -30,100 +29,13 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-// ---------------------------------------------------------------- e-mail
-
-const row = (over: Record<string, unknown> = {}) => ({
-  id: 'm1',
-  messageNo: 'MSG-00204/26-27',
-  event: 'NOTICE',
-  customerId: 'cust-003',
-  recipientUserId: null,
-  to: null,
-  subject: 'Holiday',
-  attachments: [{ kind: 'RECEIPT_PDF', name: 'Receipt.pdf', refId: 'r1' }],
-  status: 'SKIPPED',
-  reason: 'No e-mail address on file for this customer',
-  attempts: 0,
-  nextAttemptAt: null,
-  triggeredBy: 'usr-anjali',
-  createdAt: '2026-11-11T08:16:18.794Z',
-  customerName: 'Fresh Mart',
-  triggeredByName: 'Anjali M',
-  ...over,
-});
-const SENDER = { name: 'postal', configured: true, allowList: { addresses: 1, domains: 0 } };
-
-describe('e-mail', () => {
-  it('reads page 1 with the counts, then follows the cursor with the same filter', async () => {
-    answer({ items: [row()], pagination: { totalItems: 140, totalPages: 2, currentPage: 1, limit: 100, hasNextPage: true, hasPrevPage: false }, nextCursor: 'abc', counts: { SKIPPED: 13, BOUNCED: 2 }, allMessages: 147, sender: SENDER });
-    answer({ items: [row({ id: 'm2', status: 'BOUNCED' })], pagination: { limit: 100, totalItems: null }, nextCursor: null, counts: null, allMessages: null, sender: SENDER });
-    const o = await getOutbox({ status: ['SKIPPED', 'BOUNCED'], event: 'NOTICE', search: ' holiday ' }, 2);
-    expect(urlOf(0).searchParams.get('status')).toBe('SKIPPED,BOUNCED');
-    expect(urlOf(0).searchParams.get('page')).toBe('1');
-    expect(urlOf(0).searchParams.get('search')).toBe('holiday');
-    expect(urlOf(1).searchParams.get('cursor')).toBe('abc');
-    expect(urlOf(1).searchParams.get('page')).toBeNull();
-    expect(urlOf(1).searchParams.get('event')).toBe('NOTICE');
-    expect(init().headers).toMatchObject({ 'X-Company-Id': 'FS' });
-    const v = toOutboxView(o);
-    expect(v.rows.map((r) => r.status)).toEqual(['SKIPPED', 'BOUNCED']);
-    expect(v.counts).toEqual({ SKIPPED: 13, BOUNCED: 2 });
-    expect(v.total).toBe(147);
-    expect(v.more).toBe(false);
-    expect(v.sender.allowList).toEqual({ addresses: 1, domains: 0 });
-  });
-
-  it('a staff alert goes to the person named in its merge fields; there is no attempt ceiling', () => {
-    const m = toEmailMessageView({
-      ...row({ event: 'STAFF_ALERT', customerId: null, customerName: null, status: 'NOT_SENT' }),
-      fromName: 'Choice',
-      fromAddress: 'no-reply@x',
-      replyTo: '',
-      body: 'Hello',
-      context: { staffName: 'Divya R' },
-      history: [{ at: '2026-11-11T08:15:53.799Z', status: 'QUEUED', note: null }],
-      refs: {},
-      podPhotoUrl: null,
-      orderNo: null,
-      invoiceNo: null,
-    } as Parameters<typeof toEmailMessageView>[0]);
-    expect(m.toName).toBe('Divya R');
-    expect(m.maxAttempts).toBeNull();
-    expect(m.replyTo).toBeNull();
-  });
-
-  it('settings send exactly the seven fields, the known switches only', async () => {
-    answer({ senderName: 'A', senderAddress: 'a@x', replyTo: 'r@x', footer: '', events: {}, creditWarnPct: 80, overdueDays: [7], updatedAt: null, sender: SENDER });
-    await updateEmailSettings({ senderName: ' A ', senderAddress: 'a@x', replyTo: 'r@x', footer: '', events: { NOTICE: false, STAFF_ALERT: true }, creditWarnPct: 80, overdueDays: [7, 15] });
-    expect(init().method).toBe('PUT');
-    expect(sent()).toEqual({ senderName: 'A', senderAddress: 'a@x', replyTo: 'r@x', footer: '', events: { NOTICE: false, STAFF_ALERT: true }, creditWarnPct: 80, overdueDays: [7, 15] });
-  });
-
-  it('a notice sends only its own audience list; a requeue de-duplicates its ids', async () => {
-    expect(noticeBody({ title: ' Hi ', body: ' x ', audience: { kind: 'TYPES', types: ['HORECA', 'HORECA'] } })).toEqual({ title: 'Hi', body: 'x', audience: { kind: 'TYPES', types: ['HORECA'] } });
-    answer({ requeuedCount: 1, requeued: 1 });
-    expect(await requeueEmails(['m1', 'm1'])).toEqual({ requeued: 1 });
-    expect(sent()).toEqual({ ids: ['m1'] });
-  });
-
-  it('a blank customer address clears it (null, never "")', async () => {
-    answer({ customerId: 'c1', email: null, updatedAt: '' });
-    expect(await updateCustomerEmail('c1', '  ')).toEqual({ email: null });
-    expect(urlOf().pathname).toBe('/api/customers/c1/email');
-    expect(sent()).toEqual({ email: null });
-  });
-
-  it('a notice preview names only the sampled customers without an address, and says it is a sample', () => {
-    const v = toNoticePreviewView({ matchingCustomerCount: 30, withEmailCount: 25, subject: 's', body: 'b', sample: [{ customerId: 'a', name: 'A', hasEmail: false }, { customerId: 'b', name: 'B', hasEmail: true }] });
-    expect(v).toMatchObject({ total: 30, withEmail: 25, sampleCustomer: 'B', skippedNames: ['A'], skippedPartial: true });
-  });
-});
-
 // ---------------------------------------------------------------- analytics
 
 const dashboard = (cost: boolean): ApiDashboard => {
   const margin = cost ? { revenue: 100, cost: 80, margin: 20, pct: 20 } : undefined;
+  const ok: ApiCard = { state: 'OK', asOf: '2026-11-17T05:00:00.000Z', cached: false, message: null };
   return {
+    cards: Object.fromEntries(CARD_KEYS.filter((k) => cost || k !== 'margin').map((k) => [k, ok])),
     today: '2026-11-17',
     from: '2026-11-01',
     to: '2026-11-17',
@@ -136,15 +48,16 @@ const dashboard = (cost: boolean): ApiDashboard => {
     ageing: [{ key: 'CURRENT', label: 'Not yet due', amount: 5, bills: 1 }],
     topRisk: [{ customer: { id: 'c', name: 'C', creditLimit: 10, currentOutstanding: 20 }, overdueAmount: 5, oldestOverdueDays: 9 }],
     byOwner: [],
-    flow: { byStatus: { DELIVERED: 2, SOMETHING_NEW: 1 }, stageTimes: { billedToVerified: { minutes: null, orders: 0 }, verifiedToDispatched: { minutes: null, orders: 0 }, dispatchedToDelivered: { minutes: null, orders: 0 } }, onTime: { delivered: 0, onTime: 0, late: 0, pct: null } },
+    flow: { byStatus: { DELIVERED: 2, SOMETHING_NEW: 1 }, byStatusCapped: [], stageTimes: { billedToVerified: { minutes: null, orders: 0 }, verifiedToDispatched: { minutes: null, orders: 0 }, dispatchedToDelivered: { minutes: null, orders: 0 } }, onTime: { delivered: 0, onTime: 0, late: 0, pct: null } },
     godowns: [{ godown: { id: 'g', name: 'Main' }, stockValue: cost ? 10 : undefined, nearExpiryBatches: 1 }],
     lowStock: [],
+    lowStockCapped: false,
     fleet: { vehicles: 4, tripsOnRoad: 0, tripsStaged: 0, tripsLoading: 0, tripsClosedToday: 0, kmToday: 0, cashWithDrivers: 0, cashWithCollectors: 0, custody: [] },
-    staff: { billing: [{ user: { id: 'u', name: 'Anjali M' }, orders: 1, invoices: 1, value: 1 }], checkers: [], drivers: [] },
-    exceptions: { tripOverrides: { count: 0, added: 0, removed: 0, moved: 0 }, locationMismatches: { count: 0, latest: [] }, creditOverrides: { count: 0, value: 0 }, discrepancies: [{ reason: 'SHORTAGE', count: 1 }], damage: [], cashVariance: { closings: 0, withVariance: 0, shortage: 0, excess: 0 }, creditHolds: 0 },
+    staff: { billing: [{ user: { id: 'u', name: 'Anjali M' }, orders: 1, invoices: 1, value: 1 }], checkers: [], drivers: [], capped: false },
+    exceptions: { tripOverrides: { count: 0, added: 0, removed: 0, moved: 0 }, locationMismatches: { count: 0, latest: [] }, creditOverrides: { count: 0, value: 0 }, passedUnderAllowance: { count: 3, value: 12500 }, discrepancies: [{ reason: 'SHORTAGE', count: 1 }], damage: [], cashVariance: { closings: 0, withVariance: 0, shortage: 0, excess: 0 }, creditHolds: 0 },
     purchase: { payables: 0, payablesOverdue: 0, overdueSuppliers: 0, payablesAgeing: [], posAwaitingApproval: 1, grnsAwaitingInspection: 0, billsAwaitingAcceptance: 0, countsAwaitingApproval: 0 },
-    returns: { gross: 0, returns: 0, net: 0, pct: null, byKind: [], awaitingApproval: 0, awaitingApprovalValue: 0, withGodown: 0, notReceivedOpen: 0, onAccount: 0 },
-    stockDocs: { adjustments: { count: 0, auto: 0 }, writeOffs: { count: 0 }, releases: { count: 0 }, waiting: 0, manual: [] },
+    returns: { gross: 0, returns: 0, net: 0, pct: null, byKind: [], awaitingApproval: 0, awaitingApprovalValue: 0, withGodown: 0, notReceivedOpen: 0, notReceivedOpenCapped: false, onAccount: 0 },
+    stockDocs: { adjustments: { count: 0, auto: 0 }, writeOffs: { count: 0 }, releases: { count: 0 }, waiting: 0, manualCapped: false, manual: [] },
     cash: { officeBalance: 0, inDrawer: 0, withDrivers: 0, withCollectors: 0, fromClosings: 0, toMd: 0, toMdVouchers: 0, deposited: 0, withdrawn: 0, petty: 0, refunds: 0 },
   };
 };
@@ -178,6 +91,33 @@ describe('analytics', () => {
     expect(urlOf().searchParams.get('period')).toBe('TODAY');
   });
 
+  it('carries the bills passed under the supervisor’s allowance (0.1.0, S2) apart from the overrides, with or without cost', async () => {
+    expect(toDashboardView(dashboard(false)).exceptions.passedUnderAllowance).toEqual({ count: 3, value: 12500 });
+    answer(dashboard(true));
+    const d = toDashboardView(await getDashboard('MTD'));
+    expect(d.exceptions.passedUnderAllowance).toEqual({ count: 3, value: 12500 });
+    expect(d.exceptions.creditOverrides).toEqual({ count: 0, value: 0 });
+  });
+
+  it('a card whose service did not answer keeps the others: its figures are blank, and the card says so', async () => {
+    const d = dashboard(true);
+    answer({ ...d, cards: { ...d.cards, flow: { ...d.cards.flow, state: 'UNAVAILABLE', message: 'down' } }, flow: null, exceptions: { ...d.exceptions, creditHolds: null }, staff: null, purchase: { ...d.purchase, payables: null } });
+    const v = toDashboardView(await getDashboard('MTD'));
+    expect(v.cards.flow?.state).toBe('UNAVAILABLE');
+    expect(v.flow.byStatus).toEqual({});
+    expect(v.exceptions.creditHolds).toBe(0);
+    expect(v.exceptions.passedUnderAllowance.count).toBe(3);
+    expect(v.kpis.salesMtd).toBe(2);
+  });
+
+  it('refuses a dashboard answer without the allowance figure: the service always sends it', async () => {
+    const full = dashboard(true);
+    const exceptions: Record<string, unknown> = { ...full.exceptions };
+    delete exceptions.passedUnderAllowance;
+    answer({ ...full, exceptions });
+    await expect(getDashboard('MTD')).rejects.toThrow();
+  });
+
   it('a report pages by 100 and sends no actor; the margin grouping only for the margin report', async () => {
     const page = (n: number, next: boolean) => ({
       id: 'MARGIN',
@@ -196,12 +136,14 @@ describe('analytics', () => {
       byOwner: null,
     });
     answer(page(1, true));
-    answer(page(2, false));
-    const r = toReportView(await getReport({ reportId: 'MARGIN', from: '2026-11-01', to: '2026-11-17', marginBy: 'BRAND' }, 2));
+    await getReportPage({ reportId: 'MARGIN', from: '2026-11-01', to: '2026-11-17', marginBy: 'BRAND' }, 1, 100);
+    // A later page carries no totals, cards or notes: page 1's are kept
+    answer({ ...page(2, false), totals: null, summary: null, notes: null, byOwner: null, reconciliation: null });
+    const r = toReportView(await getReportPage({ reportId: 'MARGIN', from: '2026-11-01', to: '2026-11-17', marginBy: 'BRAND' }, 2, 100));
     expect(urlOf(0).searchParams.get('marginBy')).toBe('BRAND');
     expect(urlOf(0).searchParams.get('actorId')).toBeNull();
     expect(urlOf(1).searchParams.get('page')).toBe('2');
-    expect(r.rows).toHaveLength(2);
+    expect(r.rows).toHaveLength(1);
     expect(r).toMatchObject({ totalRows: 101, more: false, totals: { margin: 3 } });
     expect(r.summary[0]).not.toHaveProperty('hint');
   });
@@ -219,11 +161,12 @@ describe('analytics', () => {
 
   it('the activity log keeps page 1 totals and falls back for an unknown area or role', async () => {
     const entry = (id: string, area: string) => ({ id, at: '2026-11-12T12:31:42.724Z', action: 'X', label: 'X', area, detail: '', user: { id: 'u', name: 'U', role: null }, order: null, customer: null, trip: null, receipt: null, batch: null, closing: null, supplier: null, doc: { kind: null, id: 'd', no: 'D-1' }, vehicle: null, fromTrip: null, statusFrom: null, statusTo: 'BOGUS' });
-    answer({ items: [entry('a', 'STAFF')], pagination: { totalItems: 2, totalPages: 1, currentPage: 1, limit: 100, hasNextPage: true, hasPrevPage: false }, nextCursor: 'c1', total: 1452, byArea: { STAFF: 349, NOPE: 1 } });
-    answer({ items: [entry('b', 'NEW_AREA')], pagination: { limit: 100, totalItems: null }, nextCursor: null, total: null, byArea: null });
-    const v = toActivityView(await getActivity({ q: ' order ' }, 2));
+    answer({ items: [entry('a', 'STAFF')], pagination: { totalItems: 1000, totalPages: 10, currentPage: 1, limit: 100, hasNextPage: true, hasPrevPage: false, totalCapped: true }, nextCursor: 'c1', total: 1000, totalCapped: true, byArea: { STAFF: 349, NOPE: 1 }, byAreaCapped: [] });
+    await getActivityPage({ q: ' order ' }, 1, 100);
+    answer({ items: [entry('a', 'STAFF'), entry('b', 'NEW_AREA')], pagination: { totalItems: 102, totalPages: 2, currentPage: 2, limit: 100, hasNextPage: false, hasPrevPage: true, totalCapped: false }, nextCursor: null, total: null, totalCapped: null, byArea: null, byAreaCapped: null });
+    const v = toActivityView(await getActivityPage({ q: ' order ' }, 2, 100));
     expect(urlOf(0).searchParams.get('q')).toBe('order');
-    expect(v).toMatchObject({ total: 1452, matched: 2, more: false, byArea: { STAFF: 349 } });
+    expect(v).toMatchObject({ total: 1000, totalCapped: true, matched: 102, matchedCapped: false, more: false, byArea: { STAFF: 349 } });
     expect(v.rows[1].area).toBe('OTHER');
     expect(v.rows[0].statusTo).toBeNull();
     expect(v.rows[0].doc?.kind).toBeNull();
@@ -290,7 +233,7 @@ describe('scan', () => {
     expect(d.extraction.lines[0]).toMatchObject({ rate: 103, gstRate: 12, raw: line.raw });
     expect(d.extraction.party).toMatchObject({ name: 'Vendor', gstin: '32ZZ' });
     expect(d.extraction.totals).toEqual({ taxable: 103, tax: 12.36, total: 115.36 });
-    expect(d.analysis.priceLevel).toBe('Cash & Carry');
+    expect(d.analysis.priceLevel).toBe('CASH_AND_CARRY');
     expect(d.scannedBy).toBe('Divya R');
     expect(d.status).toBe('READ');
   });
@@ -338,7 +281,7 @@ describe('Tally', () => {
     });
     expect(c.banner).toBeNull();
     expect(c.simulator).toBeNull();
-    expect(c.health.agentLabel).toBe('Agent connected (v1.0.0)');
+    expect(c.health.agentLabel).toBe('Connector connected (v1.0.0)');
     expect(c.counts.QUEUED).toBe(0);
     expect(c.inTally).toEqual({ sent: 5, direct: null });
     expect(c.nightly[0]).toMatchObject({ state: 'FAILED', failedReason: 'No agent connected.', compared: { voucherBuckets: null } });
@@ -348,7 +291,7 @@ describe('Tally', () => {
 
 describe('compliance', () => {
   it("finds the order's invoice (not its credit notes) and reads its signed QR", async () => {
-    const item = (id: string, docType: string) => ({ id, orderId: 'o1', docType, docNo: 'FW-1', status: 'GENERATED', invoiceDate: '', invoiceValue: 142, attempts: 1, isSandbox: true });
+    const item = (id: string, docType: string) => ({ id, orderId: 'o1', docType, docNo: 'FW-1', status: 'GENERATED', invoiceDate: '2026-11-18', invoicedAt: '2026-11-18T05:00:00.000Z', invoiceValue: 142, attempts: 1, isSandbox: true });
     answer({ items: [item('cn1', 'CRN'), item('e1', 'INV')], pagination: { totalItems: 2, limit: 10 }, nextCursor: null });
     answer({ ...item('e1', 'INV'), irn: 'c34c'.repeat(16), ackNo: '261849961269736', signedQr: 'SANDBOX.e30.UNSIGNED', documentNotice: 'SANDBOX: NOT A VALID TAX DOCUMENT' });
     const e = await findOrderEInvoice('o1');
@@ -357,5 +300,18 @@ describe('compliance', () => {
     expect(urlOf(1).pathname).toBe('/api/compliance/einvoices/e1');
     expect(e?.irn).toHaveLength(64);
     expect(e?.signedQr).toBe('SANDBOX.e30.UNSIGNED');
+  });
+
+  it('reads the invoice’s business date and its moment (P9), and refuses an answer without either or with a moment as the date', async () => {
+    const row = { id: 'e1', orderId: 'o1', docType: 'INV', docNo: 'FW-1', status: 'GENERATED', invoiceValue: 142, attempts: 1, isSandbox: true };
+    answer({ items: [{ ...row, invoiceDate: '2026-11-18', invoicedAt: '2026-11-17T18:40:00.000Z' }], pagination: { totalItems: 1, limit: 10 }, nextCursor: null });
+    answer({ ...row, invoiceDate: '2026-11-18', invoicedAt: '2026-11-17T18:40:00.000Z' });
+    const e = await findOrderEInvoice('o1');
+    // 18:40 UTC on 17 Nov is 00:10 on 18 Nov in India: the stored date, never worked out again here
+    expect([e?.invoiceDate, e?.invoicedAt]).toEqual(['2026-11-18', '2026-11-17T18:40:00.000Z']);
+    for (const bad of [{ invoiceDate: '2026-11-18' }, { invoicedAt: '2026-11-17T18:40:00.000Z' }, { invoiceDate: '2026-11-17T18:40:00.000Z', invoicedAt: '2026-11-17T18:40:00.000Z' }]) {
+      answer({ items: [{ ...row, ...bad }], pagination: { totalItems: 1, limit: 10 }, nextCursor: null });
+      await expect(findOrderEInvoice('o1')).rejects.toThrow();
+    }
   });
 });

@@ -20,6 +20,8 @@ export interface LowStockAlert {
 export interface ExpiryAlert {
   batchId: string;
   batchNumber: string;
+  /** S3 A6: the lot (1 for the first), shown as "B-123 (lot 2)" when more than 1. */
+  lot?: number | null;
   itemId: string;
   sku: string;
   name: string;

@@ -9,6 +9,7 @@ import type { GrnView, PoView } from '../domain/purchase';
 import type { ReorderSuggestion } from '../domain/reorder';
 import type { BillFlag, Company, CompanyCode, Godown, IncomingLine, PurchaseBillLine, StockItem, Supplier, User, UserRole } from '../types';
 import type { OrderLookups } from './billingViews';
+import { costQuestionsOf, type BillCostQuestion } from '../domain/costRule';
 import type {
   ApiBill,
   ApiBillCheck,
@@ -29,13 +30,13 @@ import type {
   ApiSupplierLedger,
   ApiUserRef,
 } from './procurement';
+import { round2 } from '../lib/calc';
 
 /** What the purchase adapters join: the desk's loaded masters, plus the supplier list where an answer names only the supplier. */
 export interface PurchaseLookups extends OrderLookups {
   suppliers?: ReadonlyMap<string, ApiSupplier>;
 }
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** A person the answer names: the loaded record when there is one, with the name the answer gives. */
 function userOf(ref: ApiUserRef | null | undefined, id: string | null | undefined, lookups: PurchaseLookups): User | null {
@@ -164,6 +165,13 @@ export const toSupplierView = (s: ApiSupplier): SupplierView => ({
   createdAt: s.createdAt,
   sisterCompany: s.sisterCompany ?? null,
   tallyName: s.tallyName ?? null,
+  bankName: s.bankName ?? null,
+  bankAccountNo: s.bankAccountNo ?? null,
+  bankIfsc: s.bankIfsc ?? null,
+  bankBranch: s.bankBranch ?? null,
+  active: s.active,
+  deactivatedAt: s.deactivatedAt ?? null,
+  deactivateReason: s.deactivateReason ?? null,
   interState: s.interState,
   outstanding: s.outstanding,
   overdue: s.overdue,
@@ -346,7 +354,8 @@ export function toIncomingView(r: ApiIncoming): IncomingView {
     isInterState: r.isInterState,
     lines: r.lines.map((l, i) => {
       const rate = l.rate ?? 0;
-      const taxableAmount = round2(l.qty * rate);
+      // The invoice's own amount; worked out only where the service does not send it
+      const taxableAmount = l.taxableAmount ?? round2(l.qty * rate);
       return {
         lineNo: i + 1,
         lineId: l.lineId,
@@ -423,6 +432,8 @@ export const toBillRowLine = (l: ApiBillRowLine, lookups: PurchaseLookups = {}):
   expectedRate: l.expectedRate ?? null,
   expectedGstRate: l.expectedGstRate,
   item: itemOf({ itemId: l.itemId, name: l.itemName, uom: l.uom, uomPrecision: l.uomPrecision, gstRate: l.gstRate, rate: l.rate }, lookups),
+  costRule: l.costRule ?? null,
+  costRuleReason: l.costRuleReason ?? null,
 });
 
 export function toBillView(b: ApiBill, lookups: PurchaseLookups = {}): BillView {
@@ -473,8 +484,10 @@ export const toExpectedLine = (e: ApiExpectedLine): ExpectedLine => ({
 });
 
 /** The 3-way check of a bill being entered, with the service's own wording of each difference. */
-export const toBillCheck = (c: ApiBillCheck): BillCheck & { flagTexts: string[] } => ({
+/** The preview in the screen's shape; `costQuestions` are the lines that ask the cost rule (S3 A6), with their lots. */
+export const toBillCheck = (c: ApiBillCheck): BillCheck & { flagTexts: string[]; costQuestions: BillCostQuestion[] } => ({
   lines: c.lines.map(toBillLine),
+  costQuestions: costQuestionsOf(c.lines),
   isInterState: c.isInterState,
   subtotal: c.subtotal,
   cgstAmount: c.cgstAmount,

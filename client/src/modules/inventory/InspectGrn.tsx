@@ -6,13 +6,13 @@ import { AlertTriangle, ArrowLeft, CheckCircle2, PackageCheck } from 'lucide-rea
 import { useEffect, useId, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SyncChip } from '../../components/Offline';
-import { Badge, Button, DateField, EmptyState, NumberInput, cx } from '../../components/ui';
+import { Badge, HeroStat, Button, DateField, EmptyState, NumberInput, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useCompanyRules, useReceivingNote } from '../../hooks/useApi';
 import { round3 } from '../../lib/calc';
-import { countOf, daysUntil, formatExpiry, formatQty } from '../../lib/format';
+import { countOf, formatQty } from '../../lib/format';
+import { daysUntil, formatExpiry, isExpired } from '../../lib/time';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
-import { localDate } from '../../domain/orders';
 import { REJECT_REASON_LABEL, type GrnView } from '../../domain/purchase';
 import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
@@ -51,7 +51,8 @@ function evaluate(l: Line, c: Check) {
   if (received > 0 && (!c.batch.trim() || !c.expiry)) errors.push('Batch and expiry from the label');
   if (accepted > received) errors.push('Accepted is more than received');
   if (accepted > open) errors.push(`Only ${formatQty(open, l.item.uomPrecision)} is open on the PO`);
-  if (accepted > 0 && c.expiry && c.expiry < localDate()) errors.push('Expired goods cannot be accepted');
+  // Expired from the expiry date itself, by today's date in India (as the service refuses it)
+  if (accepted > 0 && c.expiry && isExpired(c.expiry)) errors.push('Goods expiring today or earlier cannot be accepted');
   if (other > 0 && !c.reason) errors.push('Say why the rest is not accepted');
   return { received, accepted, open, excess, other: Math.max(0, other), errors, ok: errors.length === 0 };
 }
@@ -169,12 +170,7 @@ export default function InspectGrn() {
         }
         title={grn.supplier.name}
         right={
-          <div className="rounded-2xl bg-white/15 px-3 py-2 text-right backdrop-blur">
-            <div className="font-display text-2xl font-semibold leading-none">
-              {done}/{grn.lines.length}
-            </div>
-            <div className="text-[11px] uppercase tracking-wider text-white/70">checked</div>
-          </div>
+          <HeroStat label="checked" value={<>{done}/{grn.lines.length}</>} />
         }
       />
       <MobileSheet wide>
@@ -231,7 +227,7 @@ export default function InspectGrn() {
                   <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-2">
                     <label>
                       <span className="label">Batch no.</span>
-                      <input className="input-lg font-mono uppercase" value={c.batch} onChange={(x) => set(l.id, { batch: x.target.value })} placeholder="From the label" aria-label={`${l.item.name} batch`} />
+                      <input className="input-lg font-mono uppercase" value={c.batch} maxLength={60} onChange={(x) => set(l.id, { batch: x.target.value })} placeholder="From the label" aria-label={`${l.item.name} batch`} />
                     </label>
                     <div>
                       <label htmlFor={`${fieldId}-${l.id}-expiry`} className="label">
@@ -262,7 +258,7 @@ export default function InspectGrn() {
                   )}
                   {expDays != null && expDays <= near && (
                     <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-700">
-                      <AlertTriangle className="h-3.5 w-3.5" /> {expDays < 0 ? 'Expired' : `Expires in ${countOf(expDays, 'day')}`} — consider not accepting it (short expiry).
+                      <AlertTriangle className="h-3.5 w-3.5" /> {expDays <= 0 ? 'Expired' : `Expires in ${countOf(expDays, 'day')}`} — consider not accepting it (short expiry).
                     </p>
                   )}
                   <fieldset>

@@ -2,13 +2,19 @@
 // up to the limit, above it (and for a cash refund) it waits for the supervisor. Goods go to the godown's phone queue for inspection;
 // the customer's credit does not wait for that. Goods flagged as not received are acknowledged here.
 // URL: /billing/credit-notes?note=<id> opens a note; /billing/credit-notes/new?order=<id>&invoice=<no> or ?customer=<id> starts one.
+// 27 Nov 2026: the status and the issue days live in the address (?status=, ?issuedFrom=&issuedTo=) and sit in the one filter
+// bar (the status as chips, "All" first) with the count; opening and closing a note keeps them. The service takes no search.
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { oneOf, range, useListFilters } from '../../hooks/useListFilters';
+import { withParam } from '../../domain/listParams';
 import { AlertTriangle, ArrowLeft, CheckCircle2, FileMinus2, FileText, Package, Plus, ShieldAlert, Trash2, Undo2 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from '../../hooks/useDebounce';
 import { useKeys } from '../../keyboard/useKeys';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Combobox, tokenMatch } from '../../components/Combobox';
-import { Badge, Button, EmptyState, Modal, NumberInput, PageHeader, ResultsRegion, SectionTitle, Segmented, Select, Table, TBody, TD, TH, THead, TR, cx, lookOf, type StatusLook, type Tone, Tooltip } from '../../components/ui';
+import { Badge, Button, Modal, NumberInput, PageHeader, ResultsRegion, SectionTitle, Segmented, Select, Table, TBody, TD, TextArea, TH, THead, TR, cx, lookOf, type StatusLook, type Tone, Tooltip } from '../../components/ui';
 import { TableScroll } from '../../components/TableScroll';
 import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
@@ -21,7 +27,10 @@ import { usePageState } from '../../hooks/usePager';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
 import { Pagination } from '../../components/Pagination';
 import { pdfFileName } from '../../lib/pdf';
-import { countOf, formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { countOf, countText, formatINR, formatQty } from '../../lib/format';
+import { formatRate, rateOf, rateProblem, RATE_STEP } from '../../lib/rate';
+import { businessToday, formatInstant } from '../../lib/time';
+import { isRangeSet } from '../../components/DateRangeField';
 import { CREDIT_NOTE_KIND_LABEL, CREDIT_NOTE_REASONS, CREDIT_NOTE_REASON_LABEL, type CreditNoteView } from '../../domain/creditNotes';
 import type { CustomerView, ItemView } from '../../domain/views';
 import { askNote } from '../../store/noteDialog';
@@ -51,6 +60,8 @@ const GOODS: Record<CreditNoteView['goodsStage'], { label: string; tone: Tone } 
 
 /** How many goods-not-received notes the register's panel lists (the supervisor's approvals page through them all). */
 const FLAGS_SHOWN = 10;
+/** The statuses a link may name; none is All. */
+const NOTE_STATUSES = ['AWAITING_APPROVAL', 'ISSUED', 'REJECTED', 'REVERSED'] as const satisfies readonly CreditNoteStatusFilter[];
 const NO_CUSTOMERS: CustomerView[] = [];
 const NO_ITEMS: ItemView[] = [];
 
@@ -68,7 +79,7 @@ export function CreditNoteLines({ note: n }: { note: CreditNoteView }) {
           <span className="min-w-0 text-slate-700">
             {l.qty != null ? `${formatQty(l.qty, l.item.uomPrecision)} ${l.item.primaryUom} ` : ''}
             {l.item.name}
-            {l.rate != null ? ` @ ${formatINR(l.rate)}` : ' (value only)'}
+            {l.rate != null ? ` @ ${formatRate(l.rate)}` : ' (value only)'}
             {l.gstRate ? <span className="text-xs text-slate-400"> · GST {l.gstRate}%</span> : null}
           </span>
           <span className="shrink-0 tabular-nums">{formatINR(l.lineTotal)}</span>
@@ -124,7 +135,7 @@ function CreditNoteModal({ note: n, onClose }: { note: CreditNoteView | null; on
         </div>
         {i && i.status === 'INSPECTED' && (
           <section className="rounded-xl bg-slate-50 p-3 text-sm">
-            <div className="mb-1 font-semibold">Godown sign-off by {n.inspectedByName} at {formatDateTime(i.inspectedAt!)}</div>
+            <div className="mb-1 font-semibold">Godown sign-off by {n.inspectedByName} at {formatInstant(i.inspectedAt!)}</div>
             <ul className="space-y-0.5 text-xs text-slate-600">
               {n.lines
                 .filter((l) => l.qty != null)
@@ -188,10 +199,15 @@ export default function CreditNotes() {
     },
   ]);
   const [params, setParams] = useSearchParams();
-  const [filter, setFilter] = useState<'ALL' | CreditNoteStatus>('ALL');
+  const f = useListFilters({ status: oneOf(NOTE_STATUSES), issued: range('issuedFrom', 'issuedTo') });
+  const filter: 'ALL' | CreditNoteStatus = f.values.status || 'ALL';
+  const setFilter = (v: 'ALL' | CreditNoteStatus) => f.set('status', v === 'ALL' ? '' : (v as CreditNoteStatusFilter));
+  // Issued between (business days): the service then lists by issue date
+  const issued = f.values.issued;
   const status = filter === 'ALL' ? null : (filter as CreditNoteStatusFilter);
-  const pages = usePageState(filter);
-  const paged = useCreditNotePage({ page: pages.page, limit: pages.pageSize, status });
+  const pages = usePageState(`${filter}|${issued.from}|${issued.to}`);
+  const paged = useCreditNotePage({ page: pages.page, limit: pages.pageSize, status, issuedFrom: issued.from || undefined, issuedTo: issued.to || undefined });
+  const dated = isRangeSet(issued);
   const pagedFailed = !paged.data && paged.error ? paged.error : null;
   const allCount = useCreditNotePage({ page: 1, limit: 1 }).data?.total;
   const awaitingCount = useCreditNotePage({ page: 1, limit: 1, status: 'AWAITING_APPROVAL' }).data?.total;
@@ -210,7 +226,6 @@ export default function CreditNotes() {
   const flagged = useCreditNotePage({ page: 1, limit: FLAGS_SHOWN, flag: 'OPEN' }).data;
   const flags = flagged?.rows ?? [];
   const flagsTotal = flagged?.total ?? 0;
-  const tally = (v: number | undefined) => (v === undefined ? '…' : v.toLocaleString('en-IN'));
   return (
     <div className="space-y-5">
       <PageHeader
@@ -229,14 +244,14 @@ export default function CreditNotes() {
       {flagsTotal > 0 && (
         <section className="card tint-alert p-4">
           <SectionTitle>
-            Goods credited but not received · {flagsTotal.toLocaleString('en-IN')}
+            Goods credited but not received · {countText(flagsTotal, flagged?.capped)}
             {flagsTotal > flags.length && <span className="ml-1 text-xs font-normal text-slate-500">the newest {flags.length} shown; the supervisor's approvals list them all</span>}
           </SectionTitle>
           <ul className="space-y-1 text-sm">
             {flags.map((n) => (
               <li key={n.id} className="flex flex-wrap items-center gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
-                <button type="button" className="font-mono font-semibold text-brand-700 hover:underline" onClick={() => setParams({ note: n.id })}>
+                <button type="button" className="font-mono font-semibold text-brand-700 hover:underline" onClick={() => setParams((p) => withParam(p, 'note', n.id))}>
                   {n.cnNo}
                 </button>
                 <span className="text-slate-600">
@@ -247,24 +262,34 @@ export default function CreditNotes() {
           </ul>
         </section>
       )}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Segmented<'ALL' | CreditNoteStatus>
-          value={filter}
-          onChange={setFilter}
-          options={[
-            { value: 'ALL', label: `All · ${tally(allCount)}` },
-            { value: 'AWAITING_APPROVAL', label: `Awaiting · ${tally(awaitingCount)}` },
-            { value: 'ISSUED', label: `Issued · ${tally(issuedCount)}` },
+      <SearchFilterBar
+        onClear={f.clear}
+        dates={[{ id: 'issued', label: 'Issued', placeholder: 'Any issue date', value: issued, onChange: (r) => f.set('issued', r), max: businessToday() }]}
+        chips={{
+          id: 'status',
+          label: 'Status',
+          value: filter,
+          allValue: 'ALL',
+          allCount: allCount ?? null,
+          onChange: (v) => setFilter(v as 'ALL' | CreditNoteStatus),
+          // Rejected and Reversed have no count of their own: always shown
+          options: [
+            { value: 'AWAITING_APPROVAL', label: 'Awaiting', count: awaitingCount ?? null },
+            { value: 'ISSUED', label: 'Issued', count: issuedCount ?? null },
             { value: 'REJECTED', label: 'Rejected' },
             { value: 'REVERSED', label: 'Reversed' },
-          ]}
-        />
-        {credited && (
-          <span className="text-sm text-slate-500">
-            Credited so far {formatINR(credited.total)} on {countOf(credited.count, 'issued note')}
-          </span>
-        )}
-      </div>
+          ],
+        }}
+        count={{ total: paged.isLoading ? null : paged.data?.total, capped: paged.data?.capped, noun: ['credit note', 'credit notes'] }}
+        actions={
+          credited && (
+            <span className="text-sm text-slate-500">
+              Credited so far {formatINR(credited.total)} on {countOf(credited.count, 'issued note')}
+            </span>
+          )
+        }
+        keysName="Credit notes"
+      />
       {/* The results keep their place under the status filter, whatever it brings */}
       <ResultsRegion aria-busy={refreshing || undefined}>
       {pagedFailed ? (
@@ -272,11 +297,17 @@ export default function CreditNotes() {
       ) : paged.isLoading ? (
         <SkeletonTable columns={8} rows={8} widths={[1.4, 1.3, 2, 1.6, 1.4, 1, 1, 1.4]} label="Loading credit notes…" />
       ) : shown.length === 0 ? (
-        <EmptyState
-          icon={FileMinus2}
-          title={filter === 'ALL' ? 'No credit notes yet' : 'No credit notes with this status'}
-          description={filter === 'ALL' ? 'Open an invoice in Orders, or start one with New credit note.' : 'Pick another status above to see the rest.'}
-          {...(filter !== 'ALL' ? { actionLabel: 'Show all credit notes', onAction: () => setFilter('ALL') } : {})}
+        <FilteredEmpty
+          filtered={dated}
+          noun="credit notes"
+          onClear={f.clear}
+          hint="Choose other dates, or clear the filters to see every note."
+          empty={{
+            icon: FileMinus2,
+            title: filter === 'ALL' ? 'No credit notes yet' : 'No credit notes with this status',
+            description: filter === 'ALL' ? 'Open an invoice in Orders, or start one with New credit note.' : 'Pick another status above to see the rest.',
+            ...(filter !== 'ALL' ? { actionLabel: 'Show all credit notes', onAction: () => setFilter('ALL') } : {}),
+          }}
         />
       ) : (
         <div className="relative">
@@ -300,7 +331,7 @@ export default function CreditNotes() {
             </THead>
             <TBody>
               {shown.map((n) => (
-                <TR key={n.id} data-note-id={n.id} onOpen={() => setParams({ note: n.id })}>
+                <TR key={n.id} data-note-id={n.id} onOpen={() => setParams((p) => withParam(p, 'note', n.id))}>
                   <TD nowrap className="font-mono text-xs font-semibold">
                     {n.cnNo ?? 'Not issued'}
                     <div>
@@ -308,7 +339,7 @@ export default function CreditNotes() {
                     </div>
                   </TD>
                   <TD nowrap className="text-xs text-slate-500">
-                    {formatDateTime(n.issuedAt ?? n.createdAt)}
+                    {formatInstant(n.issuedAt ?? n.createdAt)}
                   </TD>
                   <TD className="break-words">{n.customer.name}</TD>
                   <TD className="text-xs">
@@ -331,11 +362,11 @@ export default function CreditNotes() {
             </TBody>
           </Table>
         </TableScroll>
-        <Pagination page={pages.page} pageSize={pages.pageSize} total={paged.data?.total ?? 0} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="credit notes" loading={refreshing} />
+        <Pagination page={pages.page} pageSize={pages.pageSize} total={paged.data?.total ?? 0} more={paged.data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="credit notes" loading={refreshing} />
         </div>
       )}
       </ResultsRegion>
-      <CreditNoteModal note={open} onClose={() => setParams({})} />
+      <CreditNoteModal note={open} onClose={() => setParams((p) => withParam(p, 'note', ''))} />
     </div>
   );
 }
@@ -414,9 +445,10 @@ export function NewCreditNote() {
     if (!reason) return null;
     const base = { kind, reason, note, refundCash: refund };
     if (kind === 'ON_ACCOUNT') {
+      if (account.some((l) => l.itemId && l.goods && rateProblem(l.rate))) return null;
       const lines = account
         .filter((l) => l.itemId)
-        .map((l) => (l.goods ? { itemId: l.itemId!, qty: num(l.qty), rate: num(l.rate) } : { itemId: l.itemId!, value: num(l.value) }));
+        .map((l) => (l.goods ? { itemId: l.itemId!, qty: num(l.qty), rate: rateOf(l.rate) || null } : { itemId: l.itemId!, value: num(l.value) }));
       return customerId && lines.length ? { ...base, customerId, lines } : null;
     }
     if (!invoice) return null;
@@ -568,7 +600,7 @@ export function NewCreditNote() {
                     <b className="font-mono">{o.invoiceNo}</b> · {o.customer.name}
                   </span>
                   <span className="text-xs tabular-nums text-slate-500">
-                    {formatDateTime(o.invoicedAt)} · {formatINR(o.grandTotal)}
+                    {formatInstant(o.invoicedAt)} · {formatINR(o.grandTotal)}
                   </span>
                 </li>
               ))}
@@ -609,7 +641,7 @@ export function NewCreditNote() {
                       <TD numeric>
                         {formatQty(l.qty, l.precision)} {l.uom}
                       </TD>
-                      <TD numeric>{formatINR(l.rate)}</TD>
+                      <TD numeric>{formatRate(l.rate)}</TD>
                       <TD numeric>{l.gstRate}%</TD>
                       <TD numeric>{kind === 'GOODS_RETURN' ? `${formatQty(l.qtyLeft, l.precision)} ${l.uom}` : formatINR(l.valueLeft)}</TD>
                       <TD>
@@ -683,7 +715,8 @@ export function NewCreditNote() {
                       </label>
                       <label className="block w-28">
                         <span className="label">Rate ₹</span>
-                        <NumberInput min={0} className="text-right" value={l.rate} onChange={(e) => setLine(l.key, { rate: e.target.value })} />
+                        <NumberInput min={0} step={RATE_STEP} className="text-right" value={l.rate} onChange={(e) => setLine(l.key, { rate: e.target.value })} />
+                        {rateProblem(l.rate) && <span className="mt-1 block text-xs text-rose-700">{rateProblem(l.rate)}</span>}
                       </label>
                     </>
                   ) : (
@@ -715,7 +748,7 @@ export function NewCreditNote() {
           </div>
           <label className="block">
             <span className="label">Note {reason === 'OTHER' && <span className="text-rose-600">* required</span>}</span>
-            <textarea className="input" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. 2 cartons came back with the driver" />
+            <TextArea minRows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. 2 cartons came back with the driver" />
           </label>
           {invoice?.isCashSale && kind !== 'ON_ACCOUNT' && (
             <label className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">

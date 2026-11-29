@@ -2,57 +2,43 @@
 // weekly / 2-weekly / 4-weekly), and the blind counts' variances to approve or reject. Only an approved
 // adjustment changes physical stock; reserved and quarantined stock are never touched.
 // The counts waiting and the counts done are asked of the server by status, a page at a time, with its count of each; the
-// schedules are bounded and paged here. A decided count leaves the waiting list and its page stays on the last one there is.
-import { CalendarClock, CalendarPlus, CheckCircle2, ClipboardList, History, Pause, Play, X, XCircle } from 'lucide-react';
+// schedules come a page at a time too. A decided count leaves the waiting list and its page stays on the last one there is.
+// An approved count goes into stock in the background ("Going into stock" shows how far); what could not go in is held back,
+// with why, and approving again tries it once more. A count's lines are a page at a time in CountDetail.
+import { CalendarClock, CalendarPlus, CheckCircle2, ClipboardList, History, Pause, Pencil, Play, X, XCircle } from 'lucide-react';
 import { useId, useMemo, useState } from 'react';
-import { SkeletonTable } from '../../components/LoadingStates';
-import { LoadFailed } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
 import { moreMatches, SearchSelect, type SelectOption } from '../../components/SearchSelect';
-import { shortName } from '../../lib/format';
-import { Badge, Button, DateField, EmptyState, PageHeader, SectionTitle, Segmented, Select, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
+import { Badge, Button, DateField, Dialog, EmptyState, PageHeader, SectionTitle, Segmented, Select, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
 import type { ScheduleView } from '../../api/adminViews';
 import { COUNTS_DONE, COUNTS_WAITING, countApprovedMessage } from '../../api/approvals';
 import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useGodowns, useItemSearch, useStaffHolding, useStockTake } from '../../hooks/useApi';
-import { usePager } from '../../hooks/usePager';
-import { useCountPage } from '../../hooks/useSupervisorPages';
-import { formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { useCountPage, useSchedulePage } from '../../hooks/useSupervisorPages';
+import { useTaxonOptions } from '../../hooks/useTaxa';
+import { countOf, countText, formatINR, shortName } from '../../lib/format';
+import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
+import { EMPTY_RANGE, isRangeSet, type DateRange } from '../../components/DateRangeField';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { range, useListFilters } from '../../hooks/useListFilters';
 import { useAdminActions } from '../../hooks/useAdminActions';
-import { localDate } from '../../domain/orders';
 import { COUNT_STATUS_LABEL, FREQUENCY_LABEL, SCOPE_LABEL } from '../../domain/stocktake';
 import { toast } from '../../store/toast';
 import type { CountFrequency, CountScope, CountStatus } from '../../types';
 import { askNote } from '../../store/noteDialog';
 import { queueRead, useQueuePage } from './queue';
+import { CountDetail, CountLines, CountProgress } from './CountDetail';
 
-const COUNT_TONE: Record<CountStatus, Tone> = { OPEN: 'blue', AWAITING_APPROVAL: 'amber', APPROVED: 'emerald', REJECTED: 'slate', MATCHED: 'emerald' };
-const NO_SCHEDULES: ScheduleView[] = [];
+const COUNT_TONE: Record<CountStatus, Tone> = { OPEN: 'blue', AWAITING_APPROVAL: 'amber', APPROVING: 'blue', APPROVED: 'emerald', REJECTED: 'slate', MATCHED: 'emerald' };
 const FREQUENCY_OPTIONS = (Object.keys(FREQUENCY_LABEL) as CountFrequency[]).map((k) => ({ value: k, label: FREQUENCY_LABEL[k] }));
 const HEADER = { eyebrow: 'Supervisor', title: 'Stock-take', subtitle: 'Schedule blind counts for the godown. Counters never see the system quantity; every adjustment waits for your approval.' };
 
-/** The page's shape while the overview is on the way: the waiting counts, then the schedules. */
-function StockTakeSkeleton() {
-  return (
-    <div className="space-y-5">
-      <PageHeader {...HEADER} />
-      <section>
-        <SectionTitle>Variances to approve</SectionTitle>
-        <SkeletonTable columns={5} rows={4} widths={[2.4, 1, 1, 1, 1]} tableOnly label="Loading the counts waiting for approval…" />
-      </section>
-      <section className="card p-5">
-        <SectionTitle>Count schedules</SectionTitle>
-        <SkeletonTable columns={6} rows={5} widths={[2.2, 1.2, 1.2, 1.4, 0.8, 0.8]} tableOnly label="Loading the count schedules…" />
-      </section>
-    </div>
-  );
-}
-
 export default function StockTake() {
   const admin = useAdminActions();
-  // The schedules and product groups (the overview the menu badge reads too); the counts come a page at a time below
-  const { data, error, refetch } = useStockTake();
+  // The counts going into stock and those with variances held back (asked again while one goes in)
+  const { data: overview } = useStockTake();
   const actor = useActor();
   const isAdmin = actor.can(DESK_ACCESS.stocktakeManage);
   const toggle = useAction(({ id, active }: { id: string; active: boolean }) => admin.setCountScheduleActive(id, active, actor.id));
@@ -61,32 +47,44 @@ export default function StockTake() {
   const waitingPage = useQueuePage();
   const historyPage = useQueuePage();
   const waitingQuery = useCountPage({ status: COUNTS_WAITING, page: waitingPage.page, limit: waitingPage.size });
-  const historyQuery = useCountPage({ status: COUNTS_DONE, page: historyPage.page, limit: historyPage.size });
+  // Recent counts by the day they started, schedules by their next due day: both asked of the server; a new range is page 1
+  // In the address (27 Nov 2026: lost on refresh and Back before), each in the shared bar over its own list
+  const f = useListFilters({ started: range('startedFrom', 'startedTo'), due: range('dueFrom', 'dueTo') });
+  const { started, due } = f.values;
+  const setDue = (r: DateRange) => f.set('due', r);
+  const setStarted = (r: DateRange) => f.set('started', r);
+  const historyQuery = useCountPage({ status: COUNTS_DONE, page: historyPage.page, limit: historyPage.size, from: started.from, to: started.to });
   const waiting = waitingQuery.data?.rows ?? [];
   const waitingTotal = waitingQuery.data?.total ?? 0;
   const history = historyQuery.data?.rows ?? [];
   const historyTotal = historyQuery.data?.total ?? 0;
-  const schedulePage = usePager(data?.schedules ?? NO_SCHEDULES, '', 25);
+  const schedulePage = useQueuePage(25);
+  const schedules = useSchedulePage({ page: schedulePage.page, limit: schedulePage.size, from: due.from, to: due.to });
   const deciding = approve.isPending || reject.isPending;
-
-  if (!data) {
-    if (!error) return <StockTakeSkeleton />;
-    return (
-      <div className="space-y-5">
-        <PageHeader {...HEADER} />
-        <LoadFailed error={error} onRetry={refetch} what="the stock-take" />
-      </div>
-    );
-  }
+  const [detail, setDetail] = useState<{ id: string; show: 'VARIANCE' | 'HELD' } | null>(null);
+  const [editing, setEditing] = useState<ScheduleView | null>(null);
+  const approving = overview?.approving ?? [];
+  const held = overview?.held ?? [];
+  const decide = async (c: { id: string; countNo: string }, again: boolean) => {
+    const note = await askNote({
+      title: again ? `Approve ${c.countNo} again?` : `Approve ${c.countNo}?`,
+      message: again ? 'The batches held back are tried once more.' : 'Physical stock is adjusted to the count.',
+      label: 'Approval note',
+      required: false,
+      confirmLabel: again ? 'Approve again' : 'Approve adjustment',
+      tone: 'success',
+    });
+    if (note !== null) approve.mutate({ id: c.id, note }, { onSuccess: (r) => toast.success(countApprovedMessage({ ...r, countNo: r.countNo || c.countNo })) });
+  };
 
   return (
     <div className="space-y-5">
       <PageHeader {...HEADER} />
 
       <section>
-        <SectionTitle>Variances to approve{waitingQuery.data ? ` · ${waitingTotal.toLocaleString('en-IN')}` : ''}</SectionTitle>
+        <SectionTitle>Variances to approve{waitingQuery.data ? ` · ${countText(waitingTotal, waitingQuery.data?.capped)}` : ''}</SectionTitle>
         {queueRead(waitingQuery, 'the counts waiting for approval') ??
-          (waiting.length === 0 ? (
+          (waitingTotal === 0 ? (
             <EmptyState
               icon={ClipboardList}
               title="No count is waiting for approval"
@@ -103,40 +101,24 @@ export default function StockTake() {
                         {c.name} · {c.scope}
                       </div>
                       <div className="text-xs text-slate-500">
-                        Counted by {c.assigneeName} · submitted {c.submittedAt ? formatDateTime(c.submittedAt) : ''}
+                        Counted by {c.assigneeName} · submitted {c.submittedAt ? formatInstant(c.submittedAt) : ''}
                       </div>
                     </div>
-                    <div className="text-right">
-                      <div className={cx('font-display text-xl font-bold tabular-nums', c.varianceValue < 0 ? 'text-rose-700' : 'text-emerald-700')}>{formatINR(c.varianceValue)}</div>
-                      <div className="text-xs text-slate-500">net variance at cost (est.)</div>
-                    </div>
+                    {c.varianceValue !== null && (
+                      <div className="text-right">
+                        <div className={cx('font-display text-xl font-bold tabular-nums', c.varianceValue < 0 ? 'text-rose-700' : 'text-emerald-700')}>{formatINR(c.varianceValue)}</div>
+                        <div className="text-xs text-slate-500">net variance at cost (est.)</div>
+                      </div>
+                    )}
                   </div>
-                  <TableScroll label="Count variances" className="mt-3">
-                    <Table density="compact" className="min-w-[480px] tabular-nums">
-                      <THead tint="alert">
-                        <TH>Item · batch</TH>
-                        <TH numeric>System</TH>
-                        <TH numeric>Counted</TH>
-                        <TH numeric>Variance</TH>
-                        <TH numeric>Value</TH>
-                      </THead>
-                      <TBody>
-                        {c.lines.map((l) => (
-                          <TR key={l.id} hover={false} className={l.variance ? 'font-semibold' : 'text-slate-500'}>
-                            <TD>
-                              {l.itemName} <span className="text-xs font-normal text-slate-500">· {l.batchNumber}</span>
-                            </TD>
-                            <TD numeric>{formatQty(l.systemQty ?? 0, l.precision)}</TD>
-                            <TD numeric>{formatQty(l.countedQty ?? 0, l.precision)}</TD>
-                            <TD numeric className={(l.variance ?? 0) < 0 ? 'text-rose-700' : (l.variance ?? 0) > 0 ? 'text-emerald-700' : undefined}>
-                              {l.variance ? `${l.variance > 0 ? '+' : ''}${formatQty(l.variance, l.precision)} ${l.uom}` : '—'}
-                            </TD>
-                            <TD numeric>{l.variance ? formatINR(l.value) : ''}</TD>
-                          </TR>
-                        ))}
-                      </TBody>
-                    </Table>
-                  </TableScroll>
+                  <div className="mt-3">
+                    <CountLines lines={c.lines} withValue={c.varianceValue !== null} />
+                  </div>
+                  {c.varianceLines > c.lines.length && (
+                    <Button size="sm" variant="ghost" className="mt-2" onClick={() => setDetail({ id: c.id, show: 'VARIANCE' })}>
+                      All {countOf(c.varianceLines, 'variance')}<span className="sr-only"> of {c.countNo}</span>
+                    </Button>
+                  )}
                   {isAdmin && (
                     <div className="mt-4 flex justify-end gap-2">
                       <Button
@@ -158,10 +140,7 @@ export default function StockTake() {
                         disabled={deciding}
                         busy={approve.isPending && approve.variables?.id === c.id}
                         busyLabel="Approving…"
-                        onClick={async () => {
-                          const note = await askNote({ title: `Approve ${c.countNo}?`, message: 'Physical stock is adjusted to the count.', label: 'Approval note', required: false, confirmLabel: 'Approve adjustment', tone: 'success' });
-                          if (note !== null) approve.mutate({ id: c.id, note }, { onSuccess: (r) => toast.success(countApprovedMessage({ countNo: r.countNo || c.countNo, adjustmentDocNo: r.adjustmentDocNo })) });
-                        }}
+                        onClick={() => void decide(c, false)}
                       >
                         <CheckCircle2 className="h-4 w-4" /> Approve adjustment<span className="sr-only"> of {c.countNo}</span>
                       </Button>
@@ -173,6 +152,7 @@ export default function StockTake() {
                 page={waitingPage.page}
                 pageSize={waitingPage.size}
                 total={waitingTotal}
+                more={waitingQuery.data?.capped}
                 onPageChange={waitingPage.setPage}
                 onPageSizeChange={waitingPage.setSize}
                 pageSizeOptions={[10, 25, 50]}
@@ -183,14 +163,88 @@ export default function StockTake() {
           ))}
       </section>
 
+      {approving.length > 0 && (
+        <section className="card p-5">
+          <SectionTitle>Going into stock · {countText(overview?.approvingCount ?? approving.length)}</SectionTitle>
+          <ul className="divide-y divide-slate-100">
+            {approving.map((c) => (
+              <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm">
+                    <span className="font-mono font-semibold">{c.countNo}</span> · {c.name}
+                  </div>
+                  <div className="mt-1 max-w-md">
+                    <CountProgress count={c} />
+                  </div>
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => setDetail({ id: c.id, show: 'VARIANCE' })}>
+                  View<span className="sr-only"> {c.countNo}</span>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {held.length > 0 && (
+        <section className="card tint-alert p-5">
+          <SectionTitle>Held back from stock · {countText(overview?.heldCount ?? held.length)}</SectionTitle>
+          <p className="mb-2 text-xs text-slate-600">These batches hold stock kept for orders or set aside, so the adjustment could not go in. Once the orders are picked, approve again.</p>
+          <ul className="divide-y divide-slate-100">
+            {held.map((c) => (
+              <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                <div className="min-w-0">
+                  <span className="font-mono font-semibold">{c.countNo}</span> · {c.name}
+                  <span className="block text-xs text-slate-600">{countOf(c.heldLines, 'batch', 'batches')} held back</span>
+                </div>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="secondary" onClick={() => setDetail({ id: c.id, show: 'HELD' })}>
+                    See why<span className="sr-only"> {c.countNo} is held back</span>
+                  </Button>
+                  {isAdmin && (
+                    <Button size="sm" variant="success" disabled={deciding} busy={approve.isPending && approve.variables?.id === c.id} busyLabel="Approving…" onClick={() => void decide(c, true)}>
+                      <CheckCircle2 className="h-4 w-4" /> Approve again<span className="sr-only"> {c.countNo}</span>
+                    </Button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <section className="card p-5">
-        <SectionTitle>Count schedules</SectionTitle>
-        {data.schedules.length === 0 ? (
-          <EmptyState
+        <SectionTitle>Count schedules{schedules.data ? ` · ${countText(schedules.data.total, schedules.data.capped)}` : ''}</SectionTitle>
+        <SearchFilterBar
+          className="mb-3"
+          dates={[
+            {
+              id: 'due',
+              label: 'Next due',
+              placeholder: 'Due any day',
+              lookAhead: true,
+              value: due,
+              onChange: (r) => {
+                setDue(r);
+                schedulePage.setPage(1);
+              },
+            },
+          ]}
+          onClear={() => setDue(EMPTY_RANGE)}
+          keysName="Count schedules"
+        />
+        {queueRead(schedules, 'the count schedules') ??
+        ((schedules.data?.rows.length ?? 0) === 0 ? (
+          <FilteredEmpty
             compact
-            icon={CalendarClock}
-            title="No count schedule yet"
-            description={isAdmin ? 'Set one up below: what to count, who counts it and how often. The counter sees it on the godown desk when it falls due.' : 'Schedules set up by the supervisor appear here with their next due date.'}
+            filtered={isRangeSet(due)}
+            noun="schedules"
+            onClear={() => setDue(EMPTY_RANGE)}
+            empty={{
+              icon: CalendarClock,
+              title: 'No count schedule yet',
+              description: isAdmin ? 'Set one up below: what to count, who counts it and how often. The counter sees it on the godown desk when it falls due.' : 'Schedules set up by the supervisor appear here with their next due date.',
+            }}
           />
         ) : (
           <div className="relative">
@@ -205,10 +259,10 @@ export default function StockTake() {
                 <TH numeric width="6rem">
                   Batches
                 </TH>
-                <TH width="8rem" />
+                <TH width="12rem" />
               </THead>
               <TBody>
-                {schedulePage.rows.map((s) => (
+                {(schedules.data?.rows ?? []).map((s) => (
                   <TR key={s.id} muted={!s.active}>
                     <TD>
                       <div className="font-medium">{s.name}</div>
@@ -216,18 +270,21 @@ export default function StockTake() {
                     </TD>
                     <TD>{FREQUENCY_LABEL[s.frequency]}</TD>
                     <TD>
-                      {formatDate(s.nextDue)} {s.active && s.nextDue <= localDate() && <Badge tone="amber">Due</Badge>}
+                      {formatBusinessDate(s.nextDue)} {s.active && s.nextDue <= businessToday() && <Badge tone="amber">Due</Badge>}
                       {!s.active && <Badge>Paused</Badge>}
                     </TD>
                     <TD>{s.assigneeName}</TD>
-                    <TD numeric>{s.batches}</TD>
+                    <TD numeric>{countText(s.batches, s.batchesCapped)}</TD>
                     <TD align="right">
                       {isAdmin && (
+                        <span className="inline-flex gap-1">
+                        <Button size="sm" variant="ghost" onClick={() => setEditing(s)}>
+                          <Pencil className="h-3.5 w-3.5" /> Edit<span className="sr-only"> {s.name}</span>
+                        </Button>
                         <Button
                           size="sm"
                           variant="ghost"
                           offline="pause"
-                         
                           busy={toggle.isPending && toggle.variables?.id === s.id}
                           busyLabel={s.active ? 'Pausing…' : 'Resuming…'}
                           onClick={() =>
@@ -247,6 +304,7 @@ export default function StockTake() {
                             </>
                           )}
                         </Button>
+                        </span>
                       )}
                     </TD>
                   </TR>
@@ -254,21 +312,51 @@ export default function StockTake() {
               </TBody>
             </Table>
           </TableScroll>
-          <Pagination {...schedulePage.bar} noun="schedules" keyboard={false} />
+          <Pagination page={schedulePage.page} pageSize={schedulePage.size} total={schedules.data?.total ?? 0} more={schedules.data?.capped} onPageChange={schedulePage.setPage} onPageSizeChange={schedulePage.setSize} noun="schedules" loading={schedules.isFetching} keyboard={false} />
+          </div>
+        ))}
+        {isAdmin && (
+          <div className="mt-5 rounded-xl bg-slate-50 p-4 ring-1 ring-inset ring-slate-200">
+            <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <CalendarPlus className="h-4 w-4" /> New count schedule
+            </div>
+            <ScheduleForm />
           </div>
         )}
-        {isAdmin && <ScheduleForm groups={data.groups} />}
       </section>
 
       <section className="card p-5">
-        <SectionTitle>Recent counts{historyQuery.data ? ` · ${historyTotal.toLocaleString('en-IN')}` : ''}</SectionTitle>
+        <SectionTitle>Recent counts{historyQuery.data ? ` · ${countText(historyTotal, historyQuery.data?.capped)}` : ''}</SectionTitle>
+        <SearchFilterBar
+          className="mb-3"
+          dates={[
+            {
+              id: 'started',
+              label: 'Started',
+              placeholder: 'Started any day',
+              value: started,
+              max: businessToday(),
+              onChange: (r) => {
+                setStarted(r);
+                historyPage.setPage(1);
+              },
+            },
+          ]}
+          onClear={() => setStarted(EMPTY_RANGE)}
+          keysName="Recent counts"
+        />
         {queueRead(historyQuery, 'the recent counts') ??
-          (history.length === 0 ? (
-            <EmptyState
+          (historyTotal === 0 ? (
+            <FilteredEmpty
               compact
-              icon={History}
-              title="No other counts yet"
-              description="Counts still open on the godown desk, counts that matched the system, and the ones you approved or rejected appear here with your note."
+              filtered={isRangeSet(started)}
+              noun="counts"
+              onClear={() => setStarted(EMPTY_RANGE)}
+              empty={{
+                icon: History,
+                title: 'No other counts yet',
+                description: 'Counts still open on the godown desk, counts that matched the system, and the ones you approved or rejected appear here with your note.',
+              }}
             />
           ) : (
             <div className="relative">
@@ -280,8 +368,14 @@ export default function StockTake() {
                     {c.decisionNote && <span className="block text-xs text-slate-500">“{c.decisionNote}” — {c.decidedByName}</span>}
                   </span>
                   <span className="flex items-center gap-2">
-                    {c.status !== 'OPEN' && c.varianceValue !== 0 && <span className="tabular-nums text-slate-600">{formatINR(c.varianceValue)}</span>}
+                    {c.heldLines > 0 && <Badge tone="amber">{countOf(c.heldLines, 'batch', 'batches')} held back</Badge>}
+                    {c.status !== 'OPEN' && !!c.varianceValue && <span className="tabular-nums text-slate-600">{formatINR(c.varianceValue)}</span>}
                     <Badge tone={COUNT_TONE[c.status]}>{COUNT_STATUS_LABEL[c.status]}</Badge>
+                    {c.status !== 'OPEN' && (
+                      <Button size="sm" variant="ghost" onClick={() => setDetail({ id: c.id, show: 'VARIANCE' })}>
+                        View<span className="sr-only"> {c.countNo}</span>
+                      </Button>
+                    )}
                   </span>
                 </li>
               ))}
@@ -290,6 +384,7 @@ export default function StockTake() {
               page={historyPage.page}
               pageSize={historyPage.size}
               total={historyTotal}
+              more={historyQuery.data?.capped}
               onPageChange={historyPage.setPage}
               onPageSizeChange={historyPage.setSize}
               pageSizeOptions={[10, 25, 50]}
@@ -300,11 +395,16 @@ export default function StockTake() {
             </div>
           ))}
       </section>
+      <CountDetail countId={detail?.id ?? null} show={detail?.show} onClose={() => setDetail(null)} />
+      <Dialog open={!!editing} onClose={() => setEditing(null)} size="lg" title={editing ? `Change ${editing.name}` : ''} subtitle={editing ? `${editing.godownName || 'Its godown'} stays: another godown is a new schedule.` : undefined}>
+        {editing && <ScheduleForm key={editing.id} schedule={editing} onDone={() => setEditing(null)} />}
+      </Dialog>
     </div>
   );
 }
 
-function ScheduleForm({ groups }: { groups: string[] }) {
+/** A new schedule, or a schedule's change (its godown stays; refused while a count from it runs). */
+function ScheduleForm({ schedule, onDone }: { schedule?: ScheduleView; onDone?: () => void }) {
   const admin = useAdminActions();
   const actor = useActor();
   const { data: allGodowns = [] } = useGodowns();
@@ -316,16 +416,21 @@ function ScheduleForm({ groups }: { groups: string[] }) {
   // Whoever counts holds inventory:stocktake by name (live, from the staff list; the service checks again)
   const counters = useStaffHolding(DESK_BY_NAME.stockCounter);
   // No one is chosen to count until the supervisor picks; the godown starts at the main one once the list is in
-  const blank = { name: '', godownId: '', scope: 'GROUP' as CountScope, itemIds: [] as string[], group: groups[0] ?? '', frequency: 'WEEKLY' as CountFrequency, startDate: localDate(), assignedTo: '' };
-  const [f, setF] = useState(blank);
+  const blank = { name: '', godownId: '', scope: 'GROUP' as CountScope, itemIds: [] as string[], groupId: '', frequency: 'WEEKLY' as CountFrequency, startDate: businessToday(), nextDue: '', assignedTo: '' };
+  const [f, setF] = useState(() =>
+    schedule
+      ? { name: schedule.name, godownId: schedule.godownId, scope: schedule.scope, itemIds: [...schedule.itemIds], groupId: schedule.groupId ?? '', frequency: schedule.frequency, startDate: schedule.startDate, nextDue: schedule.nextDue, assignedTo: schedule.assignedTo }
+      : blank,
+  );
+  const [groupText, setGroupText] = useState('');
+  const groupSearch = useTaxonOptions('GROUP', groupText, f.scope === 'GROUP');
   const godownId = f.godownId || (godowns.find((g) => g.tallyPosting === 'MAIN_LOCATION') ?? godowns[0])?.id || '';
-  const create = useAction(() => admin.createCountSchedule({ ...f, godownId }, actor.id));
-  const valid = f.name.trim() && godownId && f.assignedTo && (f.scope !== 'ITEMS' || f.itemIds.length > 0) && (f.scope !== 'GROUP' || f.group);
+  const save = useAction(() => (schedule ? admin.updateCountSchedule(schedule.id, f, actor.id) : admin.createCountSchedule({ ...f, godownId }, actor.id)));
+  const valid = f.name.trim() && godownId && f.assignedTo && (f.scope !== 'ITEMS' || f.itemIds.length > 0) && (f.scope !== 'GROUP' || f.groupId) && (!schedule || f.nextDue >= f.startDate);
   // The searchable pickers' lists (the username and the SKU are searched too)
   const fieldId = useId();
   const counterOptions = useMemo<SelectOption[]>(() => counters.map((u) => ({ value: u.id, label: shortName(u.fullName), hint: u.username })), [counters]);
   const godownOptions = useMemo(() => godowns.map((g) => ({ value: g.id, label: g.name })), [godowns]);
-  const groupOptions = useMemo<SelectOption[]>(() => groups.map((g) => ({ value: g, label: g })), [groups]);
   const itemSearch = useItemSearch(itemText, f.scope === 'ITEMS');
   const found = itemSearch.data?.rows;
   const itemOptions = useMemo<SelectOption[]>(() => {
@@ -340,10 +445,7 @@ function ScheduleForm({ groups }: { groups: string[] }) {
     setF({ ...f, itemIds: [...f.itemIds, id] });
   };
   return (
-    <div className="mt-5 rounded-xl bg-slate-50 p-4 ring-1 ring-inset ring-slate-200">
-      <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-900">
-        <CalendarPlus className="h-4 w-4" /> New count schedule
-      </div>
+    <div>
       <div className="grid gap-3 md:grid-cols-4">
         <label className="md:col-span-2">
           <span className="label">Name</span>
@@ -355,7 +457,7 @@ function ScheduleForm({ groups }: { groups: string[] }) {
           <label htmlFor={`${fieldId}-godown`} className="label">
             Godown
           </label>
-          <Select id={`${fieldId}-godown`} value={godownId} onChange={(id) => setF({ ...f, godownId: id })} options={godownOptions} />
+          <Select id={`${fieldId}-godown`} value={godownId} disabled={!!schedule} onChange={(id) => setF({ ...f, godownId: id })} options={godownOptions} />
         </div>
         <div>
           <label htmlFor={`${fieldId}-counter`} className="label">
@@ -385,16 +487,34 @@ function ScheduleForm({ groups }: { groups: string[] }) {
         </div>
         <div>
           <label htmlFor={`${fieldId}-start`} className="label">
-            First count on
+            {schedule ? 'Started on' : 'First count on'}
           </label>
-          <DateField id={`${fieldId}-start`} value={f.startDate} min={localDate()} onChange={(startDate) => setF({ ...f, startDate })} />
+          <DateField id={`${fieldId}-start`} value={f.startDate} min={schedule ? undefined : businessToday()} onChange={(startDate) => setF({ ...f, startDate })} />
         </div>
+        {schedule && (
+          <div>
+            <label htmlFor={`${fieldId}-next`} className="label">
+              Next due
+            </label>
+            <DateField id={`${fieldId}-next`} value={f.nextDue} min={f.startDate} onChange={(nextDue) => setF({ ...f, nextDue })} />
+          </div>
+        )}
         {f.scope === 'GROUP' && (
           <div className="md:col-span-2">
             <label htmlFor={`${fieldId}-group`} className="label">
               Product group
             </label>
-            <SearchSelect id={`${fieldId}-group`} value={f.group} onChange={(group) => setF({ ...f, group })} options={groupOptions} placeholder="Choose a product group" />
+            <SearchSelect
+              id={`${fieldId}-group`}
+              value={f.groupId}
+              onChange={(groupId) => setF({ ...f, groupId })}
+              options={groupSearch.options}
+              onSearch={setGroupText}
+              loading={groupSearch.loading}
+              more={moreMatches(groupSearch.options.length, groupSearch.total, groupSearch.capped)}
+              selectedLabel={f.groupId && f.groupId === schedule?.groupId ? (schedule.group ?? undefined) : undefined}
+              placeholder="Choose a product group"
+            />
           </div>
         )}
         {f.scope === 'ITEMS' && (
@@ -410,7 +530,7 @@ function ScheduleForm({ groups }: { groups: string[] }) {
               options={itemOptions}
               onSearch={setItemText}
               loading={itemSearch.isFetching}
-              more={moreMatches(found?.length ?? 0, itemSearch.data?.total)}
+              more={moreMatches(found?.length ?? 0, itemSearch.data?.total, itemSearch.data?.capped)}
               searchPlaceholder="Name, SKU, brand or code"
               placeholder="Add an item…"
               className="md:max-w-md"
@@ -436,8 +556,21 @@ function ScheduleForm({ groups }: { groups: string[] }) {
         )}
       </div>
       <div className="mt-3 flex justify-end">
-        <Button disabled={!valid} busy={create.isPending} busyLabel="Scheduling…" onClick={() => create.mutate(undefined, { onSuccess: (s) => (toast.success(`${s.name} scheduled; first count ${formatDate(s.nextDue)}.`), setF(blank)) })}>
-          <CalendarPlus className="h-4 w-4" /> Schedule
+        <Button
+          disabled={!valid}
+          busy={save.isPending}
+          busyLabel={schedule ? 'Saving…' : 'Scheduling…'}
+          onClick={() =>
+            save.mutate(undefined, {
+              onSuccess: (s) => {
+                toast.success(schedule ? `${s.name} changed; next count ${formatBusinessDate(s.nextDue)}.` : `${s.name} scheduled; first count ${formatBusinessDate(s.nextDue)}.`);
+                if (schedule) onDone?.();
+                else setF(blank);
+              },
+            })
+          }
+        >
+          <CalendarPlus className="h-4 w-4" /> {schedule ? 'Save the change' : 'Schedule'}
         </Button>
       </div>
     </div>

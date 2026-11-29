@@ -16,6 +16,7 @@
 import { z } from 'zod';
 import { download, request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { PageMetaSchema } from './paging';
 
 const n = z.number();
 const nn = z.number().nullable();
@@ -23,14 +24,6 @@ const nn = z.number().nullable();
 const cost = z.number().nullish();
 const text = z.string().nullish();
 
-const PageMetaSchema = z.object({
-  totalItems: z.number(),
-  totalPages: z.number(),
-  currentPage: z.number(),
-  limit: z.number(),
-  hasNextPage: z.boolean(),
-  hasPrevPage: z.boolean(),
-});
 
 // ---------------------------------------------------------------- dashboard
 
@@ -50,7 +43,28 @@ export type ApiMarginRow = z.infer<typeof MarginRowSchema>;
 const StageSchema = z.object({ minutes: nn, orders: n });
 const StaffUserSchema = z.object({ id: z.string(), name: z.string() });
 
+/**
+ * The dashboard's cards (release 0.1.0): the figures that stand or fall together. One whose service does not answer takes only its
+ * own figures away (they come as null, never zero); the screen says so in their place.
+ */
+export const CARD_KEYS = [
+  'sales', 'margin', 'collections', 'receivables', 'flow', 'stock', 'lowStock', 'fleet', 'custody', 'staff', 'tripExceptions', 'creditExceptions', 'stockExceptions',
+  'cashVariance', 'payables', 'purchaseQueue', 'countsWaiting', 'creditNotes', 'returnsInspection', 'stockDocs', 'officeCash', 'drawer',
+] as const;
+export type CardKey = (typeof CARD_KEYS)[number];
+const CardSchema = z.object({
+  /** UNAVAILABLE: a service did not answer; TOO_LARGE: the period holds too much to add up (choose a shorter one). */
+  state: z.enum(['OK', 'UNAVAILABLE', 'TOO_LARGE']),
+  /** The moment the figures are as at. */
+  asOf: z.string(),
+  /** Read from the cache, up to 75 seconds old (asOf says when). */
+  cached: z.boolean(),
+  message: z.string().nullable(),
+});
+export type ApiCard = z.infer<typeof CardSchema>;
+
 const DashboardSchema = z.object({
+  cards: z.record(z.string(), CardSchema),
   today: z.string(),
   from: z.string(),
   to: z.string(),
@@ -75,6 +89,7 @@ const DashboardSchema = z.object({
   trend: z.array(z.object({ date: z.string(), total: n, invoices: n, byType: z.record(z.string(), n) })),
   typeSplit: z.array(z.object({ type: z.string(), total: n, invoices: n, margin: MarginSchema.nullish() })),
   marginViews: z.object({ ITEM: z.array(MarginRowSchema), BRAND: z.array(MarginRowSchema), CUSTOMER: z.array(MarginRowSchema) }).nullish(),
+  marginViewsCapped: z.record(z.string(), z.boolean()).nullish(),
   discountsGiven: z.object({ total: n, invoices: n }),
   ageing: z.array(z.object({ key: z.string(), label: z.string(), amount: n, bills: n })),
   topRisk: z.array(
@@ -87,11 +102,45 @@ const DashboardSchema = z.object({
   byOwner: z.array(z.object({ ownerId: text, name: z.string(), customers: n, outstanding: n, overdue: n, buckets: z.array(n) })),
   flow: z.object({
     byStatus: z.record(z.string(), n),
+    /** The statuses with more than the 1,000 counted. */
+    byStatusCapped: z.array(z.string()),
     stageTimes: z.object({ billedToVerified: StageSchema, verifiedToDispatched: StageSchema, dispatchedToDelivered: StageSchema }),
     onTime: z.object({ delivered: n, onTime: n, late: n, pct: nn }),
   }),
   godowns: z.array(z.object({ godown: z.object({ id: z.string(), name: z.string() }), stockValue: cost, quarantinedValue: cost, nearExpiryValue: cost, nearExpiryBatches: n })),
   lowStock: z.array(z.object({ id: z.string(), sku: z.string(), name: z.string(), uom: z.string(), precision: n, available: n, reorderLevel: n, onOrder: n })),
+  /** More items are low than the ones listed. */
+  lowStockCapped: z.boolean(),
+  /**
+   * 0.1.0 (A8) "Push these": unexpired batches with free stock within the near-expiry window, soonest first, capped, with how
+   * many there are in all. `value` and each row's `costRate`/`value` only for pricing:cost_view (dashboard.service.ts
+   * pushTheseCard). Optional so a dashboard from before 0.1.0 still reads.
+   */
+  pushThese: z
+    .object({
+      nearExpiryDays: n,
+      total: n,
+      more: n,
+      value: cost,
+      batches: z.array(
+        z.object({
+          batchId: z.string(),
+          item: z.object({ id: z.string(), sku: z.string(), name: z.string() }),
+          godown: z.object({ id: z.string(), name: z.string() }),
+          batchNumber: z.string(),
+          /** The lot ("B-123 (lot 2)"), or null. */
+          lot: z.number().nullable(),
+          expiryDate: z.string(),
+          daysLeft: n,
+          qtyFree: n,
+          uom: z.string(),
+          precision: n,
+          costRate: cost,
+          value: cost,
+        }),
+      ),
+    })
+    .nullish(),
   fleet: z.object({
     /** Every vehicle, not only this book's. */
     vehicles: n,
@@ -116,11 +165,14 @@ const DashboardSchema = z.object({
     billing: z.array(z.object({ user: StaffUserSchema, orders: n, invoices: n, value: n })),
     checkers: z.array(z.object({ user: StaffUserSchema, picks: n, flagged: n, ratePct: nn })),
     drivers: z.array(z.object({ user: StaffUserSchema, deliveries: n, onTimePct: nn, trips: n, km: n })),
+    capped: z.boolean(),
   }),
   exceptions: z.object({
     tripOverrides: z.object({ count: n, added: n, removed: n, moved: n }),
     locationMismatches: z.object({ count: n, latest: z.array(z.string()) }),
     creditOverrides: z.object({ count: n, value: n }),
+    // Release 0.1.0 (S2): bills passed under the supervisor's allowance in the period, counted apart from the overrides (D-C6)
+    passedUnderAllowance: z.object({ count: n, value: n }),
     discrepancies: z.array(z.object({ reason: z.string(), count: n, value: cost })),
     damage: z.array(z.object({ category: z.string(), count: n, value: cost })),
     cashVariance: z.object({ closings: n, withVariance: n, shortage: n, excess: n }),
@@ -147,6 +199,7 @@ const DashboardSchema = z.object({
     awaitingApprovalValue: n,
     withGodown: n,
     notReceivedOpen: n,
+    notReceivedOpenCapped: z.boolean(),
     onAccount: n,
   }),
   stockDocs: z.object({
@@ -154,6 +207,8 @@ const DashboardSchema = z.object({
     writeOffs: z.object({ count: n, value: cost }),
     releases: z.object({ count: n, value: cost }),
     waiting: n,
+    /** Only the newest 100 are listed; the rest are in the report. */
+    manualCapped: z.boolean(),
     manual: z.array(z.object({ id: z.string(), docNo: z.string(), kind: z.string(), lines: z.string(), reason: z.string(), status: z.string(), statusLabel: z.string(), value: cost })),
   }),
   cash: z.object({
@@ -174,9 +229,55 @@ export type ApiDashboard = z.infer<typeof DashboardSchema>;
 
 export type ApiDashboardPeriod = 'TODAY' | 'MTD' | 'L30' | 'THIS_WEEK' | 'THIS_MONTH' | 'LAST_MONTH';
 
+const ZERO_COUNT = { count: 0, value: 0 };
+const ZERO_STAGE = { minutes: null, orders: 0 };
+/** What a missing card's figures read as, so the rest of the answer keeps its shape: never shown, its card says why. */
+const NO_FIGURES = {
+  kpis: { salesToday: 0, invoicesToday: 0, salesMtd: 0, invoicesMtd: 0, grossMtd: 0, returnsMtd: 0, returnsToday: 0, collectionsToday: 0, receiptsToday: 0, collectionsMtd: 0, receivables: 0, overdue: 0, overdueCustomers: 0 },
+  trend: [],
+  typeSplit: [],
+  discountsGiven: { total: 0, invoices: 0 },
+  ageing: [],
+  topRisk: [],
+  byOwner: [],
+  flow: { byStatus: {}, byStatusCapped: [], stageTimes: { billedToVerified: ZERO_STAGE, verifiedToDispatched: ZERO_STAGE, dispatchedToDelivered: ZERO_STAGE }, onTime: { delivered: 0, onTime: 0, late: 0, pct: null } },
+  godowns: [],
+  lowStock: [],
+  lowStockCapped: false,
+  fleet: { vehicles: 0, tripsOnRoad: 0, tripsStaged: 0, tripsLoading: 0, tripsClosedToday: 0, kmToday: 0, cashWithDrivers: 0, cashWithCollectors: 0, custody: [] },
+  staff: { billing: [], checkers: [], drivers: [], capped: false },
+  exceptions: {
+    tripOverrides: { count: 0, added: 0, removed: 0, moved: 0 },
+    locationMismatches: { count: 0, latest: [] },
+    creditOverrides: ZERO_COUNT,
+    passedUnderAllowance: ZERO_COUNT,
+    discrepancies: [],
+    damage: [],
+    cashVariance: { closings: 0, withVariance: 0, shortage: 0, excess: 0 },
+    creditHolds: 0,
+  },
+  purchase: { payables: 0, payablesOverdue: 0, overdueSuppliers: 0, payablesAgeing: [], posAwaitingApproval: 0, grnsAwaitingInspection: 0, billsAwaitingAcceptance: 0, countsAwaitingApproval: 0 },
+  returns: { gross: 0, returns: 0, net: 0, byKind: [], awaitingApproval: 0, awaitingApprovalValue: 0, withGodown: 0, notReceivedOpen: 0, notReceivedOpenCapped: false, onAccount: 0 },
+  stockDocs: { adjustments: { count: 0, auto: 0 }, writeOffs: { count: 0 }, releases: { count: 0 }, waiting: 0, manualCapped: false, manual: [] },
+  cash: { officeBalance: 0, inDrawer: 0, withDrivers: 0, withCollectors: 0, fromClosings: 0, toMd: 0, toMdVouchers: 0, deposited: 0, withdrawn: 0, petty: 0, refunds: 0 },
+};
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** `raw` with each null where `blank` has a value replaced by that value (only what a missing card took away). */
+export function withoutNulls(raw: unknown, blank: unknown): unknown {
+  if (raw === null) return blank;
+  if (!isRecord(raw) || !isRecord(blank)) return raw;
+  const out: Record<string, unknown> = { ...raw };
+  for (const [k, b] of Object.entries(blank)) if (k in out) out[k] = withoutNulls(out[k], b);
+  return out;
+}
+
+/** The answer's shape, its missing cards' figures filled (the input is the service's own, so it is checked as unknown). */
+const DashboardAnswer = z.preprocess((raw) => withoutNulls(raw, NO_FIGURES), DashboardSchema) as unknown as z.ZodType<ApiDashboard>;
+
 /** GET /analytics/dashboard (reports:executive_dashboard): the open book, the period's figures beside today and the month. */
 export function getDashboard(period: ApiDashboardPeriod, signal?: AbortSignal): Promise<ApiDashboard> {
-  return request(ENDPOINTS.analytics.dashboard, { query: { period }, signal, schema: DashboardSchema });
+  return request(ENDPOINTS.analytics.dashboard, { query: { period }, signal, schema: DashboardAnswer });
 }
 
 /** POST /analytics/refresh (reports:executive_dashboard or admin:settings:manage): retires the book's cached sales figures. */
@@ -197,7 +298,7 @@ export function listReports(signal?: AbortSignal): Promise<ApiReportMeta[]> {
 const ColumnSchema = z.object({
   key: z.string(),
   label: z.string(),
-  kind: z.enum(['text', 'date', 'money', 'qty', 'int', 'pct']).nullish(),
+  kind: z.enum(['text', 'date', 'money', 'rate', 'qty', 'int', 'pct']).nullish(),
   total: z.boolean().nullish(),
   csvOnly: z.boolean().nullish(),
 });
@@ -213,11 +314,11 @@ const ReportPageSchema = z.object({
   /** One page of rows; numeric cells are numbers or null; helper ids ride along (orderId, customerId …). */
   items: z.array(z.record(z.string(), z.unknown())),
   pagination: PageMetaSchema,
-  /** Over every row, not the page. */
-  totals: z.record(z.string(), z.number().nullable()),
-  summary: z.array(z.object({ label: z.string(), value: n, kind: z.string(), hint: text })),
-  notes: z.array(z.string()),
-  byOwner: z.object({ labels: z.array(z.string().nullable()), rows: z.array(z.object({ owner: z.string(), count: n, amount: n, overdue: nn.optional() })) }).nullish(),
+  /** Over every row, not the page. The service sends these five on page 1 alone; page 1's are kept (paging.ts). */
+  totals: z.record(z.string(), z.number().nullable()).nullable(),
+  summary: z.array(z.object({ label: z.string(), value: n, kind: z.string(), hint: text })).nullable(),
+  notes: z.array(z.string()).nullable(),
+  byOwner: z.object({ capped: z.boolean().optional(), labels: z.array(z.string().nullable()), rows: z.array(z.object({ owner: z.string(), count: n, amount: n, overdue: nn.optional() })) }).nullish(),
   reconciliation: z.object({ label: z.string(), difference: n, ok: z.boolean() }).nullish(),
 });
 export type ApiReportPage = z.infer<typeof ReportPageSchema>;
@@ -238,47 +339,16 @@ export interface ApiReport extends Omit<ApiReportPage, 'items' | 'pagination'> {
   rows: Record<string, unknown>[];
   /** Every row matching, across the pages. */
   totalRows: number;
+  capped: boolean;
   more: boolean;
 }
-
-/** GET /reports/:reportId (the report's own permission): `pages` pages of 100 rows; totals, cards and notes cover all rows. */
-export async function getReport(q: ApiReportQuery, pages = 1, signal?: AbortSignal): Promise<ApiReport> {
-  const path = pathOf(ENDPOINTS.analytics.report, { reportId: q.reportId });
-  const first = await request(path, { query: { ...reportFilters(q), page: 1, limit: 100 }, signal, schema: ReportPageSchema });
-  const rows = [...first.items];
-  let last = first.pagination;
-  for (let page = 2; page <= pages && last.hasNextPage; page++) {
-    const next = await request(path, { query: { ...reportFilters(q), page, limit: 100 }, signal, schema: ReportPageSchema });
-    rows.push(...next.items);
-    last = next.pagination;
-  }
-  return {
-    id: first.id,
-    title: first.title,
-    description: first.description,
-    snapshot: first.snapshot,
-    from: first.from,
-    to: first.to,
-    asOf: first.asOf,
-    columns: first.columns,
-    totals: first.totals,
-    summary: first.summary,
-    notes: first.notes,
-    byOwner: first.byOwner,
-    reconciliation: first.reconciliation,
-    rows,
-    totalRows: first.pagination.totalItems,
-    more: last.hasNextPage,
-  };
-}
-
 
 /** GET /reports/:reportId, one page (Stage 8): `limit` rows (at most 100) of page `page`; totals, cards and notes cover all rows. */
 export async function getReportPage(q: ApiReportQuery, page: number, limit: number, signal?: AbortSignal): Promise<ApiReport> {
   const path = pathOf(ENDPOINTS.analytics.report, { reportId: q.reportId });
   const r = await request(path, { query: { ...reportFilters(q), page, limit: Math.min(limit, 100) }, signal, schema: ReportPageSchema });
   const { items, pagination, ...rest } = r;
-  return { ...rest, rows: items, totalRows: pagination.totalItems, more: pagination.hasNextPage };
+  return { ...rest, rows: items, totalRows: pagination.totalItems, capped: pagination.totalCapped === true, more: pagination.hasNextPage };
 }
 /** GET /reports/:reportId/export.csv: every row, a totals row, and the owner block for collections and ageing. */
 export function downloadReportCsv(q: ApiReportQuery) {
@@ -313,62 +383,46 @@ export type ApiActivityRow = z.infer<typeof ActivityRowSchema>;
 
 const ActivityPageSchema = z.object({
   items: z.array(ActivityRowSchema),
-  pagination: z.object({ totalItems: z.number().nullish(), limit: z.number() }),
+  pagination: PageMetaSchema,
   nextCursor: text,
-  /** Page 1 only: every entry of the book (and the bookless ones), unfiltered. */
+  /** Page 1 only (kept on the later ones): the book's entries (and the bookless ones), unfiltered, counted up to 1,000. */
   total: z.number().nullish(),
-  /** Page 1 only: entries per area under the other filters. */
+  totalCapped: z.boolean().nullish(),
+  /** Page 1 only: entries per area under the other filters, each counted up to 1,000; null when a search matches too many to count. */
   byArea: z.record(z.string(), z.number()).nullish(),
+  byAreaCapped: z.array(z.string()).nullish(),
 });
 
 export interface ApiActivityQuery {
   q?: string;
   userId?: string;
   area?: string;
+  /** Web 0.1.0: one action of the catalogue (GET /activity/areas); it belongs to one area. */
+  action?: string;
   from?: string;
   to?: string;
 }
 
-const activityFilters = (f: ApiActivityQuery) => ({ q: f.q?.trim() || undefined, userId: f.userId, area: f.area, from: f.from, to: f.to });
+const activityFilters = (f: ApiActivityQuery) => ({ q: f.q?.trim() || undefined, userId: f.userId, area: f.area, action: f.action, from: f.from, to: f.to });
 
 export interface ApiActivity {
   rows: ApiActivityRow[];
+  /** Every entry of the book; `totalCapped`: that many or more. */
   total: number;
-  byArea: Record<string, number>;
-  /** The entries matching the filter. */
+  totalCapped: boolean;
+  /** Entries per area; null when there are too many to count. */
+  byArea: Record<string, number> | null;
+  /** The entries matching the filter; `matchedCapped`: that many or more. */
   matched: number;
+  matchedCapped: boolean;
   more: boolean;
 }
 
-/** GET /activity (audit:trail_view): newest first, page 1 (with the counts) then `pages - 1` more by cursor, 100 each. */
-export async function getActivity(f: ApiActivityQuery, pages = 1, signal?: AbortSignal): Promise<ApiActivity> {
-  const query = activityFilters(f);
-  const first = await request(ENDPOINTS.analytics.activity, { query: { ...query, page: 1, limit: 100 }, signal, schema: ActivityPageSchema });
-  const rows = [...first.items];
-  let cursor = first.nextCursor ?? null;
-  for (let i = 1; i < pages && cursor; i++) {
-    const next = await request(ENDPOINTS.analytics.activity, { query: { ...query, cursor, limit: 100 }, signal, schema: ActivityPageSchema });
-    rows.push(...next.items);
-    cursor = next.nextCursor ?? null;
-  }
-  return { rows, total: first.total ?? rows.length, byArea: first.byArea ?? {}, matched: first.pagination.totalItems ?? rows.length, more: cursor !== null };
-}
-
-
-/**
- * GET /activity, one numbered page (Stage 8): page `page` of `limit` rows, newest first. The book's counts (`total`,
- * `byArea`) come on page 1 only, so a later page asks page 1 for them too (one row).
- */
+/** GET /activity, one page (Stage 8) of `limit` rows, newest first; the book's counts are page 1's (paging.ts). */
 export async function getActivityPage(f: ApiActivityQuery, page: number, limit: number, signal?: AbortSignal): Promise<ApiActivity> {
-  const query = activityFilters(f);
-  const size = Math.min(limit, 100);
-  const [rows, counts] = await Promise.all([
-    request(ENDPOINTS.analytics.activity, { query: { ...query, page, limit: size }, signal, schema: ActivityPageSchema }),
-    page > 1 ? request(ENDPOINTS.analytics.activity, { query: { ...query, page: 1, limit: 1 }, signal, schema: ActivityPageSchema }) : null,
-  ]);
-  const first = counts ?? rows;
-  const matched = rows.pagination.totalItems ?? first.pagination.totalItems ?? rows.items.length;
-  return { rows: rows.items, total: first.total ?? matched, byArea: first.byArea ?? {}, matched, more: page * size < matched };
+  const r = await request(ENDPOINTS.analytics.activity, { query: { ...activityFilters(f), page, limit: Math.min(limit, 100) }, signal, schema: ActivityPageSchema });
+  const { totalItems: matched, totalCapped } = r.pagination;
+  return { rows: r.items, total: r.total ?? matched, totalCapped: r.totalCapped === true, byArea: r.byArea ?? null, matched, matchedCapped: totalCapped === true, more: r.pagination.hasNextPage };
 }
 /** GET /activity/export.csv (audit:trail_view): every matching entry, newest first, the same 19 columns as on screen. */
 export function downloadActivityCsv(f: ApiActivityQuery) {

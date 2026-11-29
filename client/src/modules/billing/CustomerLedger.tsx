@@ -1,31 +1,43 @@
 // Customer ledger & collections (blueprint Module H; Tally "Bill-wise Details"): open bills with
 // ageing, the running Dr/Cr ledger, and payments against old bills through the split-payment dialog.
-import { ArrowLeft, FileMinus2, HandCoins, Mail, Pencil, Truck } from 'lucide-react';
+import { ArrowLeft, FileMinus2, HandCoins, Mail, Pencil, Truck, UserCheck, UserX } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Badge, Button, DateField, EmptyState, KpiTile, NumberInput, PageHeader, ResultsRegion, Segmented, SectionTitle, Table, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
+import { Badge, Button, EmptyState, KpiTile, NumberInput, PageHeader, ResultsRegion, Segmented, SectionTitle, Table, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
 import { TableScroll } from '../../components/TableScroll';
 import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useBillingActions } from '../../hooks/useBillingActions';
 import { useAction } from '../../hooks/useApi';
+import { useAppMutation } from '../../hooks/useAppMutation';
+import { useCustomerMasterActions } from '../../hooks/useCustomerMaster';
+import { askNote } from '../../store/noteDialog';
+import { termsOf } from '../../domain/creditTerms';
 import { LEDGER_PERIOD_PAGES, useCustomerLedgerPeriod, useCustomerReceipt, type LedgerPeriod } from '../../hooks/usePagedLists';
 import { usePager } from '../../hooks/usePager';
 import { PageLoadingIndicator, SkeletonMetricGrid, SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed, Notice } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
 import { round2 } from '../../lib/calc';
-import { countOf, formatDate, formatDateTime, formatINR, localDay } from '../../lib/format';
+import { countOf, formatINR } from '../../lib/format';
+import { addMonths, businessDateOf, businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
+import { DATE_PRESET, DateRangeField } from '../../components/DateRangeField';
 import { AGE_BUCKETS, allocatePayment, type LedgerEntry } from '../../domain/collections';
 import type { ReceiptView } from '../../domain/views';
 import { toast } from '../../store/toast';
 import { BUCKET_STYLE, CUSTOMER_TYPE_LABEL } from './Customers';
 import { CustomerMasterPanel } from './CustomerMasterPanel';
+import { CreditTermsBlock } from './CreditTerms';
+import { ShelfLifeBlock } from './ShelfLife';
 import { CustomerForm } from './CustomerMaster';
 import { CustomerEmailButton } from '../email/CustomerEmail';
 import { OrderDetailModal } from './OrderDetail';
 import { CollectionReceiptModal, CreditPanel, PaymentModal, type CounterPayment } from './shared';
 import { LEDGER_COLUMNS } from './columns';
+import { TallyFreshness } from '../../components/TallyFreshness';
+
+/** The statement's quick periods: whole months and financial years, which is how a customer asks for one. */
+const LEDGER_PRESETS = [DATE_PRESET.thisMonth, DATE_PRESET.lastMonth, DATE_PRESET.last30, DATE_PRESET.thisFinancialYear, DATE_PRESET.lastFinancialYear];
 
 type Mode = 'OLDEST_FIRST' | 'SELECTED';
 
@@ -36,9 +48,8 @@ const STAGE_LABEL = { GOOD: 'Good', WARN: 'Warning', BLOCK: 'Blocked' } as const
 
 /** A statement period's default: the last three months to today (business days, as the service reads them). */
 const defaultPeriod = (): LedgerPeriod => {
-  const start = new Date();
-  start.setMonth(start.getMonth() - 3);
-  return { from: start.toLocaleDateString('en-CA'), to: new Date().toLocaleDateString('en-CA') };
+  const today = businessToday();
+  return { from: addMonths(today, -3), to: today };
 };
 
 export default function CustomerLedger() {
@@ -63,9 +74,16 @@ export default function CustomerLedger() {
   const [paying, setPaying] = useState(false);
   const [orderId, setOrderId] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<ReceiptView | null>(null);
-  // The customer master: name, address, GSTIN, credit terms (customer:manage)
+  // The customer master: name, address, GSTIN (customer:manage); the credit limit and days only with credit_terms_manage
   const [editing, setEditing] = useState(false);
   const canEdit = actor.can(DESK_ACCESS.customerMasterManage);
+  // M3: deactivate and reactivate, each with a reason (customer:manage)
+  const canStatus = actor.can(DESK_ACCESS.customerStatus);
+  const master = useCustomerMasterActions();
+  const setStatus = useAppMutation((a: { id: string; active: boolean; reason: string }) => (a.active ? master.reactivate(a.id, a.reason) : master.deactivate(a.id, a.reason)), {
+    success: (r) => (r.active ? `${r.name} is active again: back in the lists and open to new orders.` : `${r.name} is deactivated: left out of the lists, pickers and new orders. Its history stays.`),
+    failure: 'Not changed',
+  });
 
   const selectedDue = round2((data?.openBills ?? []).filter((b) => selected.includes(b.id)).reduce((s, b) => s + b.pending, 0));
   const payAmount = mode === 'SELECTED' && amount === '' ? selectedDue : Number(amount) || 0;
@@ -127,10 +145,40 @@ export default function CustomerLedger() {
       },
     });
 
+  // The reason through the shared note dialog (Enter confirms, Esc cancels); the service asks at least 3 characters
+  const askStatus = async () => {
+    const deactivating = c.active;
+    const reason = await askNote(
+      deactivating
+        ? {
+            title: `Deactivate ${c.name}?`,
+            message: `It leaves the customer lists and pickers and takes no new order or counter sale. Its ledger and documents stay, and payments against its bills can still be recorded.${
+              c.currentOutstanding > 0 ? ` It still owes ${formatINR(c.currentOutstanding)}, so it stays on Customers & dues until that is paid.` : ''
+            } It can be reactivated.`,
+            label: 'Reason, for the record',
+            placeholder: 'Closed down, moved away, merged with another account',
+            confirmLabel: 'Deactivate customer',
+            tone: 'danger',
+          }
+        : {
+            title: `Reactivate ${c.name}?`,
+            message: 'It comes back into the customer lists and pickers and can be billed again.',
+            label: 'Reason, for the record',
+            confirmLabel: 'Reactivate customer',
+          },
+    );
+    if (reason === null) return;
+    if (reason.length < 3) {
+      toast.error('Give a reason of at least 3 characters. Nothing was changed.');
+      return;
+    }
+    setStatus.mutate({ id: c.id, active: !deactivating, reason });
+  };
+
   const openEntry = (e: LedgerEntry) => {
     if (e.creditNoteId) navigate(`/billing/credit-notes?note=${e.creditNoteId}`);
     else if (e.kind === 'INVOICE' || (e.kind === 'RECEIPT' && e.orderId)) setOrderId(e.orderId);
-    else if (e.kind === 'RECEIPT' && e.receiptId) setReceiptOf({ id: e.receiptId, day: localDay(e.date) });
+    else if (e.kind === 'RECEIPT' && e.receiptId) setReceiptOf({ id: e.receiptId, day: businessDateOf(e.date) });
   };
   // A period's end cannot be cleared (the statement needs both days); a start after the end moves the end with it
   const changePeriod = (patch: Partial<LedgerPeriod>) =>
@@ -146,9 +194,12 @@ export default function CustomerLedger() {
         eyebrow={`${c.code} · ${CUSTOMER_TYPE_LABEL[c.customerType]} · ${c.area}`}
         title={c.name}
         subtitle={
-          <Link to="/billing/customers" className="inline-flex items-center gap-1 text-brand-700 hover:text-brand-800">
-            <ArrowLeft className="h-3.5 w-3.5" /> Customers & dues
-          </Link>
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <Link to="/billing/customers" className="inline-flex items-center gap-1 text-brand-700 hover:text-brand-800">
+              <ArrowLeft className="h-3.5 w-3.5" /> Customers & dues
+            </Link>
+            {!c.active && <Badge tone="rose">Inactive</Badge>}
+          </span>
         }
         actions={
           // F: where this customer's e-mail goes (invoice copies, receipts, reminders, statements).
@@ -169,17 +220,31 @@ export default function CustomerLedger() {
                 <Pencil className="h-4 w-4" /> Edit details
               </Button>
             )}
+            {canStatus && (
+              <Button size="sm" variant="secondary" onClick={() => void askStatus()} busy={setStatus.isPending} busyLabel={c.active ? 'Deactivating…' : 'Reactivating…'}>
+                {c.active ? <UserX className="h-4 w-4" /> : <UserCheck className="h-4 w-4" />} {c.active ? 'Deactivate' : 'Reactivate'}
+              </Button>
+            )}
           </span>
         }
       />
+      <TallyFreshness className="mb-3" />
 
+      {!c.active && (
+        <Notice>
+          {c.name} is deactivated: left out of the customer lists and pickers, and no new order or counter sale can be made for them. The ledger stays, and payments against open bills can still be recorded.
+        </Notice>
+      )}
       {editing && <CustomerForm customer={c} onClose={() => setEditing(false)} />}
       <CustomerMasterPanel customer={c} />
+      <CreditTermsBlock customer={c} />
+      {/* 0.1.0 (A7): the fewest days of shelf life a batch must have left for this customer */}
+      <ShelfLifeBlock customer={c} />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="violet" label="Outstanding (Dr)" value={formatINR(c.currentOutstanding)} sub={`${countOf(data.openBills.length, 'open bill')} · ledger balance ${formatINR(data.closingBalance)}`} />
         <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="rose" label="Overdue" value={formatINR(c.standing.overdueAmount)} sub={c.standing.oldestOverdueDays ? `oldest ${countOf(c.standing.oldestOverdueDays, 'day')} past due` : 'nothing past due'} />
-        <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="emerald" label="Available credit" value={c.creditLimit > 0 ? formatINR(c.availableCredit) : 'Cash only'} sub={c.creditLimit > 0 ? `limit ${formatINR(c.creditLimit)} · ${c.creditDays} days` : undefined} />
+        <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="emerald" label="Available credit" value={c.creditLimit > 0 ? formatINR(c.availableCredit) : 'Cash only'} sub={c.creditLimit > 0 ? `limit ${formatINR(c.creditLimit)} · ${termsOf(c)}` : undefined} />
         <KpiTile
           icon={<Truck className="h-5 w-5" />}
           accent="teal"
@@ -200,7 +265,7 @@ export default function CustomerLedger() {
                   <button type="button" className="font-mono text-xs font-semibold text-brand-700 hover:underline" onClick={() => navigate(`/billing/credit-notes?note=${n.id}`)}>
                     {n.cnNo}
                   </button>
-                  <span className="ml-2 text-xs text-slate-500">{formatDateTime(n.issuedAt)} · {formatINR(n.total)} issued</span>
+                  <span className="ml-2 text-xs text-slate-500">{formatInstant(n.issuedAt)} · {formatINR(n.total)} issued</span>
                 </span>
                 <span className="flex items-center gap-2">
                   <b>{formatINR(n.onAccount)}</b>
@@ -263,10 +328,10 @@ export default function CustomerLedger() {
                           {b.ref}
                         </TD>
                         <TD nowrap className="text-xs">
-                          {formatDate(b.billDate)}
+                          {formatBusinessDate(b.billDate)}
                         </TD>
                         <TD nowrap className="text-xs">
-                          {formatDate(b.dueDate)}
+                          {formatBusinessDate(b.dueDate)}
                         </TD>
                         <TD nowrap>
                           <span className={cx('text-xs font-semibold', BUCKET_STYLE[b.bucket]?.text)}>{b.overdueDays > 0 ? `${b.overdueDays}d overdue` : 'Current'}</span>
@@ -354,21 +419,23 @@ export default function CustomerLedger() {
         <PageLoadingIndicator active={isFetching} />
         <SectionTitle action={<span className="text-xs text-slate-500">Newest first; each line shows the balance after it</span>}>Ledger</SectionTitle>
         <div className="mb-3 flex flex-wrap items-end gap-3 text-sm">
-          {/* Named by label-for: a wrapping <label> would read the field's hint and calendar button into its name */}
+          {/* Named by label-for; the statement needs both days, so it cannot be cleared and a side left empty keeps its day */}
           <div>
-            <label htmlFor={`ledger-from-${c.id}`} className="label">
-              From
+            <label htmlFor={`ledger-period-${c.id}`} className="label">
+              Period
             </label>
-            <DateField id={`ledger-from-${c.id}`} className="h-9 w-[9.5rem] py-1" value={period.from} max={period.to} onChange={(from) => changePeriod({ from })} />
-          </div>
-          <div>
-            <label htmlFor={`ledger-to-${c.id}`} className="label">
-              To
-            </label>
-            <DateField id={`ledger-to-${c.id}`} className="h-9 w-[9.5rem] py-1" value={period.to} onChange={(to) => changePeriod({ to })} />
+            <DateRangeField
+              id={`ledger-period-${c.id}`}
+              label="Ledger period"
+              value={period}
+              presets={LEDGER_PRESETS}
+              clearable={false}
+              className="w-full sm:w-[15.5rem]"
+              onChange={(r) => changePeriod({ from: r.from || period.from, to: r.to || period.to })}
+            />
           </div>
           <span className="pb-2 text-xs text-slate-500">
-            {formatDate(period.from)} to {formatDate(period.to)} · {countOf(data.entries.length, 'line')}
+            {formatBusinessDate(period.from)} to {formatBusinessDate(period.to)} · {countOf(data.entries.length, 'line')}
           </span>
         </div>
         {/* The lines keep their place under the period: a shorter period never pulls the page up */}
@@ -404,7 +471,7 @@ export default function CustomerLedger() {
                   // An opening bill opens nothing; every other line opens its invoice, receipt or credit note
                   <TR key={`${e.kind}-${e.id}`} onOpen={e.kind !== 'OPENING_BILL' ? () => openEntry(e) : undefined} hover={e.kind !== 'OPENING_BILL'}>
                     <TD nowrap className="text-xs text-slate-500">
-                      {e.kind === 'OPENING_BILL' ? formatDate(e.date) : formatDateTime(e.date)}
+                      {e.kind === 'OPENING_BILL' ? formatBusinessDate(e.date) : formatInstant(e.date)}
                     </TD>
                     <TD className="break-words">
                       <span className="whitespace-nowrap font-mono text-xs font-semibold">{e.ref}</span>

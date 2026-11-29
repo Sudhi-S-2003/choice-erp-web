@@ -10,23 +10,30 @@ import { HandoverButton } from '../staff/Handover';
 import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { ROUTES } from '../../auth/routes.generated';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useCustomer, useGodowns, useOrder, useOrderAudit, useTrip } from '../../hooks/useApi';
+import { useAction, useCustomer, useGodowns, useItemViews, useOrder, useOrderAudit, useTrip } from '../../hooks/useApi';
 import { useBillingActions } from '../../hooks/useBillingActions';
 import { useLogisticsActions } from '../../hooks/useLogisticsActions';
-import { formatDate, formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { formatINR, formatQty } from '../../lib/format';
+import { formatRate } from '../../lib/rate';
+import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 import { mainGodownOf, shortGodown } from '../../lib/godown';
-import { DISCREPANCY_LABELS } from '../../domain/inventory';
-import type { OrderView } from '../../domain/views';
+import { discrepancyLabel, shortShelfHold } from '../../domain/batchChoice';
+import { batchLabel } from '../../domain/inventory';
+import { ClaimActions, ClaimTagNote, OrderClaimPanel } from './OrderClaims';
+import { pickedBatchName } from './WrongBatch';
+import type { OrderLineView, OrderView } from '../../domain/views';
 import { useDraftOrder } from '../../store/draftOrder';
 import { toast } from '../../store/toast';
 import type { OrderStatus } from '../../types';
 import { DocumentTotals } from '../../components/DocumentTotals';
-import { InvoiceModal, PaymentModal, tenderLabel, tenderRef, totalsOf, type CounterPayment } from './shared';
+import { AllowanceLeft, InvoiceModal, OrderAllowanceNote, PaymentModal, tenderLabel, tenderRef, totalsOf, type CounterPayment } from './shared';
 import { CHANNEL_LABEL, channelOf } from '../../domain/channels';
+import { termsOf } from '../../domain/creditTerms';
 import { DISCOUNT_REASON_LABEL, RATE_REASON_LABEL } from '../../domain/pricing';
 import { askNote } from '../../store/noteDialog';
 import { TallyChip } from '../../components/TallyChip';
 import { StatutoryDocs } from '../documents/StatutoryDocs';
+import { useLevelName } from '../../hooks/usePriceLevels';
 
 /** One footer action: a button from 640 px, and below it a button or an item under More (`splitPhoneActions`). */
 interface FooterAction extends RankedAction {
@@ -51,7 +58,7 @@ const RECHECKABLE: OrderStatus[] = ['VERIFIED', 'LOADING', 'LOAD_CHECKED'];
  * `mainGodown` is the book's main godown, for an order with no lines (order entry picks one when it is left empty).
  */
 export function loadDraftIntoEntry(o: OrderView, mainGodown = '') {
-  const today = new Date().toLocaleDateString('en-CA');
+  const today = businessToday();
   useDraftOrder.getState().set({
     orderId: o.id,
     editStatus: o.status,
@@ -65,7 +72,18 @@ export function loadDraftIntoEntry(o: OrderView, mainGodown = '') {
     paymentMode: o.paymentMode === 'CASH' || o.paymentMode === 'UPI' ? o.paymentMode : 'CREDIT',
     priority: o.priority,
     wantedBy: o.wantedBy >= today ? o.wantedBy : '',
-    lines: o.items.map((l) => ({ key: l.id, itemId: l.itemId, godownId: l.godownId, quantity: String(l.requestedQty), unitPrice: String(l.unitPrice), rateReason: l.rateReason ?? null, rateNote: l.rateNote ?? '' })),
+    lines: o.items.map((l) => ({
+      key: l.id,
+      itemId: l.itemId,
+      godownId: l.godownId,
+      quantity: String(l.requestedQty),
+      unitPrice: String(l.unitPrice),
+      rateReason: l.rateReason ?? null,
+      rateNote: l.rateNote ?? '',
+      // 0.1.0 (A7): an edit sends the line's batch choice again, or the service removes it
+      chosenBatchId: l.chosenBatchId ?? null,
+      shelfNote: l.shelfNote ?? '',
+    })),
     // A3: the invoice discount and its reason.
     discountAmount: o.discountAmount ? String(o.discountAmount) : '',
     discountReason: o.discountReason ?? null,
@@ -83,6 +101,7 @@ function Panel({ title, children, className }: { title: string; children: ReactN
 }
 
 export function OrderDetailModal({ orderId, onClose }: { orderId: string | null; onClose: () => void }) {
+  const levelName = useLevelName();
   const { data: order } = useOrder(orderId ?? undefined);
   const { data: events = [] } = useOrderAudit(orderId ?? undefined);
   // Only while an order is open: the dialog stays mounted, closed, on every screen that can open one
@@ -97,6 +116,12 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
   // The customer for the counter payment's credit, and the trip (status, route, vehicle), each read by id
   const { data: customerView } = useCustomer(order?.customerId);
   const { data: trip } = useTrip(order?.deliveryTripId ?? undefined);
+  // 0.1.0 (A7): a chosen batch's name ("B-123 (lot 2)"), from its item's batches, read by id only for the lines with a choice
+  const chosenItems = useItemViews(order?.items.filter((l) => l.chosenBatchId).map((l) => l.itemId) ?? []);
+  const chosenBatchLabel = (l: OrderLineView) => {
+    const b = chosenItems.items.get(l.itemId)?.batches.find((x) => x.id === l.chosenBatchId);
+    return b ? batchLabel(b) : null;
+  };
 
   const cancel = useAction((reason: string) => billing.cancelOrder(orderId!, reason, actor.id));
   const counter = useAction((p: CounterPayment) => billing.counterComplete(orderId!, p, actor.id));
@@ -185,7 +210,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
             'Order'
           )
         }
-        subtitle={order ? `${order.customer.name} · raised ${formatDateTime(order.createdAt)}` : undefined}
+        subtitle={order ? `${order.customer.name} · raised ${formatInstant(order.createdAt)}` : undefined}
         footer={
           order && (
             <>
@@ -247,10 +272,10 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
               </Panel>
               <Panel title="Terms">
                 <div>
-                  {order.priceLevel} · {order.paymentMode === 'CREDIT' ? `Credit ${order.customer.creditDays} days` : order.paymentMode}
+                  {levelName(order.priceLevel)} · {order.paymentMode === 'CREDIT' ? `Credit, ${termsOf(order.customer)}` : order.paymentMode}
                 </div>
                 <div className="flex items-center gap-1 text-xs text-slate-500">
-                  <CalendarClock className="h-3.5 w-3.5" /> {order.deliveryRequired ? 'Route delivery' : 'Counter pickup'} · wanted by {formatDate(order.wantedBy)}
+                  <CalendarClock className="h-3.5 w-3.5" /> {order.deliveryRequired ? 'Route delivery' : 'Counter pickup'} · wanted by {formatBusinessDate(order.wantedBy)}
                 </div>
                 <div className="mt-1 text-xs">
                   POS {order.placeOfSupplyLabel} · {order.isInterState ? <b className="text-violet-700">IGST</b> : 'CGST + SGST'}
@@ -297,13 +322,15 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
               </Panel>
             </div>
             {order.invoiceNo && <StatutoryDocs orderId={order.id} invoiceNo={order.invoiceNo} />}
+            {/* 0.1.0 (A10): the claim tag on the whole sale (each line's is with the line) */}
+            <OrderClaimPanel order={order} />
 
             {order.status === 'RECHECK' && order.recheckReason && (
               <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>
                   <b>With the godown for a recheck</b>
-                  {order.recheckRequestedByUser && ` (asked by ${shortName(order.recheckRequestedByUser.fullName)}${order.recheckRequestedAt ? `, ${formatDateTime(order.recheckRequestedAt)}` : ''})`}: {order.recheckReason}
+                  {order.recheckRequestedByUser && ` (asked by ${shortName(order.recheckRequestedByUser.fullName)}${order.recheckRequestedAt ? `, ${formatInstant(order.recheckRequestedAt)}` : ''})`}: {order.recheckReason}
                 </span>
               </div>
             )}
@@ -323,13 +350,23 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 )}
               </div>
             )}
+            {/* 0.1.0 (S2): passed under the supervisor's allowance, with the amount; and on a credit order, what the customer's
+                allowance has left today, when there is one */}
+            <OrderAllowanceNote passed={order.passedUnderAllowance} />
+            {order.paymentMode === 'CREDIT' && <AllowanceLeft customerId={order.customerId} />}
 
             {/* A3: the price hold and the supervisor's decision; the discount and its reason. Never a cost. */}
             {(order.status === 'PRICE_HOLD' || order.priceApproval) && (
               <div className={cx('rounded-xl border px-3.5 py-2.5 text-sm', order.status === 'PRICE_HOLD' ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-violet-200 bg-violet-50 text-violet-900')}>
                 {order.status === 'PRICE_HOLD' ? <b>Waiting for the supervisor's price approval.</b> : <b>Prices approved by the supervisor.</b>}
+                {/* 0.1.0 (A7): held because a chosen batch has fewer days left than the customer's minimum */}
+                {shortShelfHold(order) && (
+                  <Badge tone="amber" className="ml-2">
+                    Short shelf life
+                  </Badge>
+                )}
                 {(order.priceHoldReasons ?? []).length > 0 && <div className="mt-0.5">{order.priceHoldReasons!.join(' · ')}</div>}
-                {order.priceApproval && <div className="mt-0.5">Note: “{order.priceApproval.note}” · {formatDateTime(order.priceApproval.at)}</div>}
+                {order.priceApproval && <div className="mt-0.5">Note: “{order.priceApproval.note}” · {formatInstant(order.priceApproval.at)}</div>}
               </div>
             )}
             {(order.discountAmount ?? 0) > 0 && (
@@ -361,14 +398,24 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                         </div>
                         {l.isDiscrepancy && l.discrepancyReason && (
                           <div className="text-xs text-amber-800">
-                            {DISCREPANCY_LABELS[l.discrepancyReason]}
+                            {discrepancyLabel(l.discrepancyReason)}
                             {l.discrepancyNotes ? ` — ${l.discrepancyNotes}` : ''}
+                            {/* 0.1.0 (A7): on a wrong batch, what the godown picked */}
+                            {l.pickedBatch && <span className="block">The godown picked {pickedBatchName(l) ?? 'another batch'}.</span>}
                           </div>
                         )}
+                        {/* 0.1.0 (A10): the line's claim tag, and tag or change it */}
+                        {l.claim && <ClaimTagNote claim={l.claim} className="mt-1" />}
+                        <div className="mt-1">
+                          <ClaimActions order={order} line={l} />
+                        </div>
                       </TD>
                       <TD className="text-xs text-slate-600">
                         {shortGodown(l.godown.name)}
-                        {l.batch && ` · ${l.batch.batchNumber}`}
+                        {l.batch && ` · ${batchLabel(l.batch)}`}
+                        {/* 0.1.0 (A7): the batch chosen at billing, and why a short one is sold anyway */}
+                        {l.chosenBatchId && <div className="text-slate-700">Batch chosen: {chosenBatchLabel(l) ?? 'at billing'}</div>}
+                        {l.shelfNote && <div className="break-words text-amber-800">Short shelf life: {l.shelfNote}</div>}
                       </TD>
                       <TD numeric>
                         {formatQty(l.requestedQty, l.item.uomPrecision)} {l.item.primaryUom}
@@ -376,10 +423,10 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                       <TD numeric>{l.verifiedQty == null ? '—' : formatQty(l.verifiedQty, l.item.uomPrecision)}</TD>
                       {/* The rate on one line; the reason for it under it, wrapped */}
                       <TD align="right" className="tabular-nums">
-                        <span className="whitespace-nowrap">{formatINR(l.unitPrice)}</span>
+                        <span className="whitespace-nowrap">{formatRate(l.unitPrice)}</span>
                         {l.rateReason && (
                           <div className="text-[11px] text-amber-800">
-                            {l.listPrice != null ? `${l.priceSource === 'CUSTOMER' ? 'customer' : 'list'} ${formatINR(l.listPrice)} · ` : 'no list price · '}
+                            {l.listPrice != null ? `${l.priceSource === 'CUSTOMER' || l.priceSource === 'CUSTOMER_RULE' ? 'customer' : 'list'} ${formatRate(l.listPrice)} · ` : 'no list price · '}
                             {RATE_REASON_LABEL[l.rateReason]}
                             {l.rateNote ? `: ${l.rateNote}` : ''}
                           </div>
@@ -403,7 +450,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 {order.receipts.map((r) => (
                   <div key={r.id} className="mb-1">
                     <div className="text-xs font-semibold text-slate-500">
-                      {r.receiptNo} · {r.context === 'DELIVERY' ? 'on delivery' : r.context === 'COLLECTION' ? 'against bills' : 'at counter'} · {formatDateTime(r.createdAt)}
+                      {r.receiptNo} · {r.context === 'DELIVERY' ? 'on delivery' : r.context === 'COLLECTION' ? 'against bills' : 'at counter'} · {formatInstant(r.createdAt)}
                     </div>
                     {r.components.map((c, i) => (
                       <div key={i} className="flex justify-between tabular-nums">
@@ -418,7 +465,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 ))}
                 {order.creditAmount > 0 && (
                   <div className="flex justify-between tabular-nums">
-                    <span>On account{order.dueDate ? ` · due ${formatDate(order.dueDate)}` : ''}</span>
+                    <span>On account{order.dueDate ? ` · due ${formatBusinessDate(order.dueDate)}` : ''}</span>
                     <span>{formatINR(order.creditAmount)}</span>
                   </div>
                 )}
@@ -449,7 +496,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
               <div key={i} className="grid gap-3 sm:grid-cols-[220px_1fr]">
                 <img src={c.cheque!.photoUrl} alt={`Cheque ${c.reference}`} className="w-full rounded-xl border border-slate-200 object-cover" />
                 <Panel title="Cheque collected on delivery">
-                  Cheque <b className="font-mono">{c.reference}</b> on {c.cheque!.bankName}, dated {formatDate(c.cheque!.chequeDate)} · <b>{formatINR(c.amount)}</b>
+                  Cheque <b className="font-mono">{c.reference}</b> on {c.cheque!.bankName}, dated {formatBusinessDate(c.cheque!.chequeDate)} · <b>{formatINR(c.amount)}</b>
                   <div className="text-xs text-slate-500">Handed to the billing counter with the trip; not counted as cash.</div>
                 </Panel>
               </div>
@@ -459,7 +506,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
               <div className="grid gap-3 sm:grid-cols-[220px_1fr]">
                 <img src={order.podPhotoUrl} alt="Proof of delivery" className="w-full rounded-xl border border-slate-200 object-cover" />
                 <Panel title="Proof of delivery">
-                  Received by <b>{order.podReceiverName}</b> at {order.deliveredAt && formatDateTime(order.deliveredAt)}
+                  Received by <b>{order.podReceiverName}</b> at {order.deliveredAt && formatInstant(order.deliveredAt)}
                   {order.podGeo && (
                     <div className="flex items-center gap-1 text-xs text-slate-500">
                       <MapPin className="h-3 w-3" /> {order.podGeo}
@@ -480,7 +527,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-semibold text-slate-800">{e.user ? shortName(e.user.fullName) : 'System'}</span>
                         <span className="rounded bg-slate-100 px-1.5 font-mono text-[11px] text-slate-500">{e.action}</span>
-                        <span className="text-slate-400">{formatDateTime(e.at)}</span>
+                        <span className="text-slate-400">{formatInstant(e.at)}</span>
                       </div>
                       <div className="mt-0.5 text-slate-600">{e.detail}</div>
                     </li>

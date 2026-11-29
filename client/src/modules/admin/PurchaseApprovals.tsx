@@ -4,13 +4,15 @@
 import { AlertTriangle, CheckCircle2, ClipboardCheck, XCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { shortName } from '../../lib/format';
+import { formatRate } from '../../lib/rate';
 import { Button, EmptyState, PageHeader, Pagination, SectionTitle } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
 import { usePurchaseOrderPage } from '../../hooks/usePagedLists';
 import { useSupplierBillPage } from '../../hooks/useSupervisorPages';
-import { formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { formatINR, formatQty, countText } from '../../lib/format';
+import { formatInstant } from '../../lib/time';
 import { usePurchaseActions } from '../../hooks/usePurchaseActions';
 import { toast } from '../../store/toast';
 import { askNote } from '../../store/noteDialog';
@@ -40,9 +42,9 @@ export default function PurchaseApprovals() {
     <div className="space-y-5">
       <PageHeader eyebrow="Supervisor" title="Purchase approvals" subtitle="Purchase orders above the approval limit, and supplier bills that differ from the PO and the goods accepted." />
       <section>
-        <SectionTitle>Purchase orders awaiting approval{posQuery.data ? ` · ${posTotal.toLocaleString('en-IN')}` : ''}</SectionTitle>
+        <SectionTitle>Purchase orders awaiting approval{posQuery.data ? ` · ${countText(posTotal, posQuery.data?.capped)}` : ''}</SectionTitle>
         {queueRead(posQuery, 'the purchase orders waiting') ??
-          (pos.length === 0 ? (
+          (posTotal === 0 ? (
             <EmptyState icon={<ClipboardCheck className="h-7 w-7" />} title="No purchase order is waiting" />
           ) : (
             <div className="space-y-3">
@@ -56,7 +58,7 @@ export default function PurchaseApprovals() {
                         </button>
                         <div className="font-medium text-slate-900">{po.supplier.name}</div>
                         <div className="text-xs text-slate-500">
-                          Raised by {po.createdByUser ? shortName(po.createdByUser.fullName) : ''} · {formatDateTime(po.updatedAt)} · into {po.godown.name}
+                          Raised by {po.createdByUser ? shortName(po.createdByUser.fullName) : ''} · {formatInstant(po.updatedAt)} · into {po.godown.name}
                         </div>
                       </div>
                       <div className="text-right">
@@ -68,8 +70,8 @@ export default function PurchaseApprovals() {
                       {po.lines.map((l) => (
                         <li key={l.id} className="flex justify-between gap-2">
                           <span className="text-slate-700">
-                            {formatQty(l.qty, l.item.uomPrecision)} {l.item.primaryUom} {l.item.name} @ {formatINR(l.rate)}
-                            {l.rate !== l.item.lastPurchaseRate && <span className="text-xs text-amber-700"> (last {formatINR(l.item.lastPurchaseRate)})</span>}
+                            {formatQty(l.qty, l.item.uomPrecision)} {l.item.primaryUom} {l.item.name} @ {formatRate(l.rate)}
+                            {l.rate !== l.item.lastPurchaseRate && <span className="text-xs text-amber-700"> (last {formatRate(l.item.lastPurchaseRate)})</span>}
                           </span>
                           <span className="tabular-nums">{formatINR(l.lineTotal)}</span>
                         </li>
@@ -108,15 +110,15 @@ export default function PurchaseApprovals() {
                   </div>
                 ))}
               </div>
-              <Pagination page={poPage.page} pageSize={poPage.size} total={posTotal} onPageChange={poPage.setPage} onPageSizeChange={poPage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={posQuery.isFetching} noun="purchase orders" keyboard={false} />
+              <Pagination page={poPage.page} pageSize={poPage.size} total={posTotal} more={posQuery.data?.capped} onPageChange={poPage.setPage} onPageSizeChange={poPage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={posQuery.isFetching} noun="purchase orders" keyboard={false} />
             </div>
           ))}
       </section>
 
       <section>
-        <SectionTitle>Supplier bills with differences{billsQuery.data ? ` · ${heldTotal.toLocaleString('en-IN')}` : ''}</SectionTitle>
+        <SectionTitle>Supplier bills with differences{billsQuery.data ? ` · ${countText(heldTotal, billsQuery.data?.capped)}` : ''}</SectionTitle>
         {queueRead(billsQuery, 'the supplier bills waiting') ??
-          (held.length === 0 ? (
+          (heldTotal === 0 ? (
             <EmptyState icon={<ClipboardCheck className="h-7 w-7" />} title="No bill differences waiting" />
           ) : (
             <div className="space-y-3">
@@ -162,7 +164,7 @@ export default function PurchaseApprovals() {
                   </div>
                 ))}
               </div>
-              <Pagination page={billPage.page} pageSize={billPage.size} total={heldTotal} onPageChange={billPage.setPage} onPageSizeChange={billPage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={billsQuery.isFetching} noun="supplier bills" keyboard={false} />
+              <Pagination page={billPage.page} pageSize={billPage.size} total={heldTotal} more={billsQuery.data?.capped} onPageChange={billPage.setPage} onPageSizeChange={billPage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={billsQuery.isFetching} noun="supplier bills" keyboard={false} />
             </div>
           ))}
       </section>

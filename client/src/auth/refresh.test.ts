@@ -8,7 +8,7 @@ const refused = (status: number, code: string) => json(status, { success: false,
 const me = (at: string) =>
   json(200, {
     success: true,
-    data: { id: 'u1', username: 'anjali', fullName: 'Anjali', actingRole: 'BILLING', roles: [], permissions: [], companies: ['CTL'], currentSession: { id: 's1', accessTokenExpiresAt: at, refreshTokenExpiresAt: '2026-11-14T00:00:00Z' } },
+    data: { id: 'u1', username: 'anjali', fullName: 'Anjali', actingRole: 'BILLING', roles: [], permissions: [], companies: ['CTL'], businessTimeZone: 'Asia/Kolkata', displayTimeZone: 'Asia/Kolkata', displayTimeZoneSet: false, currentSession: { id: 's1', accessTokenExpiresAt: at, refreshTokenExpiresAt: '2026-11-14T00:00:00Z' } },
   });
 
 /** A Web Lock: callers run one after another, in order. */

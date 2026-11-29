@@ -1,7 +1,7 @@
 // What the main layout (AppShell) and the desks' top bar (Desks) share: the global keys of the plan's section 5, Go To,
 // the book and acting-role switches, sign-out, and the controls at the right of the top bar. One implementation, so a key or
 // a menu works the same on every screen.
-import { ChevronDown, KeyRound, LogOut, UserRound } from 'lucide-react';
+import { BookOpen, ChevronDown, KeyRound, LogOut, UserRound } from 'lucide-react';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { allows, heldByName } from '../auth/can';
@@ -137,7 +137,7 @@ export function useShellCommands(): ShellCommands {
     if (picker === 'book') return (me?.companies ?? []).map((code) => ({ key: code, label: companyName(code), hint: code, current: code === activeCompany, onSelect: () => void switchBook(code) }));
     const replace = picker === 'switchTo';
     const items: PickItem[] = screens.map((s) => ({ key: s.key, label: s.label, group: s.group, keywords: s.keywords, onSelect: () => navigate(s.route, { replace }) }));
-    for (const d of desks) items.push({ key: `desk-${d.key}`, label: d.label, group: 'Desk', keywords: 'desk', onSelect: () => navigate(entryOf(d), { replace }) });
+    for (const d of desks) items.push({ key: `desk-${d.key}`, label: d.label, group: 'Desk', keywords: 'desk', onSelect: () => navigate(entryOf(d), { replace, state: { desk: d.key } }) });
     const listed = new Set(screens.map((s) => s.route));
     for (const p of deskPages) {
       if (listed.has(p.to)) continue;
@@ -197,6 +197,7 @@ export function TopBarControls({ shell, compact = false }: { shell: ShellCommand
     ...(me.roles.length > 1 ? [{ key: 'act-h', kind: 'heading' as const, label: `Acting as ${acting?.name ?? me.actingRole}` }, ...roleItems.map((r) => ({ ...r, key: `act-${r.key}` })), { key: 'act-sep', kind: 'separator' as const, label: '' }] : []),
     { key: 'account', label: 'My account', text: 'My account', hint: 'Password and signed-in devices', icon: <UserRound className="h-4 w-4" />, onSelect: () => navigate('/account') },
     { key: 'keys', label: 'Keyboard shortcuts', text: 'Keyboard shortcuts', hint: 'F1 shows the keys for this screen', icon: <KeyRound className="h-4 w-4" />, onSelect: () => navigate('/help/shortcuts') },
+    { key: 'guides', label: 'Blog', text: 'Blog', hint: 'Posts from the office: how-tos, news and updates', icon: <BookOpen className="h-4 w-4" />, onSelect: () => navigate('/blogs') },
     { key: 'sep', kind: 'separator', label: '' },
     { key: 'out', label: 'Sign out', text: 'Sign out', icon: <LogOut className="h-4 w-4" />, onSelect: () => void shell.signOutSafely() },
   ];

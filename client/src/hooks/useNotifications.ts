@@ -14,14 +14,15 @@ import {
   type ApiInboxPage,
   type BroadcastInput,
   type InboxQuery,
-  type NotificationCategory,
   type NotificationPreferences,
+  type SentQuery,
 } from '../api/notifications';
 import { allows } from '../auth/can';
 import { ACCESS } from '../auth/access';
 import { DESK_ACCESS } from '../auth/deskAccess';
 import { useSession } from '../auth/session';
 import { toast } from '../store/toast';
+import { nowIso } from '../lib/time';
 
 /** How often an open screen asks for the badge. The server keeps it in a short cache, so this is cheap. */
 export const UNREAD_POLL_MS = 45_000;
@@ -67,7 +68,7 @@ export function useUnreadCount() {
 export function useMyNotifications(query: InboxQuery, enabled = true) {
   const { ready, root } = useNotificationScope();
   return useQuery({
-    queryKey: [...root, 'inbox', query.isRead ?? 'any', query.category?.join(',') ?? '', query.page ?? 1, query.limit ?? 25],
+    queryKey: [...root, 'inbox', query.isRead ?? 'any', query.category?.join(',') ?? '', query.from ?? '', query.to ?? '', query.page ?? 1, query.limit ?? 25],
     queryFn: ({ signal }) => listMyNotifications(query, signal),
     enabled: ready && enabled,
     staleTime: 15_000,
@@ -84,10 +85,10 @@ export function useNotificationPreferences() {
 }
 
 /** GET /notifications (notification:view_all): announcements and alerts with their delivery counts; asked again while one goes out. */
-export function useSentNotifications(q: { page?: number; limit?: number; category?: NotificationCategory }) {
+export function useSentNotifications(q: SentQuery) {
   const { root, canAudit } = useNotificationScope();
   return useQuery({
-    queryKey: [...root, 'sent', q.page ?? 1, q.limit ?? 25, q.category ?? ''],
+    queryKey: [...root, 'sent', q.page ?? 1, q.limit ?? 25, q.search?.trim() ?? '', q.category ?? '', q.status ?? '', q.from ?? '', q.to ?? ''],
     queryFn: ({ signal }) => listSentNotifications(q, signal),
     enabled: canAudit,
     placeholderData: keepPreviousData,
@@ -99,7 +100,7 @@ export function useSentNotifications(q: { page?: number; limit?: number; categor
 
 /** Marks rows read in every cached inbox page at once, so the bell and the page agree before the server answers. */
 function markCached(qc: ReturnType<typeof useQueryClient>, root: QueryKey, ids: ReadonlySet<string> | 'all') {
-  const now = new Date().toISOString();
+  const now = nowIso();
   qc.setQueriesData<ApiInboxPage>({ queryKey: [...root, 'inbox'] }, (page) =>
     page ? { ...page, items: page.items.map((r) => (!r.isRead && (ids === 'all' || ids.has(r.id)) ? { ...r, isRead: true, readAt: now } : r)) } : page,
   );

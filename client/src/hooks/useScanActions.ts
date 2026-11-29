@@ -3,8 +3,9 @@
 // body names only what the service takes, and a discard or rejection reason must be at least 3 characters.
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { toApiLevel, toOrderView, type OrderLookups } from '../api/billingViews';
+import { toOrderView, type OrderLookups } from '../api/billingViews';
 import type { ConvertBillBody, ProductRequestBody } from '../api/scan';
+import { convertWithCostRules, costQuestionsOf, type BillCostQuestion, type CostChoices, type CostRuleRound } from '../domain/costRule';
 import type { OrderView } from '../domain/views';
 import type { PriceLevel, ScanKind } from '../types';
 import { LIVE, deskType, useLookupsLoader } from './useApi';
@@ -31,11 +32,15 @@ export interface ScanActions {
   readAgain: (id: string) => Promise<void>;
   discard: (id: string, reason: string, actorId: string) => Promise<void>;
   toOrder: (id: string, body: OrderConversion, actorId: string) => Promise<{ orderId: string; orderNo: string }>;
-  toBill: (id: string, body: ConvertBillBody, actorId: string) => Promise<{ billRef: string; billStatus: string }>;
+  /**
+   * S3 A6: procurement's preview of the same bill runs first and names the lines that ask the cost rule; a line not yet shown
+   * (or a choice not ready) answers `ask` with the questions and converts nothing; otherwise the bill goes with the answers.
+   */
+  toBill: (id: string, body: ConvertBillBody, actorId: string, costRules: { shown: readonly BillCostQuestion[]; choices: CostChoices }) => Promise<CostRuleRound<{ billRef: string; billStatus: string }>>;
   /** The created draft, to open in order entry. */
   loadOrder: (orderId: string) => Promise<OrderView>;
   requestProduct: (body: Omit<ProductRequestBody, 'source'> & { source: { documentId: string; lineNo: number } }, actorId: string) => Promise<{ requestNo: string; name: string }>;
-  approveProduct: (id: string, body: { purchaseRate: number; sellingPrice: number; mrp: number | null; note: string }, actorId: string) => Promise<{ name: string; sku: string | null }>;
+  approveProduct: (id: string, body: { purchaseRate: number; sellingPrice: number; mrp: number | null; groupId?: string; note: string }, actorId: string) => Promise<{ name: string; sku: string | null }>;
   rejectProduct: (id: string, note: string, actorId: string) => Promise<void>;
 }
 
@@ -65,14 +70,23 @@ function liveActions(refresh: () => void, getLookups: () => Promise<OrderLookups
       after(
         (await loadLive()).convertToOrder(id, {
           customerId: body.customerId,
-          ...(body.priceLevel && { priceLevel: toApiLevel(body.priceLevel) }),
+          ...(body.priceLevel && { priceLevel: body.priceLevel }),
           deliveryRequired: body.deliveryRequired,
           paymentMode: body.paymentMode,
           lines: body.lines,
           skipped: body.skipped,
         }),
       ),
-    toBill: async (id, body) => after((await loadLive()).convertToBill(id, body)),
+    toBill: async (id, body, _actorId, costRules) => {
+      const live = await loadLive();
+      return convertWithCostRules(
+        body.bill.lines,
+        costRules.shown,
+        costRules.choices,
+        async () => costQuestionsOf((await live.previewBill(body.bill)).lines),
+        (lines) => after(live.convertToBill(id, { ...body, bill: { ...body.bill, lines } })),
+      );
+    },
     loadOrder: async (orderId) => {
       const [o, lookups] = await Promise.all([(await loadLive()).getOrder(orderId), getLookups()]);
       return toOrderView(o, lookups);
@@ -82,7 +96,7 @@ function liveActions(refresh: () => void, getLookups: () => Promise<OrderLookups
       return { requestNo: r.requestNo, name: r.name };
     },
     approveProduct: async (id, body) => {
-      const r = await after((await loadLive()).approveProduct(id, { purchaseRate: body.purchaseRate, sellingPrice: body.sellingPrice, mrp: body.mrp, ...(body.note.trim() && { note: body.note.trim() }) }));
+      const r = await after((await loadLive()).approveProduct(id, { purchaseRate: body.purchaseRate, sellingPrice: body.sellingPrice, mrp: body.mrp, ...(body.groupId && { groupId: body.groupId }), ...(body.note.trim() && { note: body.note.trim() }) }));
       return { name: r.name, sku: r.sku ?? null };
     },
     rejectProduct: async (id, note) => {

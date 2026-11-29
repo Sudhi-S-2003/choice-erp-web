@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { request, type Query } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { TimeZonePreferenceSchema } from './auth';
 import { refusesParam } from './errors';
 
 const RoleRef = z.object({ id: z.string(), code: z.string(), name: z.string() });
@@ -34,6 +35,10 @@ export const StaffRowSchema = z.object({
   roles: z.array(z.string()),
   companies: z.array(z.string()),
   phone: z.string().nullish(),
+  // 0.1.0 (M13): only for someone who manages staff, of people they can manage
+  isDriver: z.boolean().nullish(),
+  licenceNo: z.string().nullish(),
+  licenceExpiry: z.string().nullish(),
 });
 export type StaffRow = z.infer<typeof StaffRowSchema>;
 
@@ -59,6 +64,10 @@ export const AccountSchema = z.object({
   disabledBy: PersonRef,
   disabledReason: z.string().nullish(),
   activeSessions: z.number(),
+  /** 0.1.0 (M13): whether a role of theirs drives trips, the licence number and its last good day (YYYY-MM-DD). */
+  isDriver: z.boolean().nullish(),
+  licenceNo: z.string().nullish(),
+  licenceExpiry: z.string().nullish(),
 });
 export type Account = z.infer<typeof AccountSchema>;
 
@@ -109,6 +118,9 @@ export interface NewStaff {
   roles: string[];
   primaryRole?: string;
   companies: string[];
+  /** 0.1.0 (M13): left out when empty. */
+  licenceNo?: string;
+  licenceExpiry?: string;
   sendInvite?: boolean;
 }
 
@@ -116,8 +128,8 @@ export const staffApi = {
   list: (query: StaffListQuery, signal?: AbortSignal) => request(ENDPOINTS.staff.users, { query, signal, schema: StaffPageSchema }),
   get: (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.staff.user, { id }), { signal, schema: AccountSchema }),
   create: (body: NewStaff) => request(ENDPOINTS.staff.users, { body, schema: CreatedSchema }),
-  /** An empty phone clears it here (unlike create). */
-  update: (id: string, body: { fullName?: string; email?: string; phone?: string }) =>
+  /** An empty phone, licence number or licence day clears it here (unlike create). */
+  update: (id: string, body: { fullName?: string; email?: string; phone?: string; licenceNo?: string; licenceExpiry?: string }) =>
     request(pathOf(ENDPOINTS.staff.user, { id }), { method: 'PATCH', body, schema: AccountSchema }),
   disable: (id: string, reason: string) => request(pathOf(ENDPOINTS.staff.userDisable, { id }), { body: { reason }, schema: DisabledSchema }),
   enable: (id: string) => request(pathOf(ENDPOINTS.staff.userEnable, { id }), { method: 'POST', schema: AccountSchema }),
@@ -141,6 +153,12 @@ export const RoleSchema = z.object({
   parentRoleId: z.string().nullish(),
   userCount: z.number().optional(),
   permissions: z.array(z.string()),
+  // 0.1.0 (M5): whether the role is in use and, when not, since when, by whom and why; the active roles copied from it
+  active: z.boolean(),
+  deactivatedAt: z.string().nullish(),
+  deactivatedBy: z.object({ id: z.string(), name: z.string().nullish() }).nullish(),
+  deactivateReason: z.string().nullish(),
+  cloneCount: z.number().nullish(),
 });
 export type Role = z.infer<typeof RoleSchema>;
 
@@ -167,7 +185,7 @@ const CataloguePageSchema = z.object({
   items: z.array(CatalogueItemSchema),
   pagination: PaginationSchema,
   role: z
-    .object({ id: z.string(), code: z.string(), name: z.string(), isSystemRole: z.boolean(), isCustom: z.boolean(), hasWildcard: z.boolean(), editable: z.boolean() })
+    .object({ id: z.string(), code: z.string(), name: z.string(), isSystemRole: z.boolean(), isCustom: z.boolean(), active: z.boolean(), hasWildcard: z.boolean(), editable: z.boolean() })
     .nullish(),
   selectedCodes: z.array(z.string()).optional(),
   unknownCodes: z.array(z.string()).optional(),
@@ -176,23 +194,18 @@ export type CataloguePage = Omit<z.infer<typeof CataloguePageSchema>, 'selectedC
 
 const RoleSavedSchema = z.object({ roleId: z.string(), code: z.string().optional(), affectedUserCount: z.number().optional(), message: z.string().optional() });
 const RoleCreatedSchema = RoleSchema.omit({ userCount: true, parentRoleId: true });
+const RoleStatusSchema = RoleSchema.omit({ userCount: true, cloneCount: true });
 
 export const rolesApi = {
-  list: (query: { search?: string; isCustom?: boolean; page?: number; limit?: number }, signal?: AbortSignal) =>
+  list: (query: { search?: string; isCustom?: boolean; includeInactive?: boolean; page?: number; limit?: number }, signal?: AbortSignal) =>
     request(ENDPOINTS.admin.roles, { query, signal, schema: RolePageSchema }),
-  /** Every role, for pickers (the API pages by 100 at most). */
-  async all(signal?: AbortSignal): Promise<Role[]> {
-    const out: Role[] = [];
-    for (let page = 1; page <= 50; page++) {
-      const res = await rolesApi.list({ page, limit: MAX_PAGE_SIZE }, signal);
-      out.push(...res.items);
-      if (!res.pagination.hasNextPage) break;
-    }
-    return out;
-  },
   get: (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.admin.role, { id }), { signal, schema: RoleDetailSchema }),
   create: (body: { name: string; code?: string; description?: string; permissionCodes: string[] }) => request(ENDPOINTS.admin.roles, { body, schema: RoleCreatedSchema }),
-  /** Replaces the role's whole permission list. There is no route to rename, deactivate or delete a role. */
+  /** 0.1.0 (M5): the name only; the code, the permissions and who holds it stay. A role is never deleted, only deactivated. */
+  rename: (id: string, name: string, reason: string) => request(pathOf(ENDPOINTS.admin.roleName, { id }), { method: 'PUT', body: { name, reason }, schema: RoleStatusSchema }),
+  deactivate: (id: string, reason: string) => request(pathOf(ENDPOINTS.admin.roleDeactivate, { id }), { body: { reason }, schema: RoleStatusSchema }),
+  reactivate: (id: string, reason: string) => request(pathOf(ENDPOINTS.admin.roleReactivate, { id }), { body: { reason }, schema: RoleStatusSchema }),
+  /** Replaces the role's whole permission list. */
   setPermissions: (id: string, permissionCodes: string[]) =>
     request(pathOf(ENDPOINTS.admin.role, { id }), { method: 'PUT', body: { permissionCodes }, schema: RoleSavedSchema }),
   /** The whole catalogue, with what the caller may grant and, for a role, what it holds now. */
@@ -270,9 +283,25 @@ export const accountApi = {
   },
   revokeSession: (id: string) => request(pathOf(ENDPOINTS.auth.session, { id }), { method: 'DELETE', schema: OkSchema, company: null }),
   revokeOthers: () => request(ENDPOINTS.auth.revokeOtherSessions, { method: 'POST', schema: RevokedOthersSchema, company: null }),
+  /**
+   * Web 0.1.0: POST /auth/sessions/revoke-all ends every session of the person, this one too, and clears the cookies
+   * (auth.service.ts revokeAllSessions): the screen then forgets the session and shows the sign-in page.
+   */
+  revokeAll: () => request(ENDPOINTS.screens010.revokeAllSessions, { method: 'POST', schema: RevokedOthersSchema, company: null, noRefresh: true }),
+  /**
+   * Web 0.1.0: POST /auth/remember-me/revoke-all forgets every remembered device (scope REMEMBER only): sessions stay signed
+   * in, but no device signs in again by itself once its session ends. Answers how many were forgotten.
+   */
+  forgetRememberedDevices: () => request(ENDPOINTS.screens010.forgetRememberedDevices, { body: {}, schema: RevokedOthersSchema, company: null }),
   /** Ends every session of the person, this one too (the cookies are cleared): they sign in again. */
   changePassword: (currentPassword: string, newPassword: string) =>
     request(ENDPOINTS.auth.changePassword, { body: { currentPassword, newPassword }, schema: OkSchema, company: null, noRefresh: true }),
+  /**
+   * PATCH /auth/me/preferences (P9e, the person's own; choice-doc plans/DATES-AND-TIME.md section 12): the display time zone,
+   * an IANA name, or null to follow the company's business zone. Answers the three zone fields as `/auth/me` gives them.
+   */
+  setDisplayTimeZone: (displayTimeZone: string | null) =>
+    request(ENDPOINTS.auth.mePreferences, { method: 'PATCH', body: { displayTimeZone }, schema: TimeZonePreferenceSchema, company: null }),
 };
 
 // ---------------------------------------------------------------- the crew: names, duties, handovers and the crew board
@@ -384,6 +413,8 @@ export type CrewTripView = z.infer<typeof CrewTripSchema>;
 const CrewBoardSchema = z.object({
   date: z.string(),
   stages: z.array(z.object({ key: z.enum(CREW_STAGES), label: z.string(), orders: z.array(CrewOrderSchema), trips: z.array(CrewTripSchema) })),
+  /** More trips or orders are under way than the board holds. */
+  truncated: z.boolean().optional(),
 });
 export type CrewBoardView = z.infer<typeof CrewBoardSchema>;
 

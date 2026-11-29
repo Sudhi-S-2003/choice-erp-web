@@ -7,7 +7,7 @@ import { configureClient } from './client';
 import type { ApiPickTask } from './inventory';
 import { allows } from '../auth/can';
 import { ROUTES } from '../auth/routes.generated';
-import { getTransferVehicles } from './inventory';
+import { getTransferVehicles, countParts } from './inventory';
 import { liveOutboxOps } from './inventoryLive';
 import { pickTaskToOrderView, toAlerts, toCountSheet, toTransferVehicle } from './inventoryViews';
 
@@ -46,11 +46,24 @@ describe('the outbox’s live calls', () => {
     });
   });
 
-  it('a count is submitted by batch, every line once', async () => {
+  it('a part of a count is saved by batch under its own key; the submit has no body', async () => {
+    const part = { sourceRequestId: 'cl-1', countedLines: [{ batchId: 'bat-1', countedQty: 12 }, { batchId: 'bat-2', countedQty: 0 }] };
     refuse();
-    await liveOutboxOps.submitCount(ctx, 'cnt-1', { lines: [{ lineId: 'bat-1', countedQty: 12 }, { lineId: 'bat-2', countedQty: 0 }] }, 'usr-manoj').catch(() => undefined);
-    expect(urlOf().pathname).toBe('/api/inventory/stocktake/counts/cnt-1/submit');
-    expect(sent()).toEqual({ countedLines: [{ batchId: 'bat-1', countedQty: 12 }, { batchId: 'bat-2', countedQty: 0 }] });
+    await liveOutboxOps.saveCountLines(ctx, 'cnt-1', part, 'usr-manoj').catch(() => undefined);
+    expect(urlOf().pathname).toBe('/api/inventory/stocktake/counts/cnt-1/lines');
+    expect(sent()).toEqual(part);
+    refuse();
+    await liveOutboxOps.submitCount(ctx, 'cnt-1', null, 'usr-manoj').catch(() => undefined);
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toContain('/inventory/stocktake/counts/cnt-1/submit');
+    expect(init.method).toBe('POST');
+    expect(init.body).toBeUndefined();
+  });
+
+  it('a sheet goes in parts of 200, each under a key of its own', () => {
+    const lines = Array.from({ length: 401 }, (_, i) => ({ batchId: `b${i}`, countedQty: 1 }));
+    expect(countParts(lines, 'k').map((p) => [p.sourceRequestId, p.countedLines.length])).toEqual([['k-1', 200], ['k-2', 200], ['k-3', 1]]);
+    expect(countParts(lines.slice(0, 2), 'k').map((p) => p.sourceRequestId)).toEqual(['k']);
   });
 
   it('a stock document and a return carry the outbox item’s key, so a replay is not a duplicate', async () => {
@@ -97,8 +110,9 @@ describe('the godown’s screens read live answers', () => {
   it('a count sheet’s lines are keyed by batch', () => {
     const s = toCountSheet({
       id: 'cnt-1', countNo: 'SC-00004/26-27', scheduleId: 'sch-1', name: 'Oils', scope: 'GROUP', scopeText: 'Oils at Main (Chackai)', godown: { id: 'gdn-chk', code: 'MAIN', name: 'Main (Chackai)' },
-      dueDate: '2026-11-16', status: 'OPEN', assignedTo: 'usr-manoj', assigneeName: 'Manoj', startedAt: '2026-11-16T05:00:00Z', submittedBy: null, submittedAt: null, blind: true,
-      lines: [{ id: 'cl-1', batchId: 'bat-1', batchNumber: 'MC-881', expiryDate: '2027-10-31', binCode: null, itemId: 'i1', sku: 'S1', itemName: 'Oil', uom: 'Ltr', uomPrecision: 0, countedQty: null }],
+      dueDate: '2026-11-16', status: 'OPEN', assignedTo: 'usr-manoj', assigneeName: 'Manoj', startedAt: '2026-11-16T05:00:00Z', submittedBy: null, submittedAt: null, blind: true, lineCount: 1, countedLines: 0,
+      pagination: { totalItems: 1, totalPages: 1, currentPage: 1, limit: 50, hasNextPage: false, hasPrevPage: false, totalCapped: false }, nextCursor: null,
+      lines: [{ id: 'cl-1', lineNo: 1, batchId: 'bat-1', batchNumber: 'MC-881', expiryDate: '2027-10-31', binCode: null, itemId: 'i1', sku: 'S1', itemName: 'Oil', uom: 'Ltr', uomPrecision: 0, countedQty: null }],
     });
     expect(s.godown).toBe('Main (Chackai)');
     expect(s.scope).toBe('Oils at Main (Chackai)');

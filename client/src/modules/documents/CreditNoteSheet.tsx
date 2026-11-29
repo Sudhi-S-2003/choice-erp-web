@@ -1,7 +1,9 @@
 // A4: the printable credit note. Props only: it also renders in the detached root of the one-click PDF download.
 import { QrCode as QrImage } from '../../components/QrCode';
 import { amountInWords, hsnSummary } from '../../lib/calc';
-import { formatDateTime, formatINR, formatQty } from '../../lib/format';
+import { formatINR, formatQty } from '../../lib/format';
+import { formatRate } from '../../lib/rate';
+import { businessZone, formatInstant } from '../../lib/time';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
 import type { CreditNoteView } from '../../domain/creditNotes';
 import { CompanyHeader } from '../billing/shared';
@@ -15,7 +17,7 @@ export function CreditNoteSheet({ note: n }: { note: CreditNoteView }) {
   const toBills = n.allocations.reduce((s, a) => s + a.amount, 0);
   return (
     <div className="print-area mx-auto max-w-[800px] bg-white text-[12px] text-slate-900">
-      <CompanyHeader company={n.company} title="CREDIT NOTE" number={n.cnNo ?? 'NOT ISSUED'} date={n.issuedAt ? formatDateTime(n.issuedAt) : ''} />
+      <CompanyHeader company={n.company} title="CREDIT NOTE" number={n.cnNo ?? 'NOT ISSUED'} date={n.issuedAt ? formatInstant(n.issuedAt, businessZone(), 'dateTimeYear') : ''} />
       {n.einvoice && (
         <div className="flex items-center justify-between gap-4 border-b border-slate-200 py-2">
           <div className="min-w-0 text-[11px] leading-5">
@@ -27,7 +29,7 @@ export function CreditNoteSheet({ note: n }: { note: CreditNoteView }) {
               <span className="font-bold uppercase tracking-wider text-slate-400">Ack No </span>
               <span className="font-mono">{n.einvoice.ackNo}</span>
               <span className="ml-3 font-bold uppercase tracking-wider text-slate-400">Ack Date </span>
-              {formatDateTime(n.einvoice.ackDate)}
+              {formatInstant(n.einvoice.ackDate, businessZone(), 'dateTimeYear')}
             </div>
             <div className="text-[11px] font-semibold text-amber-700">e-Invoice (document type CRN): not registered with the IRP, a stand-in until the GSP connection is live</div>
           </div>
@@ -88,7 +90,7 @@ export function CreditNoteSheet({ note: n }: { note: CreditNoteView }) {
                 <div className="text-[11px] text-slate-500">HSN {l.hsnCode}</div>
               </td>
               <td className="text-right tabular-nums">{l.qty != null ? `${formatQty(l.qty, l.item.uomPrecision)} ${l.item.primaryUom}` : 'Value only'}</td>
-              <td className="text-right tabular-nums">{l.rate != null ? formatINR(l.rate) : '—'}</td>
+              <td className="text-right tabular-nums">{l.rate != null ? formatRate(l.rate) : '—'}</td>
               <td className="text-right tabular-nums">{formatINR(l.taxableAmount)}</td>
               <td className="text-right tabular-nums">
                 {l.gstRate}%<div className="text-[11px] text-slate-500">{inter ? `IGST ${formatINR(l.igstAmount)}` : formatINR(l.cgstAmount + l.sgstAmount)}</div>

@@ -2,28 +2,34 @@
 // and waits for the supervisor; nothing moves until it is approved. Picking shortages and approved counts make their own documents, listed
 // below too. The godown never sees cost: the service leaves it off this list.
 import { Eraser, PackageCheck, Scale, Send } from 'lucide-react';
-import { useState } from 'react';
-import { Combobox, tokenMatch } from '../../components/Combobox';
-import { Badge, Button, EmptyState, NumberInput, Pagination, cx, type Tone } from '../../components/ui';
+import { useEffect, useMemo, useState } from 'react';
+import { Badge, Button, NumberInput, Pagination, TextArea, cx, type Tone } from '../../components/ui';
 import { PageLoadingIndicator } from '../../components/LoadingStates';
 import { DESK_BY_NAME } from '../../auth/deskAccess';
 import { usePageState } from '../../hooks/usePager';
 import { useActor } from '../../hooks/useActor';
-import { useGodowns, useItems } from '../../hooks/useApi';
-import { useGodownStockDocPage } from '../../hooks/useGodownPages';
+import { useGodowns } from '../../hooks/useApi';
+import { useGodownStockDocPage, useItemBatchesEverywhere } from '../../hooks/useGodownPages';
+import { ItemSearchField } from '../../components/ItemSearchField';
 import { round3 } from '../../lib/calc';
-import { formatDateTime, formatExpiry, formatQty } from '../../lib/format';
+import { formatQty, countText } from '../../lib/format';
+import { businessToday, formatExpiry, formatInstant } from '../../lib/time';
+import { DateRangeField } from '../../components/DateRangeField';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { range, useListFilters } from '../../hooks/useListFilters';
 import { shortGodown } from '../../lib/godown';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { REASONS_FOR, STOCK_DOC_REASON_LABEL } from '../../domain/stockDocs';
 import type { ItemView } from '../../domain/views';
 import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
-import type { StockDocKind, StockDocReason, StockDocStatus } from '../../types';
+import type { ItemBatch, StockDocKind, StockDocReason, StockDocStatus } from '../../types';
 import { SyncChip } from '../../components/Offline';
 import { TallyChip } from '../../components/TallyChip';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
+import { batchLabel } from '../../domain/inventory';
 
+const NO_BATCHES: ItemBatch[] = [];
 const STATUS_TONE: Record<StockDocStatus, Tone> = { AWAITING_APPROVAL: 'amber', POSTED: 'emerald', REJECTED: 'rose' };
 const HELP: Record<StockDocKind, string> = {
   ADJUSTMENT: 'The rack and the books differ. The supervisor approves it before physical stock changes.',
@@ -36,14 +42,19 @@ export default function StockDocs() {
   // Raising is the godown's own act, held by name (stock-docs.service.ts raise): the supervisor's `*` and the MD see the list only
   const canRaise = actor.heldByName(DESK_BY_NAME.stockDocRaise);
   const { data: godowns = [] } = useGodowns();
-  const { data: items = [] } = useItems('');
   // The documents, newest first, a page at a time from the server (10 a page), with the server's count of every one
-  const docPage = usePageState('', 10);
-  const docsQ = useGodownStockDocPage({ page: docPage.page, limit: docPage.pageSize, actorId: actor.id });
+  // Made between two business days, asked of the server
+  // In the address (27 Nov 2026: lost on refresh and Back before)
+  const f = useListFilters({ made: range('madeFrom', 'madeTo') });
+  const made = f.values.made;
+  const docPage = usePageState(`${made.from}~${made.to}`, 10);
+  const docsQ = useGodownStockDocPage({ page: docPage.page, limit: docPage.pageSize, actorId: actor.id, from: made.from, to: made.to });
   const docs = docsQ.data?.rows ?? [];
   const docsProblem = readProblem(docsQ);
   const [kind, setKind] = useState<StockDocKind>('WRITE_OFF');
-  const [itemId, setItemId] = useState<string | null>(null);
+  // The product is searched on the server as you type, and only its batches are read, in every godown (29 Nov 2026: every
+  // item and every batch of the book were read before)
+  const [item, setItem] = useState<ItemView | null>(null);
   const [batchId, setBatchId] = useState<string | null>(null);
   const [direction, setDirection] = useState<1 | -1>(-1);
   const [qty, setQty] = useState('');
@@ -51,10 +62,15 @@ export default function StockDocs() {
   const [note, setNote] = useState('');
 
   const fromQuarantine = kind !== 'ADJUSTMENT';
-  const quarantined = items.flatMap((i) => i.batches.filter((b) => b.qtyQuarantinedDamaged > 0).map((b) => ({ item: i, batch: b })));
-  const item = items.find((i) => i.id === itemId) ?? null;
-  const batches = item?.batches ?? [];
-  const batch = batches.find((b) => b.id === batchId) ?? null;
+  const batchesQ = useItemBatchesEverywhere(item?.id, canRaise);
+  const batches = batchesQ.data ?? NO_BATCHES;
+  // The service has no "quarantined only" filter on batches: the chosen product's own (at most 100) are narrowed here
+  const quarantined = useMemo(() => batches.filter((b) => b.qtyQuarantinedDamaged > 0), [batches]);
+  const batch = (fromQuarantine ? quarantined : batches).find((b) => b.id === batchId) ?? null;
+  // An adjustment starts on the product's first batch to expire (the server's order), as the form always did
+  useEffect(() => {
+    if (!fromQuarantine && item && batchId === null && batches.length > 0) setBatchId(batches[0].id);
+  }, [fromQuarantine, item, batchId, batches]);
   const q = Number(qty);
   const max = batch ? (fromQuarantine ? batch.qtyQuarantinedDamaged : direction < 0 ? round3(batch.qtyPhysical - batch.qtyReservedInProgress - batch.qtyQuarantinedDamaged) : Infinity) : 0;
   // Adding stock has no upper limit: only a quantity above zero is asked for
@@ -63,7 +79,7 @@ export default function StockDocs() {
   const queuedDocs = useOutbox((s) => s.items).filter((i) => i.op === 'raiseStockDoc');
 
   const reset = () => {
-    setItemId(null);
+    setItem(null);
     setBatchId(null);
     setQty('');
     setReason(null);
@@ -78,7 +94,7 @@ export default function StockDocs() {
     queued(
       'raiseStockDoc',
       [{ kind, reason, note, lines: [{ batchId, qty: kind === 'ADJUSTMENT' ? direction * q : q }] }, actor.id],
-      `${kind === 'ADJUSTMENT' ? 'Adjust' : kind === 'WRITE_OFF' ? 'Write off' : 'Release'} ${formatQty(q, item?.uomPrecision ?? 0)} ${item?.primaryUom ?? ''} ${item?.name ?? ''} (${batch?.batchNumber ?? ''})`,
+      `${kind === 'ADJUSTMENT' ? 'Adjust' : kind === 'WRITE_OFF' ? 'Write off' : 'Release'} ${formatQty(q, item?.uomPrecision ?? 0)} ${item?.primaryUom ?? ''} ${item?.name ?? ''} (${batch ? batchLabel(batch) : ''})`,
       [`batch:${batchId}`],
     ),
   );
@@ -112,69 +128,61 @@ export default function StockDocs() {
             </div>
             <p className="text-sm text-slate-600">{HELP[kind]}</p>
 
+            <div>
+              {/* A <label> beside the field, not round it: a click in the open list must not reach the field again */}
+              <label htmlFor="stock-doc-product" className="label">
+                Product
+              </label>
+              <ItemSearchField
+                id="stock-doc-product"
+                large
+                value={item?.id ?? null}
+                selectedName={item?.name}
+                onChange={(i) => {
+                  setItem(i);
+                  setBatchId(null);
+                }}
+              />
+              {item && batchesQ.isLoading && <p className="mt-2 text-sm text-slate-600">Loading its batches…</p>}
+              {item && batchesQ.isError && <PhoneReadProblem className="mt-2" problem={readProblem(batchesQ) === 'offline' ? 'offline' : 'failed'} query={batchesQ} what="the batches" />}
+            </div>
+
             {fromQuarantine ? (
-              <div>
-                <span className="label">Quarantined stock</span>
-                {quarantined.length === 0 ? (
-                  <p className="text-sm text-slate-600">Nothing is in quarantine.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {quarantined.map(({ item: i, batch: b }) => (
-                      <label key={b.id} className={cx('flex min-h-[56px] cursor-pointer items-center gap-3 rounded-lg border px-3 py-2', batchId === b.id ? 'border-blue-500 bg-blue-50' : 'border-slate-200')}>
-                        <input
-                          type="radio"
-                          className="h-4 w-4"
-                          name="quarantined"
-                          checked={batchId === b.id}
-                          onChange={() => {
-                            setItemId(i.id);
-                            setBatchId(b.id);
-                          }}
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="block break-words text-sm font-semibold leading-snug">{i.name}</span>
-                          <span className="block text-xs text-slate-600">
-                            {b.batchNumber} · {shortGodown(godowns.find((g) => g.id === b.godownId)?.name ?? '')} · <b className="text-rose-700">{formatQty(b.qtyQuarantinedDamaged, i.uomPrecision)} {i.primaryUom} quarantined</b>
+              item &&
+              batchesQ.isSuccess && (
+                <div>
+                  <span className="label">Quarantined stock</span>
+                  {quarantined.length === 0 ? (
+                    <p className="text-sm text-slate-600">None of this product is in quarantine.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {quarantined.map((b) => (
+                        <label key={b.id} className={cx('flex min-h-[56px] cursor-pointer items-center gap-3 rounded-lg border px-3 py-2', batchId === b.id ? 'border-blue-500 bg-blue-50' : 'border-slate-200')}>
+                          <input type="radio" className="h-4 w-4" name="quarantined" checked={batchId === b.id} onChange={() => setBatchId(b.id)} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block break-words text-sm font-semibold leading-snug">{item.name}</span>
+                            <span className="block text-xs text-slate-600">
+                              {batchLabel(b)} · {shortGodown(godowns.find((g) => g.id === b.godownId)?.name ?? '')} · <b className="text-rose-700">{formatQty(b.qtyQuarantinedDamaged, item.uomPrecision)} {item.primaryUom} quarantined</b>
+                            </span>
                           </span>
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-              </div>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )
             ) : (
               <>
-                <div>
-                  <span className="label">Product</span>
-                  <Combobox<ItemView>
-                    options={items}
-                    value={item}
-                    getKey={(i) => i.id}
-                    getLabel={(i) => `${i.sku} — ${i.name}`}
-                    filter={(i, query) => tokenMatch(query, i.sku, i.name)}
-                    onSelect={(i) => {
-                      setItemId(i.id);
-                      setBatchId([...i.batches].sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))[0]?.id ?? null);
-                    }}
-                    placeholder="Search item name or SKU…"
-                    inputClassName="min-h-[48px] text-base"
-                    renderOption={(i) => (
-                      <div className="flex justify-between gap-2">
-                        <span className="font-medium">{i.name}</span>
-                        <span className="font-mono text-xs text-slate-600">{i.sku}</span>
-                      </div>
-                    )}
-                  />
-                </div>
-                {item && (
+                {item && batchesQ.isSuccess && (
                   <div>
                     <span className="label">Batch</span>
+                    {batches.length === 0 && <p className="text-sm text-slate-600">None of this product is on the shelf.</p>}
                     <div className="space-y-2">
                       {batches.map((b) => (
                         <label key={b.id} className={cx('flex min-h-[56px] cursor-pointer items-center gap-3 rounded-lg border px-3 py-2', batchId === b.id ? 'border-blue-500 bg-blue-50' : 'border-slate-200')}>
                           <input type="radio" className="h-4 w-4" name="batch" checked={batchId === b.id} onChange={() => setBatchId(b.id)} />
                           <span className="min-w-0 flex-1 text-sm">
-                            <span className="font-mono font-semibold">{b.batchNumber}</span>
+                            <span className="font-mono font-semibold">{batchLabel(b)}</span>
                             <span className="ml-2 text-xs text-slate-600">
                               {shortGodown(godowns.find((g) => g.id === b.godownId)?.name ?? '')} · Exp {formatExpiry(b.expiryDate)}
                             </span>
@@ -216,7 +224,7 @@ export default function StockDocs() {
                 </div>
                 <label className="block">
                   <span className="label">Note {reason === 'OTHER' && <span className="text-rose-600">* required</span>}</span>
-                  <textarea className="input text-base" rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
+                  <TextArea large minRows={2} value={note} onChange={(e) => setNote(e.target.value)} />
                 </label>
                 <Button
                   size="xl"
@@ -243,14 +251,20 @@ export default function StockDocs() {
 
           <section>
             <h2 className="mb-2 px-1 text-sm font-semibold text-slate-900">
-              Latest documents{docsQ.data && docsQ.data.total > 0 && <span className="font-normal text-slate-600"> · {docsQ.data.total.toLocaleString('en-IN')}</span>}
+              Latest documents{docsQ.data && docsQ.data.total > 0 && <span className="font-normal text-slate-600"> · {countText(docsQ.data.total, docsQ.data.capped)}</span>}
             </h2>
+            <DateRangeField label="Made" placeholder="Made any day" value={made} onChange={(r) => f.set('made', r)} max={businessToday()} large className="mb-3" />
             {docsProblem === 'loading' ? (
               <PhoneCardsSkeleton cards={2} label="Loading stock documents…" />
             ) : docsProblem === 'offline' || docsProblem === 'failed' ? (
               <PhoneReadProblem problem={docsProblem} query={docsQ} what="the stock documents" />
             ) : docs.length === 0 ? (
-              <EmptyState icon={Eraser} title="No stock documents yet" description="Adjustments, write-offs and releases raised here show in this list, with those that picking shortages and approved counts make." />
+              <FilteredEmpty
+                filtered={f.active > 0}
+                noun="stock documents"
+                onClear={f.clear}
+                empty={{ icon: Eraser, title: 'No stock documents yet', description: 'Adjustments, write-offs and releases raised here show in this list, with those that picking shortages and approved counts make.' }}
+              />
             ) : (
               <div className="relative">
               <PageLoadingIndicator active={docsQ.isFetching && !docsQ.isLoading} />
@@ -268,7 +282,7 @@ export default function StockDocs() {
                       {d.lines.map((l) => `${l.itemName} ${d.kind === 'ADJUSTMENT' && l.qty > 0 ? '+' : ''}${formatQty(l.qty, l.precision)} ${l.uom}`).join(' · ')}
                     </div>
                     <div className="text-xs text-slate-600">
-                      {d.kindLabel} · {d.reasonLabel} · {d.sourceLabel} · {formatDateTime(d.createdAt)}
+                      {d.kindLabel} · {d.reasonLabel} · {d.sourceLabel} · {formatInstant(d.createdAt)}
                     </div>
                     {d.decisionNote && <div className="text-xs italic text-slate-600">“{d.decisionNote}”</div>}
                   </li>
@@ -277,7 +291,7 @@ export default function StockDocs() {
               <Pagination
                 page={docPage.page}
                 pageSize={docPage.pageSize}
-                total={docsQ.data?.total ?? 0}
+                total={docsQ.data?.total ?? 0} more={docsQ.data?.capped}
                 onPageChange={docPage.setPage}
                 onPageSizeChange={docPage.setPageSize}
                 loading={docsQ.isFetching && !docsQ.isLoading}

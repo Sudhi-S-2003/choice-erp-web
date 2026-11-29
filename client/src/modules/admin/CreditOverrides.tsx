@@ -1,21 +1,31 @@
 // Screen A.1: Credit Limit Breach Approval Queue (frontend-ui-spec.md §4.9)
-// The queue is bounded (the orders on credit hold now), held whole and paged here, ten cards a page by default: each card
-// reads its order, its customer (by id, for the credit terms) and the customer's credit. Every hold gets a card: one whose
-// customer cannot be read says so in the card. A decided order leaves the queue and the page stays on the last one there is.
+// The queue is read a page at a time from the server (ten cards a page by default), oldest first, filtered by customer and
+// request day: each card reads its order, its customer (by id, for the credit terms) and the customer's credit. Every hold
+// gets a card: one whose customer cannot be read says so in the card. A decided order leaves the queue and the page stays on
+// the last one there is.
+// Approve opens ApproveCreditDialog (release 0.1.0, S2): this bill only, or also the supervisor's allowance for the customer.
 import { MessageSquareQuote, ShieldCheck, Undo2 } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { countOf, shortName } from '../../lib/format';
 import { LoadFailed } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
-import { Avatar, Button, Disclosure, EmptyState, PageHeader, PriorityBadge, cx } from '../../components/ui';
+import { Avatar, Button, Disclosure, EmptyState, PageHeader, PriorityBadge, TextArea, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import type { CreditHoldRow } from '../../api/adminViews';
-import { useAction, useCreditCheck, useCreditOverrides, useCustomer, useOrder } from '../../hooks/useApi';
-import { usePager } from '../../hooks/usePager';
-import { formatDateTime, formatINR } from '../../lib/format';
+import { useAction, useCreditCheck, useCreditOverridePage, useCustomer, useCustomerPicker, useOrder } from '../../hooks/useApi';
+import { id, range, useListFilters } from '../../hooks/useListFilters';
+import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { SearchedSelect } from '../../components/MasterPicker';
+import type { SelectOption } from '../../components/SearchSelect';
+import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { isRangeSet } from '../../components/DateRangeField';
+import { usePageState, useStayOnLastPage } from '../../hooks/usePager';
+import { formatINR } from '../../lib/format';
+import { businessToday, formatInstant } from '../../lib/time';
 import { useAdminActions } from '../../hooks/useAdminActions';
 import { toast } from '../../store/toast';
 import { CreditPanel } from '../billing/shared';
+import { ApproveCreditDialog } from './ApproveCreditDialog';
 
 const NO_HOLDS: CreditHoldRow[] = [];
 /** Cards a page: each one reads its order and a credit check, so fewer than a register's rows. */
@@ -62,10 +72,38 @@ export function DecisionGridSkeleton({ count = 2 }: { count?: number }) {
   );
 }
 
+/** One customer, searched on the server as you type, or every customer: the credit holds' filter. */
+function CustomerFilter({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const found = useCustomerPicker(text ?? '', text !== null);
+  const options = useMemo<SelectOption[]>(() => (found.data?.rows ?? []).map((c) => ({ value: c.id, label: c.name, hint: [c.code, c.area].filter(Boolean).join(' · ') || undefined })), [found.data]);
+  // The chosen customer's name when the last search does not hold it (a view restored from the address)
+  const { data: chosen } = useCustomer(value || null);
+  return (
+    <SearchedSelect
+      ariaLabel="Customer"
+      value={value}
+      onChange={onChange}
+      found={{ options, total: found.data?.total, capped: found.data?.capped, loading: found.isFetching }}
+      onSearch={setText}
+      none="Every customer"
+      name={chosen?.name}
+      className="min-w-[12rem] max-w-[18rem] [@media(pointer:coarse)]:min-h-[48px]"
+    />
+  );
+}
+
+// The holds a page at a time from the server, oldest first, with its customer and request days in the address (29 Nov 2026:
+// up to 500 were read at once and paged here). A decided order leaves the queue and the page stays on the last one there is.
 export default function CreditOverrides() {
-  const { data, isLoading, error, refetch } = useCreditOverrides();
-  const holds = data ?? NO_HOLDS;
-  const pager = usePager(holds, '', CARD_PAGE_SIZES[0]);
+  const f = useListFilters({ customer: id('customer'), requested: range('requestedFrom', 'requestedTo') });
+  const { customer, requested } = f.values;
+  const filtered = !!customer || isRangeSet(requested);
+  const pages = usePageState(`${customer}|${requested.from}~${requested.to}`, CARD_PAGE_SIZES[0]);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useCreditOverridePage({ page: pages.page, limit: pages.pageSize, customerId: customer, from: requested.from, to: requested.to });
+  const holds = data?.rows ?? NO_HOLDS;
+  const total = data?.total ?? 0;
+  useStayOnLastPage(pages, total, !!data && !isPlaceholderData && holds.length === 0);
   return (
     <div>
       <PageHeader
@@ -73,24 +111,49 @@ export default function CreditOverrides() {
         title="Credit approvals"
         subtitle="Credit orders blocked by the limit or by bills overdue past the grace period. Stock stays reserved while you decide."
       />
+      {(total > 0 || filtered) && (
+        <SearchFilterBar
+          className="mb-4"
+          dates={[{ id: 'requested', label: 'Requested', placeholder: 'Requested any day', value: requested, onChange: (r) => f.set('requested', r), max: businessToday() }]}
+          // The customer is searched on the server, so it sits in the bar's actions slot, on every width
+          actions={<CustomerFilter value={customer} onChange={(v) => f.set('customer', v)} />}
+          count={{ total: isLoading ? null : total, capped: data?.capped, noun: ['credit hold', 'credit holds'] }}
+          onClear={f.clear}
+          keysName="Credit approvals"
+        />
+      )}
       {isLoading ? (
         <DecisionGridSkeleton />
       ) : error && !data ? (
         <LoadFailed error={error} onRetry={refetch} what="the orders on credit hold" />
       ) : holds.length === 0 ? (
-        <EmptyState
-          icon={ShieldCheck}
-          title="No orders on credit hold"
-          description="Nothing needs your sign-off. Credit orders that go past a customer's limit, or whose bills are overdue past the grace period, wait here until you approve or reject them."
-        />
+        filtered ? (
+          <FilteredEmpty filtered noun="credit holds" onClear={f.clear} empty={{ title: 'No orders on credit hold' }} />
+        ) : (
+          <EmptyState
+            icon={ShieldCheck}
+            title="No orders on credit hold"
+            description="Nothing needs your sign-off. Credit orders that go past a customer's limit, or whose bills are overdue past the grace period, wait here until you approve or reject them."
+          />
+        )
       ) : (
         <div className="relative">
           <div className="grid gap-5 xl:grid-cols-2">
-            {pager.rows.map((h) => (
+            {holds.map((h) => (
               <HoldCard key={h.orderId} hold={h} />
             ))}
           </div>
-          <Pagination {...pager.bar} pageSizeOptions={CARD_PAGE_SIZES} noun="credit holds" />
+          <Pagination
+            page={pages.page}
+            pageSize={pages.pageSize}
+            total={total}
+            more={data?.capped}
+            onPageChange={pages.setPage}
+            onPageSizeChange={pages.setPageSize}
+            loading={isFetching && !isLoading}
+            pageSizeOptions={CARD_PAGE_SIZES}
+            noun="credit holds"
+          />
         </div>
       )}
     </div>
@@ -112,7 +175,8 @@ function HoldCard({ hold }: { hold: CreditHoldRow }) {
   // The customer's credit as receivables checks it now, with this order added
   const creditQuery = useCreditCheck(hold.customerId, hold.orderAmount, true);
   const [note, setNote] = useState('');
-  const approve = useAction(() => admin.approveCredit(hold.orderId, note, actor.id));
+  // Approve opens the dialog: this bill only, or with the supervisor's allowance for the customer (0.1.0, S2)
+  const [approving, setApproving] = useState(false);
   const reject = useAction(() => admin.rejectCredit(hold.orderId, note, actor.id));
   const credit = creditQuery.data ?? null;
   const failed = orderQuery.error ?? creditQuery.error;
@@ -141,7 +205,7 @@ function HoldCard({ hold }: { hold: CreditHoldRow }) {
           </div>
           <div className="text-lg font-semibold tracking-tight text-slate-900">{customer?.name ?? hold.customerName}</div>
           <div className="text-xs text-slate-600">
-            {countOf(order.items.length, 'line')} · {order.deliveryRequired ? 'route delivery' : 'counter pickup'} · {formatDateTime(order.updatedAt)}
+            {countOf(order.items.length, 'line')} · {order.deliveryRequired ? 'route delivery' : 'counter pickup'} · {formatInstant(order.updatedAt)}
           </div>
         </div>
         <div className="text-right">
@@ -192,30 +256,42 @@ function HoldCard({ hold }: { hold: CreditHoldRow }) {
 
         <label className="block">
           <span className="label">Decision note (logged)</span>
-          <textarea className="input" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Approved by MD - long-standing key institutional account" />
+          <TextArea minRows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Approved by MD - long-standing key institutional account" />
         </label>
         <div className="flex flex-wrap justify-end gap-2">
           <Button
             variant="secondary"
             offline="pause"
-            disabled={!note.trim() || approve.isPending}
+            disabled={!note.trim() || approving}
             busy={reject.isPending}
             busyLabel="Rejecting…"
             onClick={() => reject.mutate(undefined, { onSuccess: () => toast.info(`${order.orderNo} returned to billing as a draft; stock released.`) })}
           >
             <Undo2 className="h-4 w-4" /> Reject / request advance<span className="sr-only"> for {order.orderNo}</span>
           </Button>
-          <Button
-            variant="success"
-            disabled={!note.trim() || reject.isPending}
-            busy={approve.isPending}
-            busyLabel="Approving…"
-            onClick={() => approve.mutate(undefined, { onSuccess: () => toast.success(`${order.orderNo} approved and released to the godown queue.`) })}
-          >
-            <ShieldCheck className="h-4 w-4" /> Approve credit override<span className="sr-only"> for {order.orderNo}</span>
+          <Button variant="success" offline="pause" disabled={!note.trim() || reject.isPending} onClick={() => setApproving(true)} aria-haspopup="dialog">
+            <ShieldCheck className="h-4 w-4" /> Approve credit…<span className="sr-only"> for {order.orderNo}</span>
           </Button>
         </div>
       </div>
+      {approving && (
+        <ApproveCreditDialog
+          orderId={hold.orderId}
+          orderNo={order.orderNo}
+          customerId={hold.customerId}
+          customerName={customer?.name ?? hold.customerName}
+          orderAmount={order.grandTotal}
+          creditFacility={credit.limit > 0}
+          note={note}
+          onClose={() => setApproving(false)}
+          onApproved={(r) => {
+            setApproving(false);
+            toast.success(
+              `${order.orderNo} approved and released to the godown queue.${r.creditAllowance ? ` ${customer?.name ?? hold.customerName} now has an allowance: ${r.creditAllowance.label}.` : ''}`,
+            );
+          }}
+        />
+      )}
     </section>
   );
 }

@@ -9,15 +9,18 @@ import {
   PackageOpen,
   PackageSearch,
   PackageX,
+  Search,
   ShieldCheck,
   ShieldOff,
   Truck,
   UsersRound,
+  X,
 } from 'lucide-react';
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAppBar } from '../lib/appTop';
-import { shortName } from '../lib/format';
+import { usePageTitle } from '../lib/pageTitle';
+import { listCount, shortName } from '../lib/format';
 import { Avatar, Button, Dialog, EmptyState, cx } from '../components/ui';
 import { useActor } from '../hooks/useActor';
 import {
@@ -26,22 +29,25 @@ import {
   useMyCountsCount,
   useMyInspectionsCount,
   usePickingQueueCount,
-  useProductRequests,
   useOpenScanCount,
   useGodowns,
-  useIncoming,
   useCreditNotes,
   useOfficeCash,
   useNotYetInTally,
 } from '../hooks/useApi';
 import { useCreditNoteCount, useOrderCount, usePurchaseOrderCount, useReturnPage, useStockDocCount, useSupplierBillCount, useTransferCount } from '../hooks/usePagedLists';
-import { useCountTotal } from '../hooks/useSupervisorPages';
+import { useCountTotal, useRateChangesUnseen } from '../hooks/useSupervisorPages';
+import { useProductRequestPage } from '../hooks/useGodownPages';
+import { useIncomingCount } from '../hooks/usePurchaseLists';
 import { COUNTS_WAITING } from '../api/approvals';
 import { NetworkPill } from '../components/Offline';
+import { matches } from '../real/PickerDialog';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { ScreenBoundary } from '../components/ErrorScreen';
 import { DESK_ACCESS } from '../auth/deskAccess';
 import { MyDesk } from '../modules/staff/MyDesk';
 import { DESKS, type DeskKey } from '../auth/desks';
+import { useShownDesk } from '../lib/currentDesk';
 import { deskNav, pageReads, PHONE_NAV, type NavItem, type PhoneDesk } from './deskNav';
 import { ROUTES, type RouteKey } from '../auth/routes.generated';
 import { fitTabs } from './fitTabs';
@@ -100,29 +106,29 @@ export function DeskGate({ desk, children }: { desk: DeskKey; children: ReactNod
   );
 }
 
-function SideNavLink({ item }: { item: NavItem }) {
+/**
+ * One sidebar item. `active` comes from the shell (the longest match of the address, activeIndex), not from NavLink's own
+ * prefix test: on /admin/settings/tally that test lit "Rules & settings" and "Tally sync" both, each with aria-current
+ * (29 Nov 2026).
+ */
+const SideNavLink = memo(function SideNavLink({ item, active }: { item: NavItem; active: boolean }) {
   return (
-    <NavLink
+    <Link
       to={item.to}
-      className={({ isActive }) =>
-        cx(
-          'group flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
-          isActive ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
-        )
-      }
-    >
-      {({ isActive }) => (
-        <>
-          <span className={cx(isActive ? 'text-brand-600' : 'text-slate-400 group-hover:text-slate-600')}>{item.icon}</span>
-          <span className="min-w-0 flex-1 truncate">{item.label}</span>
-          {!!item.count && (
-            <span className={cx('rounded-full px-1.5 text-[11px] font-bold leading-5 text-white', item.tone === 'amber' ? 'bg-amber-500' : 'bg-rose-500')}>{item.count}</span>
-          )}
-        </>
+      aria-current={active ? 'page' : undefined}
+      className={cx(
+        'group flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
+        active ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
       )}
-    </NavLink>
+    >
+      <span className={cx(active ? 'text-brand-600' : 'text-slate-400 group-hover:text-slate-600')}>{item.icon}</span>
+      <span className="min-w-0 flex-1 truncate">{item.label}</span>
+      {!!item.count && (
+        <span className={cx('rounded-full px-1.5 text-[11px] font-bold leading-5 text-white', item.tone === 'amber' ? 'bg-amber-500' : 'bg-rose-500')}>{listCount(item.count)}</span>
+      )}
+    </Link>
   );
-}
+});
 
 const STRIP_GAP = 4; // gap-1
 const stripTab = 'flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium';
@@ -201,7 +207,7 @@ function DeskStrip({ groups }: { groups: ReturnType<typeof deskNav> }) {
           <span key={i.to} className={stripTab}>
             {i.icon}
             {i.label}
-            {!!i.count && <span className={stripBadge}>{i.count}</span>}
+            {!!i.count && <span className={stripBadge}>{listCount(i.count)}</span>}
           </span>
         ))}
         <span className={stripTab}>
@@ -212,17 +218,17 @@ function DeskStrip({ groups }: { groups: ReturnType<typeof deskNav> }) {
       </div>
       {all.map((i, n) =>
         visible.has(n) ? (
-          <NavLink
+          // The one active tab is the sidebar's (activeIndex), never every prefix of the address
+          <Link
             key={i.to}
             to={i.to}
-            className={({ isActive }) =>
-              cx(stripTab, 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500', isActive ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900')
-            }
+            aria-current={n === active ? 'page' : undefined}
+            className={cx(stripTab, 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500', n === active ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900')}
           >
             {i.icon}
             {i.label}
-            {!!i.count && <span className={stripBadge}>{i.count}</span>}
-          </NavLink>
+            {!!i.count && <span className={stripBadge}>{listCount(i.count)}</span>}
+          </Link>
         ) : null,
       )}
       {hidden.length > 0 && (
@@ -239,39 +245,111 @@ function DeskStrip({ groups }: { groups: ReturnType<typeof deskNav> }) {
         </button>
       )}
       <Dialog open={moreOpen} onClose={() => setMoreOpen(false)} title="More screens" size="sm">
-        <div className="-mx-2 space-y-4">
-          {groups.map((g) => {
-            const rest = g.items.filter((i) => hidden.includes(i));
-            if (!rest.length) return null;
-            return (
-              <section key={g.desk} aria-label={g.title}>
-                <h3 className="mb-1 px-3 text-label-sm font-semibold uppercase tracking-wider text-slate-500">{g.title}</h3>
-                <ul className="space-y-1">
-                  {rest.map((i) => (
-                    <li key={i.to}>
-                      <NavLink
-                        to={i.to}
-                        onClick={() => setMoreOpen(false)}
-                        className={({ isActive }) =>
-                          cx(
-                            'flex min-h-[48px] items-center gap-3 rounded-xl px-3 text-base font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
-                            isActive ? 'bg-brand-50 text-brand-800' : 'text-slate-800 hover:bg-slate-50',
-                          )
-                        }
-                      >
-                        <span className="text-slate-500">{i.icon}</span>
-                        <span className="flex-1">{i.label}</span>
-                        {!!i.count && <span className={cx(stripBadge, 'px-2 text-xs')}>{i.count}</span>}
-                      </NavLink>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            );
-          })}
-        </div>
+        {/* Mounted only while open, so a search typed last time is gone when the sheet opens again */}
+        {moreOpen && <MoreScreens groups={groups} hidden={hidden} onClose={() => setMoreOpen(false)} />}
       </Dialog>
     </nav>
+  );
+}
+
+/**
+ * The More sheet's screens, with a search over them: the same match as Go To (Alt+G, real/PickerDialog `matches`), so
+ * "cred appr" finds Credit approvals and a desk's name finds its screens. Enter opens the first one found. On a phone the
+ * field is not focused when the sheet opens (the keyboard would cover half the list); with a mouse it is, as in Go To.
+ */
+function MoreScreens({ groups, hidden, onClose }: { groups: ReturnType<typeof deskNav>; hidden: readonly NavItem[]; onClose: () => void }) {
+  const [query, setQuery] = useState('');
+  const fieldId = useId();
+  const coarse = useMediaQuery('(pointer: coarse)', false);
+  const navigate = useNavigate();
+  const found = useMemo(
+    () =>
+      groups
+        .map((g) => ({ desk: g.desk, title: g.title, items: g.items.filter((i) => hidden.includes(i) && matches({ label: i.label, group: g.title }, query)) }))
+        .filter((g) => g.items.length > 0),
+    [groups, hidden, query],
+  );
+  const first = found[0]?.items[0];
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' && first) {
+      e.preventDefault();
+      onClose();
+      navigate(first.to);
+    } else if (e.key === 'Escape' && query) {
+      // The first Esc clears the search; the next one closes the sheet (Dialog)
+      e.preventDefault();
+      e.stopPropagation();
+      setQuery('');
+    }
+  };
+
+  return (
+    // A steady height: the sheet sits at the bottom of a phone, so a shorter list would pull the search box down while typing
+    <div className="-mx-2 min-h-[70dvh] space-y-4 sm:min-h-[24rem]">
+      <div className="relative px-1">
+        <label htmlFor={fieldId} className="sr-only">
+          Find a screen
+        </label>
+        <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
+        <input
+          id={fieldId}
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder="Find a screen"
+          autoComplete="off"
+          enterKeyHint="go"
+          autoFocus={!coarse}
+          className="input-lg w-full pl-10 pr-11 [&::-webkit-search-cancel-button]:hidden"
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => setQuery('')}
+            aria-label="Clear the search"
+            className="absolute right-2 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+          >
+            <X className="h-4 w-4" aria-hidden />
+          </button>
+        )}
+      </div>
+      <p className="sr-only" role="status">
+        {query ? `${found.reduce((s, g) => s + g.items.length, 0)} screens found` : ''}
+      </p>
+      {found.length === 0 ? (
+        <p className="px-3 py-6 text-center text-sm text-slate-500">
+          No screen matches “{query.trim()}”. Try one word of its name, such as “credit” or “stock”.
+        </p>
+      ) : (
+        found.map((g) => (
+          <section key={g.desk} aria-label={g.title}>
+            <h3 className="mb-1 px-3 text-label-sm font-semibold uppercase tracking-wider text-slate-500">{g.title}</h3>
+            <ul className="space-y-1">
+              {g.items.map((i) => (
+                <li key={i.to}>
+                  <NavLink
+                    to={i.to}
+                    onClick={onClose}
+                    className={({ isActive }) =>
+                      cx(
+                        'flex min-h-[48px] items-center gap-3 rounded-xl px-3 text-base font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
+                        isActive ? 'bg-brand-50 text-brand-800' : 'text-slate-800 hover:bg-slate-50',
+                        query && i === first && 'ring-1 ring-brand-200',
+                      )
+                    }
+                  >
+                    <span className="text-slate-500">{i.icon}</span>
+                    <span className="flex-1">{i.label}</span>
+                    {!!i.count && <span className={cx(stripBadge, 'px-2 text-xs')}>{listCount(i.count)}</span>}
+                  </NavLink>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))
+      )}
+    </div>
   );
 }
 
@@ -310,12 +388,15 @@ function DesktopShell({ desk }: { desk: DeskKey }) {
   const { data: billApprovals = 0 } = useSupplierBillCount('AWAITING_ACCEPTANCE');
   // Stock counts waiting for approval: the server's total for that status (a one-row page), not the newest 100 counts
   const { data: countsWaiting = 0 } = useCountTotal(COUNTS_WAITING);
+  // 0.1.0 (A9): rate changes nobody has marked seen (asked only with pricing:rate_changes_view)
+  const { data: rateChangesUnseen = 0 } = useRateChangesUnseen();
   // F: scanned documents waiting to be confirmed, and new products waiting for approval.
   const { data: orderScans = 0 } = useOpenScanCount('CUSTOMER_ORDER');
   const { data: billScans = 0 } = useOpenScanCount('SUPPLIER_BILL');
-  const { data: productRequests = [] } = useProductRequests();
+  const { data: newProducts } = useProductRequestPage({ page: 1, limit: 1, status: 'PENDING' });
   // A1: sister-company invoices waiting to be received or billed.
-  const { data: incoming = [] } = useIncoming();
+  const { data: incomingNew } = useIncomingCount('NEW');
+  const { data: incomingToBill } = useIncomingCount('TO_BILL');
   // A4: credit notes, petty cash and stock documents waiting for the supervisor; goods credited but not received, counted
   // by the service (`flag=OPEN`, A1). A service without that filter answers `unsupported`: then the newest notes are read.
   const { data: openFlags } = useCreditNoteCount({ flag: 'OPEN' });
@@ -324,41 +405,73 @@ function DesktopShell({ desk }: { desk: DeskKey }) {
   const { data: officeCash } = useOfficeCash();
   const { data: docsWaiting = 0 } = useStockDocCount('AWAITING_APPROVAL');
 
-  const groups = deskNav(
-    desk,
-    { allows, byName: canByName, reads: (route) => allows(ROUTES[route].anyOf) },
-    {
-      flagged,
-      creditHolds,
-      priceHolds,
-      poApprovals,
-      billApprovals,
-      countApprovals: countsWaiting,
-      orderScans,
-      billScans,
-      pendingProducts: productRequests.filter((r) => r.status === 'PENDING').length,
-      incomingOpen: incoming.filter((r) => r.stage === 'NEW' || r.stage === 'TO_BILL').length,
-      creditNoteFlags:
-        openFlags && !openFlags.unsupported
-          ? openFlags.total
-          : creditNotes.filter((n) => n.inspection && n.inspection.notReceivedQty > 0 && !n.inspection.flagAckAt).length,
-      cashStockWaiting:
-        (notesWaiting?.total ?? 0) + docsWaiting + (officeCash?.pettyWaiting.length ?? 0),
-      tally: { count: tallyCount?.count ?? 0, needsPerson: tallyCount?.needsPerson ?? 0 },
-    },
+  // The desk you are in stays while its menu offers this page (Reports from the MD dashboard keeps the MD's menu)
+  const shownDesk = useShownDesk(desk) ?? desk;
+  // Every count as a number first, so the menu (about 40 links and their icons) is built again only when the desk, the
+  // person's access or a count changes, not on every render of the shell (29 Nov 2026)
+  const pendingProducts = newProducts?.total ?? 0;
+  const incomingOpen = (incomingNew ?? 0) + (incomingToBill ?? 0);
+  const creditNoteFlags =
+    openFlags && !openFlags.unsupported ? openFlags.total : creditNotes.filter((n) => n.inspection && n.inspection.notReceivedQty > 0 && !n.inspection.flagAckAt).length;
+  const cashStockWaiting = (notesWaiting?.total ?? 0) + docsWaiting + (officeCash?.pettyWaiting.length ?? 0);
+  const tallyOpen = tallyCount?.count ?? 0;
+  const tallyNeedsPerson = tallyCount?.needsPerson ?? 0;
+  const groups = useMemo(
+    () =>
+      deskNav(
+        shownDesk,
+        { allows, byName: canByName, reads: (route) => allows(ROUTES[route].anyOf) },
+        {
+          flagged,
+          creditHolds,
+          priceHolds,
+          poApprovals,
+          billApprovals,
+          countApprovals: countsWaiting,
+          orderScans,
+          billScans,
+          pendingProducts,
+          incomingOpen,
+          creditNoteFlags,
+          cashStockWaiting,
+          tally: { count: tallyOpen, needsPerson: tallyNeedsPerson },
+          rateChangesUnseen,
+        },
+      ),
+    [shownDesk, allows, canByName, flagged, creditHolds, priceHolds, poApprovals, billApprovals, countsWaiting, orderScans, billScans, pendingProducts, incomingOpen, creditNoteFlags, cashStockWaiting, tallyOpen, tallyNeedsPerson, rateChangesUnseen],
   );
+  // The one item the open page belongs to, across every group shown (the longest match, as the strip finds it)
+  const { pathname } = useLocation();
+  const activeTo = useMemo(() => {
+    const all = groups.flatMap((g) => g.items);
+    const n = activeIndex(all, pathname);
+    return n >= 0 ? all[n].to : null;
+  }, [groups, pathname]);
+  // A deep link to an item low in a long menu (Tally sync, Tags) opened with the menu at its top: bring the item into view
+  const menu = useRef<HTMLElement>(null);
+  useEffect(() => {
+    menu.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' });
+  }, [activeTo, shownDesk]);
+  // The browser tab names the page (29 Nov 2026: every tab read "Choice ERP", and a screen reader heard no page name)
+  const activeLabel = useMemo(() => groups.flatMap((g) => g.items).find((i) => i.to === activeTo)?.label, [groups, activeTo]);
+  usePageTitle(activeLabel);
   return (
     <div className="lg:grid lg:grid-cols-[248px_minmax(0,1fr)]">
       <aside className="sticky top-12 hidden h-[calc(100dvh-3rem)] flex-col border-r border-slate-200/80 bg-white/80 backdrop-blur lg:flex no-print">
-        <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5" aria-label="Desk menu">
+        <nav ref={menu} className="flex-1 space-y-6 overflow-y-auto px-3 py-5" aria-label="Desk menu">
+          {/* Each group a labelled list, so a screen reader can move group by group */}
           {groups.map((g) => (
             <div key={g.desk}>
-              <div className="mb-1.5 px-3 text-label-sm font-semibold uppercase tracking-wider text-slate-400">{g.title}</div>
-              <div className="space-y-0.5">
-                {g.items.map((i) => (
-                  <SideNavLink key={i.to} item={i} />
-                ))}
+              <div id={`desk-menu-${g.desk}`} className="mb-1.5 px-3 text-label-sm font-semibold uppercase tracking-wider text-slate-500">
+                {g.title}
               </div>
+              <ul className="space-y-0.5" aria-labelledby={`desk-menu-${g.desk}`}>
+                {g.items.map((i) => (
+                  <li key={i.to}>
+                    <SideNavLink item={i} active={i.to === activeTo} />
+                  </li>
+                ))}
+              </ul>
             </div>
           ))}
         </nav>
@@ -442,6 +555,8 @@ function MobileNav({ items }: { items: TabItem[] }) {
   const extra = overflow ? items.slice(PHONE_TABS) : [];
   const onExtra = extra.some((i) => pathname === i.to || pathname.startsWith(`${i.to}/`));
   const extraCount = extra.reduce((s, i) => s + (i.count ?? 0), 0);
+  // The tab's page names the browser tab (the longest match, as the desktop menu)
+  usePageTitle(items.reduce<TabItem | undefined>((best, i) => ((pathname === i.to || pathname.startsWith(`${i.to}/`)) && (!best || i.to.length > best.to.length) ? i : best), undefined)?.label);
   const badge = (count: number | undefined) =>
     !!count && <span className="absolute right-[calc(50%-26px)] top-1.5 rounded-full bg-rose-500 px-1.5 text-[11px] font-bold leading-4 text-white">{count > 99 ? '99+' : count}</span>;
   // Five tabs share the width (at 320 px about 62 px each); a long label wraps onto a second line, never cut
@@ -471,7 +586,7 @@ function MobileNav({ items }: { items: TabItem[] }) {
             type="button"
             onClick={() => setMoreOpen(true)}
             aria-haspopup="dialog"
-            aria-label={`More: ${extra.map((i) => i.label).join(', ')}${extraCount ? `, ${extraCount} waiting` : ''}`}
+            aria-label={`More: ${extra.map((i) => i.label).join(', ')}${extraCount ? `, ${listCount(extraCount)} waiting` : ''}`}
             className={cx(tab, 'md:hidden', onExtra ? 'text-brand-700' : 'text-slate-600')}
           >
             <span className={pill(onExtra)}>
@@ -499,7 +614,7 @@ function MobileNav({ items }: { items: TabItem[] }) {
                 >
                   <span className="text-slate-500">{i.icon}</span>
                   <span className="flex-1">{i.label}</span>
-                  {!!i.count && <span className="rounded-full bg-rose-500 px-2 text-xs font-bold leading-5 text-white">{i.count}</span>}
+                  {!!i.count && <span className="rounded-full bg-rose-500 px-2 text-xs font-bold leading-5 text-white">{listCount(i.count)}</span>}
                 </NavLink>
               </li>
             ))}

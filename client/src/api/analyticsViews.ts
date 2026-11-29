@@ -8,7 +8,7 @@ import type { CreditStage } from '../domain/credit';
 import type { ActivityArea } from '../domain/activity';
 import type { ColumnKind } from '../domain/reports';
 import type { CustomerType, DamageCategory, DiscrepancyReason, OrderStatus } from '../types';
-import type { ApiActivity, ApiActivityRow, ApiDashboard, ApiMarginRow, ApiReport, ApiReportMeta } from './analytics';
+import type { ApiActivity, ApiActivityRow, ApiDashboard, ApiMarginRow, ApiReport, ApiReportMeta, ApiCard, CardKey } from './analytics';
 
 /** The order statuses (the same list as api/orders, kept here so this file never imports the API client). */
 const ORDER_STATUSES: readonly OrderStatus[] = [
@@ -50,6 +50,8 @@ interface Stage {
 }
 
 export interface DashboardView {
+  /** Each card's state: one that is not OK has no figures (what it carries here is blank, never to be shown). */
+  cards: Partial<Record<CardKey, ApiCard>>;
   today: string;
   from: string;
   /** The caller may see cost: the margin and value figures are in it. */
@@ -82,11 +84,17 @@ export interface DashboardView {
   byOwner: { ownerId: string | null; name: string; customers: number; outstanding: number; overdue: number; buckets: number[] }[];
   flow: {
     byStatus: Partial<Record<OrderStatus, number>>;
+    /** The statuses with more than the 1,000 counted. */
+    byStatusCapped: ReadonlySet<string>;
     stageTimes: { billedToVerified: Stage; verifiedToDispatched: Stage; dispatchedToDelivered: Stage };
     onTime: { delivered: number; onTime: number; late: number; pct: number | null };
   };
   godowns: { godown: { id: string; name: string }; stockValue: number | null; quarantinedValue: number | null; nearExpiryValue: number | null; nearExpiryBatches: number }[];
   lowStock: { id: string; sku: string; name: string; uom: string; precision: number; available: number; reorderLevel: number; onOrder: number }[];
+  /** More items are low than the ones listed. */
+  lowStockCapped: boolean;
+  /** 0.1.0 (A8) "Push these": null from a dashboard before 0.1.0. Values null for a caller without pricing:cost_view. */
+  pushThese: PushTheseView | null;
   fleet: {
     vehicles: number;
     tripsOnRoad: number;
@@ -102,11 +110,15 @@ export interface DashboardView {
     billing: { user: { id: string; fullName: string }; orders: number; invoices: number; value: number }[];
     checkers: { user: { id: string; fullName: string }; picks: number; flagged: number; ratePct: number | null }[];
     drivers: { user: { id: string; fullName: string }; deliveries: number; onTimePct: number | null; trips: number; km: number }[];
+    /** More people do these jobs than are listed. */
+    capped: boolean;
   };
   exceptions: {
     tripOverrides: { count: number; added: number; removed: number; moved: number };
     locationMismatches: { count: number; latest: string[] };
     creditOverrides: { count: number; value: number };
+    /** Release 0.1.0 (S2): bills passed under the supervisor's allowance, apart from the overrides; value is the credit it covered. */
+    passedUnderAllowance: { count: number; value: number };
     creditHolds: number;
     discrepancies: { reason: DiscrepancyReason; count: number; value: number | null }[];
     damage: { category: DamageCategory; count: number; value: number | null }[];
@@ -133,6 +145,7 @@ export interface DashboardView {
     awaitingApprovalValue: number;
     withGodown: number;
     notReceivedOpen: number;
+    notReceivedOpenCapped: boolean;
     onAccount: number;
   };
   stockDocs: {
@@ -140,6 +153,8 @@ export interface DashboardView {
     writeOffs: { count: number; value: number | null };
     releases: { count: number; value: number | null };
     waiting: number;
+    /** Only the newest 100 are listed. */
+    manualCapped: boolean;
     manual: { id: string; docNo: string; kind: string; lines: string; reason: string; status: string; statusLabel: string; value: number | null }[];
   };
   cash: {
@@ -159,7 +174,7 @@ export interface DashboardView {
 
 const CUSTOMER_TYPES: readonly CustomerType[] = ['HORECA', 'SUPERMARKET', 'RETAIL', 'WALKIN'];
 const AGE_BUCKETS: readonly AgeBucket[] = ['CURRENT', 'D0_7', 'D8_15', 'D16_30', 'D30_PLUS'];
-const DISCREPANCY_REASONS: readonly DiscrepancyReason[] = ['SHORTAGE', 'DAMAGED', 'EXPIRED', 'WRONG_BRAND_BATCH'];
+const DISCREPANCY_REASONS: readonly DiscrepancyReason[] = ['SHORTAGE', 'DAMAGED', 'EXPIRED', 'WRONG_BRAND', 'WRONG_BATCH'];
 const DAMAGE_CATEGORIES: readonly DamageCategory[] = ['PEST_DAMAGE', 'CARTON_CRUSHED', 'LEAKING', 'SEAL_BROKEN', 'EXPIRED'];
 
 /** The value when this app knows it (a new key from the service is left out, never mislabelled). */
@@ -176,6 +191,57 @@ const marginRow = (r: ApiMarginRow): MarginRowView => ({
   costNote: r.costNote ?? null,
 });
 
+/** The "Push these" card (S3 A8): its first batches, how many there are in all, and their value at batch cost (cost holders). */
+export interface PushTheseView {
+  nearExpiryDays: number;
+  total: number;
+  /** Batches past the first rows shown. */
+  more: number;
+  /** The batches' value at batch cost: null for a caller without pricing:cost_view (the service leaves it out). */
+  value: number | null;
+  rows: {
+    batchId: string;
+    itemId: string;
+    sku: string;
+    itemName: string;
+    godownId: string;
+    godownName: string;
+    batchNumber: string;
+    lot: number | null;
+    expiryDate: string;
+    daysLeft: number;
+    qtyFree: number;
+    uom: string;
+    precision: number;
+    costRate: number | null;
+    value: number | null;
+  }[];
+}
+
+export const toPushThese = (p: NonNullable<ApiDashboard['pushThese']>): PushTheseView => ({
+  nearExpiryDays: p.nearExpiryDays,
+  total: p.total,
+  more: p.more,
+  value: p.value ?? null,
+  rows: p.batches.map((b) => ({
+    batchId: b.batchId,
+    itemId: b.item.id,
+    sku: b.item.sku,
+    itemName: b.item.name,
+    godownId: b.godown.id,
+    godownName: b.godown.name,
+    batchNumber: b.batchNumber,
+    lot: b.lot ?? null,
+    expiryDate: b.expiryDate,
+    daysLeft: b.daysLeft,
+    qtyFree: b.qtyFree,
+    uom: b.uom,
+    precision: b.precision,
+    costRate: b.costRate ?? null,
+    value: b.value ?? null,
+  })),
+});
+
 /** The live dashboard in the screen's model, with cost left out when the caller may not see it. */
 export function toDashboardView(d: ApiDashboard): DashboardView {
   const byType = (t: Record<string, number>): Record<CustomerType, number> => ({ HORECA: t.HORECA ?? 0, SUPERMARKET: t.SUPERMARKET ?? 0, RETAIL: t.RETAIL ?? 0, WALKIN: t.WALKIN ?? 0 });
@@ -188,7 +254,9 @@ export function toDashboardView(d: ApiDashboard): DashboardView {
   return {
     today: d.today,
     from: d.from,
-    costShown: d.kpis.marginMtd != null,
+    cards: d.cards as DashboardView['cards'],
+    // The margin card may be missing: the key is there for whoever may see cost
+    costShown: d.kpis.marginMtd !== undefined,
     costEstimated: false,
     kpis: { ...d.kpis, marginToday: d.kpis.marginToday ?? null, marginMtd: d.kpis.marginMtd ?? null },
     trend: d.trend.map((t) => ({ date: t.date, total: t.total, invoices: t.invoices, byType: byType(t.byType) })),
@@ -205,14 +273,17 @@ export function toDashboardView(d: ApiDashboard): DashboardView {
     // The service gives no credit stage for these customers: the badge is left off rather than guessed
     topRisk: d.topRisk.map((r) => ({ customer: r.customer, stage: null, oldestOverdueDays: r.oldestOverdueDays, overdueAmount: r.overdueAmount })),
     byOwner: d.byOwner.map((o) => ({ ownerId: o.ownerId ?? null, name: o.name, customers: o.customers, outstanding: o.outstanding, overdue: o.overdue, buckets: o.buckets })),
-    flow: { byStatus, stageTimes: d.flow.stageTimes, onTime: d.flow.onTime },
+    flow: { byStatus, byStatusCapped: new Set(d.flow.byStatusCapped), stageTimes: d.flow.stageTimes, onTime: d.flow.onTime },
     godowns: d.godowns.map((g) => ({ godown: g.godown, stockValue: g.stockValue ?? null, quarantinedValue: g.quarantinedValue ?? null, nearExpiryValue: g.nearExpiryValue ?? null, nearExpiryBatches: g.nearExpiryBatches })),
     lowStock: d.lowStock,
+    lowStockCapped: d.lowStockCapped,
+    pushThese: d.pushThese ? toPushThese(d.pushThese) : null,
     fleet: { ...d.fleet, custody: d.fleet.custody.map((c) => ({ ...c, kind: c.kind === 'COLLECTOR' ? 'COLLECTOR' : 'DRIVER' })) },
     staff: {
       billing: d.staff.billing.map((s) => ({ ...s, user: staffUser(s.user) })),
       checkers: d.staff.checkers.map((s) => ({ ...s, user: staffUser(s.user) })),
       drivers: d.staff.drivers.map((s) => ({ ...s, user: staffUser(s.user) })),
+      capped: d.staff.capped,
     },
     exceptions: {
       ...d.exceptions,
@@ -239,6 +310,7 @@ export function toDashboardView(d: ApiDashboard): DashboardView {
       writeOffs: { count: d.stockDocs.writeOffs.count, value: d.stockDocs.writeOffs.value ?? null },
       releases: { count: d.stockDocs.releases.count, value: d.stockDocs.releases.value ?? null },
       waiting: d.stockDocs.waiting,
+      manualCapped: d.stockDocs.manualCapped,
       manual: d.stockDocs.manual.map((m) => ({ ...m, value: m.value ?? null })),
     },
     cash: d.cash,
@@ -272,10 +344,12 @@ export interface ReportView extends ReportMetaView {
   totals: Record<string, number | null | undefined>;
   summary: { label: string; value: number; kind: string; hint?: string }[];
   notes: string[];
-  byOwner: { labels: (string | null)[]; rows: { owner: string; count: number; amount: number; overdue: number | null }[] } | null;
+  byOwner: { capped: boolean; labels: (string | null)[]; rows: { owner: string; count: number; amount: number; overdue: number | null }[] } | null;
   /** Live: the report's own arithmetic check (sales, HSN, intercompany). */
   reconciliation: { label: string; difference: number; ok: boolean } | null;
   totalRows: number;
+  /** That many or more. */
+  capped: boolean;
   /** More rows exist than the ones loaded. */
   more: boolean;
 }
@@ -292,12 +366,13 @@ export const toReportView = (r: ApiReport): ReportView => ({
   asOf: r.asOf,
   columns: r.columns.map((c) => ({ key: c.key, label: c.label, kind: c.kind ?? undefined, total: c.total ?? undefined, csvOnly: c.csvOnly ?? undefined })),
   rows: r.rows,
-  totals: r.totals,
-  summary: r.summary.map((s) => ({ label: s.label, value: s.value, kind: s.kind, ...(s.hint ? { hint: s.hint } : {}) })),
-  notes: r.notes,
-  byOwner: r.byOwner ? { labels: r.byOwner.labels, rows: r.byOwner.rows.map((o) => ({ owner: o.owner, count: o.count, amount: o.amount, overdue: o.overdue ?? null })) } : null,
+  totals: r.totals ?? {},
+  summary: (r.summary ?? []).map((s) => ({ label: s.label, value: s.value, kind: s.kind, ...(s.hint ? { hint: s.hint } : {}) })),
+  notes: r.notes ?? [],
+  byOwner: r.byOwner ? { capped: r.byOwner.capped === true, labels: r.byOwner.labels, rows: r.byOwner.rows.map((o) => ({ owner: o.owner, count: o.count, amount: o.amount, overdue: o.overdue ?? null })) } : null,
   reconciliation: r.reconciliation ?? null,
   totalRows: r.totalRows,
+  capped: r.capped,
   more: r.more,
 });
 
@@ -327,11 +402,14 @@ export interface ActivityRowView {
 
 export interface ActivityView {
   rows: ActivityRowView[];
-  /** Every entry of the book, unfiltered. */
+  /** Every entry of the book, unfiltered (that many or more when capped). */
   total: number;
-  byArea: Partial<Record<ActivityArea, number>>;
-  /** The entries matching the filters. */
+  totalCapped: boolean;
+  /** Entries per area (each up to 1,000); null when a search matches too many to count. */
+  byArea: Partial<Record<ActivityArea, number>> | null;
+  /** The entries matching the filters (that many or more when capped). */
   matched: number;
+  matchedCapped: boolean;
   more: boolean;
 }
 
@@ -384,10 +462,10 @@ export const toActivityRow = (r: ApiActivityRow): ActivityRowView => ({
 
 export function toActivityView(a: ApiActivity): ActivityView {
   const byArea: Partial<Record<ActivityArea, number>> = {};
-  for (const [k, v] of Object.entries(a.byArea)) {
+  for (const [k, v] of Object.entries(a.byArea ?? {})) {
     const area = pick(ACTIVITY_AREAS, k);
     if (area) byArea[area] = v;
   }
-  return { rows: a.rows.map(toActivityRow), total: a.total, byArea, matched: a.matched, more: a.more };
+  return { rows: a.rows.map(toActivityRow), total: a.total, totalCapped: a.totalCapped, byArea: a.byArea ? byArea : null, matched: a.matched, matchedCapped: a.matchedCapped, more: a.more };
 }
 
