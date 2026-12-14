@@ -9,17 +9,15 @@
 // rows are memoized on their entry and the godown's name, so a refetch with the same rows redraws none of them.
 import { ClipboardX } from 'lucide-react';
 import { memo, useCallback, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { DISCREPANCY_REASONS, type ApiDiscrepancy } from '../../api/godownLookups';
-import type { DateRange } from '../../components/DateRangeField';
 import { LoadFailed } from '../../components/messages';
 import { SearchFilterBar, type FilterFacet } from '../../components/SearchFilterBar';
 import { Badge, EmptyState, PageLoadingIndicator, Pagination, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
 import { batchLabel, DISCREPANCY_LABELS } from '../../domain/inventory';
-import { idParam, oneOf, rangeParam, withParam, withRange } from '../../domain/listParams';
 import { useGodowns } from '../../hooks/useApi';
 import { useSettled } from '../../hooks/usePagedLists';
-import { usePageState } from '../../hooks/usePager';
+import { id, oneOf, range, text } from '../../hooks/useListFilters';
+import { useServerList } from '../../hooks/useServerList';
 import { useDiscrepancyLog } from '../../hooks/useScreens010';
 import { countText } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
@@ -28,24 +26,27 @@ import { businessToday, formatInstant } from '../../lib/time';
 const REASON_OPTIONS = DISCREPANCY_REASONS.map((r) => ({ value: r, label: DISCREPANCY_LABELS[r] }));
 const PAGE_SIZES = [25, 50, 100] as const;
 const WIDTHS = [1, 1.3, 2.2, 1, 1.4, 1.6];
+/** The address keys as before (?q=&reason=&godown=&from=&to=); any change drops the cursor. One order: by the time checked. */
+const LOG_FILTERS = { q: text('q', 100), reason: oneOf(DISCREPANCY_REASONS, 'reason'), godown: id('godown'), verified: range() };
+const LOG_SORTS = ['verifiedAt'] as const;
 
 export function DiscrepancyLog() {
-  const [params, setParams] = useSearchParams();
-  const typed = params.get('q') ?? '';
+  // 0.2.0 step 2a-2: paged by cursor (useServerList: the cursor and size in the address, no page number kept here)
+  const list = useServerList({ filters: LOG_FILTERS, sorts: LOG_SORTS, sort: { by: 'verifiedAt', order: 'desc' }, pageSizes: PAGE_SIZES, defaultSize: 25 });
+  const { q: typed, reason, godown: godownId, verified } = list.values;
   const search = useSettled(typed.trim(), 350);
-  const reason = oneOf(params, 'reason', DISCREPANCY_REASONS);
-  const godownId = idParam(params, 'godown');
-  const { from, to } = rangeParam(params);
+  const { from, to } = verified;
   const filters = useMemo(() => ({ reason, godownId, search, from, to }), [reason, godownId, search, from, to]);
-  const pager = usePageState(JSON.stringify(filters), 25);
-  const { data, error, isLoading, isFetching, refetch } = useDiscrepancyLog(filters, pager.page, pager.pageSize);
+  const { data, error, isLoading, isFetching, refetch } = useDiscrepancyLog(filters, list.query);
+  const counted = list.count(data);
   const refreshing = isFetching && !isLoading;
   const { data: godowns = [] } = useGodowns();
   const godownName = useMemo(() => new Map(godowns.map((g) => [g.id, shortGodown(g.name)])), [godowns]);
 
-  const set = useCallback((key: string, value: string) => setParams((p) => withParam(p, key, value), { replace: true }), [setParams]);
-  const setRange = useCallback((r: DateRange) => setParams((p) => withRange(p, r), { replace: true }), [setParams]);
-  const clear = useCallback(() => setParams({ view: 'log' }, { replace: true }), [setParams]);
+  const setList = list.set;
+  const set = useCallback((key: 'q' | 'reason' | 'godown', value: string) => setList(key, value as never), [setList]);
+  const setRange = useCallback((r: { from: string; to: string }) => setList('verified', r), [setList]);
+  const clear = list.clear;
   const searchBox = useMemo(() => ({ value: typed, onChange: (v: string) => set('q', v), placeholder: 'Order number, SKU or item…', label: 'Search the discrepancy log' }), [typed, set]);
   const facets = useMemo<FilterFacet[]>(
     () => [
@@ -79,7 +80,7 @@ export function DiscrepancyLog() {
             {error && <LoadFailed error={error} onRetry={refetch} what="the latest entries" />}
             <div className="card">
               <div className="border-b border-slate-100 px-4 py-2.5 text-xs text-slate-600">
-                <b className="text-slate-800">{countText(data.total, data.capped)}</b> flagged {data.total === 1 && !data.capped ? 'line' : 'lines'}, newest first
+                {counted.total === null ? <>Flagged lines, newest first</> : <><b className="text-slate-800">{countText(counted.total, counted.capped)}</b> flagged {counted.total === 1 && !counted.capped ? 'line' : 'lines'}, newest first</>}
               </div>
               <TableScroll label="Pick discrepancy log" className="rounded-b-2xl" stickyFirst floatingHeader>
                 <Table className="min-w-[980px] tabular-nums">
@@ -101,7 +102,7 @@ export function DiscrepancyLog() {
                 </Table>
               </TableScroll>
             </div>
-            <Pagination page={pager.page} pageSize={pager.pageSize} total={data.total} more={data.capped} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} pageSizeOptions={PAGE_SIZES} noun="lines" loading={refreshing} />
+            <Pagination {...list.bar(data, refreshing)} noun="lines" />
           </div>
         )}
       </ResultsRegion>

@@ -4,14 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
 import { summaryToOrderView, toMyCash } from './billingViews';
 import { configureClient } from './client';
-import { ApiError } from './errors';
+import { ApiError, LIST_WORDS } from './errors';
 import { listOrdersFor, type ApiOrderSummary } from './orders';
 import { findReceipt, listCreditNotePage, listReceivablesPageFor, readLedgerPeriod, receivablesPageQuery, type ApiMyCash } from './receivables';
-import { accountApi, crewApi, mergeHolders, revokedOthersMessage, stillSignedIn, type SessionRow, type StaffRow } from './staff';
+import { accountApi, revokedOthersMessage, searchStaff, stillSignedIn, type SessionRow, type StaffRow } from './staff';
 import { recipientsOutsideBook } from './notifications';
 import { docNoTooLong } from './settings';
 import { screenSeriesKey } from '../hooks/useAdminActions';
-import { orderPageParams } from '../hooks/usePagedLists';
+import { lateNeedsDates, orderListParams, orderPageParams } from '../hooks/usePagedLists';
 
 let fetchMock: ReturnType<typeof vi.fn>;
 const JSON_TYPE = { 'Content-Type': 'application/json' };
@@ -52,15 +52,43 @@ describe('order-sales: who checked or delivered an order, and late delivery (B2)
     });
   });
 
+  it('the order register (0.2.0 step 2a-2): page 1 sends neither a page nor a cursor, a later page its cursor only, with the sort', () => {
+    const first = orderListParams({ limit: 25, sortBy: 'createdAt', sortOrder: 'desc', status: 'DELIVERED' });
+    expect(first).toMatchObject({ limit: 25, status: 'DELIVERED', sortBy: 'createdAt', sortOrder: 'desc' });
+    expect(first).not.toHaveProperty('page');
+    expect(first).not.toHaveProperty('cursor');
+    const later = orderListParams({ cursor: 'c2', limit: 500, sortBy: 'orderNo', sortOrder: 'asc', search: 'ORD-2026' });
+    expect(later).toMatchObject({ cursor: 'c2', limit: 100, sortBy: 'orderNo', sortOrder: 'asc' });
+    expect(later).not.toHaveProperty('page');
+    // The delivered days order by delivery whatever time sort was asked
+    expect(orderListParams({ limit: 25, sortBy: 'createdAt', sortOrder: 'asc', deliveredFrom: '2026-11-01', deliveredTo: '2026-11-19' })).toMatchObject({ sortBy: 'deliveredAt', sortOrder: 'asc' });
+  });
+
   it('GET /orders sends checkedBy, late and the delivered days; an older service says unsupported', async () => {
     answer({ items: [], pagination: meta(0), nextCursor: null });
-    await listOrdersFor({ page: 1, limit: 25, late: true, deliveredFrom: '2026-11-01', deliveredTo: '2026-11-19' });
-    expect(queryOf()).toEqual({ page: '1', limit: '25', late: 'true', deliveredFrom: '2026-11-01', deliveredTo: '2026-11-19' });
+    await listOrdersFor({ limit: 25, late: true, deliveredFrom: '2026-11-01', deliveredTo: '2026-11-19' });
+    expect(queryOf()).toEqual({ limit: '25', late: 'true', deliveredFrom: '2026-11-01', deliveredTo: '2026-11-19' });
     unknownParam('checkedBy');
-    expect(await listOrdersFor({ page: 1, limit: 25, checkedBy: 'usr-manoj' })).toEqual({ items: [], total: 0, unsupported: true });
-    // A real refusal (late without delivered dates) is the service's sentence, not "unsupported"
-    refuse('DELIVERED_DATES_REQUIRED', 'Choose the delivery dates', 400);
-    await expect(listOrdersFor({ page: 1, limit: 25, late: true })).rejects.toThrow('Choose the delivery dates');
+    expect(await listOrdersFor({ limit: 25, checkedBy: 'usr-manoj' })).toEqual({ items: [], pagination: null, nextCursor: null, unsupported: true });
+    // Late alone needs no delivered dates (0.2.0 step 5-15); a real refusal (late with a filter only the order of creation serves, no
+    // days: 400 SORT_NOT_SUPPORTED) is thrown in plain words, not "unsupported"
+    answer({ items: [], pagination: meta(0), nextCursor: null });
+    await listOrdersFor({ limit: 25, late: true });
+    expect(queryOf(2)).toEqual({ limit: '25', late: 'true' });
+    refuse('SORT_NOT_SUPPORTED', 'Orders cannot be sorted by deliveredAt with customerType', 400);
+    await expect(listOrdersFor({ limit: 25, late: true, customerType: 'HORECA' })).rejects.toThrow(LIST_WORDS.SORT_NOT_SUPPORTED);
+  });
+
+  it('the register never sends late with a filter only the order of creation serves and no days (lateNeedsDates)', () => {
+    expect(lateNeedsDates({ late: true })).toBe(false);
+    expect(lateNeedsDates({ late: false, status: 'DELIVERED', driverId: 'usr-1', search: 'ORD' })).toBe(false);
+    expect(lateNeedsDates({ late: true, customerType: 'HORECA' })).toBe(true);
+    expect(lateNeedsDates({ late: true, billingAgentId: 'usr-2' })).toBe(true);
+    expect(lateNeedsDates({ late: true, invoiceFrom: '2026-11-01' })).toBe(true);
+    // Inside placed or delivery days any filter goes
+    expect(lateNeedsDates({ late: true, customerType: 'HORECA', deliveredFrom: '2026-11-01' })).toBe(false);
+    expect(lateNeedsDates({ late: true, issue: 'DAMAGED', placedTo: '2026-11-19' })).toBe(false);
+    expect(lateNeedsDates({ customerType: 'HORECA' })).toBe(false);
   });
 
   it('a row names its checker and driver from the answer, and says when it was delivered late', () => {
@@ -90,7 +118,7 @@ describe('customer-receivables', () => {
     answer({ items: [], pagination: meta(7), nextCursor: null, summary: { count: 7, total: 15400.5 } });
     const r = await listCreditNotePage({ page: 1, limit: 10, flag: 'OPEN' });
     expect(queryOf()).toEqual({ limit: '10', page: '1', flag: 'OPEN' });
-    expect(r).toEqual({ items: [], total: 7, capped: false, summary: { count: 7, total: 15400.5 }, unsupported: false });
+    expect(r).toMatchObject({ items: [], total: 7, capped: false, nextCursor: null, summary: { count: 7, total: 15400.5 }, unsupported: false });
     // An older service: no summary in the answer, and no flag filter
     answer({ items: [], pagination: meta(3), nextCursor: null });
     expect((await listCreditNotePage({ page: 1, limit: 1, status: 'ISSUED' })).summary).toBeNull();
@@ -150,18 +178,16 @@ describe('customer-receivables', () => {
     createdBy: 'u1', createdAt: '2026-11-18T06:00:00Z', customer: { id: 'cust-002', code: 'CUST-002', name: 'ABC Food Services', gstin: null, phone: '9' }, order: null, user: null,
   };
 
-  it('one receipt by id; one the book does not have is null; an older service is searched as before', async () => {
+  it('one receipt by id; one the book does not have is null; a failed read is an error, never a list search', async () => {
     answer(receipt);
-    expect((await findReceipt('r1', []))?.receiptNo).toBe('RCT-00009/26-27');
+    expect((await findReceipt('r1'))?.receiptNo).toBe('RCT-00009/26-27');
     expect(urlOf().pathname).toBe('/api/receivables/receipts/r1');
     refuse('RECEIPT_NOT_FOUND', 'Receipt r9 does not exist', 404);
-    expect(await findReceipt('r9', [{ customerId: 'cust-002' }])).toBeNull();
+    expect(await findReceipt('r9')).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     noRoute('/receivables/receipts/r1');
-    answer({ items: [], pagination: meta(0), nextCursor: null });
-    answer({ items: [receipt], pagination: meta(1), nextCursor: null });
-    expect((await findReceipt('r1', [{ customerId: 'cust-002', from: '2026-11-18', to: '2026-11-18' }, { customerId: 'cust-002' }]))?.id).toBe('r1');
-    expect(queryOf(3)).toEqual({ limit: '100', customerId: 'cust-002', from: '2026-11-18', to: '2026-11-18' });
+    await expect(findReceipt('r1')).rejects.toMatchObject({ status: 404 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('my cash: each trip with its close, and the driver’s own trips with their handover state', () => {
@@ -200,19 +226,13 @@ describe('auth-staff', () => {
   const staff = (id: string, fullName: string): StaffRow => ({ id, username: id, fullName, isActive: true, role: { id: 'r1', code: 'GODOWN', name: 'Godown' }, roles: ['GODOWN'], companies: ['CTL'], phone: null });
   const staffPage = (items: StaffRow[]) => ({ items, pagination: { page: 1, limit: 100, totalItems: items.length, totalPages: 1, hasNextPage: false, hasPrevPage: false } });
 
-  it('a picker asks for the people holding a permission by name; an older service answers null', async () => {
-    answer(staffPage([staff('u2', 'Bindu'), staff('u1', 'Arun')]));
-    const people = await crewApi.holding('inventory:stocktake');
-    expect(queryOf()).toMatchObject({ isActive: 'true', holds: 'inventory:stocktake' });
-    expect(people?.map((p) => p.id)).toEqual(['u2', 'u1']);
-    unknownParam('holds');
-    expect(await crewApi.holding('purchase:grn_inward')).toBeNull();
-  });
-
-  it('several codes: each person once, by name; any refused read falls back as a whole', () => {
-    expect(mergeHolders([[staff('u2', 'Bindu'), staff('u1', 'Arun')], [staff('u1', 'Arun'), staff('u3', 'Chitra')]])?.map((p) => p.fullName)).toEqual(['Arun', 'Bindu', 'Chitra']);
-    expect(mergeHolders([[staff('u1', 'Arun')], null])).toBeNull();
-    expect(mergeHolders([])).toEqual([]);
+  it('a picker searches the active people of this book holding a permission by name, one page of 50 by name (0.2.0 B3)', async () => {
+    answer(staffPage([staff('u1', 'Arun'), staff('u2', 'Bindu')]));
+    const r = await searchStaff({ search: ' ar ', holds: 'inventory:stocktake' });
+    expect(queryOf()).toMatchObject({ search: 'ar', inBook: 'true', isActive: 'true', holds: 'inventory:stocktake', limit: '50', sortBy: 'name', sortOrder: 'asc' });
+    expect(queryOf()).not.toHaveProperty('page');
+    expect(r.rows.map((p) => p.id)).toEqual(['u1', 'u2']);
+    expect(r).toMatchObject({ total: 2, capped: false });
   });
 
   const session = (id: string, extra: Partial<SessionRow> = {}): SessionRow => ({ id, isCurrentSession: false, loginAt: '2026-11-19T04:00:00Z', status: 'ACTIVE', refreshTokenExpiresAt: '2026-11-26T04:00:00Z', ...extra });

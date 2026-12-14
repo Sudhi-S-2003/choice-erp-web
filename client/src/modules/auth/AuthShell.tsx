@@ -1,5 +1,6 @@
 // The frame of every sign-in screen: the mark, one card, one job per screen. Esc on an empty field goes back a step.
 import { useEffect, type ReactNode } from 'react';
+import { AboutLine } from '../../components/AboutLine';
 import { BrandMark } from '../../components/BrandMark';
 
 export function AuthShell({ title, intro, children, footer, onEscape }: { title: string; intro?: ReactNode; children: ReactNode; footer?: ReactNode; onEscape?: () => void }) {
@@ -29,7 +30,10 @@ export function AuthShell({ title, intro, children, footer, onEscape }: { title:
           {intro && <div className="mt-1 text-sm text-slate-600">{intro}</div>}
           <div className="mt-5">{children}</div>
         </section>
-        {footer && <div className="mt-4 text-center text-sm text-slate-600">{footer}</div>}
+        {/* A footer link (Forgot your password?, Back to sign in) is 44 px tall to a finger (13 Dec 2026, UI audit: 17 px) */}
+        {footer && <div className="mt-4 text-center text-sm text-slate-600 [@media(pointer:coarse)]:[&_a]:inline-flex [@media(pointer:coarse)]:[&_a]:min-h-[44px] [@media(pointer:coarse)]:[&_a]:items-center">{footer}</div>}
+        {/* The same line as the sidebars (components/AboutLine.tsx; owner, 15 Dec 2026) */}
+        <AboutLine className="mt-8 text-center" />
       </div>
     </main>
   );

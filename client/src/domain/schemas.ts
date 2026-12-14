@@ -187,10 +187,11 @@ export const supplierSchema = z
   });
 export type SupplierInput = z.input<typeof supplierSchema>;
 
-// The GST rates an item or a line may carry: GST 2.0 (22 Sep 2025) added 40%; 12% and 28% stay (the owner, 18 Nov 2026).
+// The GST rates an item or a line may carry: GST 2.0 (22 Sep 2025) added 40%; 12% and 28% stay (the owner, 18 Nov 2026); 3% added
+// 2 Dec 2026 (the owner, "accept all these GST rates too", 0.2.0 D2-52): no item is blocked for its rate.
 // The same list as the services' GST_RATES (inventory, order-sales, procurement, document-scan): change them together.
-export const GST_RATES = [0, 5, 12, 18, 28, 40] as const;
-const gstRate = z.number().refine((r) => (GST_RATES as readonly number[]).includes(r), 'GST rate is 0, 5, 12, 18, 28 or 40%');
+export const GST_RATES = [0, 3, 5, 12, 18, 28, 40] as const;
+const gstRate = z.number().refine((r) => (GST_RATES as readonly number[]).includes(r), 'GST rate is 0, 3, 5, 12, 18, 28 or 40%');
 
 /** Create or edit a purchase order (DRAFT, or back to DRAFT from awaiting approval / approved). */
 export const poSchema = z.object({

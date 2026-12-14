@@ -2,7 +2,7 @@
 // and the lists the present check still waits for, come from the freshness read. A check that waits for the end of the office hours
 // can be let run now.
 import { CheckCircle2, Loader2, Play } from 'lucide-react';
-import type { NightlyRunView } from '../../../api/tallyViews';
+import { nightlyWhen, type NightlyRunView } from '../../../api/tallyViews';
 import { LoadFailed } from '../../../components/messages';
 import { Badge, Button, Disclosure, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../../components/ui';
 import { useAction } from '../../../hooks/useApi';
@@ -15,10 +15,22 @@ import { isRangeSet } from '../../../components/DateRangeField';
 import { FilteredEmpty } from '../../../components/FilteredEmpty';
 import { SearchFilterBar } from '../../../components/SearchFilterBar';
 import { range, useListFilters } from '../../../hooks/useListFilters';
+import { confirm } from '../../../store/confirm';
 import { toast } from '../../../store/toast';
 import { CursorBar, pageOf, Panel, SUMMARY, useCursorList } from './parts';
 
 const HEAD = 'mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500';
+
+/** A finished or failed run's time: when it finished, and when it started if that was earlier (it waited for Tally). */
+function RunWhen({ run, done }: { run: NightlyRunView; done: string }) {
+  const when = nightlyWhen(run);
+  return (
+    <span className="text-slate-600">
+      {done} {formatInstant(when.at)}
+      {when.startedAt && <span className="text-xs"> · started {formatInstant(when.startedAt)}, waited for Tally</span>}
+    </span>
+  );
+}
 
 function NightlyResult({ run, onDifferences }: { run: NightlyRunView; onDifferences: () => void }) {
   if (run.state === 'WAITING_FOR_TALLY')
@@ -30,7 +42,7 @@ function NightlyResult({ run, onDifferences }: { run: NightlyRunView; onDifferen
   if (run.state === 'FAILED')
     return (
       <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3 text-sm">
-        <Badge tone="rose">Did not run</Badge> <span className="text-slate-600">{formatInstant(run.at)}</span>
+        <Badge tone="rose">Did not run</Badge> <RunWhen run={run} done="Stopped" />
         <p className="mt-1 text-rose-800">{run.failedReason ?? 'The night check could not finish.'}</p>
       </div>
     );
@@ -39,7 +51,7 @@ function NightlyResult({ run, onDifferences }: { run: NightlyRunView; onDifferen
     <div className="rounded-xl border border-slate-200 p-3">
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Badge tone={run.clean ? 'emerald' : 'amber'}>{run.clean ? 'Clean' : 'Differences found'}</Badge>
-        <span className="text-slate-600">{formatInstant(run.at)}</span>
+        <RunWhen run={run} done="Finished" />
         <span className="text-xs text-slate-600">
           Compared {c.voucherBuckets ?? 0} type-and-date totals, {c.customers ?? 0} customers, {c.suppliers ?? 0} suppliers, {c.items ?? 0} stock items
           {c.tallyVouchers != null ? `; Tally listed ${countOf(c.tallyVouchers, 'voucher')}` : ''}. {run.verified} verified.
@@ -185,7 +197,14 @@ export function NightPanel({ canRun, onDifferences }: { canRun: boolean; onDiffe
             busy={nightly.isPending}
             busyLabel={waiting ? 'Asking…' : 'Starting…'}
             tooltip={waiting ? 'The lists still missing are asked of Tally now, in office hours too' : undefined}
-            onClick={() =>
+            onClick={async () => {
+              // A read of Tally's lists, nothing written to Tally: a plain question (D2-50), since it loads Tally in office hours
+              const ok = await confirm({
+                title: waiting ? 'Ask Tally for the missing lists now?' : 'Run the night check now?',
+                message: 'The connector reads Tally’s lists and compares them with the app. Nothing is written to Tally; Tally may be slower while it reads.',
+                confirmLabel: waiting ? 'Let it run now' : 'Run the night check',
+              });
+              if (!ok) return;
               nightly.mutate(undefined, {
                 onSuccess: (r) =>
                   r.state === 'FAILED'
@@ -193,8 +212,8 @@ export function NightPanel({ canRun, onDifferences }: { canRun: boolean; onDiffe
                     : waiting
                       ? toast.info('The lists still missing are asked of Tally now.')
                       : toast.info('Night check started: waiting for Tally’s lists from the connector.'),
-              })
-            }
+              });
+            }}
           >
             {waiting ? <Play className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />} {waiting ? 'Let it run now' : 'Run the night check'}
           </Button>

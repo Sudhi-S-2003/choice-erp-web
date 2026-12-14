@@ -69,9 +69,10 @@ const SENT: ApiSentPage = {
     },
   ],
   pagination: { totalItems: 1, totalPages: 1, currentPage: 1, limit: 25, hasNextPage: false, hasPrevPage: false },
+  nextCursor: null,
 };
-// The first page with no filters, as useSentNotifications keys it
-const SENT_KEY = ['staff-notifications', 'CTL', 'u1', 'sent', 1, 25, '', '', '', '', ''];
+// The first page with no filters, as useSentNotifications keys it (0.2.0 step 2a-2: the order, no cursor, the size)
+const SENT_KEY = ['staff-notifications', 'CTL', 'u1', 'sent', '', '', '', '', '', 'desc', '', 25];
 
 describe('Staff announcements', () => {
   it('lists what was sent for notification:view_all, without the composer button', () => {

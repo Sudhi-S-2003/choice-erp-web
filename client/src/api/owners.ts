@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { OwnersPageSchema, type ApiOwners } from './settings';
+import { OwnersPageSchema } from './settings';
 
 const text = z.string().nullish();
 const OwnerSavedSchema = z.object({ id: z.string(), name: z.string(), title: text, tallyGroup: z.string(), active: z.boolean() });
@@ -14,6 +14,12 @@ export interface OwnerListQuery {
   limit: number;
   search?: string;
   includeInactive?: boolean;
+  /** The active owners and the inactive ones still owed money (0.2.0 9d, the receivables screens); ignored with includeInactive. */
+  withDues?: boolean;
+  /** The owner linked to this person (one at most per book). */
+  staffUserId?: string;
+  /** One owner by its id, active or not, with its totals. */
+  id?: string;
 }
 export interface OwnerBody {
   name: string;
@@ -23,25 +29,24 @@ export interface OwnerBody {
   tallyGroup: string;
 }
 
-/** GET /owners (customer:read): one page by name, with each owner's totals and the customers with none. */
+/** GET /owners (customer:read): one page by name, with each owner's totals and the customers with none. No screen reads every page. */
 export const listOwnerPage = (q: OwnerListQuery, signal?: AbortSignal) =>
   request(ENDPOINTS.settings.owners, {
-    query: { page: q.page, limit: Math.min(Math.max(1, q.limit), 100), search: q.search?.trim().slice(0, 100) || undefined, includeInactive: q.includeInactive || undefined },
+    query: {
+      page: q.page,
+      limit: Math.min(Math.max(1, q.limit), 100),
+      search: q.search?.trim().slice(0, 100) || undefined,
+      includeInactive: q.includeInactive || undefined,
+      withDues: q.withDues || undefined,
+      staffUserId: q.staffUserId || undefined,
+      id: q.id || undefined,
+    },
     signal,
     schema: OwnersPageSchema,
   });
 
-/** Every owner, for the filters and totals by owner: a short list (one per person who chases dues), page after page. */
-export async function listOwners(signal?: AbortSignal, includeInactive?: boolean): Promise<ApiOwners> {
-  const first = await listOwnerPage({ page: 1, limit: 100, includeInactive }, signal);
-  const items = [...first.items];
-  for (let page = 2, more = first.pagination.hasNextPage; more && page <= 10; page++) {
-    const res = await listOwnerPage({ page, limit: 100, includeInactive }, signal);
-    items.push(...res.items);
-    more = res.pagination.hasNextPage;
-  }
-  return { items, unassigned: first.unassigned };
-}
+/** GET /owners/export.csv (customer:read): every owner with its totals, then Unassigned, as the server builds it (0.2.0 9c). */
+export const exportOwnersCsv = () => request(ENDPOINTS.settings.ownersCsv, { schema: z.string() });
 
 export const createOwner = (b: OwnerBody) =>
   request(ENDPOINTS.settings.owners, { body: { name: b.name.trim(), ...(b.title.trim() && { title: b.title.trim() }), ...(b.tallyGroup.trim() && { tallyGroup: b.tallyGroup.trim() }) }, schema: OwnerSavedSchema });

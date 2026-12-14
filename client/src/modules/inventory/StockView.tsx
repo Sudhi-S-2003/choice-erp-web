@@ -12,24 +12,27 @@ import { DormantBadge } from '../../components/ItemFilters';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { TaxonPicker } from '../../components/MasterPicker';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
-import { id, text, useListFilters } from '../../hooks/useListFilters';
+import { id, range, text, useListFilters } from '../../hooks/useListFilters';
+import { useServerList } from '../../hooks/useServerList';
 import { Badge, Button, Modal, Notice, PageHeader, Pagination, ResultsRegion, Segmented, cx, Table, TableEmpty, TableScroll, TBody, TD, TH, THead, TR, Tooltip } from '../../components/ui';
 import { PageLoadingIndicator } from '../../components/LoadingStates';
-import { usePageState, usePager } from '../../hooks/usePager';
+import { usePageState } from '../../hooks/usePager';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAdminActions } from '../../hooks/useAdminActions';
-import { useAction, useDamageLogs, useGodowns, useItemMovements, useStock } from '../../hooks/useApi';
-import { useItemStockPage, useLowStockItemPage } from '../../hooks/useGodownPages';
+import { useAction, useGodowns, useItemMovements } from '../../hooks/useApi';
+import { useDamagePage, useEstimatedStockExists, useItemBatchesAt, useItemBatchesEverywhere, useItemStockPage, useLowStockItemPage } from '../../hooks/useGodownPages';
 import { useSettled } from '../../hooks/usePagedLists';
 import { round2, round3 } from '../../lib/calc';
 import { formatINR, formatQty } from '../../lib/format';
 import { formatRate } from '../../lib/rate';
-import { businessDateOf, businessToday, formatInstant } from '../../lib/time';
+import { businessToday, formatInstant } from '../../lib/time';
 import { DateRangeField, EMPTY_RANGE, formatRange, isRangeSet, type DateRange } from '../../components/DateRangeField';
 import { shortGodown } from '../../lib/godown';
-import { filterItems, type ItemFilter } from '../../domain/itemMaster';
+import type { ItemFilter } from '../../domain/itemMaster';
+import type { ItemView } from '../../domain/views';
+import type { Godown } from '../../types';
 import { tallyNameAt, WM_LINK_LABEL } from '../../domain/worldMarket';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
@@ -44,49 +47,112 @@ type View = 'ALL' | 'LOW' | 'DAMAGE';
 /** The brand and category pickers: as the shared ItemFilters' fields, 48 px under a finger (the godown desk). */
 const TAXON_FIELD = 'h-9 w-auto min-w-[9rem] max-w-[14rem] py-1 text-sm [@media(pointer:coarse)]:h-12';
 
-/** Damage logged, valued at the estimated purchase cost (supervisor / MD view). Real write-offs are A4's stock documents. */
-function DamageTable({ from }: { from: string | null }) {
-  const { data: logs = [] } = useDamageLogs();
-  const shown = logs.filter((l) => !from || businessDateOf(l.loggedAt) >= from);
+/**
+ * Damage logged, valued at the estimated purchase cost (supervisor / MD view). Real write-offs are A4's stock documents.
+ * 0.2.0 step 2a-2: one page by cursor, newest first; the days (?from=&to=, the dashboard's link) go to the server.
+ */
+function DamageTable() {
+  const list = useServerList({ filters: { logged: range('from', 'to') }, sorts: ['loggedAt'] as const, sort: { by: 'loggedAt', order: 'desc' }, prefix: 'damage' });
+  const { data, isFetching } = useDamagePage({ ...list.query, from: list.values.logged.from, to: list.values.logged.to });
+  const shown = data?.rows ?? [];
   return (
-    <TableScroll label="Stock" className="card">
-      <Table className="min-w-[900px]">
+    <div className="space-y-2">
+      <TableScroll label="Stock" className="card">
+        <Table className="min-w-[900px]">
+          <THead>
+            <TH>Logged</TH>
+            <TH>Item · batch</TH>
+            <TH>Category</TH>
+            <TH numeric>Qty</TH>
+            <TH numeric>Value (est.)</TH>
+            <TH>By · remarks</TH>
+          </THead>
+          <TBody>
+            {shown.length === 0 ? (
+              <TableEmpty colSpan={6}>Nothing logged in this period.</TableEmpty>
+            ) : (
+              shown.map((l) => (
+                <TR key={l.id}>
+                  <TD className="text-xs text-slate-600">{formatInstant(l.loggedAt)}</TD>
+                  <TD>
+                    <div className="font-medium">{l.item.name}</div>
+                    <div className="text-xs text-slate-600">
+                      {shortGodown(l.godown.name)} · {batchLabel(l.batch)}
+                    </div>
+                  </TD>
+                  <TD>
+                    <Badge tone="rose">{DAMAGE_CATEGORIES.find((c) => c.value === l.category)?.label}</Badge>
+                  </TD>
+                  <TD numeric>
+                    {formatQty(l.quantity, l.item.uomPrecision)} {l.item.primaryUom}
+                  </TD>
+                  <TD numeric className="font-semibold">
+                    {formatINR(round2(l.quantity * l.item.lastPurchaseRate))}
+                  </TD>
+                  <TD className="text-xs text-slate-600">
+                    {l.user ? shortName(l.user.fullName) : '—'}
+                    {l.remarks && <div className="italic">“{l.remarks}”</div>}
+                  </TD>
+                </TR>
+              ))
+            )}
+          </TBody>
+        </Table>
+      </TableScroll>
+      <Pagination {...list.bar(data, isFetching)} noun="damage entries" />
+    </div>
+  );
+}
+
+
+/**
+ * One item's batches by godown, read for this card alone (GET /inventory/batches?itemId=, up to 100, cached per item and shared
+ * with the other stock screens). 0.2.0 step 2a-2 (A2): the card no longer takes them from a master of every item with every batch
+ * of the book; a one-godown drill-down reads that godown's batches only (the filter is the server's, not the card's).
+ */
+function ItemBatches({ item, godownId, godowns }: { item: ItemView; godownId: string | null; godowns: readonly Godown[] }) {
+  const here = useItemBatchesAt(item.id, godownId, !!godownId);
+  const everywhere = useItemBatchesEverywhere(item.id, !godownId);
+  const read = godownId ? here : everywhere;
+  const batches = read.data ?? [];
+  return (
+    <TableScroll label="Batches by godown">
+      <Table density="compact" className="min-w-[440px] text-xs tabular-nums">
         <THead>
-          <TH>Logged</TH>
-          <TH>Item · batch</TH>
-          <TH>Category</TH>
-          <TH numeric>Qty</TH>
-          <TH numeric>Value (est.)</TH>
-          <TH>By · remarks</TH>
+          <TH>Godown / Batch</TH>
+          <TH numeric>Physical</TH>
+          <TH numeric>Reserved</TH>
+          <TH numeric>Quarantined</TH>
+          <TH numeric>Available</TH>
         </THead>
         <TBody>
-          {shown.length === 0 ? (
-            <TableEmpty colSpan={6}>Nothing logged in this period.</TableEmpty>
+          {read.isLoading ? (
+            <TableEmpty colSpan={5} title="Loading batches…" />
+          ) : read.error && !read.data ? (
+            <TableEmpty colSpan={5} title="The batches could not be read." />
+          ) : batches.length === 0 ? (
+            <TableEmpty colSpan={5} title="No batch holds stock." />
           ) : (
-            shown.map((l) => (
-              <TR key={l.id}>
-                <TD className="text-xs text-slate-600">{formatInstant(l.loggedAt)}</TD>
-                <TD>
-                  <div className="font-medium">{l.item.name}</div>
-                  <div className="text-xs text-slate-600">
-                    {shortGodown(l.godown.name)} · {batchLabel(l.batch)}
-                  </div>
-                </TD>
-                <TD>
-                  <Badge tone="rose">{DAMAGE_CATEGORIES.find((c) => c.value === l.category)?.label}</Badge>
-                </TD>
-                <TD numeric>
-                  {formatQty(l.quantity, l.item.uomPrecision)} {l.item.primaryUom}
-                </TD>
-                <TD numeric className="font-semibold">
-                  {formatINR(round2(l.quantity * l.item.lastPurchaseRate))}
-                </TD>
-                <TD className="text-xs text-slate-600">
-                  {l.user ? shortName(l.user.fullName) : '—'}
-                  {l.remarks && <div className="italic">“{l.remarks}”</div>}
-                </TD>
-              </TR>
-            ))
+            batches.map((b) => {
+              const avail = round3(b.qtyPhysical - b.qtyReservedInProgress - b.qtyQuarantinedDamaged);
+              return (
+                <TR key={b.id}>
+                  <TD>
+                    <span className="font-semibold">{shortGodown(godowns.find((g) => g.id === b.godownId)?.name ?? '')}</span> · {batchLabel(b)} <ExpiryBadge iso={b.expiryDate} />
+                  </TD>
+                  <TD numeric>{formatQty(b.qtyPhysical, item.uomPrecision)}</TD>
+                  <TD numeric className={cx(b.qtyReservedInProgress > 0 && 'font-semibold text-blue-700')}>
+                    {formatQty(b.qtyReservedInProgress, item.uomPrecision)}
+                  </TD>
+                  <TD numeric className={cx(b.qtyQuarantinedDamaged > 0 && 'font-semibold text-rose-700')}>
+                    {formatQty(b.qtyQuarantinedDamaged, item.uomPrecision)}
+                  </TD>
+                  <TD numeric className={cx('font-bold', avail <= 0 ? 'text-rose-600' : 'text-emerald-700')}>
+                    {formatQty(avail, item.uomPrecision)}
+                  </TD>
+                </TR>
+              );
+            })
           )}
         </TBody>
       </Table>
@@ -94,14 +160,10 @@ function DamageTable({ from }: { from: string | null }) {
   );
 }
 
-
-const NO_ITEMS: NonNullable<ReturnType<typeof useStock>['data']> = [];
-
 export default function StockView({ desktop }: { desktop?: boolean }) {
-  // The desk's loaded item master (every item with its batches): the estimate note, and
-  // the dashboard's low-stock and one-godown drill-downs, which the item list cannot filter on the server yet
-  const allQ = useStock();
-  const items = allQ.data ?? NO_ITEMS;
+  // 0.2.0 step 2a-2: no master of every item and batch. The estimate note asks the server whether any estimated lot exists
+  // (GET /inventory/batches?estimated=true, one row); a one-godown drill-down is the items list's own heldIn= filter
+  const estimated = useEstimatedStockExists();
   const { data: godowns = [] } = useGodowns();
   const [params, setParams] = useSearchParams();
   // The search, brand and category in the address beside the drill-downs (27 Nov 2026: lost on refresh and Back before)
@@ -117,7 +179,7 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
   const hasWm = godowns.some((g) => g.tallyPosting === 'WM_ITEMS');
   // The reason is asked first, so the button turns only while the change is on its way, not while the dialog is open
   const setDormant = useAction(({ id, dormant, reason }: { id: string; dormant: boolean; reason: string }) => admin.setItemDormant(id, dormant, reason || undefined));
-  const askDormant = async (item: (typeof items)[number]) => {
+  const askDormant = async (item: ItemView) => {
     const dormant = !item.dormant;
     const reason = await askNote({ title: `Mark ${item.name} ${dormant ? 'dormant' : 'active'}?`, label: 'Reason', required: false, confirmLabel: dormant ? 'Mark dormant' : 'Mark active' });
     if (reason === null) return;
@@ -128,16 +190,16 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
   // One item's low stock (a dashboard row): GET /inventory/alerts?itemId=
   const itemOnly = desktop ? params.get('item') : null;
   const view: View = !desktop ? 'ALL' : params.get('view') === 'damage' ? 'DAMAGE' : params.get('filter') === 'low' ? 'LOW' : 'ALL';
-  const low = (i: (typeof items)[number]) => i.reorderLevel > 0 && i.totalAvailable <= i.reorderLevel;
+  const low = (i: ItemView) => i.reorderLevel > 0 && i.totalAvailable <= i.reorderLevel;
   // The search goes to the server once typing pauses, not on every key
   const search = useSettled(q.trim(), 300);
   const resetKey = `${search}|${JSON.stringify(filter)}|${view}|${godown ?? ''}|${itemOnly ?? ''}`;
   // A1: real data has thousands of items: 25 a page from the server, with its search, brand and category and its count
   // (a new filter or search goes back to page 1). Low stock pages on the server too (review P9): GET /inventory/alerts
   // with the same search, brand and category, one godown or one item, most critical first. One godown's stock (a
-  // dashboard drill-down) is paged here over the loaded master: the item list has no "held in this godown" filter.
+  // dashboard drill-down) is the item list's heldIn= filter (0.2.0 B5), on the server like the rest.
   const onLow = view === 'LOW';
-  const onServer = view === 'ALL' && !godown;
+  const onServer = view === 'ALL';
   const serverPage = usePageState(resetKey);
   const serverQ = useItemStockPage({
     page: serverPage.page,
@@ -146,6 +208,7 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
     brandId: filter.brandId,
     categoryId: filter.categoryId,
     showDormant: filter.showDormant !== false,
+    heldIn: godown ?? undefined,
     enabled: onServer,
   });
   const lowQ = useLowStockItemPage({
@@ -158,25 +221,16 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
     itemId: itemOnly ?? undefined,
     enabled: onLow,
   });
-  const paged = onLow ? lowQ : onServer ? serverQ : null;
-  const matching = paged
-    ? NO_ITEMS
-    : filterItems(items, filter)
-        .filter((i) => `${i.sku} ${i.name} ${i.tallyName ?? ''} ${i.wmTallyName ?? ''}`.toLowerCase().includes(search.toLowerCase()))
-        .filter((i) => !godown || i.batches.some((b) => b.godownId === godown));
-  const pages = usePager(matching, resetKey);
-  const listQ = paged ?? allQ;
+  const paged = onLow ? lowQ : serverQ;
+  const listQ = paged;
   const problem = readProblem(listQ);
   const isLoading = problem === 'loading';
-  const shown = paged ? (paged.data?.rows ?? []) : pages.rows;
-  const bar = paged
-    ? { page: serverPage.page, pageSize: serverPage.pageSize, total: paged.data?.total ?? 0, more: paged.data?.capped, onPageChange: serverPage.setPage, onPageSizeChange: serverPage.setPageSize }
-    : pages.bar;
-  const refreshing = !!paged && paged.isFetching && !paged.isLoading;
+  const shown = paged.data?.rows ?? [];
+  const bar = { page: serverPage.page, pageSize: serverPage.pageSize, total: paged.data?.total ?? 0, more: paged.data?.capped, onPageChange: serverPage.setPage, onPageSizeChange: serverPage.setPageSize };
+  const refreshing = paged.isFetching && !paged.isLoading;
   // An older inventory service could not pick out the one item: the list shows every low item, and says so
   const itemWider = onLow && !!itemOnly && lowQ.data?.itemFiltered === false;
   const itemName = onLow && itemOnly && !itemWider ? shown.find((i) => i.id === itemOnly)?.name : undefined;
-  const estimated = items.some((i) => i.batches.some((b) => b.source === 'ESTIMATE'));
   const taxa = (
     <>
       <TaxonPicker kind="BRAND" ariaLabel="Brand" className={TAXON_FIELD} value={f.values.brand} none="All brands" onChange={(v) => f.set('brand', v)} />
@@ -196,7 +250,7 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
         <SearchFilterBar
           className="mb-3"
           search={{ value: q, onChange: (v) => f.set('q', v), placeholder: 'Filter by SKU or name…', label: 'Filter stock' }}
-          count={{ total: paged ? paged.data?.total : matching.length, capped: !!paged?.data?.capped, noun: ['item', 'items'], loading: isLoading }}
+          count={{ total: paged.data?.total, capped: !!paged.data?.capped, noun: ['item', 'items'], loading: isLoading }}
           onClear={f.clear}
           keysName="Stock"
           actions={taxa}
@@ -232,7 +286,6 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
                   {i.wmLink === 'WM_ONLY' && <Badge tone="violet">World Market only</Badge>}
                   {i.wmCheck && <Badge tone="amber">WM- link: check</Badge>}
                   {i.dormant && <DormantBadge />}
-                  {i.batches.some((b) => b.source === 'ESTIMATE') && <Badge tone="amber">Estimated</Badge>}
                   {desktop && canRaisePo && low(i) && (
                     <button type="button" onClick={() => navigate(`/purchase/orders/new?items=${i.id}`)} className="ml-2 inline-flex items-center text-xs font-semibold text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px]">
                       Raise PO
@@ -253,7 +306,7 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
                   Available {formatQty(i.totalAvailable, i.uomPrecision)} · reorder at {formatQty(i.reorderLevel, i.uomPrecision)}
                   {/* Cost comes back only for those who may see it */}
                   {i.lastPurchaseRate > 0 && ` · cost ${formatRate(i.lastPurchaseRate)} (estimate)`}
-                  {hasWm && (i.wmTallyName || i.batches.some((b) => godowns.find((g) => g.id === b.godownId)?.tallyPosting === 'WM_ITEMS')) && (
+                  {hasWm && (i.wmTallyName || i.stock.some((s) => s.physical > 0 && godowns.find((g) => g.id === s.godownId)?.tallyPosting === 'WM_ITEMS')) && (
                     <Tooltip content={i.wmLink ? WM_LINK_LABEL[i.wmLink] : WM_LINK_LABEL.NONE} focusable block>
                       <span className="block font-mono text-[11px] text-slate-600">
                         Tally: Main {tallyNameAt(i, { tallyPosting: 'MAIN_LOCATION' }) ?? '—'} · World Market {tallyNameAt(i, { tallyPosting: 'WM_ITEMS' })}
@@ -262,39 +315,7 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
                   )}
                 </div>
               )}
-              <TableScroll label="Batches by godown">
-                <Table density="compact" className="min-w-[440px] text-xs tabular-nums">
-                  <THead>
-                    <TH>Godown / Batch</TH>
-                    <TH numeric>Physical</TH>
-                    <TH numeric>Reserved</TH>
-                    <TH numeric>Quarantined</TH>
-                    <TH numeric>Available</TH>
-                  </THead>
-                  <TBody>
-                    {i.batches.filter((b) => !godown || b.godownId === godown).map((b) => {
-                      const avail = round3(b.qtyPhysical - b.qtyReservedInProgress - b.qtyQuarantinedDamaged);
-                      return (
-                        <TR key={b.id}>
-                          <TD>
-                            <span className="font-semibold">{shortGodown(godowns.find((g) => g.id === b.godownId)?.name ?? '')}</span> · {batchLabel(b)} <ExpiryBadge iso={b.expiryDate} />
-                          </TD>
-                          <TD numeric>{formatQty(b.qtyPhysical, i.uomPrecision)}</TD>
-                          <TD numeric className={cx(b.qtyReservedInProgress > 0 && 'font-semibold text-blue-700')}>
-                            {formatQty(b.qtyReservedInProgress, i.uomPrecision)}
-                          </TD>
-                          <TD numeric className={cx(b.qtyQuarantinedDamaged > 0 && 'font-semibold text-rose-700')}>
-                            {formatQty(b.qtyQuarantinedDamaged, i.uomPrecision)}
-                          </TD>
-                          <TD numeric className={cx('font-bold', avail <= 0 ? 'text-rose-600' : 'text-emerald-700')}>
-                            {formatQty(avail, i.uomPrecision)}
-                          </TD>
-                        </TR>
-                      );
-                    })}
-                  </TBody>
-                </Table>
-              </TableScroll>
+              <ItemBatches item={i} godownId={godown} godowns={godowns} />
               <div className={cx('flex flex-wrap gap-2', desktop ? 'mt-2' : 'mt-3')}>
                 <Button size={desktop ? 'sm' : 'lg'} variant="secondary" className={desktop ? '' : 'w-full'} aria-label={`Movement history of ${i.name}`} onClick={() => setHistoryFor(i.id)}>
                   <History className="h-4 w-4" /> Movement history
@@ -374,7 +395,7 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
           <Notice>This list shows every low item: picking out one item comes with the next update of the godown service.</Notice>
         </div>
       )}
-      {view === 'DAMAGE' ? <DamageTable from={params.get('from')} /> : body}
+      {view === 'DAMAGE' ? <DamageTable /> : body}
     </div>
   ) : (
     <>

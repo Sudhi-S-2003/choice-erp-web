@@ -3,7 +3,8 @@
 // products, and products holding World Market stock with no WM- item yet (A5 creates WM-<name>). The supervisor
 // confirms a flagged link, unlinks a twin (it becomes a WM-only product) or links a WM-only product to a main one;
 // every change is audited. The MD may view. Live: GET /inventory/items/world-market and its confirm, unlink and link.
-// The links page on the server with its own search, link and check filters; the counts are the whole book's.
+// The links page on the server by cursor with its own search, link and check filters and order; the counts are the whole book's
+// (page 1's).
 import { Check, Link2, Store, Unlink } from 'lucide-react';
 import { useId, useMemo, useState } from 'react';
 import { LoadFailed } from '../../components/messages';
@@ -11,9 +12,10 @@ import { moreMatches, SearchSelect, type SelectOption } from '../../components/S
 import { Badge, Button, Modal, Pagination, ResultsRegion, SkeletonTable, cx } from '../../components/ui';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
-import { oneOf, text, useListFilters } from '../../hooks/useListFilters';
+import { oneOf, text } from '../../hooks/useListFilters';
+import { useServerList } from '../../hooks/useServerList';
 import type { WmLinkView } from '../../api/adminViews';
-import type { WmShow } from '../../api/settings';
+import { WM_SORTS, type WmShow, type WmSort } from '../../api/settings';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAdminActions } from '../../hooks/useAdminActions';
@@ -49,14 +51,18 @@ export default function WorldMarketItems() {
   const admin = useAdminActions();
   const canEdit = actor.can(DESK_ACCESS.worldMarketEdit);
   // The links shown and the search in the address (27 Nov 2026: lost on refresh and Back before)
-  const f = useListFilters({ q: text(), show: oneOf(SHOWN, 'show') });
+  // The page by cursor, the order (the desk's, by name or by SKU: world-market.dto.ts) and the page size too (0.2.0 step 2a-2);
+  // a new search, filter, order or size starts again at page 1
+  const list = useServerList({ filters: { q: text(), show: oneOf(SHOWN, 'show') }, sorts: WM_SORTS, sort: { by: 'deskOrder', order: 'asc' }, pageSizes: PAGE_SIZES, defaultSize: PAGE_SIZES[0] });
+  const f = list;
   const show: Show = f.values.show || 'ALL';
   const q = f.values.q;
   // One request when typing pauses, not one per key
   const search = useDebouncedValue(q.trim());
-  const [page, setPage] = useState(1);
-  const [size, setSize] = useState<number>(PAGE_SIZES[0]);
-  const { data, error, isLoading, isFetching, refetch } = useWorldMarketPage({ page, limit: size, search, show });
+  const { data, error, isLoading, isFetching, refetch } = useWorldMarketPage({ ...list.query, search, show });
+  // The link counts come with page 1 only: on a later page they are page 1's (the same cached answer)
+  const first = useWorldMarketPage({ ...list.query, cursor: undefined, search, show }, !!list.cursor);
+  const matching = list.count(data);
   const [linking, setLinking] = useState<WmLinkView | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
   const [targetText, setTargetText] = useState('');
@@ -83,11 +89,8 @@ export default function WorldMarketItems() {
     const i = candidates.find((c) => c.id === id);
     setTarget(i ? { id: i.id, name: i.name, sku: i.sku, primaryUom: i.primaryUom, gstRate: i.gstRate } : null);
   };
-  // A new filter or search starts again at the first page
-  const refine = (change: () => void) => {
-    change();
-    setPage(1);
-  };
+  // A new filter or search starts again at the first page (useServerList drops the cursor)
+  const refine = (change: () => void) => change();
 
   const doUnlink = async (r: WmLinkView) => {
     const reason = await askNote({
@@ -109,7 +112,7 @@ export default function WorldMarketItems() {
     );
   }
 
-  const c = data?.counts;
+  const c = (list.cursor ? first.data?.counts : data?.counts) ?? undefined;
   return (
     <SettingsShell subtitle="Each product posts its Main stock to the plain Tally item and its World Market stock to the WM- item. Review the links A5's sync will use.">
       {/* 29 Nov 2026 (owner's review): five count tiles above the bar repeated the chips' counts and pushed a phone's list below
@@ -129,7 +132,20 @@ export default function WorldMarketItems() {
             { value: 'NONE', label: 'No WM- item', count: c?.NONE ?? null },
           ],
         }}
-        count={{ total: data?.matching, noun: ['link', 'links'], loading: isLoading }}
+        filters={[
+          {
+            id: 'order',
+            label: 'Order',
+            value: list.sort.by === 'deskOrder' ? '' : list.sort.by,
+            allLabel: 'To check first',
+            options: [
+              { value: 'name', label: 'By name' },
+              { value: 'sku', label: 'By SKU' },
+            ],
+            onChange: (v) => list.onSort((v || 'deskOrder') as WmSort),
+          },
+        ]}
+        count={{ total: matching.total, capped: matching.capped, noun: ['link', 'links'], loading: isLoading }}
         onClear={() => refine(f.clear)}
         keysName="World Market items"
       />
@@ -217,18 +233,9 @@ export default function WorldMarketItems() {
             empty={{ icon: Store, title: 'No World Market links to review', description: 'No product has a World Market stock item in Tally or World Market stock.' }}
           />
         )}
-        {data && data.matching > 0 && (
+        {data && (rows.length > 0 || !!list.cursor) && (
           <Pagination
-            page={page}
-            pageSize={size}
-            total={data.matching}
-            onPageChange={setPage}
-            onPageSizeChange={(s) => {
-              setSize(s);
-              setPage(1);
-            }}
-            pageSizeOptions={PAGE_SIZES}
-            loading={isFetching}
+            {...list.bar(data, isFetching)}
             noun="links"
             className="mt-3"
           />

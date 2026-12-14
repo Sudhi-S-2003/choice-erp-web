@@ -411,17 +411,6 @@ export function formatInstant(value: string | number | Date | null | undefined, 
   return `${withYear ? `${date} ${p.year}` : date}, ${time}`;
 }
 
-/**
- * An instant as the e-Way Bill portal writes it in its QR text, `22/11/2026 15:35:00`: day first, 24-hour clock, in the
- * business zone (or `zone`). '' for nothing.
- */
-export function formatPortalDateTime(value: string | number | Date | null | undefined, zone: string = businessZone()): string {
-  const instant = toInstant(value);
-  if (!instant) return '';
-  const p = wallParts(instant, isTimeZone(zone) ? zone : DEFAULT_BUSINESS_ZONE);
-  return `${pad(p.day)}/${pad(p.month)}/${p.year} ${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}`;
-}
-
 /** The exact moment in UTC, for a title or a tooltip: `2026-11-22 10:05:00 UTC`. */
 export function utcText(value: string | number | Date | null | undefined): string {
   const instant = toInstant(value);

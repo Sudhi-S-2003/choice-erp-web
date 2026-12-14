@@ -25,6 +25,9 @@ export interface CreditAssessment {
   orderAmount: number;
   projected: number;
   availableAfter: number;
-  utilisationPct: number;
+  /** Null when money is owed with no credit limit. */
+  utilisationPct: number | null;
   bills: AgedBill[];
+  /** Open bills in all; `bills` may hold only the most overdue of them (0.2.0 A4). Absent from an older service. */
+  billsTotal?: number;
 }

@@ -11,6 +11,7 @@ import type { CreditNotePreview, CreditNoteView, InvoiceForCredit } from '../dom
 import type { OfficeCashOverview, OfficeCashRow, PettyView } from '../domain/officeCash';
 import type { CreditCheck } from '../domain/orders';
 import type { LineCheck, PriceCheck } from '../domain/pricing';
+import { tallyFieldsOf } from '../domain/tallyRequest';
 import type { ClaimTagView, CustomerView, ItemView, OrderAllowanceView, OrderLineView, OrderView, ReceiptView } from '../domain/views';
 import type {
   AuditEvent,
@@ -44,7 +45,9 @@ import type {
   ApiClosing,
   ApiCounterDay,
   ApiCreditableInvoice,
+  ApiCreditableInvoiceRow,
   ApiCreditNote,
+  ApiCreditNoteRow,
   ApiCreditNotePreview,
   ApiCustomerCreditCheck,
   ApiDriverTripCash,
@@ -70,6 +73,24 @@ export interface OrderLookups {
 
 const userStub = (id: string | null | undefined, lookups: OrderLookups, fullName?: string): User | null =>
   id ? (lookups.users?.get(id) ?? { id, username: id, fullName: fullName ?? id, roles: [] as UserRole[], phone: '' }) : null;
+
+/**
+ * 0.2.0 C2: the customer a receipt or credit note prints: what the document froze when it was made (the service keeps it),
+ * over the directory's row for what it did not freeze. Before, the live directory came first, so a customer renamed or
+ * given a GSTIN later printed on an old document. An answer that names only the id (a collection's own answer, made a
+ * moment ago) takes the directory's row.
+ */
+export function documentCustomer(
+  customerId: string,
+  doc: { name: string; code?: string; gstin?: string | null; phone?: string; address?: string; area?: string; pincode?: string; stateCode?: string },
+  lookups: OrderLookups,
+): CustomerView {
+  const base = customerOf({ customerId, customerName: doc.name || customerId, customerGstin: doc.gstin ?? null, placeOfSupply: doc.stateCode }, lookups);
+  if (!doc.name) return base;
+  const { code, name, phone, address, area, pincode, stateCode } = doc;
+  const frozen = Object.fromEntries(Object.entries({ code, name, phone, address, area, pincode, stateCode }).filter(([, value]) => typeof value === 'string' && value !== ''));
+  return { ...base, ...frozen, gstin: doc.gstin ?? null };
+}
 
 function customerOf(o: Pick<ApiOrder, 'customerId' | 'customerName'> & Partial<Pick<ApiOrder, 'customerGstin' | 'placeOfSupply'>>, lookups: OrderLookups): CustomerView {
   const known = lookups.customers?.get(o.customerId);
@@ -219,6 +240,7 @@ export function toOrderView(o: ApiOrder | ApiOrderDetail, lookups: OrderLookups 
     companyCode: o.companyId === 'FS' ? 'FS' : 'CTL',
     orderNo: o.orderNo,
     invoiceNo: o.invoiceNo ?? null,
+    origin: o.origin ?? null,
     customerId: o.customerId,
     billingAgentId: o.billingAgentId,
     inventoryCheckerId: o.inventoryCheckerId ?? null,
@@ -231,11 +253,16 @@ export function toOrderView(o: ApiOrder | ApiOrderDetail, lookups: OrderLookups 
     tripStopPriority: o.tripStopPriority ?? null,
     placeOfSupply: o.placeOfSupply,
     isInterState: o.isInterState,
+    shipTo: o.shipTo ? { name: o.shipTo.name, address: o.shipTo.address ?? '', city: o.shipTo.city ?? '', pincode: o.shipTo.pincode ?? '', stateCode: o.shipTo.stateCode ?? '', stateLabel: o.shipTo.stateLabel ?? null, gstin: o.shipTo.gstin ?? null } : null,
+    thirdPartyDelivery: !!o.thirdPartyDelivery,
     subtotal: o.subtotal,
     cgstAmount: o.cgstAmount,
     sgstAmount: o.sgstAmount,
     igstAmount: o.igstAmount,
     extraCharges: o.extraCharges,
+    freightCgst: o.freightCgst ?? 0,
+    freightSgst: o.freightSgst ?? 0,
+    freightIgst: o.freightIgst ?? 0,
     roundOff: o.roundOff,
     grandTotal: o.grandTotal,
     paymentMode: (o.paymentMode ?? null) as PaymentMode | null,
@@ -292,7 +319,7 @@ export function toOrderView(o: ApiOrder | ApiOrderDetail, lookups: OrderLookups 
     items: o.items.map((l) => lineOf(l, o, lookups)),
     receipts: receipts.map((r) => ({
       id: r.id,
-      receiptNo: r.receiptNo,
+      receiptNo: r.receiptNo ?? null,
       orderId: o.id,
       customerId: o.customerId,
       components: r.components.map((c) => ({ mode: c.mode as 'CASH', amount: c.amount, reference: null })),
@@ -427,7 +454,7 @@ export function toPriceCheck(c: ApiPriceCheck): PriceCheck {
 }
 
 /** The credit check that came back with a submitted order. */
-export const toCreditCheck = (c: ApiCreditCheck): CreditCheck => ({ ...c, utilisationPct: c.utilisationPct ?? 0 });
+export const toCreditCheck = (c: ApiCreditCheck): CreditCheck => ({ ...c });
 
 /**
  * GET /customers/:id/credit-check's standing as the credit panel reads it. The route always assesses as a credit order;
@@ -436,8 +463,7 @@ export const toCreditCheck = (c: ApiCreditCheck): CreditCheck => ({ ...c, utilis
 export const toCreditAssessment = (c: ApiCustomerCreditCheck, onCredit: boolean): CreditAssessment => ({
   ...c.standing,
   applies: onCredit && c.standing.applies,
-  utilisationPct: c.standing.utilisationPct ?? 0,
-  bills: c.standing.bills.map((b) => ({ ...b, customerId: c.customerId, orderId: b.orderId ?? null })),
+  bills: c.standing.bills.map((b) => ({ ...b, ref: b.ref ?? null, customerId: c.customerId, orderId: b.orderId ?? null })),
 });
 
 /** The invoice series a channel bills on in each book (CTL CW / CR / CLU, FS FW / FR / FLU): the API mints the number. */
@@ -453,7 +479,8 @@ export const invoiceSeries = (company: 'CTL' | 'FS', channel: Channel) => INVOIC
 export function toReceiptView(r: ApiReceiptListItem, lookups: OrderLookups = {}): ReceiptView {
   return {
     id: r.id,
-    receiptNo: r.receiptNo,
+    receiptNo: r.receiptNo ?? null,
+    origin: r.origin ?? null,
     orderId: r.orderId ?? null,
     customerId: r.customerId,
     components: r.components.map((c) => ({
@@ -468,10 +495,15 @@ export function toReceiptView(r: ApiReceiptListItem, lookups: OrderLookups = {})
     allocations: r.allocations.map((a) => ({ billId: a.billId, ref: a.ref, amount: a.amount }) as ReceiptView['allocations'][number]),
     createdBy: r.createdBy,
     createdAt: r.createdAt,
-    customer: lookups.customers?.get(r.customerId) ?? customerOf({ customerId: r.customerId, customerName: r.customer.name, customerGstin: r.customer.gstin ?? null }, lookups),
+    customer: documentCustomer(r.customerId, r.customer, lookups),
     company: companyOf(lookups.company?.code ?? '', lookups),
     order: r.order ? { id: r.order.id, orderNo: r.order.orderNo, invoiceNo: r.order.invoiceNo ?? null, grandTotal: r.order.grandTotal } : null,
     user: r.user ? userStub(r.user.id, lookups, r.user.fullName) : userStub(r.createdBy, lookups),
+    // 0.2.0 piece 13a: the undo and the request waiting for Tally
+    status: r.status ?? 'ACTIVE',
+    reversedAt: r.reversedAt ?? null,
+    reverseReason: r.reverseReason ?? null,
+    ...tallyFieldsOf(r),
   };
 }
 
@@ -526,7 +558,7 @@ const toCounterTrip = (t: ApiTrip, handover: CashHandover | null = null): Counte
   collectorId: t.collectorId ?? null,
   collector: t.collector ?? null,
   cashCollected: t.cashCollected,
-  cheques: t.cheques.map((c) => ({ ...c, orderId: c.orderId ?? null })),
+  cheques: t.cheques.map((c) => ({ ...c, receiptNo: c.receiptNo ?? null, orderId: c.orderId ?? null })),
   chequeTotal: t.chequeTotal,
   handover,
   closedAt: t.closedAt ?? null,
@@ -595,7 +627,7 @@ export function toCounterDay(d: ApiCounterDay, lookups: OrderLookups = {}): Coun
     driverCash: d.driverCash,
     receipts: d.receipts.map((r) => ({
       id: r.id,
-      receiptNo: r.receiptNo,
+      receiptNo: r.receiptNo ?? null,
       // The service's three receipt contexts
       context: r.context as CounterReceipt['context'],
       total: r.total,
@@ -617,7 +649,7 @@ export function toCounterDay(d: ApiCounterDay, lookups: OrderLookups = {}): Coun
     fromCollectors: d.fromCollectors.map((h) => toHandoverWithTrip(h, lookups)),
     closing: d.closing ? closing(d.closing) : null,
     officeCash: d.officeCash,
-    pettyToday: d.pettyToday,
+    pettyToday: d.pettyToday.map((p) => ({ ...p, ref: p.ref ?? null })),
     history: d.history.map(closing),
   };
 }
@@ -658,7 +690,7 @@ const creditReason = (r: string) => r as CreditNoteReason;
  * A live credit note as the credit-note screens read it: the inspection as one object, each line with its item. The
  * answer carries no e-invoice details: `einvoice` is null, so the printed note leaves out the IRN block.
  */
-export function toCreditNoteView(n: ApiCreditNote, lookups: OrderLookups = {}): CreditNoteView {
+export function toCreditNoteView(n: ApiCreditNote | ApiCreditNoteRow, lookups: OrderLookups = {}): CreditNoteView {
   // Inspected (signed off at inspectedAt) or flagged short; the answer carries no acknowledgement note
   const inspection = n.inspectionId && (n.inspectedAt || n.notReceivedQty > 0)
     ? { id: n.inspectionId, status: n.inspectedAt ? ('INSPECTED' as const) : ('AWAITING_INSPECTION' as const), notReceivedQty: n.notReceivedQty, inspectedAt: n.inspectedAt ?? null, flagAckAt: n.flagAckAt ?? null, flagAckNote: null }
@@ -666,6 +698,7 @@ export function toCreditNoteView(n: ApiCreditNote, lookups: OrderLookups = {}): 
   return {
     id: n.id,
     cnNo: n.cnNo ?? null,
+    origin: n.origin ?? null,
     kind: n.kind,
     kindLabel: n.kindLabel,
     status: n.status,
@@ -684,7 +717,7 @@ export function toCreditNoteView(n: ApiCreditNote, lookups: OrderLookups = {}): 
     discountAmount: n.discountAmount,
     roundOff: n.roundOff,
     total: n.total,
-    allocations: n.allocations,
+    allocations: 'allocations' in n ? n.allocations.map((a) => ({ ...a, ref: a.ref ?? null })) : [],
     onAccount: n.onAccount,
     refundCash: n.refundCash,
     cashRefunded: n.cashRefunded,
@@ -703,10 +736,15 @@ export function toCreditNoteView(n: ApiCreditNote, lookups: OrderLookups = {}): 
     decisionNote: n.decisionNote ?? null,
     issuedAt: n.issuedAt ?? null,
     company: companyOf(lookups.company?.code ?? '', lookups),
-    customer: lookups.customers?.get(n.customerId) ?? customerOf({ customerId: n.customerId, customerName: n.customer.name, customerGstin: n.customer.gstin ?? null, placeOfSupply: n.customer.stateCode }, lookups),
+    customer: documentCustomer(n.customerId, n.customer, lookups),
     inspection,
     inspectedByName: '',
-    lines: n.lines.map((l) => {
+    // 0.2.0 piece 13a: a reversal or set-off waiting for Tally, and the last refusal
+    ...tallyFieldsOf(n),
+    // A list row has the counts only (0.2.0 A8): one note (GET /receivables/credit-notes/:id) carries the lines and allocations
+    lineCount: 'lineCount' in n ? n.lineCount : n.lines.length,
+    allocationCount: 'allocationCount' in n ? n.allocationCount : n.allocations.length,
+    lines: ('lines' in n ? n.lines : []).map((l) => {
       const known = lookups.items?.get(l.itemId);
       return {
         id: l.id,
@@ -747,16 +785,18 @@ export const toCreditNotePreview = (p: ApiCreditNotePreview): CreditNotePreview 
   invoiceNo: p.invoiceNo ?? null,
 });
 
-/** An invoice a credit note can be raised against: the same shape, each line with its unit's precision. */
-export const toCreditableInvoice = (i: ApiCreditableInvoice, lookups: OrderLookups = {}): InvoiceForCredit => ({
+/** An invoice a credit note can be raised against: the same shape, each line with its unit's precision (a row of the list: no lines). */
+export const toCreditableInvoice = (i: ApiCreditableInvoice | ApiCreditableInvoiceRow, lookups: OrderLookups = {}): InvoiceForCredit => ({
   ...i,
+  invoiceNo: i.invoiceNo ?? null,
   invoicedAt: i.invoicedAt ?? '',
   customer: { id: i.customer.id, name: i.customer.name, gstin: i.customer.gstin ?? null, sisterCompany: i.customer.sisterCompany === 'CTL' || i.customer.sisterCompany === 'FS' ? i.customer.sisterCompany : null },
-  lines: i.lines.map((l) => ({ ...l, precision: lookups.items?.get(l.itemId)?.uomPrecision ?? 3 })),
+  // A row of the list has lineCount alone (0.2.0 A8): its lines come with the invoice chosen
+  lines: 'lines' in i ? i.lines.map((l) => ({ ...l, precision: lookups.items?.get(l.itemId)?.uomPrecision ?? 3 })) : [],
 });
 
 /** One line of the office cash book (GET /office-cash rows, GET /office-cash/entries items); `kind` is the service's code. */
-export const toOfficeCashRow = (r: ApiBookRow): OfficeCashRow => ({ ...r, kind: r.kind as OfficeCashKind });
+export const toOfficeCashRow = (r: ApiBookRow): OfficeCashRow => ({ ...r, ref: r.ref ?? null, kind: r.kind as OfficeCashKind });
 
 /** GET /office-cash in the shape the office cash screen reads, with the cursor its book pages back by. */
 export function toOfficeCash(o: ApiOfficeCash): OfficeCashOverview & { hasMore: boolean; nextCursor: string | null } {
@@ -764,6 +804,7 @@ export function toOfficeCash(o: ApiOfficeCash): OfficeCashOverview & { hasMore: 
   const petty = (v: ApiOfficeCash['petty'][number]): PettyView => ({
     ...v,
     // The service's petty-voucher statuses (the screen's tones are keyed by them)
+    voucherNo: v.voucherNo ?? null,
     status: v.status as PettyVoucherStatus,
     note: v.note ?? null,
     decidedBy: v.decidedBy ?? null,
@@ -786,8 +827,8 @@ export function toOfficeCash(o: ApiOfficeCash): OfficeCashOverview & { hasMore: 
     nextCursor: o.nextCursor,
     petty: o.petty.map(petty),
     pettyWaiting: o.pettyWaiting.map(petty),
-    mdVouchers: o.mdVouchers.map((v) => ({ ...v, note: v.note ?? null })),
-    contras: o.contras.map((v) => ({ ...v, note: v.note ?? null, reference: v.reference ?? null, fromBankId: v.fromBankId ?? null, toBankId: v.toBankId ?? null })),
+    mdVouchers: o.mdVouchers.map((v) => ({ ...v, voucherNo: v.voucherNo ?? null, note: v.note ?? null })),
+    contras: o.contras.map((v) => ({ ...v, voucherNo: v.voucherNo ?? null, note: v.note ?? null, reference: v.reference ?? null, fromBankId: v.fromBankId ?? null, toBankId: v.toBankId ?? null })),
     banks: o.banks.map((b) => ({ ...b, tallyName: b.tallyName ?? null })),
     heads: o.heads.map(head),
   };
@@ -803,17 +844,18 @@ export const toCustomerLedger = (l: ApiLedger, customer: CustomerView): Customer
   openingBalance: l.openingBalance,
   entries: l.entries.map((e) => ({
     ...e,
+    ref: e.ref ?? null,
     kind: e.kind as LedgerEntry['kind'],
     orderId: e.orderId ?? null,
     receiptId: e.receiptId ?? null,
     creditNoteId: e.creditNoteId ?? undefined,
   })),
   closingBalance: l.closingBalance,
-  credits: l.credits.map((c) => ({ ...c, cnNo: c.cnNo ?? '', issuedAt: c.issuedAt ?? '' })),
+  credits: l.credits.map((c) => ({ ...c, cnNo: c.cnNo ?? null, issuedAt: c.issuedAt ?? '' })),
   creditOnAccount: l.creditOnAccount,
-  openBills: l.openBills.map((b) => ({ ...b, customerId: l.customerId, orderId: b.orderId ?? null, bucket: b.bucket as AgeBucket })),
+  openBills: l.openBills.map((b) => ({ ...b, ref: b.ref ?? null, customerId: l.customerId, orderId: b.orderId ?? null, bucket: b.bucket as AgeBucket })),
   buckets: l.buckets.map((b) => ({ ...b, key: b.key as AgeBucket })),
-  awaitingCollection: l.awaitingCollection.map((a) => ({ ...a, status: a.status as OrderStatus })),
+  awaitingCollection: l.awaitingCollection.map((a) => ({ ...a, invoiceNo: a.invoiceNo ?? null, status: a.status as OrderStatus })),
 });
 
 // ---------------------------------------------------------------- who owes what (A2: Customers & dues)

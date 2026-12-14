@@ -16,7 +16,7 @@ import { useAction, useCreditCheck, useCustomer, useCustomerPicker, useGodowns, 
 import { useDebouncedValue } from '../../hooks/useDebounce';
 import { SM_UP, useMediaQuery } from '../../hooks/useMediaQuery';
 import { stepQuantity } from '../../lib/quantity';
-import { useBillingActions } from '../../hooks/useBillingActions';
+import { saleOrderOf, useBillingActions } from '../../hooks/useBillingActions';
 import { lineAmounts, orderTotals, round2, round3 } from '../../lib/calc';
 import { countOf, formatINR, formatLedger, formatQty, formatSigned } from '../../lib/format';
 import { formatRate, rateOf, rateProblem, RATE_STEP } from '../../lib/rate';
@@ -29,15 +29,20 @@ import { rankItems } from '../../domain/lookups';
 import type { CreditCheck } from '../../domain/orders';
 import { DISCOUNT_REASONS, DISCOUNT_REASON_LABEL, RATE_REASONS, RATE_REASON_LABEL, limitText, type LineCheck, type PriceCheckInput } from '../../domain/pricing';
 import type { CustomerView, ItemView, OrderView } from '../../domain/views';
-import { useDraftOrder, type DraftLine } from '../../store/draftOrder';
+import { useDraftOrder, wantedByOf, type DraftLine } from '../../store/draftOrder';
 import { toast } from '../../store/toast';
+import { confirmFinal } from '../../store/confirm';
+import { counterSaleReview, orderSubmitReview } from './finalReviews';
 import type { Channel, DiscountReason, PaymentMode, PriceLevel, RateReason } from '../../types';
 import { DocumentTotals } from '../../components/DocumentTotals';
 import { CreditPanel, InvoiceModal, NearExpiryChip, PaymentModal, StockGlance, totalsOf, type CounterPayment } from './shared';
+import { hasNumber } from '../../lib/docNo';
 import { BatchChoice, ItemExpiryBadge } from './BatchChoice';
 import { shelfLifeShortWords, shelfNoteMissing } from '../../domain/batchChoice';
 import { useLevelName, usePriceLevels } from '../../hooks/usePriceLevels';
 import { readOwnPrices, useOwnPrices } from '../../hooks/useCustomerPrices';
+import { placeOfSupplyFor, shipToBody, shipToProblem } from '../../domain/shipTo';
+import { ShipToSection } from './ShipToSection';
 
 const NO_PRICES: ReadonlyMap<string, number> = new Map();
 const RATE_REASON_OPTIONS = RATE_REASONS.map((r) => ({ value: r, label: RATE_REASON_LABEL[r] }));
@@ -88,13 +93,14 @@ export default function OrderEntry() {
   // Customers and products are searched on the server as they are typed (one page of matches per pause), never the whole
   // directory. The search covers name, SKU, brand, HSN and the 3-letter code; dormant items stay out unless asked for.
   const [customerText, setCustomerText] = useState('');
-  const { data: customerMatches } = useCustomerPicker(useDebouncedValue(customerText));
+  const customerSearch = useCustomerPicker(useDebouncedValue(customerText));
+  const customerMatches = customerSearch.data;
   const [pickedCustomer, setPickedCustomer] = useState<CustomerView | null>(null);
   const [showDormant, setShowDormant] = useState(false);
   const [itemText, setItemText] = useState('');
   // The order's godown (0.1.0, A8): each match's near-expiry badge is of that godown
-  const { data: itemMatches } = useItemPicker(useDebouncedValue(itemText), { showDormant, godownId: draft.godownId || undefined });
-  const searchable = itemMatches?.rows ?? NO_ITEMS;
+  const itemSearch = useItemPicker(useDebouncedValue(itemText), { showDormant, godownId: draft.godownId || undefined });
+  const searchable = itemSearch.data?.rows ?? NO_ITEMS;
   // The items the lines hold: the picker's copy at once, then each read by id with its live stock and next expiry
   const [pickedItems, setPickedItems] = useState<ReadonlyMap<string, ItemView>>(new Map());
   const lineItems = useItemViews(draft.lines.map((l) => l.itemId ?? ''));
@@ -118,8 +124,16 @@ export default function OrderEntry() {
   // Live, billing may not read the numbering series (the supervisor's): the book and channel name the prefix
   const seriesPrefixOf = (ch: Channel) => numbering.find((r) => r.key === CHANNEL_SERIES[ch])?.prefix ?? (company ? invoiceSeries(company as CompanyCode, ch) : '');
   const itemById = useMemo(() => new Map([...pickedItems, ...lineItems.items]), [pickedItems, lineItems.items]);
-  const interState = !!customer && !!settings && customer.stateCode !== settings.companyStateCode;
-  const wantedBy = draft.wantedBy || isoDay(draft.deliveryRequired ? 1 : 0);
+  // The place of supply as order-sales will decide it (0.2.0 D2-52, D8): the Ship to's state, else (or with third party delivery)
+  // the customer's; the tax splits on it
+  const shipTo = draft.shipTo ?? null;
+  const thirdPartyDelivery = !!draft.thirdPartyDelivery;
+  const shipToBlocked = shipToProblem(shipTo, thirdPartyDelivery);
+  const placeOfSupply = customer ? placeOfSupplyFor(customer.stateCode, shipTo, thirdPartyDelivery) : null;
+  const interState = !!placeOfSupply && !!settings && placeOfSupply !== settings.companyStateCode;
+  // A draft kept from an earlier day asks for today at the earliest; a submitted order keeps its own date
+  const usualDay = isoDay(draft.deliveryRequired ? 1 : 0);
+  const wantedBy = editing ? draft.wantedBy || usualDay : wantedByOf(draft.wantedBy, isoDay(0), usualDay);
 
   // ---- derived lines & totals --------------------------------------------------------
   const lines: ComputedLine[] = useMemo(() => {
@@ -142,7 +156,7 @@ export default function OrderEntry() {
   const validLines = lines.filter((l) => l.item && l.qty > 0);
   // A3: the invoice discount comes after tax (GST stays on the full taxable value).
   const discount = round2(Math.max(0, Number(draft.discountAmount) || 0));
-  const totals = orderTotals(validLines.map((l) => l.amounts!), 0, discount);
+  const totals = orderTotals(validLines.map((l) => l.amounts!), 0, discount, interState);
   const stockBlocked = validLines.some((l) => l.overBy > 0);
   // A selling rate has up to 4 decimals: one with more is said under its box and goes nowhere, not even to the price check
   const rateRefused = validLines.some((l) => rateProblem(l.unitPrice));
@@ -179,9 +193,11 @@ export default function OrderEntry() {
             discountAmount: discount,
             discountReason: draft.discountReason,
             discountNote: draft.discountNote,
+            // The Ship to's state and the tick (0.2.0 D2-52), when the form has a state: the preview splits the tax as the order will
+            ...(shipTo?.stateCode ? { shipToStateCode: shipTo.stateCode, thirdPartyDelivery } : {}),
           }
         : null,
-    [customer, validLines, rateRefused, draft.orderId, draft.priceLevel, discount, draft.discountReason, draft.discountNote],
+    [customer, validLines, rateRefused, draft.orderId, draft.priceLevel, discount, draft.discountReason, draft.discountNote, shipTo?.stateCode, thirdPartyDelivery],
   );
   const { data: priceCheck } = usePricePreview(previewInput, actor.id);
   const lineCheck = (key: string): LineCheck | undefined => priceCheck?.lines.find((x) => x.lineId === key);
@@ -200,7 +216,7 @@ export default function OrderEntry() {
   // M3: a new order for a deactivated customer is refused (409 CUSTOMER_INACTIVE), so it is not offered; an order or a draft
   // already placed for them goes on
   const inactiveCustomer = !!customer && !customer.active && !draft.orderId;
-  const canSubmit = !!customer && validLines.length > 0 && !stockBlocked && (!channelChanged || draft.channelReason.trim().length >= 3) && pricesReady && !shelfBlocked && !rateRefused && !inactiveCustomer;
+  const canSubmit = !!customer && validLines.length > 0 && !stockBlocked && (!channelChanged || draft.channelReason.trim().length >= 3) && pricesReady && !shelfBlocked && !rateRefused && !inactiveCustomer && !shipToBlocked;
 
   // A likely duplicate (the same customer and items lately) is the order service's own check: its POSSIBLE_DUPLICATE
   // warning comes back with the saved order (onSubmit below)
@@ -356,6 +372,9 @@ export default function OrderEntry() {
     wantedBy,
     creditRequestNote: requestNote.trim() || undefined,
     ...discountPayload(),
+    // Ship to (0.2.0 D2-52): the whole form, so none means none
+    shipTo: shipToBody(shipTo),
+    thirdPartyDelivery: !!shipTo && thirdPartyDelivery,
     submitToInventory,
     items: validLines.map((l) => ({ itemId: l.itemId!, godownId: l.godownId, quantity: l.qty, unitPrice: l.price, ...reasonOf(l), ...batchOf(l) })),
   });
@@ -380,6 +399,9 @@ export default function OrderEntry() {
       draft.orderId!,
       {
         resubmitToInventory: true,
+        // An edit sends the Ship to as the form has it: null clears it (0.2.0 D2-52)
+        shipTo: shipToBody(shipTo),
+        thirdPartyDelivery: !!shipTo && thirdPartyDelivery,
         priceLevel: draft.priceLevel,
         creditRequestNote: requestNote.trim() || undefined,
         ...discountPayload(),
@@ -388,17 +410,24 @@ export default function OrderEntry() {
       actor.id,
     ),
   );
-  const onSaveEdit = () => {
+  // D2-50: F4, Ctrl+Enter and the buttons check the order first, then open the review; only its Confirm sends it
+  const reviewLines = () =>
+    validLines.map((l) => ({ name: l.item!.name, qty: l.qty, uom: l.item!.primaryUom, godown: shortGodown(godowns.find((g) => g.id === l.godownId)?.name ?? '') || undefined }));
+  const onSaveEdit = async () => {
     if (!canSubmit || saveEdit.isPending) return;
     const no = draft.editOrderNo;
-    saveEdit.mutate(undefined, {
-      onSuccess: (r) => {
-        if (r.status === 'CREDIT_HOLD' || r.status === 'PRICE_HOLD') toast.warning(`${no}: ${r.message}`);
-        else toast.success(`${no}: ${r.message}`);
-        setRequestNote('');
-        draft.reset();
-        navigate('/billing/orders');
-      },
+    await confirmFinal({
+      ...orderSubmitReview({ orderNo: no, customer: customer?.name ?? '', total: totals.grandTotal, lines: reviewLines(), editing: true }),
+      send: () =>
+        saveEdit.mutateAsync(undefined, {
+          onSuccess: (r) => {
+            if (r.status === 'CREDIT_HOLD' || r.status === 'PRICE_HOLD') toast.warning(`${no}: ${r.message}`);
+            else toast.success(`${no}: ${r.message}`);
+            setRequestNote('');
+            draft.reset();
+            navigate('/billing/orders');
+          },
+        }),
     });
   };
   // 409 SHELF_LIFE_SHORT (0.1.0, A7): which line, and its days left against the customer's minimum, said above the buttons
@@ -413,19 +442,23 @@ export default function OrderEntry() {
   }
   const shelfRefusal = shelfShortOf(counterSale.error);
 
-  const onSubmit = () => {
+  const onSubmit = async () => {
     if (!canSubmit || submit.isPending) return;
-    submit.mutate(true, {
-      onSuccess: (o) => {
-        setResult(o);
-        toast.success(`Order ${o.orderNo} created.`, { key: 'order-created' });
-        setRequestNote('');
-        draft.reset();
-        // Live: the order service spots a likely duplicate (same customer and items lately); it never blocks the save
-        for (const w of (o as { warnings?: OrderWarning[] }).warnings ?? []) {
-          if (w.code === 'POSSIBLE_DUPLICATE') toast.warning(`Possible duplicate of ${w.orderNo} (${w.status.replace(/_/g, ' ').toLowerCase()}, raised ${formatInstant(w.at)}).`);
-        }
-      },
+    await confirmFinal({
+      ...orderSubmitReview({ customer: customer?.name ?? '', total: totals.grandTotal, lines: reviewLines(), editing: false }),
+      send: () =>
+        submit.mutateAsync(true, {
+          onSuccess: (o) => {
+            setResult(o);
+            toast.success(`Order ${o.orderNo} created.`, { key: 'order-created' });
+            setRequestNote('');
+            draft.reset();
+            // Live: the order service spots a likely duplicate (same customer and items lately); it never blocks the save
+            for (const w of (o as { warnings?: OrderWarning[] }).warnings ?? []) {
+              if (w.code === 'POSSIBLE_DUPLICATE') toast.warning(`Possible duplicate of ${w.orderNo} (${w.status.replace(/_/g, ' ').toLowerCase()}, raised ${formatInstant(w.at)}).`);
+            }
+          },
+        }),
     });
   };
 
@@ -439,12 +472,13 @@ export default function OrderEntry() {
 
   // ---- this screen's keys: F2/Ctrl+K customer, F4/Ctrl+Enter submit (keyboard/keys.ts orderCustomer, orderSubmit) ----
   // Through the key engine, so they win over the shell's F4 (Contra) and Ctrl+K (Go To) here, and an open dialog (the
-  // payment dialog) blocks them. A raw window listener lost F4 to the shell, which opened Office cash instead.
+  // payment dialog) blocks them. A raw window listener lost F4 to the shell, which opened Office cash instead. D2-50: the key
+  // never posts: it opens the review (confirmFinal), as the button does.
   const submitRef = useRef(onSubmit);
   submitRef.current = editing ? onSaveEdit : onSubmit;
   useKeys('New order', [
     { id: 'orderCustomer', run: () => customerRef.current?.focus() },
-    { id: 'orderSubmit', run: () => submitRef.current() },
+    { id: 'orderSubmit', run: () => void submitRef.current() },
   ]);
 
   // ---- one line's fields, shared by the grid row (from 640 px) and the phone card: same refs, same handlers ----------
@@ -460,6 +494,7 @@ export default function OrderEntry() {
       filter={(i, q) => tokenMatch(q, i.sku, i.name, i.shortCode)}
       search={rankMatches}
       onQueryChange={setItemText}
+      source={itemSearch}
       onSelect={(i) => {
         setPickedItems((m) => new Map(m).set(i.id, i));
         filled.current.add(l.key);
@@ -639,6 +674,7 @@ export default function OrderEntry() {
               getLabel={(c) => c.name}
               filter={(c, q) => tokenMatch(q, c.name, c.phone, c.gstin, c.area, c.code)}
               onQueryChange={setCustomerText}
+              source={customerSearch}
               onSelect={(c) => void selectCustomer(c)}
               placeholder="Search name, phone, GSTIN or area…"
               ariaLabel="Customer"
@@ -665,10 +701,10 @@ export default function OrderEntry() {
                 <Badge tone="indigo">{customer.owner ? `Owner: ${customer.owner.name}` : 'Unassigned'}</Badge>
                 {interState ? (
                   <Badge tone="violet">
-                    <Globe2 className="h-3 w-3" /> Inter-state · IGST · {placeOfSupplyLabel(customer.stateCode)}
+                    <Globe2 className="h-3 w-3" /> Inter-state · IGST · {placeOfSupplyLabel(placeOfSupply ?? customer.stateCode)}
                   </Badge>
                 ) : (
-                  <Badge tone="slate">POS {placeOfSupplyLabel(customer.stateCode)} · CGST + SGST</Badge>
+                  <Badge tone="slate">POS {placeOfSupplyLabel(placeOfSupply ?? customer.stateCode)} · CGST + SGST</Badge>
                 )}
                 <span className="min-w-0 break-words">
                   {customer.address} · <span className="whitespace-nowrap">{customer.phone}</span>
@@ -704,6 +740,15 @@ export default function OrderEntry() {
                 </p>
               )}
             </div>
+          )}
+
+          {customer && (
+            <ShipToSection
+              shipTo={shipTo}
+              thirdPartyDelivery={thirdPartyDelivery}
+              placeOfSupply={placeOfSupply}
+              onChange={(patch) => draft.set(patch)}
+            />
           )}
 
           <div className="grid gap-4 sm:grid-cols-2">
@@ -1090,20 +1135,31 @@ export default function OrderEntry() {
         creditAvailable={customer?.availableCredit ?? 0}
         busy={counterSale.isPending}
         onClose={() => setPayOpen(false)}
+        // D2-50: the payment checked by the dialog, then the review; only its Confirm makes the invoice. A failure keeps the
+        // review open: its Confirm again sends the same sale (the form names the order the server kept, below)
         onConfirm={(p) =>
-          counterSale.mutate(p, {
-            onSuccess: (o) => {
-              setPayOpen(false);
-              setInvoice(o);
-              draft.reset();
-              toast.success(`${o.invoiceNo ?? o.orderNo}: counter sale paid; the invoice is ready to print.`);
-              if (o.changeDue > 0) toast.info(`Return change: ${formatINR(o.changeDue)}`);
-            },
-            // Taking payment cannot help a deactivated customer, nor a batch short of the customer's minimum shelf life: the
-            // dialog closes and the screen says why
-            onError: (e) => {
-              if (customerInactiveMessage(e) || shelfShortOf(e)) setPayOpen(false);
-            },
+          void confirmFinal({
+            ...counterSaleReview({ customer: customer?.name ?? '', total: totals.grandTotal, payment: p, lines: reviewLines() }),
+            send: () =>
+              counterSale.mutateAsync(p, {
+                onSuccess: (o) => {
+                  setPayOpen(false);
+                  setInvoice(o);
+                  draft.reset();
+                  // 0.2.0 step 4-5: the sale completes at once; its invoice opens for printing when Tally gives the number (InvoiceModal waits)
+                  toast.success(hasNumber(o.invoiceNo) ? `${o.invoiceNo}: counter sale paid; the invoice is ready to print.` : `${o.orderNo}: counter sale paid and invoiced. The invoice opens for printing as soon as Tally gives its number.`);
+                  if (o.changeDue > 0) toast.info(`Return change: ${formatINR(o.changeDue)}`);
+                },
+                // Taking payment cannot help a deactivated customer, nor a batch short of the customer's minimum shelf life: the
+                // dialog closes and the screen says why
+                onError: (e) => {
+                  // The sale exists (0.2.0 F5): its receipt was taken. The form now names that order, so the next Confirm finishes it
+                  // (the server answers SALE_IN_PROGRESS and the till completes it) and never sells it a second time
+                  const saleOrder = saleOrderOf(e);
+                  if (saleOrder && draft.orderId !== saleOrder) draft.set({ orderId: saleOrder });
+                  if (customerInactiveMessage(e) || shelfShortOf(e)) setPayOpen(false);
+                },
+              }),
           })
         }
       />

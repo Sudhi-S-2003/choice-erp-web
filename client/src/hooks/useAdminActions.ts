@@ -13,8 +13,8 @@ import type { PriceImportPreview } from '../domain/pricing';
 import type { AllowanceGrant } from '../domain/creditAllowance';
 import { COMPANY_FIELDS } from '../domain/company';
 import type { Company, CompanyCode, ListLevel } from '../types';
-import { LIVE, OPEN_BOOK_PROFILE } from './useApi';
-import { invalidateLive } from './liveCache';
+import { OPEN_BOOK_PROFILE } from './useApi';
+import { invalidateLive, liveRefresh, type LiveRefresh, type LiveScope } from './liveCache';
 import type { ResumeTarget } from '../api/jobs';
 
 const loadLive = () => import('../api/billingLive');
@@ -29,10 +29,10 @@ export interface AdminActions {
   rejectPrice: (orderId: string, note: string, actorId: string) => Promise<{ status: string }>;
   approveCreditNote: (id: string, note: string, actorId: string) => Promise<{ cnNo: string | null }>;
   rejectCreditNote: (id: string, note: string, actorId: string) => Promise<unknown>;
-  approvePetty: (id: string, note: string, actorId: string) => Promise<{ voucherNo: string }>;
-  rejectPetty: (id: string, note: string, actorId: string) => Promise<{ voucherNo: string }>;
-  approveStockDoc: (id: string, note: string, actorId: string) => Promise<{ docNo: string }>;
-  rejectStockDoc: (id: string, note: string, actorId: string) => Promise<{ docNo: string }>;
+  approvePetty: (id: string, note: string, actorId: string) => Promise<{ voucherNo?: string | null }>;
+  rejectPetty: (id: string, note: string, actorId: string) => Promise<{ voucherNo?: string | null }>;
+  approveStockDoc: (id: string, note: string, actorId: string) => Promise<{ docNo?: string | null }>;
+  rejectStockDoc: (id: string, note: string, actorId: string) => Promise<{ docNo?: string | null }>;
   acknowledgeReturnFlag: (inspectionId: string, note: string, actorId: string) => Promise<unknown>;
   approveCount: (id: string, note: string, actorId: string) => Promise<ApiCountApproval>;
   rejectCount: (id: string, note: string, actorId: string) => Promise<unknown>;
@@ -121,67 +121,100 @@ function openBook(company: string | null): CompanyCode {
   return book;
 }
 
-function liveActions(refresh: () => void, company: string | null): AdminActions {
-  const write = async <T>(run: (b: Live) => Promise<T>): Promise<T> => {
+// What each supervisor write changes (liveCache.ts, 0.2.0 step 5-20a C3). A decision refreshes its document and what follows from
+// it; a master (godowns, list prices, items, owners, the cash lists, the settings) its own scope. Never every live query
+const ORDER: readonly LiveScope[] = ['orders'];
+const CREDIT_ALLOWANCE: readonly LiveScope[] = ['orders', 'allowances'];
+const CREDIT_NOTE: readonly LiveScope[] = ['creditNotes'];
+const OFFICE_CASH: readonly LiveScope[] = ['officeCash'];
+const STOCK_DOC: readonly LiveScope[] = ['stockDocs'];
+const STOCK_DOC_STOCK: readonly LiveScope[] = ['stockDocs', 'stock'];
+const RETURN: readonly LiveScope[] = ['returns'];
+const COUNT: readonly LiveScope[] = ['counts'];
+const COUNT_STOCK: readonly LiveScope[] = ['counts', 'stock'];
+/** The company profile: the settings' scope, and the seller block too (OPEN_BOOK_PROFILE, outside LIVE). */
+const COMPANY: readonly LiveScope[] = ['settings'];
+const SETTINGS: readonly LiveScope[] = ['settings'];
+const GODOWN: readonly LiveScope[] = ['godowns'];
+const LIST_PRICE: readonly LiveScope[] = ['listPrices'];
+const OWNER: readonly LiveScope[] = ['owners'];
+const CASH_LIST: readonly LiveScope[] = ['cashLists'];
+/** A World Market link or an item put to sleep: the item master's own scope. */
+const ITEM: readonly LiveScope[] = ['items'];
+const OPENING: readonly LiveScope[] = ['opening'];
+/** Opening balances posted: the opening status, and what each kind opens (stock, customers' bills, suppliers' bills, cash and bank). */
+const OPENING_POSTED: Record<OpeningKind, readonly LiveScope[]> = {
+  STOCK: ['opening', 'stock'],
+  CUSTOMER_BILLS: ['opening', 'invoices'],
+  SUPPLIER_BILLS: ['opening', 'supplierBills'],
+  CASH_BANK: ['opening', 'officeCash', 'counter'],
+};
+
+function liveActions(refresh: LiveRefresh, refreshProfile: () => void, company: string | null): AdminActions {
+  const write = async <T>(scopes: readonly LiveScope[], run: (b: Live) => Promise<T>): Promise<T> => {
     const result = await run(await loadLive());
-    refresh();
+    refresh(scopes);
     return result;
   };
   return {
-    approveCredit: (id, note, _actorId, allowance) => write((b) => b.approveCredit(id, note, allowance)),
-    rejectCredit: (id, note) => write((b) => b.rejectCredit(id, note)),
-    approvePrice: (id, note) => write((b) => b.approvePrice(id, note)),
-    rejectPrice: (id, note) => write((b) => b.rejectPrice(id, note)),
-    approveCreditNote: (id, note) => write(async (b) => ({ cnNo: (await b.approveCreditNote(id, note, decisionKey('cn-ok', id))).cnNo ?? null })),
-    rejectCreditNote: (id, note) => write((b) => b.rejectCreditNote(id, note, decisionKey('cn-no', id))),
-    approvePetty: (id, note) => write((b) => b.approvePetty(id, note, decisionKey('pcv-ok', id))),
-    rejectPetty: (id, note) => write((b) => b.rejectPetty(id, note, decisionKey('pcv-no', id))),
-    approveStockDoc: (id, note) => write((b) => b.approveStockDoc(id, note, decisionKey('doc-ok', id))),
-    rejectStockDoc: (id, note) => write((b) => b.rejectStockDoc(id, note, decisionKey('doc-no', id))),
-    acknowledgeReturnFlag: (inspectionId, note) => write((b) => b.acknowledgeReturnFlag(inspectionId, note, decisionKey('ack', inspectionId))),
-    approveCount: (id, note) => write((b) => b.approveCount(id, note)),
-    rejectCount: (id, note) => write((b) => b.rejectCount(id, note)),
-    createCountSchedule: (body) => write((b) => b.createSchedule(scheduleBody(body as ScheduleBody))),
+    approveCredit: (id, note, _actorId, allowance) => write(allowance ? CREDIT_ALLOWANCE : ORDER, (b) => b.approveCredit(id, note, allowance)),
+    rejectCredit: (id, note) => write(ORDER, (b) => b.rejectCredit(id, note)),
+    approvePrice: (id, note) => write(ORDER, (b) => b.approvePrice(id, note)),
+    rejectPrice: (id, note) => write(ORDER, (b) => b.rejectPrice(id, note)),
+    approveCreditNote: (id, note) => write(CREDIT_NOTE, async (b) => ({ cnNo: (await b.approveCreditNote(id, note, decisionKey('cn-ok', id))).cnNo ?? null })),
+    rejectCreditNote: (id, note) => write(CREDIT_NOTE, (b) => b.rejectCreditNote(id, note, decisionKey('cn-no', id))),
+    approvePetty: (id, note) => write(OFFICE_CASH, (b) => b.approvePetty(id, note, decisionKey('pcv-ok', id))),
+    rejectPetty: (id, note) => write(OFFICE_CASH, (b) => b.rejectPetty(id, note, decisionKey('pcv-no', id))),
+    approveStockDoc: (id, note) => write(STOCK_DOC_STOCK, (b) => b.approveStockDoc(id, note, decisionKey('doc-ok', id))),
+    rejectStockDoc: (id, note) => write(STOCK_DOC, (b) => b.rejectStockDoc(id, note, decisionKey('doc-no', id))),
+    acknowledgeReturnFlag: (inspectionId, note) => write(RETURN, (b) => b.acknowledgeReturnFlag(inspectionId, note, decisionKey('ack', inspectionId))),
+    approveCount: (id, note) => write(COUNT_STOCK, (b) => b.approveCount(id, note)),
+    rejectCount: (id, note) => write(COUNT, (b) => b.rejectCount(id, note)),
+    createCountSchedule: (body) => write(COUNT, (b) => b.createSchedule(scheduleBody(body as ScheduleBody))),
     updateCountSchedule: (id, body) =>
-      write((b) => {
+      write(COUNT, (b) => {
         const f = body as ScheduleBody & { nextDue: string };
         // The godown stays: the route takes none
         const change: Partial<ScheduleBody> = scheduleBody(f);
         delete change.godownId;
         return b.updateSchedule(id, { ...(change as Omit<ScheduleBody, 'godownId'>), nextDue: f.nextDue });
       }),
-    setCountScheduleActive: (id, active) => write((b) => b.setScheduleActive(id, active)),
-    updateCompany: (id, body, _actorId, current) => write((b) => b.updateCompany(id, current?.code ?? openBook(company), companyBody(body as Partial<Record<(typeof COMPANY_FIELDS)[number], string>>, current))),
-    updateNumbering: (body, _actorId, code) => write((b) => b.updateNumbering(numberingBody(body, code ?? openBook(company)))),
+    setCountScheduleActive: (id, active) => write(COUNT, (b) => b.setScheduleActive(id, active)),
+    updateCompany: async (id, body, _actorId, current) => {
+      const r = await write(COMPANY, (b) => b.updateCompany(id, current?.code ?? openBook(company), companyBody(body as Partial<Record<(typeof COMPANY_FIELDS)[number], string>>, current)));
+      refreshProfile();
+      return r;
+    },
+    updateNumbering: (body, _actorId, code) => write(SETTINGS, (b) => b.updateNumbering(numberingBody(body, code ?? openBook(company)))),
     updateSettings: (body) =>
-      write(async (b) => {
+      write(SETTINGS, async (b) => {
         const { compliance, prices } = settingsBodies(body);
         if (Object.keys(compliance).length) await b.updateComplianceSettings(compliance);
         if (Object.keys(prices).length) await b.updatePriceRules(prices);
         return null;
       }),
-    createGodown: (body) => write((b) => b.createGodown(body as GodownBody)),
-    updateGodown: (id, body) => write((b) => b.updateGodown(id, body as GodownBody)),
-    setGodownActive: (id, active) => write((b) => b.updateGodown(id, { isActive: active })),
-    moveGodown: (id, to) => write((b) => b.moveGodown(id, to)),
+    createGodown: (body) => write(GODOWN, (b) => b.createGodown(body as GodownBody)),
+    updateGodown: (id, body) => write(GODOWN, (b) => b.updateGodown(id, body as GodownBody)),
+    setGodownActive: (id, active) => write(GODOWN, (b) => b.updateGodown(id, { isActive: active })),
+    moveGodown: (id, to) => write(GODOWN, (b) => b.moveGodown(id, to)),
     setListPrice: (body) =>
-      write(async (b) => {
+      write(LIST_PRICE, async (b) => {
         const r = await b.setListPrice(body.itemId, { level: apiLevel(body.level), price: body.price, effectiveFrom: body.effectiveFrom, reason: body.reason.trim() });
         return { newPrice: r.newPrice, effectiveFrom: r.effectiveFrom ?? body.effectiveFrom };
       }),
-    cancelScheduledPrice: (body) => write((b) => b.cancelScheduledPrice(body.itemId, apiLevel(body.level), body.effectiveFrom)),
+    cancelScheduledPrice: (body) => write(LIST_PRICE, (b) => b.cancelScheduledPrice(body.itemId, apiLevel(body.level), body.effectiveFrom)),
     exportPriceCsv: async () => (await loadLive()).exportPriceCsv(),
     priceSampleCsv: async () => (await loadLive()).priceSampleCsv(),
     previewPriceCsv: async (text) => toPricePreview(await (await loadLive()).previewPriceCsv(text)),
-    importPriceCsv: (text, reason) => write((b) => b.importPriceCsv(text, reason)),
+    importPriceCsv: (text, reason) => write(LIST_PRICE, (b) => b.importPriceCsv(text, reason)),
     // The screen offers these only once a customer is chosen
-    setOwnerStaff: (ownerId, staffUserId) => write(async (b) => ({ staffUserId: (await b.setOwnerStaff(ownerId, staffUserId)).staffUserId ?? null })),
-    saveBank: (body) => write((b) => b.saveBank(body)),
-    saveExpenseHead: (body) => write((b) => b.saveExpenseHead(body)),
-    confirmWmLink: (itemId) => write((b) => b.confirmWmLink(itemId)),
-    unlinkWm: (itemId, reason) => write((b) => b.unlinkWm(itemId, reason)),
-    linkWm: (wmItemId, targetItemId) => write((b) => b.linkWm(wmItemId, targetItemId)),
-    setItemDormant: (itemId, dormant, reason) => write((b) => b.setItemDormant(itemId, dormant, reason)),
+    setOwnerStaff: (ownerId, staffUserId) => write(OWNER, async (b) => ({ staffUserId: (await b.setOwnerStaff(ownerId, staffUserId)).staffUserId ?? null })),
+    saveBank: (body) => write(CASH_LIST, (b) => b.saveBank(body)),
+    saveExpenseHead: (body) => write(CASH_LIST, (b) => b.saveExpenseHead(body)),
+    confirmWmLink: (itemId) => write(ITEM, (b) => b.confirmWmLink(itemId)),
+    unlinkWm: (itemId, reason) => write(ITEM, (b) => b.unlinkWm(itemId, reason)),
+    linkWm: (wmItemId, targetItemId) => write(ITEM, (b) => b.linkWm(wmItemId, targetItemId)),
+    setItemDormant: (itemId, dormant, reason) => write(ITEM, (b) => b.setItemDormant(itemId, dormant, reason)),
     downloadOpeningSample: async (kind) => {
       const { blob, fileName } = await (await loadLive()).downloadOpeningSample(kind);
       const name = fileName ?? `opening-${kind.toLowerCase().replace(/_/g, '-')}-sample.csv`;
@@ -190,8 +223,8 @@ function liveActions(refresh: () => void, company: string | null): AdminActions 
     },
     // Nothing to refresh: a check posts nothing (stock keeps the file for the confirm)
     previewOpening: async (kind, csv) => (await loadLive()).previewOpening(kind, csv),
-    postOpening: (kind, csv, importId, replace) => write((b) => b.postOpening(kind, csv, importId, replace)),
-    markGoLive: () => write((b) => b.markGoLive()),
+    postOpening: (kind, csv, importId, replace) => write(OPENING_POSTED[kind], (b) => b.postOpening(kind, csv, importId, replace)),
+    markGoLive: () => write(OPENING, (b) => b.markGoLive()),
   };
 }
 
@@ -199,8 +232,8 @@ function liveActions(refresh: () => void, company: string | null): AdminActions 
 export function useAdminActions(): AdminActions {
   const qc = useQueryClient();
   const company = useSession((s) => s.activeCompany);
-  // The seller block too: the company master is one of these writes
-  return useMemo(() => liveActions(() => void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE || q.queryKey[0] === OPEN_BOOK_PROFILE }), company), [qc, company]);
+  // The seller block too, after a write of the company master only (updateCompany)
+  return useMemo(() => liveActions(liveRefresh(qc), () => void qc.invalidateQueries({ queryKey: [OPEN_BOOK_PROFILE] }), company), [qc, company]);
 }
 
 // ---------------------------------------------------------------- release 0.1.0, step 3: the rate-change log and the jobs page

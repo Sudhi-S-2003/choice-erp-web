@@ -1,23 +1,26 @@
-// "Chosen readers" (contract section 9): who reads a guide made for some people only, as chips. Reader groups are searched on
-// the service (GET /blogs/groups?active=true&q=), people on auth's staff list (GET /staff/users?search=, active people), each
-// one page of matches per term typed (SearchSelect waits for typing to pause). "Reaches about N people" adds the groups'
+// "Chosen readers" (contract section 9): who reads a guide made for some people only, as chips. Staff groups (auth-staff-service,
+// 0.2.0: managed in Staff groups) are searched on auth (GET /staff/groups?status=ACTIVE&search=), people on auth's staff list
+// (GET /staff/users?search=, active people), each one page of matches per term typed (SearchSelect waits for typing to pause). "Reaches about N people" adds the groups'
 // member counts and the people named (someone in two groups counts twice, hence "about"). At most 50 groups and 500 people.
-// Also the people picker the reader-group page uses to add many members at once.
+// Also the people picker the Staff groups page uses to add many members at once.
 // Renders: typing in a picker's search re-renders that picker only (its text is its own state); a chip is memoized on its
 // id and name, so adding one redraws the new chip, not the others.
 import { UsersRound, X } from 'lucide-react';
 import { memo, useCallback, useId, useMemo, useState, type Dispatch, type ReactNode } from 'react';
 import { AUDIENCE_MAX } from '../../../api/blogs';
 import { moreMatches, SearchSelect, type SelectOption } from '../../../components/SearchSelect';
-import { useReaderGroups, useStaffSearch } from '../../../hooks/useGuides';
+import { ACCESS } from '../../../auth/access';
+import { useAllows } from '../../../auth/useAccess';
+import { useStaffSearch } from '../../../hooks/useGuides';
+import { useStaffGroupList } from '../../../hooks/useStaffGroups';
 import { countOf, countText } from '../../../lib/format';
 import { reachOf, type AudienceGroup, type AudiencePerson, type AudienceState, type EditorAction } from './editorModel';
 
 /** What keeps a "Chosen readers" guide from saving, in words; null when its audience is fine. */
 export function audienceProblem(a: AudienceState): string | null {
-  if (a.groups.length === 0 && a.people.length === 0) return 'Choose at least one reader group or person, or pick another visibility.';
-  if (a.groups.length > AUDIENCE_MAX.groups) return `A post names at most ${AUDIENCE_MAX.groups} reader groups; this one names ${a.groups.length}.`;
-  if (a.people.length > AUDIENCE_MAX.people) return `A post names at most ${AUDIENCE_MAX.people} people; make a reader group for more.`;
+  if (a.groups.length === 0 && a.people.length === 0) return 'Choose at least one staff group or person, or pick another visibility.';
+  if (a.groups.length > AUDIENCE_MAX.groups) return `A post names at most ${AUDIENCE_MAX.groups} staff groups; this one names ${a.groups.length}.`;
+  if (a.people.length > AUDIENCE_MAX.people) return `A post names at most ${AUDIENCE_MAX.people} people; make a staff group for more.`;
   return null;
 }
 
@@ -97,18 +100,15 @@ export function PeoplePicker({ id, chosen, onAdd, disabled, label = 'Add a perso
   );
 }
 
-/** Active reader groups searched on the service; choosing one adds a chip. */
+/** Active staff groups searched on auth (one page of 50 matches); choosing one adds a chip. */
 function GroupPicker({ id, chosen, onAdd, disabled }: { id: string; chosen: ReadonlySet<string>; onAdd: (g: AudienceGroup) => void; disabled?: boolean }) {
   const [text, setText] = useState('');
-  const page = useReaderGroups({ q: text, active: true }, undefined, 50, !disabled);
-  const items = page.data?.items;
-  const options = useMemo<SelectOption[]>(
-    () => (items ?? []).filter((g) => !chosen.has(g.id)).map((g) => ({ value: g.id, label: g.name, hint: g.memberCount != null ? countOf(g.memberCount, 'member', 'members', g.memberCountCapped === true) : undefined })),
-    [items, chosen],
-  );
+  const page = useStaffGroupList({ q: text, status: 'ACTIVE' }, 50, !disabled);
+  const items = page.data?.pages[0]?.items;
+  const options = useMemo<SelectOption[]>(() => (items ?? []).filter((g) => !chosen.has(g.id)).map((g) => ({ value: g.id, label: g.name, hint: countOf(g.memberCount, 'member', 'members') })), [items, chosen]);
   const pick = (v: string) => {
     const g = items?.find((x) => x.id === v);
-    if (g) onAdd({ id: g.id, name: g.name, memberCount: g.memberCount ?? null, capped: g.memberCountCapped === true, active: g.active });
+    if (g) onAdd({ id: g.id, name: g.name, memberCount: g.memberCount, capped: false, active: g.active });
   };
   return (
     <SearchSelect
@@ -119,9 +119,9 @@ function GroupPicker({ id, chosen, onAdd, disabled }: { id: string; chosen: Read
       onSearch={setText}
       loading={page.isFetching}
       search
-      placeholder="Add a reader group"
+      placeholder="Add a staff group"
       searchPlaceholder="Group name"
-      more={page.data?.nextCursor ? 'More groups match: type to narrow' : undefined}
+      more={page.hasNextPage ? 'More groups match: type to narrow' : undefined}
       disabled={disabled}
     />
   );
@@ -129,7 +129,7 @@ function GroupPicker({ id, chosen, onAdd, disabled }: { id: string; chosen: Read
 
 /** The audience of a guide for chosen readers, in the editor. */
 /** `morePeople`: a saved guide's chosen people beyond the first 100, read a part at a time (section 13). */
-export function AudiencePicker({ audience, dispatch, readOnly, morePeople }: { audience: AudienceState; dispatch: Dispatch<EditorAction>; readOnly?: boolean; morePeople?: { has: boolean; loading: boolean; load: () => void } }) {
+export function AudiencePicker({ audience, dispatch, readOnly, morePeople, stacked }: { audience: AudienceState; dispatch: Dispatch<EditorAction>; readOnly?: boolean; morePeople?: { has: boolean; loading: boolean; load: () => void }; /** One column (the editor's side panel, 20rem wide). */ stacked?: boolean }) {
   const ids = useId();
   const groupIds = useMemo(() => new Set(audience.groups.map((g) => g.id)), [audience.groups]);
   const personIds = useMemo(() => new Set(audience.people.map((p) => p.id)), [audience.people]);
@@ -137,6 +137,7 @@ export function AudiencePicker({ audience, dispatch, readOnly, morePeople }: { a
   const addPerson = useCallback((p: AudiencePerson) => dispatch({ type: 'addPeople', people: [p] }), [dispatch]);
   const removeGroup = useCallback((id: string) => dispatch({ type: 'removeGroup', id }), [dispatch]);
   const removePerson = useCallback((id: string) => dispatch({ type: 'removePerson', id }), [dispatch]);
+  const canPickGroups = useAllows()(ACCESS.staffGroupPicker);
   const problem = audienceProblem(audience);
   return (
     <div className="space-y-4 rounded-2xl bg-amber-50/60 p-4 ring-1 ring-inset ring-amber-200" role="group" aria-labelledby={`${ids}-title`}>
@@ -149,15 +150,16 @@ export function AudiencePicker({ audience, dispatch, readOnly, morePeople }: { a
           {reachWords(audience)}
         </span>
       </div>
-      <p className="text-xs text-slate-600">Only these people, the members of these groups (active groups only) and whoever manages posts can read it. Everyone else is told there is no such post.</p>
-      <div className="grid gap-4 lg:grid-cols-2">
+      <p className="text-xs text-slate-600">Only these people, the members of these staff groups (active groups only) and whoever manages posts can read it. Everyone else is told there is no such post.</p>
+      <div className={stacked ? 'grid gap-4' : 'grid gap-4 lg:grid-cols-2'}>
         <div className="min-w-0 space-y-2">
           <label htmlFor={`${ids}-groups`} className="label">
-            Reader groups ({audience.groups.length} of {AUDIENCE_MAX.groups})
+            Staff groups ({audience.groups.length} of {AUDIENCE_MAX.groups})
           </label>
-          {!readOnly && <GroupPicker id={`${ids}-groups`} chosen={groupIds} onAdd={addGroup} disabled={audience.groups.length >= AUDIENCE_MAX.groups} />}
+          {!readOnly && !canPickGroups && <p className="text-xs text-slate-600">Picking a staff group needs the right to see staff groups (crew view or group management). People can still be named.</p>}
+          {!readOnly && canPickGroups && <GroupPicker id={`${ids}-groups`} chosen={groupIds} onAdd={addGroup} disabled={audience.groups.length >= AUDIENCE_MAX.groups} />}
           {audience.groups.length > 0 ? (
-            <ChipList label="Reader groups chosen" items={audience.groups} render={(g) => <Chip key={g.id} id={g.id} label={g.name} hint={g.active ? (g.memberCount != null ? countOf(g.memberCount, 'member', 'members', g.capped) : undefined) : 'inactive: reaches no one'} onRemove={removeGroup} disabled={readOnly} />} />
+            <ChipList label="Staff groups chosen" items={audience.groups} render={(g) => <Chip key={g.id} id={g.id} label={g.name} hint={g.active ? (g.memberCount != null ? countOf(g.memberCount, 'member', 'members', g.capped) : undefined) : 'inactive: reaches no one'} onRemove={removeGroup} disabled={readOnly} />} />
           ) : (
             <p className="text-xs text-slate-500">No group chosen.</p>
           )}

@@ -9,10 +9,16 @@ import { useAction, useTallyJob } from '../../../hooks/useApi';
 import { keysetBar, useLearnNext, type KeysetPages } from '../../../hooks/useKeysetPages';
 import { useTallyActions } from '../../../hooks/useTallyActions';
 import { formatINR } from '../../../lib/format';
-import { formatBusinessDate, formatInstant } from '../../../lib/time';
+import { formatBusinessDate, formatInstant, now } from '../../../lib/time';
+import { confirmFinal, type FinalRequest } from '../../../store/confirm';
 import { askNote } from '../../../store/noteDialog';
 import { toast } from '../../../store/toast';
 import type { TallyJobState } from '../../../types';
+import { howToFixOf, offersRetry, tallyCodeWords } from '../../../domain/tallyCodes';
+import { NumberPendingChip } from '../../../components/DocNo';
+import { Disclosure } from '../../../components/Disclosure';
+import { NUMBER_PENDING } from '../../../lib/docNo';
+import { age } from './PauseButton';
 
 export const STATE_TONE: Record<TallyJobState, Tone> = { QUEUED: 'blue', HELD: 'slate', SENDING: 'indigo', SYNCED: 'emerald', VERIFIED: 'teal', FAILED: 'rose', DLQ: 'rose', DRIFT: 'amber', SUPERSEDED: 'slate', RESOLVED: 'slate', WITHDRAWN: 'slate' };
 export const STATE_ORDER: { key: TallyJobState; label: string }[] = [
@@ -121,7 +127,7 @@ export function useResolveJob() {
   const tally = useTallyActions();
   const run = useAction(({ id, note }: { id: string; docNo: string; note: string }) => tally.resolveJob(id, note));
   const ask = async (id: string, docNo: string) => {
-    const note = await askNote({ title: `Resolve ${docNo} with a note?`, message: 'This job will not go to Tally. A later document in its series can then go.', label: 'What was decided?', confirmLabel: 'Resolve' });
+    const note = await askNote({ title: `Resolve ${docNo} with a note?`, message: 'This job will not go to Tally. A later document in its series can then go.', label: 'What was decided?', confirmLabel: 'Resolve', review: { document: docNo, figures: [{ label: 'Then', value: 'It never goes to Tally' }], tally: false } });
     if (note) run.mutate({ id, docNo, note }, { onSuccess: () => toast.success(`${docNo} resolved with your note; it will not go to Tally.`) });
   };
   return { ask, busyId: run.isPending ? run.variables?.id : undefined };
@@ -149,7 +155,13 @@ export function JobDrawer({ id, actorId, canRun, onClose }: { id: string; actorI
           {job.working && <p className="rounded-lg bg-slate-50 p-2 text-sm text-slate-600">{job.working}</p>}
           {job.heldReason && <p className="rounded-lg bg-slate-50 p-2 text-sm text-slate-600">{job.heldReason}</p>}
           {job.errorText && <p className="rounded-lg bg-rose-50 p-2 text-sm text-rose-700">{job.errorText}</p>}
-          {job.howToFix && <p className="text-sm text-slate-700">{job.howToFix}</p>}
+          {job.errorCode && <Badge tone="amber">{tallyCodeWords(job.errorCode).label}</Badge>}
+          {howToFixOf(job) && (
+            <div>
+              <SectionTitle>What to do</SectionTitle>
+              <p className="text-sm text-slate-700">{howToFixOf(job)}</p>
+            </div>
+          )}
           {job.masterFields.length > 0 && (
             <div>
               <SectionTitle>What differs</SectionTitle>
@@ -164,7 +176,7 @@ export function JobDrawer({ id, actorId, canRun, onClose }: { id: string; actorI
           )}
           {job.dependsOn.length > 0 && (
             <div className="text-sm text-slate-600">
-              Waits for: {job.dependsOn.map((d) => `${d.docNo} (${d.missing ? 'no job for it yet' : d.stateLabel})`).join(', ')}
+              {job.dependsOn.every((d) => d.state === 'SYNCED' || d.state === 'VERIFIED') ? 'Sent after' : 'Waits for'}: {job.dependsOn.map((d) => `${d.docNo} (${d.missing ? 'no job for it yet' : d.stateLabel})`).join(', ')}
             </div>
           )}
           {canRun && job.mayResolve && (
@@ -202,7 +214,7 @@ export function JobDrawer({ id, actorId, canRun, onClose }: { id: string; actorI
                 </Button>
               </div>
               <p className="mt-2 text-xs text-slate-500">{job.honesty}</p>
-              {showXml && <pre className="mt-2 max-h-72 overflow-auto rounded-lg bg-slate-50 p-3 text-[11px] leading-snug text-slate-700 ring-1 ring-inset ring-slate-200">{job.xml}</pre>}
+              {showXml && <pre className="mt-2 max-h-72 overflow-auto rounded-lg bg-slate-50 p-3 text-[11px] leading-snug text-slate-700 ring-1 ring-inset ring-slate-200 [font-variant-ligatures:none]">{xmlInLines(job.xml)}</pre>}
             </div>
           )}
         </div>
@@ -211,20 +223,115 @@ export function JobDrawer({ id, actorId, canRun, onClose }: { id: string; actorI
   );
 }
 
+/** The XML one element a line, set in by its depth, to be read. Only the gaps between tags change; the download is the XML as sent. */
+export function xmlInLines(xml: string): string {
+  let depth = 0;
+  return xml
+    .replace(/>\s*</g, '>\n<')
+    .split('\n')
+    .map((line) => {
+      if (line.startsWith('</')) depth = Math.max(0, depth - 1);
+      const out = '  '.repeat(depth) + line;
+      if (/^<[^/?!]/.test(line) && !line.endsWith('/>') && !line.includes('</')) depth++;
+      return out;
+    })
+    .join('\n');
+}
+
+/** The empty queue's line: all is sent only when nothing waits for a person either (16 Dec 2026). */
+export function queueEmptyLine(needsPerson: number): string {
+  if (needsPerson === 0) return 'The queue is empty: every document that should be in Tally has been sent.';
+  return `Nothing is waiting to be sent, but ${needsPerson === 1 ? 'a document needs' : 'some documents need'} a person: see below.`;
+}
+
+/** A job's document as it shows in a list: its number, or the amber chip while Tally has not given one (0.2.0 step 4-5). */
+export function JobDocNo({ docNo }: { docNo: string }) {
+  if (docNo === NUMBER_PENDING) return <NumberPendingChip short />;
+  return <span className="whitespace-nowrap font-mono text-[13px] font-semibold text-slate-900">{docNo}</span>;
+}
+
+/** When, for a list: the time it reached Tally once it did, else how long it has waited since it was made (exact time on hover). */
+export function jobWhen(j: Pick<TallyJobRowView, 'syncedAt' | 'createdAt' | 'state'>, at: Date = now()): { text: string; title: string } {
+  if (j.syncedAt && (j.state === 'SYNCED' || j.state === 'VERIFIED')) return { text: formatInstant(j.syncedAt), title: `In Tally ${formatInstant(j.syncedAt)}` };
+  return { text: `${age(Math.max(at.getTime() - new Date(j.createdAt).getTime(), 0))} ago`, title: `Made ${formatInstant(j.createdAt)}` };
+}
+
+const kindLine = (j: TallyJobRowView) => `${j.kindLabel}${j.action !== 'CREATE' ? ` · ${j.action === 'ALTER' ? 'alteration' : 'cancel'}` : ''}`;
+
+/**
+ * The jobs of a list. 18 Dec 2026 (owner: "check all tabs and ui"): from 768 px a table with the columns a person scans (the
+ * document, its date, the party, the state and why, and when), read from fields the service always sent and the web dropped;
+ * below 768 px the rows as before, each a button. The order is the service's (each list has one, with its index): no sorting here.
+ */
 export function JobTable({ rows, onOpen, empty }: { rows: TallyJobRowView[]; onOpen: (id: string) => void; empty: string }) {
   if (!rows.length) return <p className="text-sm text-slate-500">{empty}</p>;
   return (
-    <ul className="divide-y divide-slate-100">
+    <>
+      <div className="hidden md:block">
+        <TableScroll label="Tally jobs">
+          <Table density="compact" widths={['12rem', '7rem', undefined, '13rem', '8.5rem']} flexMin="10rem">
+            <THead>
+              <TH>Document</TH>
+              <TH>Date</TH>
+              <TH>Party</TH>
+              <TH>State</TH>
+              <TH>When</TH>
+            </THead>
+            <TBody>
+              {rows.map((j) => {
+                const when = jobWhen(j);
+                return (
+                  <TR key={j.id} onOpen={() => onOpen(j.id)} aria-label={`${j.docNo}, ${j.kindLabel}, ${j.stateLabel}`}>
+                    <TD>
+                      <JobDocNo docNo={j.docNo} />
+                      <div className="truncate text-xs text-slate-500" title={j.voucherType ? `${kindLine(j)} (${j.voucherType})` : kindLine(j)}>
+                        {kindLine(j)}
+                      </div>
+                    </TD>
+                    <TD nowrap className="text-slate-600">
+                      {j.docDate ? formatBusinessDate(j.docDate) : '—'}
+                    </TD>
+                    <TD>
+                      <div className="break-words text-slate-700">{j.party ?? '—'}</div>
+                      {(j.working || j.heldReason) && <div className="break-words text-xs text-slate-500">{j.working ?? j.heldReason}</div>}
+                    </TD>
+                    <TD>
+                      <div className="flex flex-wrap gap-1">
+                        <Badge tone={j.notChecked ? 'amber' : STATE_TONE[j.state]}>{j.stateLabel}</Badge>
+                        {j.errorCode && <Badge tone="amber">{tallyCodeWords(j.errorCode).label}</Badge>}
+                      </div>
+                    </TD>
+                    <TD nowrap className="text-xs text-slate-600">
+                      <span title={when.title}>{when.text}</span>
+                      {j.attempts > 1 && <span className="block text-slate-500">{j.attempts} tries</span>}
+                    </TD>
+                  </TR>
+                );
+              })}
+            </TBody>
+          </Table>
+        </TableScroll>
+      </div>
+      <PhoneJobRows rows={rows} onOpen={onOpen} />
+    </>
+  );
+}
+
+/** Below 768 px: one button a job, the document, kind and date on the first line, the party under it, the state at the end. */
+function PhoneJobRows({ rows, onOpen }: { rows: TallyJobRowView[]; onOpen: (id: string) => void }) {
+  return (
+    <ul className="divide-y divide-slate-100 md:hidden">
       {rows.map((j) => (
         <li key={j.id}>
-          <button type="button" className="flex w-full flex-wrap items-center gap-2 py-2 text-left hover:bg-slate-50" onClick={() => onOpen(j.id)}>
-            <span className="min-w-[8.5rem] whitespace-nowrap font-mono text-[13px] font-semibold text-slate-900">{j.docNo}</span>
+          <button type="button" className="flex min-h-[48px] w-full flex-wrap items-center gap-2 py-2 text-left hover:bg-slate-50" onClick={() => onOpen(j.id)}>
+            <JobDocNo docNo={j.docNo} />
             <span className="text-xs text-slate-500">
-              {j.kindLabel}
-              {j.action !== 'CREATE' ? ` · ${j.action === 'ALTER' ? 'alteration' : 'cancel'}` : ''}
+              {kindLine(j)}
+              {j.docDate ? ` · ${formatBusinessDate(j.docDate)}` : ''}
             </span>
             {/* The whole party name at every width: it wraps onto its own line when the row is narrow */}
             {j.party && <span className="min-w-0 flex-1 basis-40 break-words text-xs text-slate-500">{j.party}</span>}
+            {j.errorCode && <Badge tone="amber">{tallyCodeWords(j.errorCode).label}</Badge>}
             <Badge tone={j.notChecked ? 'amber' : STATE_TONE[j.state]} className="ml-auto">
               {j.stateLabel}
             </Badge>
@@ -247,24 +354,34 @@ export function PersonList({ rows, banks, canRun, onOpen }: { rows: TallyJobRowV
     <ul className="space-y-3">
       {rows.map((j) => (
         <li key={j.id} className="rounded-xl border border-rose-200 bg-rose-50/40 p-3">
-          <button type="button" className="flex w-full flex-wrap items-center gap-2 text-left" onClick={() => onOpen(j.id)}>
-            <span className="font-mono text-[13px] font-semibold">{j.docNo}</span>
-            <span className="text-xs text-slate-500">
+          <button type="button" className="flex min-h-[44px] w-full flex-wrap items-center gap-2 text-left" onClick={() => onOpen(j.id)}>
+            <JobDocNo docNo={j.docNo} />
+            <span className="min-w-0 break-words text-xs text-slate-500">
               {j.kindLabel}
+              {j.docDate ? ` · ${formatBusinessDate(j.docDate)}` : ''}
               {j.party ? ` · ${j.party}` : ''}
             </span>
+            {j.errorCode && <Badge tone="amber">{tallyCodeWords(j.errorCode).label}</Badge>}
             <Badge tone="rose" className="ml-auto">
               {j.stateLabel}
             </Badge>
           </button>
-          <p className="mt-1 text-sm text-slate-800">{j.errorText}</p>
-          {j.howToFix && <p className="text-sm text-slate-600">{j.howToFix}</p>}
+          <p className="mt-1 text-sm text-slate-800">{j.errorText ?? howToFixOf(j)}</p>
+          {/* 18 Dec 2026: the how-to-fix words said the error again under it, on every card; folded under "What to do" when the
+              error is shown, open where it is the only text */}
+          {j.errorText && howToFixOf(j) && (
+            <Disclosure summary="What to do" className="mt-1" summaryClassName="text-sm font-semibold text-brand-700" panelClassName="pt-1">
+              <p className="text-sm text-slate-600">{howToFixOf(j)}</p>
+            </Disclosure>
+          )}
           {j.masterFields.length > 0 && <div className="mt-2"><FieldsTable rows={j.masterFields} label={`What differs on ${j.docNo}`} /></div>}
           {canRun && (
             <div className="mt-2 flex flex-wrap gap-2">
-              <Button size="sm" offline="pause" busy={retry.isPending && retry.variables === j.id} busyLabel="Retrying…" onClick={() => retry.mutate(j.id, { onSuccess: () => toast.success(`${j.docNo} is back in the queue.`) })}>
+              {offersRetry(j) && (
+              <Button size="sm" offline="pause" busy={retry.isPending && retry.variables === j.id} busyLabel="Retrying…" onClick={() => void confirmFinal({ ...tallyJobReview(j, 'Retry'), send: () => retry.mutateAsync(j.id, { onSuccess: () => toast.success(`${j.docNo} is back in the queue.`) }) })}>
                 Retry
               </Button>
+              )}
               {j.problem && (
                 <Button
                   size="sm"
@@ -278,8 +395,9 @@ export function PersonList({ rows, banks, canRun, onOpen }: { rows: TallyJobRowV
                       title: 'Fix mapping and retry',
                       message: p.kind === 'TENDER' ? `Which bank do ${p.name} payments go to? Banks: ${banks.map((b) => b.name).join(', ')}.` : `What does Tally call "${p.name}"?`,
                       label: p.kind === 'TENDER' ? 'Bank' : 'Name in Tally',
-                      initial: p.kind === 'RENAMED' ? `${p.name} (RENAMED)` : '',
+                      initial: p.tallyName ?? (p.kind === 'RENAMED' ? p.name : ''),
                       confirmLabel: 'Fix and retry',
+                      review: tallyJobReview(j, 'Fix and retry'),
                     });
                     if (name) fix.mutate({ id: j.id, name }, { onSuccess: (r) => toast.success(`Fixed: ${r.freed.join(', ')} back in the queue.`) });
                   }}
@@ -296,4 +414,15 @@ export function PersonList({ rows, banks, canRun, onOpen }: { rows: TallyJobRowV
       ))}
     </ul>
   );
+}
+
+/** The review before a job goes to Tally again (D2-50): the document, its party, what it does in Tally and why it stopped. */
+export function tallyJobReview(j: Pick<TallyJobRowView, 'docNo' | 'kindLabel' | 'action' | 'party' | 'errorText'>, confirmLabel: string): FinalRequest {
+  return {
+    title: `Send ${j.docNo} to Tally again?`,
+    document: `${j.kindLabel} ${j.docNo}`,
+    party: j.party ?? undefined,
+    figures: [{ label: 'In Tally', value: actionWord(j.action) }, ...(j.errorText ? [{ label: 'Stopped by', value: j.errorText }] : [])],
+    confirmLabel,
+  };
 }

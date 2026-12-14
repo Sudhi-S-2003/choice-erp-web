@@ -1,11 +1,11 @@
 // F (point 13): products asked for from unmatched scanned lines. Purchase or the supervisor approves
 // (setting the cost and the Cash & Carry selling price) or rejects with a reason; the person who asked
 // can't approve their own request. Only an approved request creates the product.
-import { Check, PackagePlus, X } from 'lucide-react';
-import { useState } from 'react';
+import { Check, PackagePlus, Pencil, Undo2, X } from 'lucide-react';
+import { useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { SearchedSelect } from '../../components/MasterPicker';
-import { MappedBadge, Button, CodeChip, ErrorBox, Modal, NumberInput, PageHeader, PageLoadingIndicator, Pagination, ResultsRegion, SkeletonTable, cx, type Tone, Tooltip } from '../../components/ui';
+import { MappedBadge, Button, CodeChip, ErrorBox, Modal, NumberInput, PageHeader, PageLoadingIndicator, Pagination, ResultsRegion, Select, SkeletonTable, cx, type Tone, Tooltip } from '../../components/ui';
 import { LoadFailed } from '../../components/messages';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
@@ -13,7 +13,9 @@ import { useAction } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useProductRequestPage } from '../../hooks/useGodownPages';
 import { usePageState } from '../../hooks/usePager';
-import { useProductGroupOptions } from '../../hooks/useProductLists';
+import { useProductGroupOptions, useProductUnitOptions } from '../../hooks/useProductLists';
+import { GST_RATES } from '../../domain/schemas';
+import { requestBody, requestFormProblem, type RequestForm } from '../../domain/productRequest';
 import { WaitingForConnection } from '../inventory/PhoneSkeletons';
 import { readProblem } from '../inventory/readProblem';
 import { formatRate, PURCHASE_RATE_STEP, purchaseRateOf, purchaseRateProblem, rateOf, rateProblem, RATE_STEP } from '../../lib/rate';
@@ -35,12 +37,20 @@ const STATUS: Record<ProductRequestStatus, { label: string; tone: Tone }> = {
   PENDING: { label: 'Waiting for approval', tone: 'amber' },
   APPROVED: { label: 'Approved', tone: 'emerald' },
   REJECTED: { label: 'Rejected', tone: 'slate' },
+  WITHDRAWN: { label: 'Withdrawn', tone: 'slate' },
+};
+/** How a decided request reads after its status: by whom. */
+const DECIDED: Record<ProductRequestStatus, string> = {
+  PENDING: 'decided',
+  APPROVED: 'approved',
+  REJECTED: 'rejected',
+  WITHDRAWN: 'withdrawn',
 };
 
 export default function NewProducts() {
   const actor = useActor();
   // The status and the days in the address (27 Nov 2026: in memory before), in the shared bar
-  const f = useListFilters({ status: oneOf(['APPROVED', 'REJECTED', 'ALL'] as const, 'status'), asked: range() });
+  const f = useListFilters({ status: oneOf(['APPROVED', 'REJECTED', 'WITHDRAWN', 'ALL'] as const, 'status'), asked: range() });
   const filter: ProductRequestStatus | 'ALL' = f.values.status || 'PENDING';
   // One page at a time from the server with the status filter, and its count of every request (back to page 1 on a new filter)
   // The days they were asked for, sent to the server
@@ -59,6 +69,21 @@ export default function NewProducts() {
     const note = await askNote({ title: `Reject ${r.requestNo}?`, message: `“${r.name}” will not be created. The scanned line stays to be matched or left off.`, label: 'Reason', confirmLabel: 'Reject', tone: 'danger' });
     if (note) reject.mutate({ id: r.id, note }, { onSuccess: () => toast.info(`${r.requestNo} rejected.`) });
   };
+  // The requester's own request, while it waits: corrected, or taken back (0.2.0 piece 9d)
+  const [editing, setEditing] = useState<Row | null>(null);
+  const canOwn = actor.can(DESK_ACCESS.productRequestOwn);
+  const withdraw = useAction(({ id, note }: { id: string; note: string }) => scanActions.withdrawProductRequest(id, note));
+  const askWithdraw = async (r: Row) => {
+    const note = await askNote({
+      title: `Withdraw ${r.requestNo}?`,
+      message: `“${r.name}” will not be created. The scanned line is free to be matched, asked for again or left off.`,
+      label: 'Why (optional)',
+      required: false,
+      confirmLabel: 'Withdraw request',
+      tone: 'danger',
+    });
+    if (note !== null) withdraw.mutate({ id: r.id, note }, { onSuccess: () => toast.info(`${r.requestNo} withdrawn.`) });
+  };
 
   return (
     <div className="space-y-5">
@@ -76,11 +101,12 @@ export default function NewProducts() {
           value: filter,
           allValue: 'ALL',
           defaultValue: 'PENDING',
-          onChange: (v) => f.set('status', v === 'PENDING' ? '' : (v as 'APPROVED' | 'REJECTED' | 'ALL')),
+          onChange: (v) => f.set('status', v === 'PENDING' ? '' : (v as 'APPROVED' | 'REJECTED' | 'WITHDRAWN' | 'ALL')),
           options: [
             { value: 'PENDING', label: 'Waiting' },
             { value: 'APPROVED', label: 'Approved' },
             { value: 'REJECTED', label: 'Rejected' },
+            { value: 'WITHDRAWN', label: 'Withdrawn' },
           ],
         }}
         count={listQ.data ? { total: listQ.data.total, capped: listQ.data.capped, noun: ['request', 'requests'] } : undefined}
@@ -138,12 +164,22 @@ export default function NewProducts() {
                       {r.decidedByName && (
                         <>
                           {' '}
-                          · {r.status === 'APPROVED' ? 'approved' : 'rejected'} by {r.decidedByName}
+                          · {DECIDED[r.status]} by {r.decidedByName}
                           {r.decisionNote && `: ${r.decisionNote}`}
                         </>
                       )}
                     </div>
                   </div>
+                  {r.status === 'PENDING' && canOwn && r.requestedBy === actor.id && (
+                    <div className="flex gap-2">
+                      <Button variant="secondary" offline="pause" onClick={() => setEditing(r)}>
+                        <Pencil className="h-4 w-4" /> Change…
+                      </Button>
+                      <Button variant="ghost" busy={withdraw.isPending && withdraw.variables?.id === r.id} busyLabel="Withdrawing…" offline="pause" onClick={() => void askWithdraw(r)}>
+                        <Undo2 className="h-4 w-4" /> Withdraw
+                      </Button>
+                    </div>
+                  )}
                   {r.status === 'PENDING' && canDecide && (
                     <div className="flex gap-2">
                       <Button
@@ -179,6 +215,7 @@ export default function NewProducts() {
         )}
       </ResultsRegion>
       {approving && <ApproveModal row={approving} onClose={() => setApproving(null)} />}
+      {editing && <EditRequestModal row={editing} onClose={() => setEditing(null)} />}
     </div>
   );
 }
@@ -259,6 +296,130 @@ function ApproveModal({ row, onClose }: { row: Row; onClose: () => void }) {
         {approve.error && (
           <div className="sm:col-span-3">
             <ErrorBox error={approve.error}>{refusal}</ErrorBox>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+const GST_OPTIONS = [{ value: '', label: 'Choose…' }, ...GST_RATES.map((r) => ({ value: String(r), label: `${r}%` }))];
+
+/**
+ * The requester corrects their own waiting request (0.2.0 piece 9d): the same fields as when it was asked for; the scanned
+ * line stays. A supplier bill's request asks the purchase rate, an order's the selling price, as the first form did.
+ */
+function EditRequestModal({ row, onClose }: { row: Row; onClose: () => void }) {
+  const ids = useId();
+  const bill = row.scanKind === 'SUPPLIER_BILL';
+  const [f, setF] = useState<RequestForm>({
+    name: row.name,
+    unitId: row.unitId ?? '',
+    gstRate: String(row.gstRate),
+    hsnCode: row.hsnCode,
+    shortCode: row.shortCode ?? '',
+    groupId: row.groupId ?? '',
+    newGroup: row.groupId ? '' : row.group,
+    groupIsNew: !row.groupId,
+  });
+  const [purchaseRate, setPurchaseRate] = useState(row.purchaseRate != null ? String(row.purchaseRate) : '');
+  const [sellingPrice, setSellingPrice] = useState(row.sellingPrice != null ? String(row.sellingPrice) : '');
+  const [groupText, setGroupText] = useState<string | null>(null);
+  const [unitText, setUnitText] = useState<string | null>(null);
+  const groups = useProductGroupOptions(groupText ?? '', groupText !== null);
+  const units = useProductUnitOptions(unitText ?? '', unitText !== null);
+  const scanActions = useScanActions();
+  const rateWrong = bill ? (purchaseRate === '' ? null : purchaseRateProblem(purchaseRate)) : sellingPrice === '' ? null : rateProblem(sellingPrice);
+  const problem = requestFormProblem(f) ?? rateWrong;
+  const save = useAppMutation(
+    () =>
+      scanActions.updateProductRequest(
+        row.id,
+        requestBody(f, {
+          purchaseRate: bill ? (purchaseRate === '' ? null : purchaseRateOf(purchaseRate)) : row.purchaseRate,
+          sellingPrice: sellingPrice === '' ? null : rateOf(sellingPrice),
+          mrp: row.mrp,
+        }),
+      ),
+    { quietError: true, success: (r) => `${r.requestNo} changed: ${r.name}.`, onSuccess: onClose },
+  );
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Change ${row.requestNo}`}
+      subtitle={`Only while it waits for approval.${row.source ? ` From line ${row.source.lineNo}: “${row.source.raw}”.` : ''}`}
+      footer={
+        <>
+          <Button variant="secondary" offline="ok" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button offline="pause" disabled={!!problem} busy={save.isPending} busyLabel="Saving…" tooltip={problem ?? undefined} onClick={() => save.mutate()}>
+            <Check className="h-4 w-4" /> Save changes
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block sm:col-span-2">
+          <span className="label">Product name</span>
+          <input className="input" value={f.name} maxLength={80} onChange={(e) => setF({ ...f, name: e.target.value })} autoFocus />
+        </label>
+        <div>
+          <label htmlFor={`${ids}-unit`} className="label">
+            Unit
+          </label>
+          <SearchedSelect id={`${ids}-unit`} value={f.unitId} onChange={(unitId) => setF({ ...f, unitId })} found={units} onSearch={setUnitText} name={f.unitId === row.unitId ? row.primaryUom : undefined} />
+        </div>
+        <div>
+          {f.groupIsNew ? (
+            <label className="block">
+              <span className="label">Group to be added</span>
+              <input className="input" value={f.newGroup} maxLength={60} onChange={(e) => setF({ ...f, newGroup: e.target.value })} />
+            </label>
+          ) : (
+            <>
+              <label htmlFor={`${ids}-group`} className="label">
+                Group
+              </label>
+              <SearchedSelect id={`${ids}-group`} value={f.groupId} onChange={(groupId) => setF({ ...f, groupId })} found={groups} onSearch={setGroupText} name={f.groupId === row.groupId ? row.group : undefined} />
+            </>
+          )}
+          <label className="mt-1 flex items-center gap-2 text-xs text-slate-700 [@media(pointer:coarse)]:min-h-[48px]">
+            <input type="checkbox" className="h-4 w-4" checked={f.groupIsNew} onChange={(e) => setF({ ...f, groupIsNew: e.target.checked })} />
+            The group is not on the list
+          </label>
+        </div>
+        <div>
+          <label htmlFor={`${ids}-gst`} className="label">
+            GST rate
+          </label>
+          <Select id={`${ids}-gst`} value={f.gstRate} onChange={(gstRate) => setF({ ...f, gstRate })} options={GST_OPTIONS} />
+        </div>
+        <label className="block">
+          <span className="label">HSN code</span>
+          <input className="input font-mono" inputMode="numeric" value={f.hsnCode} onChange={(e) => setF({ ...f, hsnCode: e.target.value })} placeholder="4, 6 or 8 digits" />
+        </label>
+        <label className="block">
+          <span className="label">3-letter code (optional)</span>
+          <input className="input font-mono uppercase" maxLength={3} value={f.shortCode} onChange={(e) => setF({ ...f, shortCode: e.target.value.toUpperCase() })} />
+        </label>
+        {bill ? (
+          <label className="block">
+            <span className="label">Purchase rate (₹)</span>
+            <NumberInput min={0} step={PURCHASE_RATE_STEP} className="text-right" value={purchaseRate} onChange={(e) => setPurchaseRate(e.target.value)} />
+            {rateWrong && <span className="mt-1 block text-xs text-rose-700">{rateWrong}</span>}
+          </label>
+        ) : (
+          <label className="block">
+            <span className="label">Selling price (₹, optional)</span>
+            <NumberInput min={0} step={RATE_STEP} className="text-right" value={sellingPrice} onChange={(e) => setSellingPrice(e.target.value)} />
+            {rateWrong && <span className="mt-1 block text-xs text-rose-700">{rateWrong}</span>}
+          </label>
+        )}
+        {save.error && (
+          <div className="sm:col-span-2">
+            <ErrorBox error={save.error} />
           </div>
         )}
       </div>

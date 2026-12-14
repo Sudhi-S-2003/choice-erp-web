@@ -3,6 +3,7 @@
 import type { BillFlag, Company, PurchaseBill, PurchaseBillLine, PurchaseBillStatus, StockItem, Supplier, SupplierPayMode, SupplierPayment, User } from '../types';
 import type { AgeBucket, BucketTotal } from './collections';
 import type { CostRule } from '../api/procurement';
+import type { TallyRequestFields } from './tallyRequest';
 
 export const BILL_STATUS_LABEL: Record<PurchaseBillStatus, string> = {
   OPENING: 'Opening balance',
@@ -13,7 +14,19 @@ export const BILL_STATUS_LABEL: Record<PurchaseBillStatus, string> = {
   CANCELLED: 'Cancelled',
 };
 
+/**
+ * A bill brought in from Tally (origin TALLY) has no order or receiving note in the app: nothing to check 3 ways, so its noted
+ * "difference" reads as this, and there is no difference to accept (the service refuses it too; 19 Dec 2026, M-10).
+ */
+export const TALLY_BILL_CHECK_LABEL = 'No order to check';
+export const isFromTally = (bill: { origin?: string | null }) => bill.origin === 'TALLY';
+
 export const PAY_MODE_LABEL: Record<SupplierPayMode, string> = { CASH: 'Cash (from the counter)', BANK: 'Bank transfer', CHEQUE: 'Cheque' };
+/**
+ * A saved payment's mode in words: cash is "from the counter" only when the counter's drawer paid it (fromCounter). A cash payment
+ * typed in Tally and brought in was paid from the office cash, and the counter closing never counts it (19 Dec 2026, M-10).
+ */
+export const payModeText = (p: { mode: SupplierPayMode; fromCounter: boolean }) => (p.mode === 'CASH' && !p.fromCounter ? 'Cash' : PAY_MODE_LABEL[p.mode]);
 
 // ---------------------------------------------------------------------------
 // Supplier bills and the 3-way check
@@ -67,7 +80,7 @@ export interface SupplierLedgerEntry {
   id: string;
   date: string;
   kind: 'OPENING' | 'BILL' | 'PAYMENT';
-  ref: string;
+  ref: string | null;
   detail: string;
   /** Bill amounts: what we owe goes up. */
   credit: number;
@@ -110,26 +123,37 @@ export type BillRateField = 'rate' | 'taxableAmount' | 'cgstAmount' | 'sgstAmoun
 /**
  * A saved bill's line: the rates and amounts null for a payer who may not see them (the screen shows a dash). S3 A6: how the
  * bill's rate applied to the lot of its receipts (D-B1), and why when not the average; null from a bill entered before 0.1.0.
- * Neither is cost, so every reader of the bill gets them.
+ * Neither is cost, so every reader of the bill gets them. No PO line (null) on a bill brought in from Tally: it has no order.
  */
-export type BillLineView = Omit<PurchaseBillLine, BillRateField> & { [K in BillRateField]: number | null } & { item: StockItem; costRule: CostRule | null; costRuleReason: string | null };
+export type BillLineView = Omit<PurchaseBillLine, BillRateField | 'poLineId'> & { [K in BillRateField]: number | null } & {
+  poLineId: string | null;
+  item: StockItem;
+  costRule: CostRule | null;
+  costRuleReason: string | null;
+};
 
 /** A saved bill's difference: its values null for a payer who may not see them (only its kind and item come). */
 export type BillFlagView = Omit<BillFlag, 'expected' | 'billed' | 'amount'> & { expected: number | null; billed: number | null; amount: number | null };
 
-export interface BillView extends Omit<PurchaseBill, 'lines' | 'flags'> {
+/** 0.2.0 piece 13a: with a cancel waiting for Tally (who asked, by name) and the last refusal. */
+export interface BillView extends Omit<PurchaseBill, 'lines' | 'flags'>, TallyRequestFields {
   supplier: Supplier;
   grns: { id: string; grnNo: string; poNo: string; poId: string; supplierDocNo: string }[];
   lines: BillLineView[];
   flags: BillFlagView[];
   flagTexts: string[];
   payable: boolean;
-  payments: { id: string; voucherNo: string; amount: number; createdAt: string }[];
+  payments: { id: string; voucherNo: string | null; amount: number; createdAt: string; status?: string | null }[];
   createdByUser: User | null;
   acceptedByUser: User | null;
 }
 
-export interface PaymentView extends Omit<SupplierPayment, 'allocations'> {
+/** 0.2.0 piece 13a: with its undo (status ACTIVE or REVERSED, who by name, when, why) and its request waiting for Tally. */
+export interface PaymentView extends Omit<SupplierPayment, 'allocations'>, TallyRequestFields {
+  status?: string | null;
+  reversedAt?: string | null;
+  reversedByName?: string | null;
+  reverseReason?: string | null;
   supplier: Supplier;
   company: Company;
   allocations: (SupplierPayment['allocations'][number] & { supplierBillNo: string; billDate: string })[];

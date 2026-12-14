@@ -6,6 +6,8 @@
 // that stage's `totalItems`; Receive and Enter bill show only to those whose permissions the two routes accept.
 // 27 Nov 2026: the stage and the invoice days live in the address (?stage=, ?from=&to=) and sit in the one filter bar (the
 // stage as chips, "All" first) with the count. The service takes no search here.
+// 0.2.0 step 2a-2: the invoices page by cursor (useServerList: the cursor and size in the address too), by invoice date; the
+// inspector is chosen from the staff search on the server.
 import { ArrowDownToLine, CheckCircle2, FileCheck2, PackageCheck, Truck } from 'lucide-react';
 import { useId, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -15,15 +17,17 @@ import { Pagination } from '../../components/Pagination';
 import { moreMatches, SearchSelect } from '../../components/SearchSelect';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
-import { oneOf, range, useListFilters } from '../../hooks/useListFilters';
+import { oneOf, range } from '../../hooks/useListFilters';
 import { Badge, Button, PageHeader, ResultsRegion, Select, type Tone, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
-import { DESK_ACCESS } from '../../auth/deskAccess';
+import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
+import { StaffPicker } from '../../components/StaffPicker';
+import { useNamesById } from '../../hooks/useNames';
 import { useActor } from '../../hooks/useActor';
 import type { IncomingView } from '../../api/procurementViews';
 import type { IncomingStageFilter } from '../../api/procurement';
-import { useAction, useBillingLookups, useGodowns, useInspectors } from '../../hooks/useApi';
+import { useAction, useLookupsFor, useGodowns } from '../../hooks/useApi';
 import { useIncomingCount, useIncomingPage, useItemPicker } from '../../hooks/usePurchaseLists';
-import { usePageState } from '../../hooks/usePager';
+import { useServerList } from '../../hooks/useServerList';
 import { usePurchaseActions } from '../../hooks/usePurchaseActions';
 import { formatINR, formatQty, listCount } from '../../lib/format';
 import { formatRate } from '../../lib/rate';
@@ -31,7 +35,10 @@ import { businessToday, formatBusinessDate } from '../../lib/time';
 import { isRangeSet } from '../../components/DateRangeField';
 import { INCOMING_STAGE_LABEL, type IncomingStage } from '../../domain/intercompany';
 import { askNote } from '../../store/noteDialog';
+import { confirmFinal } from '../../store/confirm';
+import { incomingBillReview, receiveIncomingReview } from './finalReviews';
 import { toast } from '../../store/toast';
+import { hasNumber } from '../../lib/docNo';
 
 const STAGE_TONE: Record<IncomingStage, Tone> = { NEW: 'amber', AWAITING_INSPECTION: 'blue', TO_BILL: 'violet', BILLED: 'emerald' };
 const NONE: never[] = [];
@@ -49,14 +56,15 @@ const EMPTY: Record<IncomingStageFilter, string> = {
 const STAGES = ['NEW', 'AWAITING_INSPECTION', 'TO_BILL', 'BILLED'] as const satisfies readonly IncomingStageFilter[];
 
 export default function Incoming() {
-  const f = useListFilters({ stage: oneOf(STAGES), invoiced: range('from', 'to') });
+  // The route's one order is the invoice date (newest first); the cursor and size live in the address with the filters
+  const f = useServerList({ filters: { stage: oneOf(STAGES), invoiced: range('from', 'to') }, sorts: ['invoiceDate'] as const, sort: { by: 'invoiceDate', order: 'desc' }, pageSizes: PAGE_SIZES, defaultSize: 10 });
   const stage: IncomingStageFilter = f.values.stage || 'ALL';
   const setStage = (v: IncomingStageFilter) => f.set('stage', v === 'ALL' ? '' : v);
   // The invoice date, asked of the server; the stage counts stay the whole register's, so they hide while dates are chosen
   const invoiced = f.values.invoiced;
   const dated = isRangeSet(invoiced);
-  const pages = usePageState(`${stage}|${invoiced.from}~${invoiced.to}`, 10);
-  const { data, isLoading, isFetching, error, refetch } = useIncomingPage({ page: pages.page, limit: pages.pageSize, stage, from: invoiced.from, to: invoiced.to });
+  const { data, isLoading, isFetching, error, refetch } = useIncomingPage({ ...f.query, stage, from: invoiced.from, to: invoiced.to });
+  const counted = f.count(data);
   const rows = data?.rows ?? NONE;
   const refreshing = isFetching && !isLoading;
   const counts = {
@@ -93,7 +101,7 @@ export default function Incoming() {
             { value: 'BILLED', label: INCOMING_STAGE_LABEL.BILLED, count: dated ? null : (counts.BILLED ?? null) },
           ],
         }}
-        count={{ total: isLoading ? null : data?.total, capped: data?.capped, noun: ['invoice', 'invoices'] }}
+        count={{ total: isLoading ? null : counted.total, capped: counted.capped, noun: ['invoice', 'invoices'] }}
         keysName="Incoming"
       />
       {/* The results keep their place while the stage changes: the chips never move */}
@@ -124,17 +132,7 @@ export default function Incoming() {
                 <IncomingCard key={r.id} row={r} />
               ))}
             </ul>
-            <Pagination
-              page={pages.page}
-              pageSize={pages.pageSize}
-              total={data?.total ?? 0}
-              more={data?.capped}
-              onPageChange={pages.setPage}
-              onPageSizeChange={pages.setPageSize}
-              pageSizeOptions={PAGE_SIZES}
-              noun="invoices"
-              loading={refreshing}
-            />
+            <Pagination {...f.bar(data, refreshing)} noun="invoices" />
           </div>
         )}
       </ResultsRegion>
@@ -152,14 +150,16 @@ function IncomingCard({ row }: { row: Row }) {
   const mayBill = actor.can(DESK_ACCESS.incomingBill);
   const receiving = row.stage === 'NEW' && mayReceive && readsMasters;
   const { data: godowns = NONE } = useGodowns();
-  const checkers = useInspectors();
+  // The inspector: searched on the server among those whose roles grant goods inspection by name; this person when they do
+  const [assignedTo, setAssignedTo] = useState<string>(() => (actor.heldByName(DESK_BY_NAME.goodsInspector) ? actor.id : ''));
+  const checkerName = useNamesById('users', assignedTo ? [assignedTo] : []).get(assignedTo)?.fullName;
   const purchase = usePurchaseActions();
-  const lookups = useBillingLookups();
+  // The items the service matched the lines to, named by id (0.2.0 B2: no item directory)
+  const lookups = useLookupsFor({ items: row.matches.filter((m): m is string => !!m) }, ['items']);
   const [itemText, setItemText] = useState('');
   const picker = useItemPicker(itemText, receiving);
   const active = godowns.filter((g) => g.active !== false);
   const [godownId, setGodownId] = useState<string>('');
-  const [assignedTo, setAssignedTo] = useState<string>('');
   const checkerField = useId();
   const godownField = useId();
   // Our product chosen for a line the service did not match: its id and the name it was chosen by
@@ -171,7 +171,7 @@ function IncomingCard({ row }: { row: Row }) {
       row.id,
       {
         godownId: godownId || active[0]?.id || '',
-        assignedTo: assignedTo || checkers[0]?.id || '',
+        assignedTo,
         // A line chosen by hand names our product; live, by the seller's line id
         items: Object.entries(chosen).map(([lineNo, item]) => ({ lineNo: Number(lineNo), itemId: item.id, lineId: row.lines.find((l) => l.lineNo === Number(lineNo))?.lineId })),
       },
@@ -181,6 +181,16 @@ function IncomingCard({ row }: { row: Row }) {
   const bill = useAction((note: string | undefined) => purchase.billIncoming(row.id, note, actor.id));
 
   const unmatched = row.lines.filter((l, i) => !row.matches[i] && !chosen[l.lineNo]);
+  // D2-50: the review opens only when every line has our product and a godown is there (the button's own checks).
+  // Procurement takes no request key here: a second receive of the same invoice is refused (ALREADY_RECEIVED)
+  const receiveNow = async () => {
+    if (unmatched.length > 0 || active.length === 0 || !assignedTo) return;
+    const godown = active.find((g) => g.id === (godownId || active[0]?.id));
+    await confirmFinal({
+      ...receiveIncomingReview(row, godown?.name ?? 'the godown', checkerName ? checkerName.split(' (')[0] : 'the godown'),
+      send: () => receive.mutateAsync(undefined, { onSuccess: (r) => toast.success(`Received as ${r.grnNo}: the godown inspects it next.`) }),
+    });
+  };
   const enterBill = async () => {
     const note = await askNote({
       title: `Enter ${row.invoiceNo} as the supplier bill?`,
@@ -188,9 +198,10 @@ function IncomingCard({ row }: { row: Row }) {
       label: 'Note on differences (optional)',
       required: false,
       confirmLabel: 'Enter bill',
+      review: incomingBillReview(row),
     });
     if (note === null) return;
-    bill.mutate(note || undefined, { onSuccess: (b) => toast.success(`${row.invoiceNo} entered as ${b.billRef}${b.flags.length ? ' — the 3-way check flagged differences' : ' — matches'}.`) });
+    bill.mutate(note || undefined, { onSuccess: (b) => toast.success(`${row.invoiceNo} entered as ${hasNumber(b.billRef) ? b.billRef : 'a bill (number pending from Tally)'}${b.flags.length ? ' — the 3-way check flagged differences' : ' — matches'}.`) });
   };
 
   return (
@@ -319,20 +330,21 @@ function IncomingCard({ row }: { row: Row }) {
                 <label htmlFor={checkerField} className="label">
                   Inspected by
                 </label>
-                <SearchSelect
+                <StaffPicker
+                  holds={DESK_BY_NAME.goodsInspector[0]}
                   id={checkerField}
                   className="min-h-[40px] min-w-[11rem]"
-                  value={assignedTo || checkers[0]?.id || ''}
+                  placeholder="Choose who inspects"
+                  value={assignedTo}
                   onChange={setAssignedTo}
-                  options={checkers.map((u) => ({ value: u.id, label: u.fullName.split(' (')[0], hint: u.username }))}
                 />
               </div>
               <Button
-                disabled={unmatched.length > 0 || active.length === 0}
+                disabled={unmatched.length > 0 || active.length === 0 || !assignedTo}
                 busy={receive.isPending}
                 busyLabel="Receiving…"
-                tooltip={unmatched.length ? 'Choose our product for every line first' : active.length === 0 ? 'No active godown to receive into' : undefined}
-                onClick={() => receive.mutate(undefined, { onSuccess: (r) => toast.success(`Received as ${r.grnNo}: the godown inspects it next.`) })}
+                tooltip={unmatched.length ? 'Choose our product for every line first' : active.length === 0 ? 'No active godown to receive into' : !assignedTo ? 'Choose who inspects it first' : undefined}
+                onClick={() => void receiveNow()}
               >
                 <ArrowDownToLine className="h-4 w-4" /> Receive
               </Button>
@@ -353,7 +365,7 @@ function IncomingCard({ row }: { row: Row }) {
           ))}
         {row.stage === 'BILLED' && (
           <span className="inline-flex items-center gap-1.5 text-sm text-emerald-700">
-            <CheckCircle2 className="h-4 w-4" /> Billed as {row.billRef}.
+            <CheckCircle2 className="h-4 w-4" /> Billed{hasNumber(row.billRef) ? ` as ${row.billRef}` : ' (the bill number is pending from Tally)'}.
           </span>
         )}
       </div>

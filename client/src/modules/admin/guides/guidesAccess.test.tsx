@@ -21,7 +21,7 @@ describe('who sees the blog', () => {
   it('shows Blog to everyone signed in, and the manage pages with blog:post_manage only', () => {
     expect(screensFor(new Set()).some((s) => s.route === '/blogs')).toBe(true);
     expect(blogOf(['order:create'])?.items.map((i) => i.to)).toEqual(['/blogs']);
-    expect(blogOf(['blog:post_manage'])?.items.map((i) => i.to)).toEqual(['/blogs', '/admin/blogs', '/admin/blogs/groups', '/admin/blogs/tags']);
+    expect(blogOf(['blog:post_manage'])?.items.map((i) => i.to)).toEqual(['/blogs', '/admin/blogs', '/admin/blogs/tags', '/admin/blogs/search-misses']);
     expect(blogOf(['*'])?.items).toHaveLength(4);
   });
 

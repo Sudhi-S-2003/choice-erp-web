@@ -10,7 +10,8 @@ import { round2 } from '../../lib/calc';
 import { countOf, formatINR, formatKm } from '../../lib/format';
 import { MobileSheet } from '../../layouts/Layouts';
 import type { DeliverInput } from '../../domain/schemas';
-import { confirm } from '../../store/confirm';
+import { confirmFinal } from '../../store/confirm';
+import { closeTripReview } from './driverReviews';
 import { queued, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import { YardPicker } from '../../components/YardPicker';
@@ -87,12 +88,22 @@ export default function TripEnd() {
 
   // Closing ends the run and frees the vehicle: asked first, with the readings it records
   const closeTrip = async () => {
-    const ok = await confirm({
-      title: `Close ${trip.tripNumber}?`,
-      message: `Ending odometer ${formatKm(end)} km (${distance != null ? `${formatKm(distance)} km` : 'distance not known'} this trip), parked at ${yardName}. The run sheet is submitted and the vehicle is free for the next run.`,
-      confirmLabel: 'Close trip',
-      tone: 'warning',
-    });
+    if (odo === '' || odoError || !yardId) return;
+    // D2-50: a final step, so the review (Cancel focused, F to confirm); it may be kept on the phone, so no `send`
+    const ok = await confirmFinal(
+      closeTripReview({
+        tripNumber: trip.tripNumber,
+        endOdometer: end,
+        distance,
+        yard: yardName,
+        delivered: trip.orders.length - pending.length,
+        stops: trip.orders.length,
+        cash,
+        upi,
+        cheque,
+        collector: trip.collector ? `${trip.collector.fullName.split(' (')[0]} (collector)` : null,
+      }),
+    );
     if (!ok) return;
     close.mutate(undefined, {
       // Kept on the phone: the outbox says it is saved and will sync; sent: the message below

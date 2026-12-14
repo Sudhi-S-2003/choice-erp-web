@@ -53,16 +53,31 @@ afterEach(() => {
 
 describe('auth: the staff audit log and account security', () => {
   it('sends only the filters set, a known action, newest first', async () => {
-    expect(staffAuditQuery({ action: 'NOT_AN_ACTION', actorId: '', from: '2026-11-01' }, 0, 500)).toEqual({ page: 1, limit: 100, actorId: undefined, action: undefined, from: '2026-11-01', to: undefined, sortOrder: 'desc' });
-    stub(answer(page([{ id: 'a1', companyId: null, action: 'ROLE_RENAMED', actorId: 'u1', actorRole: 'ADMIN', actorRoleName: 'Supervisor', orderId: null, tripId: null, detail: 'Billing to Counter', createdAt: '2026-11-26T05:00:00.000Z' }], 1)));
-    const r = await getStaffAuditPage({ actorId: 'u1', action: 'ROLE_RENAMED', from: '2026-11-01', to: '2026-11-26' }, 1, 50);
-    expect(sent()).toMatchObject({ path: '/staff/audit', query: { actorId: 'u1', action: 'ROLE_RENAMED', from: '2026-11-01', to: '2026-11-26', page: '1', limit: '50', sortOrder: 'desc' } });
-    expect(r).toMatchObject({ total: 1, capped: false });
-    expect(r.rows[0].actorRoleName).toBe('Supervisor');
+    expect(staffAuditQuery({ action: 'NOT_AN_ACTION', actorId: '', from: '2026-11-01' }, { limit: 500, sortOrder: 'desc' })).toEqual({ limit: 100, actorId: undefined, action: undefined, from: '2026-11-01', to: undefined, sortOrder: 'desc' });
+    // auth-staff-service's page 1 says `page`, not `currentPage` (its PaginationMeta; as staging answered on 13 Dec 2026)
+    const row = { id: 'a1', companyId: null, action: 'ROLE_RENAMED', actorId: 'u1', actorRole: 'ADMIN', actorRoleName: 'Supervisor', orderId: null, tripId: null, detail: 'Billing to Counter', createdAt: '2026-11-26T05:00:00.000Z' };
+    stub(answer({ items: [row], pagination: { page: 1, limit: 50, totalItems: 1, totalPages: 1, hasNextPage: false, hasPrevPage: false, totalCapped: false }, nextCursor: null }));
+    const r = await getStaffAuditPage({ actorId: 'u1', action: 'ROLE_RENAMED', from: '2026-11-01', to: '2026-11-26' }, { limit: 50, sortOrder: 'desc' });
+    // Page 1: neither a page nor a cursor (0.2.0 step 2a-2)
+    expect(sent()).toMatchObject({ path: '/staff/audit', query: { actorId: 'u1', action: 'ROLE_RENAMED', from: '2026-11-01', to: '2026-11-26', limit: '50', sortOrder: 'desc' } });
+    expect(sent().query).not.toHaveProperty('page');
+    expect(sent().query).not.toHaveProperty('cursor');
+    expect(r.pagination).toMatchObject({ totalItems: 1 });
+    expect(r.items[0].actorRoleName).toBe('Supervisor');
   });
 
-  it('names all 22 actions of the service, and an unknown one as it came', () => {
-    expect(STAFF_AUDIT_ACTIONS).toHaveLength(22);
+  it('a later page sends its cursor only, with the order asked', async () => {
+    stub(answer({ items: [], pagination: { limit: 25, totalItems: null }, nextCursor: null }));
+    const r = await getStaffAuditPage({}, { cursor: 'c2', limit: 25, sortOrder: 'asc' });
+    expect(sent().query).toMatchObject({ cursor: 'c2', limit: '25', sortOrder: 'asc' });
+    expect(sent().query).not.toHaveProperty('page');
+    expect(r.nextCursor).toBeNull();
+  });
+
+  it('names all 42 actions of the service (36, and the six of the staff groups since 0.2.0 part 3), and an unknown one as it came', () => {
+    expect(STAFF_AUDIT_ACTIONS).toHaveLength(42);
+    expect(staffAuditActionLabel('STAFF_GROUP_MEMBERS_ADDED')).toBe('People added to a staff group');
+    expect(staffAuditActionLabel('STAFF_LEFT')).toBe('Left the company');
     expect(staffAuditActionLabel('HANDOVER_FORCED')).toBe('Handover forced');
     expect(staffAuditActionLabel('SOMETHING_NEW')).toBe('SOMETHING_NEW');
   });
@@ -122,8 +137,16 @@ describe('analytics: the activity catalogue and day-end figures', () => {
     expect(actionsOf(c, undefined)).toHaveLength(3);
     expect(actionsOf(undefined, 'ORDERS')).toEqual([]);
     stub(answer({ ...page([]), total: 0, totalCapped: false, byArea: null }));
-    await getActivityPage({ area: 'ORDERS', action: 'SUBMITTED' }, 1, 50);
-    expect(sent().query).toMatchObject({ area: 'ORDERS', action: 'SUBMITTED' });
+    await getActivityPage({ area: 'ORDERS', action: 'SUBMITTED' }, { limit: 50, sortBy: 'at', sortOrder: 'desc' });
+    expect(sent().query).toMatchObject({ area: 'ORDERS', action: 'SUBMITTED', limit: '50', sortOrder: 'desc' });
+    // The route has one order (by time): only its direction is sent
+    expect(sent().query).not.toHaveProperty('sortBy');
+    expect(sent().query).not.toHaveProperty('page');
+    expect(sent().query).not.toHaveProperty('cursor');
+    stub(answer({ items: [], pagination: { limit: 50, totalItems: null }, nextCursor: null, total: null, totalCapped: false, byArea: null }));
+    await getActivityPage({ area: 'ORDERS' }, { cursor: 'c2', limit: 50, sortBy: 'at', sortOrder: 'asc' });
+    expect(sent().query).toMatchObject({ cursor: 'c2', sortOrder: 'asc' });
+    expect(sent().query).not.toHaveProperty('page');
   });
 
   it('asks day-end figures with only the filters set', async () => {
@@ -152,9 +175,9 @@ describe('analytics: the activity catalogue and day-end figures', () => {
 describe('customer-receivables: reversing an office cash voucher', () => {
   it('sends the reason with a request id, and says the refusals in words', async () => {
     stub(answer({ voucherType: 'MD', id: 'cmd-1', voucherNo: 'CMD-0007', amount: 5000, reversedAt: '2026-11-26T06:00:00.000Z', reversedBy: 'u1', reversalReason: 'Typed twice' }));
-    const r = await reverseOfficeVoucher('cmd-1', '  Typed twice ');
+    const r = await reverseOfficeVoucher('cmd-1', '  Typed twice ', 'rev-form-1');
     expect(sent()).toMatchObject({ path: '/office-cash/cmd-1/reverse', method: 'POST', body: { reason: 'Typed twice' } });
-    expect(sent().body.sourceRequestId).toMatch(/^rev-/);
+    expect(sent().body.sourceRequestId).toBe('rev-form-1'); // the form's own key (0.2.0 F6)
     expect(r.voucherNo).toBe('CMD-0007');
     expect(reverseRefusal(new ApiError({ status: 409, code: 'ALREADY_REVERSED', message: 'x' }))).toMatch(/reversed already/);
     expect(reverseRefusal(new ApiError({ status: 409, code: 'OFFICE_CASH_SHORT', message: 'x' }))).toMatch(/below zero/);
@@ -183,10 +206,14 @@ describe('document-scan: linking a scan to an entry made already', () => {
 
 describe('inventory: the discrepancy log and the code lookup', () => {
   it('sends the log’s filters, newest checked first', async () => {
-    expect(discrepancyQuery({ reason: '', search: '  ', godownId: 'g1' }, 2, 25)).toMatchObject({ page: 2, reason: undefined, search: undefined, godownId: 'g1', sortBy: 'verifiedAt', sortOrder: 'desc' });
+    expect(discrepancyQuery({ reason: '', search: '  ', godownId: 'g1' }, { cursor: 'c2', limit: 25 })).toMatchObject({ cursor: 'c2', reason: undefined, search: undefined, godownId: 'g1', sortBy: 'verifiedAt', sortOrder: 'desc' });
     stub(answer(page([{ id: 'd1', orderId: 'o1', orderNo: 'ORD-1', customerName: 'Hotel', itemId: 'i1', sku: 'S1', itemName: 'Rice', godownId: 'g1', batchNumber: 'B1', lot: 1, pickedBatchNumber: null, pickedLot: null, requestedQty: 10, verifiedQty: 8, discrepancyQty: 2, reason: 'SHORTAGE', reasonLabel: 'Insufficient Physical Stock', notes: null, verifiedBy: 'u2', verifiedAt: '2026-11-26T05:00:00.000Z' }])));
-    const r = await listDiscrepancies({ reason: 'SHORTAGE', search: 'ORD-1', from: '2026-11-01', to: '2026-11-26' }, 1, 25);
-    expect(sent()).toMatchObject({ path: '/inventory/discrepancies', query: { reason: 'SHORTAGE', search: 'ORD-1', from: '2026-11-01', to: '2026-11-26' } });
+    const r = await listDiscrepancies({ reason: 'SHORTAGE', search: 'ORD-1', from: '2026-11-01', to: '2026-11-26' }, { limit: 25, sortOrder: 'asc' });
+    expect(sent()).toMatchObject({ path: '/inventory/discrepancies', query: { reason: 'SHORTAGE', search: 'ORD-1', from: '2026-11-01', to: '2026-11-26', sortBy: 'verifiedAt', sortOrder: 'asc' } });
+    // Page 1 (0.2.0 step 2a-2): neither a page nor a cursor
+    expect(sent().query).not.toHaveProperty('page');
+    expect(sent().query).not.toHaveProperty('cursor');
+    expect(r).toMatchObject({ total: 1, capped: false, nextCursor: null });
     expect(r.rows[0].discrepancyQty).toBe(2);
   });
 

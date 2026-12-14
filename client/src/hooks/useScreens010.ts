@@ -4,6 +4,7 @@
 import { listDiscrepancies, lookupItem, type ApiDiscrepancy, type ApiItemLookup, type DiscrepancyFilters } from '../api/godownLookups';
 import { listOrders, type ApiOrderSummary } from '../api/orders';
 import { findBills } from '../api/procurement';
+import { totalOf } from '../api/paging';
 import { getActivityAreas, listSnapshots, type ApiActivityCatalogue, type ApiSnapshot, type SnapshotFilters } from '../api/snapshots';
 import type { SelectOption } from '../components/SearchSelect';
 import { formatBusinessDate } from '../lib/time';
@@ -13,8 +14,11 @@ import { resequenceTrip } from '../api/logistics';
 import { resolveVariables, type ApiResolvedValues, type TemplateAudience } from '../api/email';
 import { sequenceStops } from '../domain/stopOrder';
 import { toast } from '../store/toast';
-import { LIVE, useSourced } from './useApi';
+import { invalidateLive } from './liveCache';
+import { useSourced } from './useApi';
 import type { PageOf } from './usePagedLists';
+import { cursorPageOf, type CursorPageOf, type ServerListQuery } from './useServerList';
+import { docNoText } from '../lib/docNo';
 
 /** GET /activity/areas (audit:trail_view): the activity log's areas and actions in the service's words. */
 export const useActivityCatalogue = () =>
@@ -36,13 +40,16 @@ export const useSnapshotPage = (f: SnapshotFilters, page: number, limit: number)
     noRetry: true,
   });
 
-/** GET /staff/audit (audit:trail_view): one page with the address bar's filters. */
-export const useStaffAuditPage = (f: StaffAuditFilters, page: number, limit: number) =>
-  useSourced<PageOf<ApiStaffAuditRow>, PageOf<ApiStaffAuditRow>>({
+/**
+ * GET /staff/audit (audit:trail_view): one page by cursor with the address bar's filters (0.2.0 step 2a-2): page 1 neither a page
+ * nor a cursor (it counts), a later page its cursor only; by the time, newest first unless asked.
+ */
+export const useStaffAuditPage = (f: StaffAuditFilters, q: ServerListQuery<'createdAt'>) =>
+  useSourced<CursorPageOf<ApiStaffAuditRow>, Awaited<ReturnType<typeof getStaffAuditPage>>>({
     route: 'GET /staff/audit',
-    key: ['staff-audit', f.actorId ?? '', f.action ?? '', f.from ?? '', f.to ?? '', page, limit],
-    live: (_b, signal) => getStaffAuditPage(f, page, limit, signal),
-    adapt: (r) => r,
+    key: ['staff-audit', f.actorId ?? '', f.action ?? '', f.from ?? '', f.to ?? '', q.sortOrder, q.cursor ?? '', q.limit],
+    live: (_b, signal) => getStaffAuditPage(f, { cursor: q.cursor, limit: q.limit, sortOrder: q.sortOrder }, signal),
+    adapt: (r) => cursorPageOf(r, (x) => x),
     keepPrevious: true,
     noRetry: true,
   });
@@ -77,20 +84,22 @@ export const useBillFinder = (text: string, enabled: boolean) =>
     key: ['link-bill-search', text.trim()],
     live: (_b, signal) => findBills({ page: 1, limit: 20, search: text.trim() || undefined }, signal),
     adapt: (r) => ({
-      options: r.items.map((b) => ({ value: b.id, label: `${b.billRef} · ${b.supplier.name}`, hint: `${b.supplierBillNo} · ${formatBusinessDate(b.billDate)}` })),
-      total: r.pagination.totalItems,
-      capped: r.pagination.totalCapped === true,
+      options: r.items.map((b) => ({ value: b.id, label: `${docNoText(b.billRef)} · ${b.supplier.name}`, hint: `${b.supplierBillNo} · ${formatBusinessDate(b.billDate)}` })),
+      ...totalOf(r.pagination),
     }),
     enabled,
     keepPrevious: true,
   });
 
-/** GET /inventory/discrepancies: one page of the pick discrepancy log with the address bar's filters. */
-export const useDiscrepancyLog = (f: DiscrepancyFilters, page: number, limit: number) =>
-  useSourced<PageOf<ApiDiscrepancy>, PageOf<ApiDiscrepancy>>({
+/**
+ * GET /inventory/discrepancies: one page of the pick discrepancy log with the address bar's filters, by cursor (0.2.0 step
+ * 2a-2: page 1 neither a page nor a cursor, a later page its cursor only; by the time checked, newest first unless asked).
+ */
+export const useDiscrepancyLog = (f: DiscrepancyFilters, q: ServerListQuery<'verifiedAt'>) =>
+  useSourced<CursorPageOf<ApiDiscrepancy>, CursorPageOf<ApiDiscrepancy>>({
     route: 'GET /inventory/discrepancies',
-    key: ['pick-discrepancies', f.reason ?? '', f.godownId ?? '', f.search ?? '', f.from ?? '', f.to ?? '', page, limit],
-    live: (_b, signal) => listDiscrepancies(f, page, limit, signal),
+    key: ['pick-discrepancies', f.reason ?? '', f.godownId ?? '', f.search ?? '', f.from ?? '', f.to ?? '', q.sortOrder, q.cursor ?? '', q.limit],
+    live: (_b, signal) => listDiscrepancies(f, { cursor: q.cursor, limit: q.limit, sortOrder: q.sortOrder }, signal),
     adapt: (r) => r,
     keepPrevious: true,
     noRetry: true,
@@ -108,14 +117,14 @@ export const useItemLookup = (code: string, godownId?: string) =>
   });
 
 /**
- * PUT /dispatch/trips/:id/sequence: the trip's stops in the order given (numbered from 1). Refreshes the live answers after
- * (the trips, the driver's run sheet), as the other trip writes do; a refusal shows the service's sentence.
+ * PUT /dispatch/trips/:id/sequence: the trip's stops in the order given (numbered from 1). Refreshes the trips after
+ * (liveCache.ts `trips`: the boards, the trip, the driver's run sheet), as the other trip writes do; a refusal shows the service's sentence.
  */
 export function useTripSequence() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (v: { tripId: string; orderIds: readonly string[]; reason?: string }) => resequenceTrip(v.tripId, sequenceStops(v.orderIds), v.reason),
-    onSuccess: () => void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE }),
+    onSuccess: () => void invalidateLive(qc, 'trips'),
     onError: (e: Error) => toast.error(e),
   });
 }

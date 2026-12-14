@@ -7,11 +7,11 @@
 // loads as the end comes near, and a visible "Load more" does the same by keyboard or after a failed load).
 import { keepPreviousData, useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { isApiError } from '../api/errors';
 import { allows } from '../auth/can';
 import { ROUTES, type RouteKey } from '../auth/routes.generated';
 import { useSession } from '../auth/session';
 import type { RowMeasure } from '../components/VirtualList';
+import { retryRead } from './readPolicy';
 import { LIVE } from './useApi';
 
 /** A keyset page as the services answer it. */
@@ -21,10 +21,9 @@ export interface CursorPage<T> {
   pagination?: { totalItems?: number | null; totalCapped?: boolean | null } | null;
   /** A guide's sections pages: the published revision they come from (support-service section 16.8). */
   revisionId?: string | null;
+  /** The readers' search (0.2.0 part 5-20b, D2-59 B12): its id on the first page of a signed-in reader's search, told back when a post is opened from it. */
+  searchId?: string | null;
 }
-
-/** Retry a read only when the server could not be reached; a refusal or a 404 is an answer. */
-const retry = (failures: number, error: Error) => failures < 2 && isApiError(error) && error.isUnreachable;
 
 /** The cursor of the part after `last`, or undefined at the end. */
 export const nextCursorOf = <T,>(last: CursorPage<T> | undefined): string | undefined => (last?.nextCursor ? last.nextCursor : undefined);
@@ -71,7 +70,7 @@ export function useLiveInfinite<T>(o: InfiniteRead<T>) {
     enabled: (o.enabled ?? true) && !!company && allows(held, ROUTES[o.route].anyOf),
     ...(o.keepPrevious && { placeholderData: keepPreviousData }),
     staleTime: 30_000,
-    retry,
+    retry: retryRead,
     networkMode: 'online',
   });
 }
@@ -86,7 +85,7 @@ export function useOpenInfinite<T>(o: Omit<InfiniteRead<T>, 'route'>) {
     enabled: o.enabled ?? true,
     ...(o.keepPrevious && { placeholderData: keepPreviousData }),
     staleTime: 60_000,
-    retry,
+    retry: retryRead,
   });
 }
 

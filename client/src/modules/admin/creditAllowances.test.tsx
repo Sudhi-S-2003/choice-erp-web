@@ -331,8 +331,8 @@ describe('Supervisor > Credit allowances in the menu', () => {
   it('the supervisor desk’s gate takes GET /orders/credit-allowances too, built from the routes', () => {
     expect([...DESK_ACCESS.supervisorDesk].sort()).toEqual(
       // 0.1.0 step 3 also opens the desk on GET /inventory/jobs (Supervisor > Jobs; step3Screens.test.tsx tests that gate); web 0.1.0 on
-      // GET /blogs/manage (Help > Manage guides, for a role given only the guides)
-      [...new Set([...ROUTES['GET /orders/credit-overrides'].anyOf, ...ROUTES['GET /analytics/dashboard'].anyOf, ...ROUTES['GET /orders/credit-allowances'].anyOf, ...ROUTES['GET /inventory/jobs'].anyOf, ...ROUTES['GET /blogs/manage'].anyOf])].sort(),
+      // GET /blogs/manage (Help > Manage guides, for a role given only the guides); 16 Dec 2026 on GET /tally/console (the Accountant)
+      [...new Set([...ROUTES['GET /orders/credit-overrides'].anyOf, ...ROUTES['GET /analytics/dashboard'].anyOf, ...ROUTES['GET /orders/credit-allowances'].anyOf, ...ROUTES['GET /inventory/jobs'].anyOf, ...ROUTES['GET /blogs/manage'].anyOf, ...ROUTES['GET /tally/console'].anyOf])].sort(),
     );
     expect(DESK_ACCESS.supervisorDesk).toContain('order:credit_allowance_view');
   });

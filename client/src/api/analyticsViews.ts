@@ -155,7 +155,7 @@ export interface DashboardView {
     waiting: number;
     /** Only the newest 100 are listed. */
     manualCapped: boolean;
-    manual: { id: string; docNo: string; kind: string; lines: string; reason: string; status: string; statusLabel: string; value: number | null }[];
+    manual: { id: string; docNo: string | null; kind: string; lines: string; reason: string; status: string; statusLabel: string; value: number | null }[];
   };
   cash: {
     officeBalance: number;
@@ -311,7 +311,7 @@ export function toDashboardView(d: ApiDashboard): DashboardView {
       releases: { count: d.stockDocs.releases.count, value: d.stockDocs.releases.value ?? null },
       waiting: d.stockDocs.waiting,
       manualCapped: d.stockDocs.manualCapped,
-      manual: d.stockDocs.manual.map((m) => ({ ...m, value: m.value ?? null })),
+      manual: d.stockDocs.manual.map((m) => ({ ...m, docNo: m.docNo ?? null, value: m.value ?? null })),
     },
     cash: d.cash,
   };
@@ -324,6 +324,8 @@ export interface ReportMetaView {
   title: string;
   description: string;
   snapshot: boolean;
+  /** The column keys the report sorts by (GET /reports `sortBy`); none sent is the report's own order. */
+  sortBy?: string[];
 }
 
 export interface ReportColumnView {
@@ -347,14 +349,17 @@ export interface ReportView extends ReportMetaView {
   byOwner: { capped: boolean; labels: (string | null)[]; rows: { owner: string; count: number; amount: number; overdue: number | null }[] } | null;
   /** Live: the report's own arithmetic check (sales, HSN, intercompany). */
   reconciliation: { label: string; difference: number; ok: boolean } | null;
-  totalRows: number;
+  /** Every row, as page 1 counted it; null on a page read by cursor (0.2.0 step 2a-2). */
+  totalRows: number | null;
   /** That many or more. */
   capped: boolean;
-  /** More rows exist than the ones loaded. */
-  more: boolean;
+  /** The next page's cursor; null at the end. */
+  nextCursor: string | null;
+  /** Page 1: the totals, cards, notes, totals by owner and reconciliation are its own (a page read by cursor has none). */
+  headIncluded: boolean;
 }
 
-export const toReportMeta = (r: ApiReportMeta): ReportMetaView => ({ id: r.id, title: r.title, description: r.description, snapshot: r.snapshot });
+export const toReportMeta = (r: ApiReportMeta): ReportMetaView => ({ id: r.id, title: r.title, description: r.description, snapshot: r.snapshot, sortBy: r.sortBy ?? [] });
 
 export const toReportView = (r: ApiReport): ReportView => ({
   id: r.id,
@@ -373,7 +378,8 @@ export const toReportView = (r: ApiReport): ReportView => ({
   reconciliation: r.reconciliation ?? null,
   totalRows: r.totalRows,
   capped: r.capped,
-  more: r.more,
+  nextCursor: r.nextCursor,
+  headIncluded: r.totals !== null,
 });
 
 // ---------------------------------------------------------------- activity log
@@ -389,7 +395,7 @@ export interface ActivityRowView {
   order: { id: string; orderNo: string | null; invoiceNo: string | null } | null;
   customer: { id: string; name: string } | null;
   trip: { id: string; tripNumber: string } | null;
-  receipt: { id: string; receiptNo: string; context: string | null } | null;
+  receipt: { id: string; receiptNo: string | null; context: string | null } | null;
   batch: { id: string; batchNumber: string; itemName: string; godownId: string | null; godown: string } | null;
   closing: { id: string; date: string | null; opening?: boolean } | null;
   supplier: { id: string; name: string } | null;
@@ -402,15 +408,16 @@ export interface ActivityRowView {
 
 export interface ActivityView {
   rows: ActivityRowView[];
-  /** Every entry of the book, unfiltered (that many or more when capped). */
-  total: number;
+  /** Every entry of the book, unfiltered (that many or more when capped); null on a page read by cursor. */
+  total: number | null;
   totalCapped: boolean;
   /** Entries per area (each up to 1,000); null when a search matches too many to count. */
   byArea: Partial<Record<ActivityArea, number>> | null;
-  /** The entries matching the filters (that many or more when capped). */
-  matched: number;
+  /** The entries matching the filters (that many or more when capped); null on a page read by cursor. */
+  matched: number | null;
   matchedCapped: boolean;
-  more: boolean;
+  /** The next page's cursor; null at the end. */
+  nextCursor: string | null;
 }
 
 const ACTIVITY_AREAS: readonly ActivityArea[] = [
@@ -449,7 +456,7 @@ export const toActivityRow = (r: ApiActivityRow): ActivityRowView => ({
   order: r.order ? { id: r.order.id, orderNo: r.order.orderNo ?? null, invoiceNo: r.order.invoiceNo ?? null } : null,
   customer: r.customer,
   trip: r.trip,
-  receipt: r.receipt ? { id: r.receipt.id, receiptNo: r.receipt.receiptNo, context: r.receipt.context ?? null } : null,
+  receipt: r.receipt ? { id: r.receipt.id, receiptNo: r.receipt.receiptNo ?? null, context: r.receipt.context ?? null } : null,
   batch: r.batch ? { ...r.batch, godownId: r.batch.godownId ?? null } : null,
   closing: r.closing ? { id: r.closing.id, date: r.closing.date ?? null, ...(r.closing.opening ? { opening: true } : {}) } : null,
   supplier: r.supplier,
@@ -466,6 +473,6 @@ export function toActivityView(a: ApiActivity): ActivityView {
     const area = pick(ACTIVITY_AREAS, k);
     if (area) byArea[area] = v;
   }
-  return { rows: a.rows.map(toActivityRow), total: a.total, totalCapped: a.totalCapped, byArea: a.byArea ? byArea : null, matched: a.matched, matchedCapped: a.matchedCapped, more: a.more };
+  return { rows: a.rows.map(toActivityRow), total: a.total, totalCapped: a.totalCapped, byArea: a.byArea ? byArea : null, matched: a.matched, matchedCapped: a.matchedCapped, nextCursor: a.nextCursor };
 }
 

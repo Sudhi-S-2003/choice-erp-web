@@ -8,6 +8,7 @@ import { useCallback, useMemo, useState, type FormEvent } from 'react';
 import type { TimeZonePreference } from '../../api/auth';
 import { accountApi, revokedOthersMessage, type SessionRow } from '../../api/staff';
 import { useSession } from '../../auth/session';
+import { AboutLine } from '../../components/AboutLine';
 import { KeyTable, type Column } from '../../components/KeyTable';
 import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { Button, ButtonKey, EmptyState, ErrorBox, Notice, PageHeader, SectionTitle } from '../../components/ui';
@@ -143,6 +144,9 @@ export function AccountPage() {
       <NotificationPreferences />
 
       <ChangePassword />
+
+      {/* The about line at the page's foot (components/AboutLine.tsx): on a phone desk this is where the version is found */}
+      <AboutLine className="mt-10 border-t border-slate-200 pt-4" />
     </>
   );
 }
@@ -191,7 +195,9 @@ function DisplayTimeZone() {
   return (
     <section className="mb-8">
       <SectionTitle>Display time zone</SectionTitle>
-      <div className="card grid max-w-xl gap-3 p-5">
+      {/* One column no wider than the card (13 Dec 2026, UI audit): an `auto` column took the dropdown's one-line label
+          ("Company time zone (Asia/Kolkata)") as its least width and ran 23 px past a 320 px phone */}
+      <div className="card grid max-w-xl grid-cols-[minmax(0,1fr)] gap-3 p-5">
         <div>
           <label htmlFor="display-time-zone" className="label">
             Show times in
@@ -220,8 +226,8 @@ function DisplayTimeZone() {
  * Web 0.1.0: the two account-wide actions the sessions table cannot do one device at a time. "Sign out everywhere" (POST
  * /auth/sessions/revoke-all) ends every session, this one too, and the cookies go: the session is forgotten here and the
  * sign-in page shows. "Forget remembered devices" (POST /auth/remember-me/revoke-all) keeps everyone signed in but no device
- * signs in again by itself. Signing out this device alone is the account menu's Sign out (POST /auth/logout, the same as
- * /auth/sessions/current/revoke), so it is not repeated here. Both ask first, naming what follows.
+ * signs in again by itself. Signing out this device alone is the account menu's Sign out (POST /auth/logout), so it is not
+ * repeated here. Both ask first, naming what follows.
  */
 function DeviceSecurity() {
   const forgetEnded = useSession((s) => s.forgetEnded);

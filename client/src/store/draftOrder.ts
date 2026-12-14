@@ -2,6 +2,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { Channel, DiscountReason, OrderPriority, OrderStatus, PaymentMode, PriceLevel, RateReason } from '../types';
+import type { ShipToDraft } from '../domain/shipTo';
 
 export interface DraftLine {
   key: string;
@@ -40,6 +41,9 @@ interface DraftFields {
   discountAmount: string;
   discountReason: DiscountReason | null;
   discountNote: string;
+  /** 0.2.0 D2-52 (D8): the bill's Ship to (null: the customer's address) and "third party delivery" (the customer's state stays the place of supply). */
+  shipTo: ShipToDraft | null;
+  thirdPartyDelivery: boolean;
   lines: DraftLine[];
 }
 
@@ -55,6 +59,9 @@ interface DraftState extends DraftFields {
    */
   clearForBook: (godownId?: string) => void;
 }
+
+/** The day an order not yet submitted is wanted by: the draft's own, or the default when it has none or its day has passed (YYYY-MM-DD). */
+export const wantedByOf = (kept: string, today: string, usual: string) => (kept >= today ? kept : usual);
 
 let seq = 0;
 const lineKey = () => `ln-${Date.now().toString(36)}-${seq++}`;
@@ -77,6 +84,8 @@ const initial = {
   discountAmount: '',
   discountReason: null as DiscountReason | null,
   discountNote: '',
+  shipTo: null as ShipToDraft | null,
+  thirdPartyDelivery: false,
 };
 
 const OLD_LEVELS: Readonly<Record<string, PriceLevel>> = { 'Cash & Carry': 'CASH_AND_CARRY', Retail: 'RETAIL', Lulu: 'LULU' };

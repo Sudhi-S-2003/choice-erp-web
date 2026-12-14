@@ -8,6 +8,7 @@ import { useSession } from '../auth/session';
 import { useAppBar } from '../lib/appTop';
 import { useScrollMemory } from '../lib/scrollMemory';
 import { focusMain, pageTitle } from '../lib/pageTitle';
+import { AboutLine } from '../components/AboutLine';
 import { BrandMark } from '../components/BrandMark';
 import { ScreenBoundary } from '../components/ErrorScreen';
 import { Menu } from '../components/Menu';
@@ -18,6 +19,7 @@ import { desksFor, type Desk } from '../auth/desks';
 import { useDeskEntry } from '../layouts/deskNav';
 import { screensFor, type Screen } from './screens';
 import { TopBarControls, useShellCommands } from './shell';
+import { keyHint } from '../keyboard/keys';
 
 export function AppShell() {
   const me = useSession((s) => s.me);
@@ -78,9 +80,13 @@ export function AppShell() {
             <span className="font-display text-sm font-bold text-slate-900">Choice ERP</span>
           </div>
           <Nav screens={screens} desks={desks} />
-          <p className="mt-auto px-4 pb-4 text-xs text-slate-400">
-            <kbd className="kbd">Alt+G</kbd> Go To · <kbd className="kbd">F1</kbd> keys
-          </p>
+          <div className="mt-auto px-4 pb-4">
+            <p className="text-xs text-slate-400">
+              <kbd className="kbd">{keyHint('goTo')}</kbd> Go To · <kbd className="kbd">F1</kbd> keys
+            </p>
+            {/* The copyright and version, quiet at the sidebar's foot (components/AboutLine.tsx; 13 Dec 2026) */}
+            <AboutLine className="mt-2" />
+          </div>
         </div>
       </aside>
 
@@ -126,7 +132,7 @@ function Nav({ screens, desks }: { screens: readonly Screen[]; desks: readonly D
     return order.map((g) => ({ group: g, items: screens.filter((s) => s.group === g) })).filter((g) => g.items.length);
   }, [screens]);
   return (
-    <nav aria-label="Screens and desks" className="scroll-thin flex-1 overflow-y-auto px-2 pt-3">
+    <nav aria-label="Screens and desks" className="scroll-thin relative flex-1 overflow-y-auto px-2 pt-3">
       {desks.length > 0 && (
         <div className="mb-4">
           <div className="px-3 pb-1 text-label-sm font-semibold uppercase tracking-wider text-slate-400">Desks</div>

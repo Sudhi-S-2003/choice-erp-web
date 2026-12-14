@@ -1,9 +1,9 @@
 // Pieces the e-mail screens share: the message status badge, the delivery banner, the e-mail
 // area's tabs (Supervisor > E-mail) and where the outbox lives (the sales desk's /billing/email, or the
 // supervisor's /admin/email/outbox; both are the same screen).
-import { FileText, Inbox, LayoutTemplate, MailWarning, SlidersHorizontal } from 'lucide-react';
+import { MailWarning } from 'lucide-react';
 import { SectionNav } from '../../components/SectionNav';
-import { DESK_ACCESS } from '../../auth/deskAccess';
+import { EMAIL_AREA_SECTIONS } from './emailSections';
 import { MappedBadge, Notice, type StatusLook } from '../../components/ui';
 import { EMAIL_STATUS_LABEL, type EmailStatus } from '../../domain/email';
 import type { EmailSenderView } from '../../api/emailViews';
@@ -18,7 +18,7 @@ export const MESSAGE_STATUS_LOOK: Record<EmailStatus, StatusLook> = {
   DELIVERED: { label: EMAIL_STATUS_LABEL.DELIVERED, tone: 'emerald' },
   NOT_SENT: { label: EMAIL_STATUS_LABEL.NOT_SENT, tone: 'amber' },
   DELAYED: { label: EMAIL_STATUS_LABEL.DELAYED, tone: 'amber' },
-  HELD: { label: EMAIL_STATUS_LABEL.HELD, tone: 'amber' },
+  HELD_AT_PROVIDER: { label: EMAIL_STATUS_LABEL.HELD_AT_PROVIDER, tone: 'amber' },
   FAILED: { label: EMAIL_STATUS_LABEL.FAILED, tone: 'rose' },
   DELIVERY_FAILED: { label: EMAIL_STATUS_LABEL.DELIVERY_FAILED, tone: 'rose' },
   BOUNCED: { label: EMAIL_STATUS_LABEL.BOUNCED, tone: 'rose' },
@@ -77,15 +77,10 @@ export function DeliveryBanner({ sender, paused }: { sender: EmailSenderView | u
   );
 }
 
-/** The e-mail area's pages, each shown to whoever may read the route that fills it. */
+/** The e-mail area's pages (./emailSections.ts, which the screen search reads too), each shown to whoever may read the route that fills it. */
 export function useEmailAreaTabs() {
   const { can } = useActor();
-  return [
-    { to: '/admin/email/templates', label: 'Templates', icon: FileText, show: can(DESK_ACCESS.emailTemplates) },
-    { to: '/admin/email/layouts', label: 'Layouts', icon: LayoutTemplate, show: can(DESK_ACCESS.emailTemplates) },
-    { to: '/admin/email/outbox', label: 'Outbox', icon: Inbox, show: can(DESK_ACCESS.emailOutbox) || can(DESK_ACCESS.noticesView) || can(DESK_ACCESS.emailSuppressionsView) || can(DESK_ACCESS.emailOptOuts) },
-    { to: '/admin/email/settings', label: 'Settings', icon: SlidersHorizontal, show: can(DESK_ACCESS.emailSettings) },
-  ].filter((t) => t.show);
+  return EMAIL_AREA_SECTIONS.filter((t) => can(t.need));
 }
 
 /** The e-mail area's tabs, under each of its pages' headers (a link each: Tab, then Enter). */

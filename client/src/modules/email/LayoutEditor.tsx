@@ -21,6 +21,7 @@ import { useEmailActions } from '../../hooks/useEmailActions';
 import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
+import { confirmDelete } from '../../store/confirm';
 import { toast } from '../../store/toast';
 import { EmailPreview } from './EmailFrame';
 import { byWords, NoAccess } from './shared';
@@ -160,11 +161,12 @@ function Editor({ layout: l, catalog, back }: { layout: ApiLayout; catalog: ApiV
     if (ok) makeDefault.mutate(undefined, { onSuccess: () => toast.success(`${l.name} is the default layout.`) });
   };
   const doRemove = async () => {
-    const ok = await confirm({
-      title: `Delete the layout ${l.name}?`,
-      message: l.templates ? `${l.templates === 1 ? 'A template uses' : `${l.templates} templates use`} it, so it is archived instead: those keep being drawn in it, and no other template can choose it.` : 'No template uses it: it is deleted.',
-      confirmLabel: l.templates ? 'Archive layout' : 'Delete layout',
-      tone: 'danger',
+    // D2-50: a layout templates use is archived (Deactivate), one none uses is deleted
+    const ok = await confirmDelete({
+      what: 'e-mail layout',
+      name: l.name,
+      referenced: !!l.templates,
+      effect: l.templates ? `${l.templates === 1 ? 'A template uses' : `${l.templates} templates use`} it, so it is archived: those keep being drawn in it, and no other template can choose it.` : 'No template uses it: it is deleted.',
     });
     if (!ok) return;
     remove.mutate(undefined, {

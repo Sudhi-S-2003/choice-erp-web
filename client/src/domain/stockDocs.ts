@@ -5,6 +5,7 @@ import type { StockDoc, StockDocKind, StockDocLine, StockDocReason } from '../ty
 export const STOCK_DOC_REASON_LABEL: Record<StockDocReason, string> = {
   PICK_SHORTAGE: 'Short at picking',
   COUNT_VARIANCE: 'Stock count variance',
+  COUNTER_SHORTFALL: 'Sold at the counter beyond the book stock',
   SHORT_FOUND: 'Less on the rack than the books',
   EXCESS_FOUND: 'More on the rack than the books',
   BATCH_CORRECTION: 'Wrong batch entered',

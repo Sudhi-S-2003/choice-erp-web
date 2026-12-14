@@ -1,38 +1,41 @@
 // Make a custom role, or change which permissions a role holds (POST /admin/roles, PUT /admin/roles/:id); its name and
-// whether it is in use change here too, each with a reason (0.1.0 M5). The list comes
-// from GET /admin/permissions, the live catalogue, with what the supervisor may grant; a permission they may not grant
-// shows, ticked or not, but cannot change. Saving replaces the role's whole list. Ctrl+A saves; leaving with changes asks.
+// whether it is in use change here too, each with a reason (0.1.0 M5). The list comes from GET /admin/permissions, the live
+// catalogue, with what the supervisor may grant; a permission they may not grant shows, ticked or not, but cannot change.
+// Saving replaces the role's whole list.
+//
+// 13 Dec 2026, redesigned at the owner's request (the old screen put every filter, a chip per area and 129 rows with badges
+// and codes in one column): the role's details apart from its permissions; the permissions in RolePermissionPicker (areas
+// in a rail with tri-state ticks, each area's permissions under their kind, one find row); a bar pinned to the bottom with
+// the count and what is not saved yet; and every save read first in RoleReviewDialog (what is added and removed, area by
+// area, the sensitive ones called out, the people affected). A new role may start from an existing one's permissions.
+// Ctrl+A opens the review (and saves from it); leaving with changes asks.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ChevronDown, MoreHorizontal, SearchX } from 'lucide-react';
-import { useId, useMemo, useState, type FormEvent } from 'react';
+import { ArrowLeft, MoreHorizontal, Undo2 } from 'lucide-react';
+import { useId, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { isApiError, type ApiError } from '../../api/errors';
-import { rolesApi, type CatalogueItem } from '../../api/staff';
+import { rolesApi } from '../../api/staff';
 import { ACCESS } from '../../auth/access';
 import { useSession } from '../../auth/session';
 import { useAllows } from '../../auth/useAccess';
 import { Menu, MENU_BUTTON, type MenuItem } from '../../components/Menu';
 import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
-import { Badge, Button, ButtonKey, Field, EmptyState, ErrorBox, Notice, PageHeader, ResultsRegion, Segmented, Select, SkeletonRows, cx, type Tone } from '../../components/ui';
-import { useAction } from '../../hooks/useAction';
-import { countOf } from '../../lib/format';
-import { scrollIntoViewSmart } from '../../lib/scroll';
-import { formatInstant } from '../../lib/time';
+import { TextArea } from '../../components/TextArea';
+import { Badge, Button, ButtonKey, Field, ErrorBox, Notice, PageHeader, SkeletonRows } from '../../components/ui';
 import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
+import { countOf } from '../../lib/format';
+import { formatInstant } from '../../lib/time';
 import { confirm } from '../../store/confirm';
 import { askReason } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
-import { canGive } from './RolePicker';
 import { RoleNameDialog } from './RoleNameDialog';
+import { RolePermissionPicker } from './RolePermissionPicker';
+import { canGive } from './RolePicker';
+import { RoleReviewDialog } from './RoleReviewDialog';
+import { copyFrom } from './rolePermissions';
 import { withStaffWords } from './words';
-
-const ACTION_WORD: Record<string, string> = { CREATE: 'Create', READ: 'View', UPDATE: 'Change', EXECUTE: 'Do', OVERRIDE: 'Override' };
-const ACTION_TONE: Record<string, Tone> = { CREATE: 'emerald', READ: 'slate', UPDATE: 'amber', EXECUTE: 'indigo', OVERRIDE: 'rose' };
-const KIND_ORDER = ['READ', 'CREATE', 'UPDATE', 'EXECUTE', 'OVERRIDE'];
-type Show = 'ALL' | 'ON' | 'OFF';
-const areaId = (module: string) => `perm-area-${module.replace(/[^A-Za-z0-9]+/g, '-')}`;
 
 export function RoleEditorPage() {
   const { id } = useParams();
@@ -46,18 +49,21 @@ export function RoleEditorPage() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [selected, setSelected] = useState<ReadonlySet<string> | null>(null);
-  const [filter, setFilter] = useState('');
-  const [kind, setKind] = useState('');
-  const [show, setShow] = useState<Show>('ALL');
-  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
+  const [nameProblem, setNameProblem] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [apiError, setApiError] = useState<ApiError | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const nameRef = useRef<HTMLInputElement>(null);
 
-  // The starting selection: what the role holds now (the catalogue's own answer, whatever page it showed). Until the first
-  // tick, the screen shows that; `selected` holds the person's edits only.
+  // The starting selection: what the role holds now (the catalogue's own answer). Until the first tick, the screen shows
+  // that; `selected` holds the person's edits only.
   const start = useMemo(() => new Set(catalogue.data?.selectedCodes ?? []), [catalogue.data]);
   const current = selected ?? start;
-  const changed = useMemo(() => current.size !== start.size || [...current].some((c) => !start.has(c)), [current, start]);
+  const items = useMemo(() => catalogue.data?.items ?? [], [catalogue.data]);
+  const added = useMemo(() => [...current].filter((c) => !start.has(c)).length, [current, start]);
+  const removed = useMemo(() => [...start].filter((c) => !current.has(c)).length, [current, start]);
+  const changed = added + removed > 0;
   const dirty = isNew ? !!(name.trim() || description.trim() || current.size) : changed;
   const allowLeave = useUnsavedGuard(dirty, isNew ? 'this new role' : 'the changes to this role');
 
@@ -69,128 +75,59 @@ export function RoleEditorPage() {
   const editable = mayEdit && (isNew || (info?.editable ?? false));
   const unknown = catalogue.data?.unknownCodes ?? [];
 
-  // The areas and their permissions under the filters: words (name, code, what it allows, area), kind, ticked or not
-  const modules = useMemo(() => {
-    const words = filter.trim().toLowerCase();
-    const groups = new Map<string, CatalogueItem[]>();
-    for (const item of catalogue.data?.items ?? []) {
-      if (words && !`${item.name} ${item.code} ${item.description} ${item.module}`.toLowerCase().includes(words)) continue;
-      if (kind && item.action !== kind) continue;
-      if (show !== 'ALL' && current.has(item.code) !== (show === 'ON')) continue;
-      const list = groups.get(item.module) ?? [];
-      list.push(item);
-      groups.set(item.module, list);
-    }
-    return [...groups.entries()];
-  }, [catalogue.data, filter, kind, show, current]);
-  const total = catalogue.data?.items.length ?? 0;
-  // Each area's whole count (ticked of all), whatever the filters show
-  const areaTotals = useMemo(() => {
-    const m = new Map<string, { on: number; all: number }>();
-    for (const item of catalogue.data?.items ?? []) {
-      const t = m.get(item.module) ?? { on: 0, all: 0 };
-      t.all += 1;
-      if (current.has(item.code)) t.on += 1;
-      m.set(item.module, t);
-    }
-    return m;
-  }, [catalogue.data, current]);
-  const kinds = useMemo(() => [...new Set((catalogue.data?.items ?? []).map((i) => i.action))].sort((a, b) => KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b)), [catalogue.data]);
-  const kindId = useId();
-  const kindOptions = useMemo(() => [{ value: '', label: 'Every kind' }, ...kinds.map((k) => ({ value: k, label: ACTION_WORD[k] ?? k }))], [kinds]);
-  // The phone's area picker: each area shown under the filters, with its whole ticked count under the name
-  const areaPickerId = useId();
-  const areaOptions = useMemo<SelectOption[]>(
-    () =>
-      modules.map(([module]) => {
-        const { on, all } = areaTotals.get(module) ?? { on: 0, all: 0 };
-        return { value: module, label: module, hint: `${on} of ${all} ticked` };
-      }),
-    [modules, areaTotals],
-  );
-  const shownCount = modules.reduce((s, [, items]) => s + items.length, 0);
-  const filtering = !!filter.trim() || !!kind || show !== 'ALL';
-  const clearFilters = () => {
-    setFilter('');
-    setKind('');
-    setShow('ALL');
-  };
-  const allFolded = modules.length > 0 && modules.every(([m]) => folded.has(m));
-  const toggleFold = (module: string, open: boolean) =>
-    setFolded((s) => {
-      const next = new Set(s);
-      if (open) next.add(module);
-      else next.delete(module);
-      return next;
-    });
-  // An area chip opens its group and brings it into view
-  const jumpTo = (module: string) => {
-    setFolded((s) => {
-      const next = new Set(s);
-      next.delete(module);
-      return next;
-    });
-    requestAnimationFrame(() => scrollIntoViewSmart(document.getElementById(`${areaId(module)}-group`), { block: 'start' }));
-  };
-  const added = [...current].filter((c) => !start.has(c)).length;
-  const removed = [...start].filter((c) => !current.has(c)).length;
-
-  const toggle = (code: string, on: boolean) => {
-    setSelected((prev) => {
-      const next = new Set(prev ?? start);
-      if (on) next.add(code);
-      else next.delete(code);
-      return next;
-    });
-  };
-
-  const createRole = useMutation({ mutationFn: () => rolesApi.create({ name: name.trim(), description: description.trim() || undefined, permissionCodes: [...current] }) });
+  const createRole = useMutation({ mutationFn: () => rolesApi.create({ name: name.trim().replace(/\s+/g, ' '), description: description.trim() || undefined, permissionCodes: [...current] }) });
   const saveRole = useMutation({ mutationFn: () => rolesApi.setPermissions(id!, [...current]) });
   const retire = useMutation({ mutationFn: (v: { on: boolean; reason: string }) => (v.on ? rolesApi.reactivate(id!, v.reason) : rolesApi.deactivate(id!, v.reason)) });
-  const [renaming, setRenaming] = useState(false);
 
   const failed = (e: unknown) => {
     if (isApiError(e)) setApiError(withStaffWords(e));
     else toast.error(e);
   };
 
-  const { run: save, busy } = useAction(async () => {
+  /** The form's own checks, then the review. */
+  const review = () => {
     setProblem(null);
     setApiError(null);
     if (isNew) {
-      if (!name.trim()) return setProblem('Give the role a name.');
-      if (!current.size) return setProblem('Tick at least one permission.');
-      try {
+      const missingName = !name.trim();
+      setNameProblem(missingName ? 'Give the role a name.' : null);
+      if (missingName) {
+        nameRef.current?.focus();
+        return;
+      }
+      if (!current.size) return setProblem('Grant at least one permission: tick it in the list below.');
+    } else if (!changed) return;
+    setReviewing(true);
+  };
+
+  const commit = async () => {
+    setApiError(null);
+    try {
+      if (isNew) {
         const created = await createRole.mutateAsync();
         void queryClient.invalidateQueries({ queryKey: ['roles'] });
+        setReviewing(false);
         toast.success(`Role "${created.name}" made. Give it to people from their page.`);
         allowLeave(); // saved: moving to the new role's page is not "leaving without saving"
         navigate(`/admin/roles/${encodeURIComponent(created.id)}`, { replace: true });
-      } catch (e) {
-        failed(e);
+        return;
       }
-      return;
-    }
-    if (!changed) return;
-    const people = role.data?.userCount ?? role.data?.assignedUsers?.length ?? 0;
-    if (people > 0) {
-      const ok = await confirm({
-        title: `Change what ${role.data?.name ?? 'this role'} can do?`,
-        message: `${people} ${people === 1 ? 'person holds' : 'people hold'} this role. Their access changes at their next renewal, within a few minutes, without signing in again.`,
-        confirmLabel: 'Save the role',
-      });
-      if (!ok) return;
-    }
-    try {
       await saveRole.mutateAsync();
       await queryClient.invalidateQueries({ queryKey: ['permissions', id] });
       void queryClient.invalidateQueries({ queryKey: ['roles'] });
       setSelected(null);
+      setReviewing(false);
       toast.success('Role saved.', { key: 'role-saved' });
     } catch (e) {
       failed(e);
     }
-  });
+  };
+  const saving = createRole.isPending || saveRole.isPending;
+  // A change to the ticks answers "Grant at least one permission": the message goes as soon as there is one
+  const pick = (next: Set<string>) => {
+    setSelected(next);
+    if (next.size > 0) setProblem(null);
+  };
 
   // 0.1.0 (M5): the name, and whether it is in use
   const refreshRole = () => {
@@ -218,11 +155,11 @@ export function RoleEditorPage() {
     }
   };
 
-  useKeys('Role', [{ id: 'save', run: () => void save() }], editable);
+  useKeys('Role', [{ id: 'save', run: () => review() }], editable && !reviewing);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    void save();
+    review();
   };
 
   if ((role.isLoading && !isNew) || catalogue.isLoading)
@@ -263,36 +200,30 @@ export function RoleEditorPage() {
 
   return (
     <>
-    {/* The app's own checks say what is missing ("Give the role a name."), never the browser's bubble */}
-    <form noValidate onSubmit={submit}>
-      <Link to="/admin/roles" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800 [@media(pointer:coarse)]:min-h-[44px]">
-        <ArrowLeft className="h-4 w-4" /> Roles
-      </Link>
-      <PageHeader
-        title={title}
-        subtitle={
-          isNew ? (
-            'A custom role: tick what people holding it may do.'
-          ) : (
-            <span className="inline-flex flex-wrap items-center gap-2">
-              <span className="font-mono">{role.data?.code}</span>
-              {role.data?.isCustom ? <Badge tone="violet">Custom</Badge> : <Badge>Standard</Badge>}
-              {r && !r.active && <Badge tone="slate">Deactivated</Badge>}
-              <span>
-                {current.size} of {catalogue.data?.items.length ?? 0} permissions · {role.data?.userCount ?? 0} {role.data?.userCount === 1 ? 'person' : 'people'}
-                {copies > 0 && ` · copied as ${countOf(copies, 'role', 'roles')}`}
+      {/* The app's own checks say what is missing ("Give the role a name."), never the browser's bubble */}
+      <form noValidate onSubmit={submit} className="pb-2">
+        <Link to="/admin/roles" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800 [@media(pointer:coarse)]:min-h-[44px]">
+          <ArrowLeft className="h-4 w-4" /> Roles
+        </Link>
+        <PageHeader
+          eyebrow={isNew ? 'Roles' : r?.isCustom ? 'Custom role' : 'Standard role'}
+          title={title}
+          subtitle={
+            isNew ? (
+              'Name the role, then choose what people holding it may do.'
+            ) : (
+              <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+                {r && !r.active && <Badge tone="slate">Deactivated</Badge>}
+                <span>
+                  {people === 0 ? 'Nobody holds it' : `${countOf(people, 'person holds', 'people hold')} it`}
+                  {copies > 0 && ` · copied as ${countOf(copies, 'role', 'roles')}`}
+                </span>
+                <span className="font-mono text-xs text-slate-400">{r?.code}</span>
               </span>
-            </span>
-          )
-        }
-        actions={
-          <>
-            {editable && (
-              <Button type="submit" busy={busy} busyLabel="Saving…" disabled={!isNew && !changed}>
-                {isNew ? 'Make role' : 'Save'} <ButtonKey>{keyHint('save')}</ButtonKey>
-              </Button>
-            )}
-            {actions.length > 0 && (
+            )
+          }
+          actions={
+            actions.length > 0 ? (
               <Menu
                 label={
                   <span className="inline-flex items-center gap-1.5">
@@ -302,235 +233,193 @@ export function RoleEditorPage() {
                 buttonClassName={MENU_BUTTON}
                 items={actions}
               />
-            )}
-          </>
-        }
-      />
+            ) : undefined
+          }
+        />
 
-      {r && !r.active && (
-        <div className="mb-4">
-          <Notice>
-            Deactivated{r.deactivatedAt ? ` ${formatInstant(r.deactivatedAt)}` : ''}
-            {r.deactivatedBy?.name ? ` by ${r.deactivatedBy.name}` : ''}
-            {r.deactivateReason ? `: ${r.deactivateReason}` : ''}. Nobody can be given this role until it is brought back.
-          </Notice>
-        </div>
-      )}
-      {!editable && info && (
-        <div className="mb-4">
-          <Notice>{info.hasWildcard ? "This is the supervisor's role: it holds every permission and can't be changed." : 'This role holds access you do not have, so you can see it but not change it.'}</Notice>
-        </div>
-      )}
-      {unknown.length > 0 && editable && (
-        <div className="mb-4">
-          <Notice>This role still lists {unknown.length} permission{unknown.length === 1 ? '' : 's'} that no longer exist ({unknown.join(', ')}). Saving drops them.</Notice>
-        </div>
-      )}
-
-      {isNew && (
-        <div className="card mb-4 grid gap-4 p-5 sm:grid-cols-2">
-          <Field label="Name" hint="People see this name. A code is made from it.">
-            <input className="input" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} autoFocus />
-          </Field>
-          <Field label="About (optional)">
-            <input className="input" value={description} maxLength={500} onChange={(e) => setDescription(e.target.value)} />
-          </Field>
-        </div>
-      )}
-
-      {(problem || apiError) && (
-        <div className="mb-4">
-          <ErrorBox error={apiError}>{problem ?? undefined}</ErrorBox>
-        </div>
-      )}
-
-      {/* Find: words, what is ticked, and the kind of action; the areas below jump to their group */}
-      <section className="card mb-4 space-y-3 p-4" aria-label="Find a permission">
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="min-w-[14rem] flex-1">
-            <span className="label">
-              Find a permission <kbd className="kbd ml-1">{keyHint('filter')}</kbd>
-            </span>
-            <input type="search" className="input" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Name, code or what it allows" data-filter />
-          </label>
-          {/* The label sits beside the field, not around it: a click in the open list must not reach the field again */}
-          <div className="w-full sm:w-auto">
-            <label htmlFor={kindId} className="label">
-              Kind
-            </label>
-            <Select id={kindId} className="sm:w-44" value={kind} onChange={setKind} options={kindOptions} />
-          </div>
-          <div>
-            <span className="label">Show</span>
-            <Segmented<Show>
-              value={show}
-              onChange={setShow}
-              ariaLabel="Show"
-              options={[
-                { value: 'ALL', label: `All · ${total}` },
-                { value: 'ON', label: `Ticked · ${current.size}` },
-                { value: 'OFF', label: `Not ticked · ${Math.max(0, total - current.size)}` },
-              ]}
-            />
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600">
-          <span aria-live="polite">
-            Showing <b className="text-slate-900">{shownCount}</b> of {total} permission{total === 1 ? '' : 's'} in {modules.length} area{modules.length === 1 ? '' : 's'}
-          </span>
-          <span className="flex items-center gap-3">
-            {filtering && (
-              <button type="button" className="font-semibold text-brand-700 hover:underline" onClick={clearFilters}>
-                Clear filters
-              </button>
-            )}
-            {modules.length > 1 && (
-              <button type="button" className="inline-flex min-h-[32px] items-center rounded px-1 font-semibold text-brand-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[44px]" onClick={() => setFolded(allFolded ? new Set() : new Set(modules.map(([m]) => m)))}>
-                {allFolded ? 'Open every area' : 'Fold every area'}
-              </button>
-            )}
-          </span>
-        </div>
-        {modules.length > 1 && (
-          // Phones: one searchable picker (it never holds a value: choosing jumps); from 640 px every area as a chip
-          <div className="sm:hidden">
-            <label htmlFor={areaPickerId} className="label">
-              Jump to an area
-            </label>
-            <SearchSelect id={areaPickerId} value="" placeholder="Choose an area…" options={areaOptions} onChange={(v) => v && jumpTo(v)} className="[@media(pointer:coarse)]:min-h-[48px]" />
-          </div>
-        )}
-        {modules.length > 1 && (
-          <nav aria-label="Areas" className="hidden flex-wrap gap-1.5 sm:flex">
-            {modules.map(([module]) => {
-              const { on, all } = areaTotals.get(module) ?? { on: 0, all: 0 };
-              return (
-                <button
-                  key={module}
-                  type="button"
-                  onClick={() => jumpTo(module)}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[44px]"
-                >
-                  {module}
-                  <span className={cx('rounded-full px-1.5 tabular-nums', on ? 'bg-brand-100 text-brand-800' : 'bg-slate-100 text-slate-500')}>
-                    {on}/{all}
-                  </span>
-                </button>
-              );
-            })}
-          </nav>
-        )}
-      </section>
-      <FilterKey />
-
-      {/* The areas the filters leave keep their place: fewer of them never pull the filters up while someone types */}
-      <ResultsRegion className="space-y-4">
-        {modules.map(([module, items]) => {
-          const grantable = items.filter((i) => i.canGrant && editable);
-          const allOn = grantable.length > 0 && grantable.every((i) => current.has(i.code));
-          const { on, all } = areaTotals.get(module) ?? { on: 0, all: items.length };
-          const open = !folded.has(module);
-          const panel = areaId(module);
-          return (
-            <fieldset key={module} id={`${panel}-group`} className="card scroll-mt-24 overflow-hidden">
-              <legend className="sr-only">{module}</legend>
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
-                <button
-                  type="button"
-                  aria-expanded={open}
-                  aria-controls={panel}
-                  onClick={() => toggleFold(module, open)}
-                  className="flex min-h-[40px] min-w-0 flex-1 items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[48px]"
-                >
-                  <ChevronDown className={cx('h-4 w-4 shrink-0 text-slate-400 transition-transform', !open && '-rotate-90')} aria-hidden />
-                  <h2 className="text-title-sm font-semibold text-slate-900">{module}</h2>
-                  <span className="text-xs tabular-nums text-slate-600">
-                    {on} of {all} ticked
-                  </span>
-                  <span className="ml-1 hidden h-1.5 w-20 overflow-hidden rounded-full bg-slate-200 sm:block" aria-hidden>
-                    <span className="block h-full rounded-full bg-brand-500" style={{ width: `${all ? (on / all) * 100 : 0}%` }} />
-                  </span>
-                </button>
-                {grantable.length > 0 && (
-                  <button
-                    type="button"
-                    className="min-h-[36px] rounded-lg px-2 text-xs font-semibold text-brand-700 hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[44px]"
-                    onClick={() => grantable.forEach((i) => toggle(i.code, !allOn))}
-                  >
-                    {allOn ? 'Untick all here' : 'Tick all here'}
-                  </button>
-                )}
-              </div>
-              {open && (
-                <div id={panel} className="divide-y divide-slate-100">
-                  {items.map((item) => {
-                    const can = editable && item.canGrant;
-                    const ticked = current.has(item.code);
-                    const was = start.has(item.code);
-                    return (
-                      <label key={item.code} className={cx('flex items-start gap-3 px-4 py-3', can ? 'cursor-pointer hover:bg-slate-50' : 'cursor-default', ticked !== was && 'bg-amber-50/60')}>
-                        <input
-                          type="checkbox"
-                          className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-brand-600"
-                          checked={ticked}
-                          disabled={!can}
-                          onChange={(e) => toggle(item.code, e.target.checked)}
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <span className={cx('text-sm font-medium', can ? 'text-slate-900' : 'text-slate-500')}>{item.name}</span>
-                            <Badge tone={ACTION_TONE[item.action] ?? 'slate'}>{ACTION_WORD[item.action] ?? item.action}</Badge>
-                            {ticked !== was && <Badge tone={ticked ? 'emerald' : 'rose'}>{ticked ? 'Added' : 'Removed'}</Badge>}
-                          </span>
-                          <span className="mt-0.5 block break-words text-sm text-slate-600">{item.description}</span>
-                          <span className="mt-0.5 block font-mono text-[11px] text-slate-500 [overflow-wrap:anywhere]">{item.code}</span>
-                          {!item.canGrant && editable && <span className="mt-0.5 block text-xs text-slate-500">You cannot grant this: you do not hold it, or no role may hold it.</span>}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
+        <div className="space-y-6">
+          {(r && !r.active) || (!editable && info) || (unknown.length > 0 && editable) ? (
+            <div className="space-y-3">
+              {r && !r.active && (
+                <Notice>
+                  Deactivated{r.deactivatedAt ? ` ${formatInstant(r.deactivatedAt)}` : ''}
+                  {r.deactivatedBy?.name ? ` by ${r.deactivatedBy.name}` : ''}
+                  {r.deactivateReason ? `: ${r.deactivateReason}` : ''}. Nobody can be given this role until it is brought back.
+                </Notice>
               )}
-            </fieldset>
-          );
-        })}
-        {modules.length === 0 && (
-          <EmptyState
-            compact
-            className="card"
-            icon={SearchX}
-            title="No permission matches"
-            description={filter.trim() ? `Nothing is named or described like "${filter.trim()}" with these filters.` : 'No permission fits these filters.'}
-            actionLabel="Clear filters"
-            onAction={clearFilters}
-          />
-        )}
-      </ResultsRegion>
+              {!editable && info && <Notice>{info.hasWildcard ? "This is the supervisor's role: it holds every permission and can't be changed." : 'This role holds access you do not have, so you can see it but not change it.'}</Notice>}
+              {unknown.length > 0 && editable && (
+                <Notice>
+                  This role still lists {countOf(unknown.length, 'permission', 'permissions')} that no longer exist ({unknown.join(', ')}). Saving drops them.
+                </Notice>
+              )}
+            </div>
+          ) : null}
 
-      {/* What this save changes, pinned to the bottom while there is something to save */}
-      {editable && !isNew && changed && (
-        <div className="sticky bottom-0 z-20 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/95 px-4 py-3 shadow-lift backdrop-blur no-print">
-          <span className="text-sm text-amber-900">
-            <b>{added}</b> added · <b>{removed}</b> removed. Not saved yet.
-          </span>
-          <span className="flex gap-2">
-            <Button variant="secondary" onClick={() => setSelected(null)} disabled={busy}>
-              Undo the changes
-            </Button>
-            <Button type="submit" busy={busy} busyLabel="Saving…">
-              Save the role
-            </Button>
-          </span>
+          {isNew ? (
+            <RoleDetails
+              name={name}
+              description={description}
+              nameProblem={nameProblem}
+              nameRef={nameRef}
+              onName={(v) => {
+                setName(v);
+                if (nameProblem && v.trim()) setNameProblem(null);
+              }}
+              onDescription={setDescription}
+              items={items}
+              current={current}
+              held={held}
+              onStartFrom={pick}
+            />
+          ) : (
+            r?.description && <p className="max-w-3xl text-sm text-slate-600">{r.description}</p>
+          )}
+
+          {problem && <ErrorBox>{problem}</ErrorBox>}
+          {apiError && !reviewing && <ErrorBox error={apiError} />}
+
+          <RolePermissionPicker items={items} start={start} current={current} onChange={pick} editable={editable} isNew={isNew} />
         </div>
+
+        {/* The count and what is not saved yet, pinned to the bottom of the window */}
+        {editable && (
+          <div className="sticky bottom-0 z-20 -mx-1 mt-6 no-print sm:mx-0">
+            {/* One row on every width: the count on the left, the buttons on the right. An edit with nothing changed shows
+                only the count (no grey "save" to read past); on a phone "Undo" is an icon and the key hint goes. */}
+            <div className={`flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5 shadow-lift ring-1 backdrop-blur sm:py-3 ${changed && !isNew ? 'bg-amber-50/95 ring-amber-200' : 'bg-white/95 ring-slate-200'}`}>
+              <p className="min-w-0 text-sm text-slate-700" aria-live="polite">
+                <b className="tabular-nums text-slate-900">{current.size}</b> of {items.length}
+                <span className="hidden sm:inline"> permissions</span> granted
+                {!isNew && changed && (
+                  <span className="block text-amber-900 sm:inline">
+                    <span className="hidden sm:inline"> · </span>
+                    <b className="text-emerald-700">+{added}</b> <b className="text-rose-700">−{removed}</b> not saved yet
+                  </span>
+                )}
+              </p>
+              {(isNew || changed) && (
+                <span className="flex shrink-0 gap-2">
+                  {!isNew && (
+                    <Button variant="secondary" onClick={() => setSelected(null)} disabled={saving} aria-label="Undo changes">
+                      <Undo2 className="h-4 w-4" /> <span className="hidden sm:inline">Undo changes</span>
+                    </Button>
+                  )}
+                  <Button type="submit">
+                    {isNew ? (
+                      <>
+                        <span>
+                          Review<span className="hidden sm:inline"> and make role</span>
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span>
+                          Review<span className="hidden sm:inline"> and save</span>
+                        </span>
+                      </>
+                    )}
+                    <span className="hidden sm:inline">
+                      <ButtonKey>{keyHint('save')}</ButtonKey>
+                    </span>
+                  </Button>
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </form>
+      {reviewing && (
+        <RoleReviewDialog
+          isNew={isNew}
+          roleName={isNew ? name.trim() : (r?.name ?? '')}
+          items={items}
+          start={start}
+          current={current}
+          people={people}
+          busy={saving}
+          error={apiError}
+          onClose={() => setReviewing(false)}
+          onConfirm={() => void commit()}
+        />
       )}
-    </form>
-    {renaming && r && <RoleNameDialog role={r} onClose={() => setRenaming(false)} onSaved={() => void refreshRole()} />}
+      {renaming && r && <RoleNameDialog role={r} onClose={() => setRenaming(false)} onSaved={() => void refreshRole()} />}
     </>
   );
 }
 
-/** Ctrl+F jumps to "Find a permission". */
-function FilterKey() {
-  useKeys('Role permissions', [{ id: 'filter', run: () => document.querySelector<HTMLInputElement>('input[data-filter]')?.focus() }]);
-  return null;
+/**
+ * A new role's name and what it is for, and the role it may start from: that role's permissions are copied (only those
+ * this person may grant), to be changed below.
+ */
+function RoleDetails({
+  name,
+  description,
+  nameProblem,
+  nameRef,
+  onName,
+  onDescription,
+  items,
+  current,
+  held,
+  onStartFrom,
+}: {
+  name: string;
+  description: string;
+  nameProblem: string | null;
+  nameRef: RefObject<HTMLInputElement>;
+  onName: (v: string) => void;
+  onDescription: (v: string) => void;
+  items: Parameters<typeof copyFrom>[1];
+  current: ReadonlySet<string>;
+  held: ReadonlySet<string>;
+  onStartFrom: (codes: Set<string>) => void;
+}) {
+  const fromId = useId();
+  const [from, setFrom] = useState('');
+  const roles = useQuery({ queryKey: ['roles', 'start-from'], queryFn: ({ signal }) => rolesApi.list({ page: 1, limit: 100 }, signal) });
+  const options = useMemo<SelectOption[]>(
+    () =>
+      (roles.data?.items ?? [])
+        .filter((r) => r.active && r.permissions.length > 0 && !r.permissions.includes('*'))
+        .map((r) => ({ value: r.id, label: r.name, hint: `${countOf(r.permissions.length, 'permission', 'permissions')}${canGive(r, held) ? '' : ' · some you cannot grant'}` })),
+    [roles.data, held],
+  );
+  const choose = async (roleId: string) => {
+    const it = roles.data?.items.find((r) => r.id === roleId);
+    if (!it) return;
+    if (current.size > 0) {
+      const ok = await confirm({ title: `Start from ${it.name}?`, message: `The ${countOf(current.size, 'permission', 'permissions')} ticked now are replaced by ${it.name}'s.`, confirmLabel: 'Replace them' });
+      if (!ok) return;
+    }
+    const { codes, skipped } = copyFrom(it.permissions, items);
+    setFrom(roleId);
+    onStartFrom(codes);
+    toast.success(`${countOf(codes.size, 'permission', 'permissions')} copied from ${it.name}.${skipped ? ` ${skipped} left out: you cannot grant them.` : ''}`, { key: 'role-start-from' });
+  };
+  return (
+    <section aria-labelledby={`${fromId}-title`} className="card p-5 sm:p-6">
+      <h2 id={`${fromId}-title`} className="text-title-md font-semibold text-slate-900">
+        Details
+      </h2>
+      <p className="mb-4 text-sm text-slate-600">People see the name wherever roles are chosen.</p>
+      <div className="grid gap-5 lg:grid-cols-2">
+        <div className="space-y-4">
+          <Field label="Name" hint="A code is made from it." problem={nameProblem ?? undefined}>
+            <input ref={nameRef} className="input" value={name} maxLength={100} onChange={(e) => onName(e.target.value)} placeholder="e.g. Night counter cashier" autoComplete="off" data-autofocus />
+          </Field>
+          <Field label="What it is for (optional)">
+            <TextArea value={description} maxLength={500} minRows={2} maxRows={6} onChange={(e) => onDescription(e.target.value)} placeholder="Who should hold it and why" />
+          </Field>
+        </div>
+        <div className="rounded-xl bg-slate-50 p-4 ring-1 ring-inset ring-slate-100">
+          <label htmlFor={fromId} className="label">
+            Start from a role (optional)
+          </label>
+          <SearchSelect id={fromId} value={from} placeholder={roles.isLoading ? 'Loading the roles…' : 'Choose a role to copy…'} options={options} onChange={(v) => v && void choose(v)} />
+          <p className="mt-2 text-xs text-slate-500">Copies that role's permissions as a starting point; change them below. The role you copy from does not change.</p>
+        </div>
+      </div>
+    </section>
+  );
 }

@@ -20,8 +20,8 @@ import { withStaffWords } from './words';
 const rowKey = (r: Role) => r.id;
 const isMuted = (r: Role) => !r.active;
 const PAGE_SIZE = 50;
-/** The table's least width (KeyTable takes no class for its table): the fixed columns plus room for the role's name. */
-const ROLES_TABLE_MIN = '[&_table]:min-w-[63rem]';
+/** The table's least width (KeyTable's `minWidth`): the fixed columns plus room for the role's name. */
+const ROLES_TABLE_MIN = '63rem';
 const KINDS = ['custom', 'system'] as const;
 
 export function RolesPage() {
@@ -153,9 +153,10 @@ export function RolesPage() {
       {/* Everything the list shows takes this place, so a shorter answer never pulls the search up while someone types */}
       <ResultsRegion aria-busy={list.isFetching || undefined}>
         {list.error && <ErrorBox error={withStaffWords(list.error)} />}
-        <div ref={tableWrap} className={ROLES_TABLE_MIN}>
+        <div ref={tableWrap}>
           <KeyTable
             label="Roles"
+            minWidth={ROLES_TABLE_MIN}
             rows={list.data?.items}
             columns={columns}
             rowKey={rowKey}

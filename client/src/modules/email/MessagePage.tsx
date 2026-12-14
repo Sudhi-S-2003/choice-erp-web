@@ -12,9 +12,10 @@ import { isApiError } from '../../api/errors';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { LoadFailed } from '../../components/messages';
 import { Button, Notice, EmptyState, PageHeader, SkeletonForm, Table, TableScroll, TBody, TD, TH, THead, TR, confirm } from '../../components/ui';
-import { CANCELLABLE_STATUSES, EMAIL_STATUS_LABEL, isSecurityCategory, REQUEUABLE_STATUSES, RESENDABLE_STATUSES, type EmailStatus } from '../../domain/email';
+import { CANCELLABLE_STATUSES, EMAIL_STATUS_LABEL, HELD_AT_PROVIDER_NOTE, isSecurityCategory, REQUEUABLE_STATUSES, RESENDABLE_STATUSES, type EmailStatus } from '../../domain/email';
 import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
+import { useRequestKey } from '../../hooks/useRequestKey';
 import { useEmailMessage, useMessageTodayPreview } from '../../hooks/useEmail';
 import { useEmailActions } from '../../hooks/useEmailActions';
 import { formatInstant } from '../../lib/time';
@@ -75,7 +76,10 @@ export default function MessagePage() {
 function MessageActions({ m }: { m: MessageView }) {
   const actor = useActor();
   const email = useEmailActions();
-  const resend = useAction(() => email.resend(m.id));
+  // 0.2.0 part 5-20b (N4): one Idempotency-Key per message on this screen, kept until a resend succeeds, so a retry after a lost
+  // answer (or a second press) answers the first copy instead of sending a second e-mail
+  const resendKey = useRequestKey('resend');
+  const resend = useAction(() => resendKey.run(m.id, (key) => email.resend(m.id, key)));
   const cancel = useAction((reason: string) => email.cancel(m.id, reason));
   const requeue = useAction(() => email.requeue([m.id]));
   if (!actor.can(DESK_ACCESS.emailQueue)) return null;
@@ -87,10 +91,10 @@ function MessageActions({ m }: { m: MessageView }) {
   const onResend = async () => {
     const ok = await confirm({
       title: `Send ${m.messageNo} again?`,
-      message: `The same e-mail, exactly as it went out, goes again to ${m.to ?? 'the same address'} as a new e-mail with its own number.`,
+      message: `The same e-mail, exactly as it went out, goes again to ${m.to ?? 'the same address'} as a new e-mail with its own number.${m.cc.length + m.bcc.length > 0 ? ' Only to that address: its copies (CC and BCC) are not sent again.' : ''}`,
       confirmLabel: 'Send again',
     });
-    if (ok) resend.mutate(undefined, { onSuccess: (r) => toast.success(`${m.messageNo} sent again as ${r.messageNo}.`) });
+    if (ok) resend.mutate(undefined, { onSuccess: (r) => toast.success(r.duplicate ? `${m.messageNo} was already sent again as ${r.messageNo}.` : `${m.messageNo} sent again as ${r.messageNo}.`) });
   };
   const onCancel = async () => {
     const reason = await askNote({
@@ -162,6 +166,8 @@ export function MessageBody({ m, onRefresh, refreshing }: { m: MessageView; onRe
           </Detail>
           {m.replyTo && <Detail label="Reply-to">{m.replyTo}</Detail>}
           <Detail label="To">{m.to ? `${m.customerName ?? ''} <${m.to}>`.trim() : <span className="text-slate-600">{m.customerName ?? 'The recipient'}: no e-mail address</span>}</Detail>
+          {m.cc.length > 0 && <Detail label="CC">{m.cc.join(', ')}</Detail>}
+          {m.bcc.length > 0 && <Detail label="BCC">{m.bcc.join(', ')}</Detail>}
           <Detail label="Made">
             {m.triggeredByName}, {formatInstant(m.createdAt)}
           </Detail>
@@ -179,6 +185,7 @@ export function MessageBody({ m, onRefresh, refreshing }: { m: MessageView; onRe
           {m.sentAt && <Detail label="Sent">{formatInstant(m.sentAt)}</Detail>}
           {m.deliveredAt && <Detail label="Delivered">{formatInstant(m.deliveredAt)}</Detail>}
           {m.deliveryDetails && <Detail label="Mail server">{m.deliveryDetails}</Detail>}
+          {m.status === 'HELD_AT_PROVIDER' && <Detail label="Held">{HELD_AT_PROVIDER_NOTE}</Detail>}
           <Detail label="Attempts">
             {m.attempts}
             {m.nextAttemptAt && ` · next ${formatInstant(m.nextAttemptAt)}`}

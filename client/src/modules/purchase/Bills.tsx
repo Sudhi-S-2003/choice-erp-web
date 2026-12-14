@@ -8,6 +8,8 @@
 // A payer without the rate permissions reads bills without their lines' rates and amounts: a dash there.
 // 27 Nov 2026: the filters live in the address (?q=, ?status=, ?from=&to= bill date, ?dueFrom=&dueTo=), so Back from a bill
 // keeps the view; the status is chips in the one filter bar ("All" first), with the count under it.
+// 0.2.0 step 2a-2: the list pages by cursor (useServerList: the cursor, sort and size in the address too) and sorts on the server
+// by entry, bill date or due date where the dates set serve it.
 import { AlertTriangle, Ban, CheckCircle2, FileCheck2, ReceiptText } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useKeys } from '../../keyboard/useKeys';
@@ -16,6 +18,7 @@ import { countOf, shortName } from '../../lib/format';
 import { DocumentTotals, TotalRow } from '../../components/DocumentTotals';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
 import { ErrorBox, LoadFailed, Notice } from '../../components/messages';
+import { HistoryPanel } from '../../components/HistoryPanel';
 import { Pagination } from '../../components/Pagination';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
@@ -24,11 +27,12 @@ import { Badge, Button, DateField, EmptyState, Modal, NumberInput, PageHeader, R
 import { VirtualList, blockSpacer, tableSpacer } from '../../components/VirtualList';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useBillPreview, useBillingLookups, useExpectedBillLines, useSupplierBill, useUnbilledGrns } from '../../hooks/useApi';
+import { useAction, useBillPreview, useLookupsFor, useExpectedBillLines, useSupplierBill, useUnbilledGrns } from '../../hooks/useApi';
 import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useSettled } from '../../hooks/usePagedLists';
-import { usePageState } from '../../hooks/usePager';
-import { oneOf, range, text, useListFilters } from '../../hooks/useListFilters';
+import { useServerList } from '../../hooks/useServerList';
+import { servedSort } from '../../hooks/servedSort';
+import { oneOf, range, text } from '../../hooks/useListFilters';
 import { withParam } from '../../domain/listParams';
 import { supplierPick, useBillCount, useBillPage, useSupplierSearch } from '../../hooks/usePurchaseLists';
 import { usePurchaseActions } from '../../hooks/usePurchaseActions';
@@ -36,15 +40,24 @@ import { formatINR, formatQty } from '../../lib/format';
 import { formatRate, PURCHASE_RATE_STEP, purchaseRateProblem, sameRate } from '../../lib/rate';
 import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 import { isRangeSet } from '../../components/DateRangeField';
-import type { BillBody, BillFilter, CostRule } from '../../api/procurement';
-import type { BillView, ExpectedLine } from '../../domain/payables';
+import { BILL_SORTS, billSortsServed, type BillBody, type BillFilter, type CostRule } from '../../api/procurement';
+import { isFromTally, type BillView, type ExpectedLine } from '../../domain/payables';
 import { costRuleRefusal, costRulesReady, savedRuleWords, withCostRules, type BillCostQuestion, type CostChoices } from '../../domain/costRule';
 import { CostRuleQuestions } from './CostRuleQuestions';
 import { toast } from '../../store/toast';
 import { BillStatusBadge } from './shared';
 import { expectedLinesKey, GST_RATE_CHOICES, linesFromExpected } from './purchaseRules';
 import { askNote } from '../../store/noteDialog';
+import { confirmFinal } from '../../store/confirm';
+import { billCancelReview, billEntryReview } from './finalReviews';
 import { TallyChip } from '../../components/TallyChip';
+import { TALLY_STANDINGS, tallyFacet } from '../../components/tallyFilter';
+import { TallyRequestNote } from '../../components/TallyRequestNote';
+import { canWithdraw, mayRequestCancel, PROVEN_IN_T0 } from '../../domain/tallyRequest';
+import { useTallyRequestActions } from '../../hooks/useTallyRequestActions';
+import { useTallyWithdraw } from '../../hooks/useTallyWithdraw';
+import { DocNo } from '../../components/DocNo';
+import { docNoText, numberOr } from '../../lib/docNo';
 
 type Filter = BillFilter;
 
@@ -78,7 +91,7 @@ const FILTERS = ['TO_PAY', 'OVERDUE', 'AWAITING_SUPERVISOR', 'ALL'] as const sat
 
 export default function Bills() {
   const [params, setParams] = useSearchParams();
-  const f = useListFilters({ q: text(), status: oneOf(FILTERS), billed: range('from', 'to'), due: range('dueFrom', 'dueTo') });
+  const f = useServerList({ filters: { q: text(), status: oneOf(FILTERS), billed: range('from', 'to'), due: range('dueFrom', 'dueTo'), tally: oneOf(TALLY_STANDINGS) }, sorts: BILL_SORTS, sort: { by: 'createdAt', order: 'desc' } });
   const filter: Filter = f.values.status || 'TO_PAY';
   const setFilter = (v: Filter) => f.set('status', v === 'TO_PAY' ? '' : v);
   const search = f.values.q;
@@ -86,21 +99,24 @@ export default function Bills() {
   const actor = useActor();
   const tableBox = useRef<HTMLDivElement>(null);
   const cardBox = useRef<HTMLDivElement>(null);
-  // The search goes to the server once typing pauses; a new filter or search opens on page 1
+  // The search goes to the server once typing pauses; a new filter, search, sort or size opens on page 1 (no cursor)
   const settled = useSettled(search.trim());
   // Overdue is "due before today", the business day on this device
   const today = businessToday();
   // One page from the server with the filter and its search; each chip counts its own filter
   // Bill date and due date ranges go to the server too (the service sorts by them), and count in every chip
-  const { billed, due } = f.values;
-  const dates = { from: billed.from, to: billed.to, dueFrom: due.from, dueTo: due.to };
-  const pages = usePageState(`${filter}|${settled}|${billed.from}~${billed.to}|${due.from}~${due.to}`);
-  const active = useBillPage({ page: pages.page, limit: pages.pageSize, filter, today, search: settled, ...dates });
+  const { billed, due, tally } = f.values;
+  const dates = { tally, from: billed.from, to: billed.to, dueFrom: due.from, dueTo: due.to };
+  // Bill or due dates narrow the sorts the route serves to their own column (billSortsServed), the Tally status alone to the time
+  // made: the sort sent is one of them
+  const dated = isRangeSet(billed) || isRangeSet(due);
+  const sort = servedSort(f, tally && !dated ? (['createdAt'] as const) : billSortsServed({ billed: isRangeSet(billed), due: isRangeSet(due) }));
+  const active = useBillPage({ ...f.query, sortBy: sort.sortBy, sortOrder: sort.sortOrder, filter, today, search: settled, ...dates });
   const toPayCount = useBillCount('TO_PAY', today, settled, dates).data;
   const overdueCount = useBillCount('OVERDUE', today, settled, dates).data;
   const supervisorCount = useBillCount('AWAITING_SUPERVISOR', today, settled, dates).data;
   const allCount = useBillCount('ALL', today, settled, dates).data;
-  const view = { rows: active.data?.rows ?? NO_BILLS, bar: { page: pages.page, pageSize: pages.pageSize, total: active.data?.total ?? 0, more: active.data?.capped, onPageChange: pages.setPage, onPageSizeChange: pages.setPageSize } };
+  const view = { rows: active.data?.rows ?? NO_BILLS, counted: f.count(active.data) };
   // An older purchase service does not know To pay and Overdue yet
   const unsupported = active.data?.unsupported === true;
   const loading = active.isLoading;
@@ -133,6 +149,7 @@ export default function Bills() {
           { id: 'billed', label: 'Bill date', value: billed, onChange: (r) => f.set('billed', r), max: today },
           { id: 'due', label: 'Due date', value: due, onChange: (r) => f.set('due', r), lookAhead: true },
         ]}
+        filters={[tallyFacet(tally, (t) => f.set('tally', t))]}
         chips={{
           id: 'status',
           label: 'Status',
@@ -147,7 +164,7 @@ export default function Bills() {
             { value: 'AWAITING_SUPERVISOR', label: 'Awaiting supervisor', count: supervisorCount ?? null },
           ],
         }}
-        count={{ total: loading || unsupported ? null : active.data?.total, capped: active.data?.capped, noun: ['bill', 'bills'] }}
+        count={{ total: loading || unsupported ? null : view.counted.total, capped: view.counted.capped, noun: ['bill', 'bills'] }}
         keysName="Supplier bills"
       />
       {/* The results keep their place while the search or the filter changes: the filter bar never moves */}
@@ -161,14 +178,16 @@ export default function Bills() {
         ) : loading ? (
           <SkeletonTable columns={7} rows={8} widths={[1.3, 2, 1.1, 1.1, 1.1, 1.1, 1.3]} label="Loading supplier bills…" />
         ) : view.rows.length === 0 ? (
-          isRangeSet(billed) || isRangeSet(due) || settled ? (
+          dated || tally || settled ? (
             // A search or a date narrows it: one Clear filters for all of them (it offered only "Clear the dates" with both)
             <FilteredEmpty
               filtered
               noun={EMPTY[filter].noun}
               onClear={f.clear}
               hint={
-                isRangeSet(billed) || isRangeSet(due)
+                tally
+                  ? 'Choose another Tally status, or clear the filters.'
+                  : dated
                   ? "Bill date is the date on the supplier's bill; due date is when it is to be paid. Choose other dates, or clear the filters."
                   : "Search looks at our bill ref, the supplier's bill number and the supplier's name and code. Check the spelling, or clear the filters."
               }
@@ -195,8 +214,8 @@ export default function Bills() {
                     <li {...measure} className="pb-2">
                       <button type="button" onClick={() => open(b)} className="card block min-h-[48px] w-full p-4 text-left hover:bg-brand-50/40">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-mono text-[13px] font-semibold">{b.billRef}</span>
-                          <BillStatusBadge status={b.status} />
+                          <span className="text-[13px] font-semibold"><DocNo no={b.billRef} origin={b.origin} short /></span>
+                          <BillStatusBadge status={b.status} origin={b.origin} />
                         </div>
                         <div className="mt-1 break-words font-medium text-slate-900">{b.supplier.name}</div>
                         <div className="mt-0.5 text-xs text-slate-600">
@@ -217,10 +236,16 @@ export default function Bills() {
             <TableScroll label="Supplier bills" stickyFirst className="card hidden md:block" scrollRef={tableBox}>
               <Table className="min-w-[940px]">
                 <THead tint="cash">
-                  <TH width="9rem">Ref</TH>
+                  <TH width="9rem" {...sort.th('createdAt')}>
+                    Ref
+                  </TH>
                   <TH>Supplier · bill no.</TH>
-                  <TH width="7rem">Bill date</TH>
-                  <TH width="7rem">Due</TH>
+                  <TH width="7rem" {...sort.th('billDate')}>
+                    Bill date
+                  </TH>
+                  <TH width="7rem" {...sort.th('dueDate')}>
+                    Due
+                  </TH>
                   <TH numeric width="8rem">
                     Total
                   </TH>
@@ -234,7 +259,7 @@ export default function Bills() {
                     {(b, measure) => (
                       <TR {...measure} onOpen={() => open(b)}>
                         <TD nowrap className="font-mono text-[13px] font-semibold">
-                          {b.billRef}
+                          <DocNo no={b.billRef} origin={b.origin} short />
                           <div>
                             <TallyChip kind="PURCHASE" docId={b.id} />
                           </div>
@@ -254,7 +279,7 @@ export default function Bills() {
                           {b.pending > 0 ? formatINR(b.pending) : <span className="font-normal text-slate-600">paid</span>}
                         </TD>
                         <TD nowrap>
-                          <BillStatusBadge status={b.status} />
+                          <BillStatusBadge status={b.status} origin={b.origin} />
                         </TD>
                       </TR>
                     )}
@@ -262,7 +287,7 @@ export default function Bills() {
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination {...view.bar} noun="bills" loading={refreshing} />
+            <Pagination {...f.bar(active.data, refreshing)} noun="bills" />
           </div>
         )}
       </ResultsRegion>
@@ -274,7 +299,10 @@ export default function Bills() {
 
 const diff = (a: number, b: number) => Math.abs(a - b) > 0.0005;
 
-/** One bill: the row on the page while the bill itself is read (it carries the payments the list leaves out), else read by id. */
+/**
+ * One bill: the row on the page heads it while the bill itself is read (it carries the lines and the payments the list leaves out),
+ * else read by id. The lines are the read bill's only (Q15).
+ */
 export function BillModal({ billId, listed, onClose }: { billId: string | null; listed: BillView | null; onClose: () => void }) {
   const actor = useActor();
   const purchase = usePurchaseActions();
@@ -282,6 +310,8 @@ export function BillModal({ billId, listed, onClose }: { billId: string | null; 
   const bill = full?.id === billId ? full : listed?.id === billId ? listed : null;
   const accept = useAction((note: string) => purchase.acceptBill(bill!.id, note, actor.id));
   const cancel = useAction((note: string) => purchase.cancelBill(bill!.id, note, actor.id));
+  const tally = useTallyRequestActions();
+  const withdraw = useTallyWithdraw(tally.withdrawBill);
   if (!billId) return null;
   if (!bill) {
     return (
@@ -290,15 +320,18 @@ export function BillModal({ billId, listed, onClose }: { billId: string | null; 
       </Modal>
     );
   }
-  const canAccept = actor.can(DESK_ACCESS.billAcceptDifference) && (bill.status === 'AWAITING_ACCEPTANCE' || bill.status === 'NOTED');
-  const canCancel = actor.heldCan(DESK_ACCESS.billWork) && bill.status !== 'CANCELLED' && bill.status !== 'OPENING' && bill.pending === bill.total;
+  // A bill brought in from Tally has no difference to accept: no order or receiving note in the app (19 Dec 2026, M-10)
+  const canAccept = actor.can(DESK_ACCESS.billAcceptDifference) && (bill.status === 'AWAITING_ACCEPTANCE' || bill.status === 'NOTED') && !isFromTally(bill);
+  // 0.2.0 piece 13a (TALLY-NUMBERS-AND-IDS section 7): the Purchase voucher's Cancel is not proven on the local Tally in T0, so
+  // Cancel bill stays hidden until it is (PROVEN_IN_T0). A cancel already asked (through the API) still shows, with its Withdraw.
+  const canCancel = PROVEN_IN_T0.supplierBillCancel && mayRequestCancel(bill) && actor.heldCan(DESK_ACCESS.billWork) && bill.status !== 'CANCELLED' && bill.status !== 'OPENING' && bill.pending === bill.total;
   const seePayments = actor.can(DESK_ACCESS.paymentsView);
   return (
     <Modal
       open
       onClose={onClose}
       size="xl"
-      title={<span className="flex flex-wrap items-center gap-2">{`${bill.billRef} · ${bill.supplier.name}`}<TallyChip kind="PURCHASE" docId={bill.id} /></span>}
+      title={<span className="flex flex-wrap items-center gap-2"><DocNo no={bill.billRef} origin={bill.origin} />{` · ${bill.supplier.name}`}<TallyChip kind="PURCHASE" docId={bill.id} /></span>}
       subtitle={`Supplier bill ${bill.supplierBillNo} of ${formatBusinessDate(bill.billDate)} · due ${formatBusinessDate(bill.dueDate)} · ${bill.grns.map((g) => `${g.grnNo} (${g.poNo})`).join(', ')}`}
       footer={
         <>
@@ -309,8 +342,8 @@ export function BillModal({ billId, listed, onClose }: { billId: string | null; 
               busy={cancel.isPending}
               busyLabel="Cancelling…"
               onClick={async () => {
-                const note = await askNote({ title: `Cancel ${bill.billRef}?`, message: 'Its receiving notes can be billed again.', label: 'Why is it cancelled?', confirmLabel: 'Cancel bill', tone: 'danger' });
-                if (note) cancel.mutate(note, { onSuccess: () => (toast.info(`${bill.billRef} cancelled; its receiving notes can be billed again.`), onClose()) });
+                const note = await askNote({ title: `Cancel ${numberOr(bill.billRef, 'the bill')}?`, message: 'Its receiving notes can be billed again.', label: 'Why is it cancelled?', confirmLabel: 'Cancel bill', tone: 'danger', review: billCancelReview(bill) });
+                if (note) cancel.mutate(note, { onSuccess: () => (toast.info(`${numberOr(bill.billRef, 'The bill')} cancelled; its receiving notes can be billed again.`), onClose()) });
               }}
             >
               <Ban className="h-4 w-4" /> Cancel bill
@@ -322,8 +355,8 @@ export function BillModal({ billId, listed, onClose }: { billId: string | null; 
               busy={accept.isPending}
               busyLabel="Accepting…"
               onClick={async () => {
-                const note = await askNote({ title: `Accept the difference on ${bill.billRef}?`, message: 'The bill can then be paid as billed.', label: 'Why is the difference accepted?', confirmLabel: 'Accept difference', tone: 'success' });
-                if (note) accept.mutate(note, { onSuccess: () => toast.success(`${bill.billRef}: difference accepted; it can be paid.`) });
+                const note = await askNote({ title: `Accept the difference on ${numberOr(bill.billRef, 'the bill')}?`, message: 'The bill can then be paid as billed.', label: 'Why is the difference accepted?', confirmLabel: 'Accept difference', tone: 'success' });
+                if (note) accept.mutate(note, { onSuccess: () => toast.success(`${numberOr(bill.billRef, 'Bill')}: difference accepted; it can be paid.`) });
               }}
             >
               <CheckCircle2 className="h-4 w-4" /> Accept difference
@@ -332,13 +365,32 @@ export function BillModal({ billId, listed, onClose }: { billId: string | null; 
         </>
       }
     >
+      <TallyRequestNote
+        doc={bill}
+        undone={bill.status === 'CANCELLED'}
+        noun="bill"
+        className="mb-3"
+        withdrawing={withdraw.busyId === bill.id}
+        onWithdraw={
+          actor.heldCan(DESK_ACCESS.billRequestWithdraw) && canWithdraw(bill, withdraw.wasSent(bill.id))
+            ? () => void withdraw.ask({ id: bill.id, noun: 'bill', number: bill.billRef, action: 'CANCEL' })
+            : undefined
+        }
+      />
       <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
-        <BillStatusBadge status={bill.status} />
+        <BillStatusBadge status={bill.status} origin={bill.origin} />
         <span className="text-slate-600">
           Total {formatINR(bill.total)} · to pay <b>{formatINR(bill.pending)}</b> · input {bill.isInterState ? `IGST ${formatINR(bill.igstAmount)}` : `CGST ${formatINR(bill.cgstAmount)} + SGST ${formatINR(bill.sgstAmount)}`}
         </span>
       </div>
-      <BillLinesTable lines={bill.lines.map((l) => ({ ...l, name: l.item.name, precision: l.item.uomPrecision }))} />
+      {/* The lines come from the bill read by id (GET /payables/bills/:id, 0.2.0 step 5-20a Q15), never from the list row */}
+      {full?.id === billId ? (
+        <BillLinesTable lines={full.lines.map((l) => ({ ...l, name: l.item.name, precision: l.item.uomPrecision }))} />
+      ) : error ? (
+        <LoadFailed error={error} onRetry={refetch} what="the bill's lines" />
+      ) : (
+        <SkeletonTable columns={5} rows={3} tableOnly label="Loading the bill's lines…" />
+      )}
       {bill.flagTexts.length > 0 && (
         <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           <div className="flex items-center gap-2 font-semibold">
@@ -365,24 +417,32 @@ export function BillModal({ billId, listed, onClose }: { billId: string | null; 
             <div key={p.id} className="flex justify-between border-t border-slate-100 py-1.5">
               {seePayments ? (
                 <Link to={`/purchase/payments?pay=${p.id}`} className="font-mono text-brand-700 hover:underline">
-                  {p.voucherNo}
+                  {docNoText(p.voucherNo)}
                 </Link>
               ) : (
-                <span className="font-mono">{p.voucherNo}</span>
+                <span className="font-mono">{docNoText(p.voucherNo)}</span>
               )}
               <span className="tabular-nums">
+                {p.status === 'REVERSED' && (
+                  <Badge tone="rose" className="mr-2">
+                    Reversed
+                  </Badge>
+                )}
                 {formatINR(p.amount)} · {formatInstant(p.createdAt)}
               </span>
             </div>
           ))}
         </div>
       )}
+      {/* 0.2.0 part 5-20b: the bill's trail (the 3-way check, purchase reports or payments); amounts "[amount hidden]" without the bill's rates */}
+      <HistoryPanel of={{ kind: 'bill', id: bill.id }} className="mt-4 rounded-xl border border-slate-200 p-4" />
     </Modal>
   );
 }
 
 interface LineRow {
-  poLineId: string;
+  /** Null on a saved bill brought in from Tally: it has no order. */
+  poLineId: string | null;
   name: string;
   precision: number;
   /** S3 A6: a saved line's cost rule and its reason (null before 0.1.0); absent on the entry form's preview. */
@@ -427,8 +487,8 @@ function BillLinesTable({ lines }: { lines: LineRow[] }) {
           <TH numeric>Line total</TH>
         </THead>
         <TBody>
-          {lines.map((l) => (
-            <TR key={l.poLineId}>
+          {lines.map((l, i) => (
+            <TR key={l.poLineId ?? `line-${i}`}>
               <TD className="min-w-[12rem]">
                 <div className="font-medium text-slate-900">{l.name}</div>
                 <RuleNote rule={l.costRule ?? null} reason={l.costRuleReason ?? null} />
@@ -451,7 +511,6 @@ const PREVIEW_PAUSE_MS = 400;
 /** Enter a supplier bill: choose the receiving notes, key in the billed lines, see the 3-way check live. */
 function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const actor = useActor();
-  const lookups = useBillingLookups();
   const [supplierId, setSupplierId] = useState('');
   const [supplierLabel, setSupplierLabel] = useState('');
   // The supplier picker searches the server (name, code or GSTIN), one page of matches per pause in typing
@@ -465,6 +524,8 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
   const [costChoices, setCostChoices] = useState<CostChoices>({});
   const { data: unbilled = [], isLoading: unbilledLoading, error: unbilledError, refetch: refetchUnbilled } = useUnbilledGrns(supplierId);
   const { data: expected = NO_LINES, error: expectedError, refetch: refetchExpected } = useExpectedBillLines(supplierId, grnIds);
+  // The expected lines' items named by id (0.2.0 B2: no item directory)
+  const lookups = useLookupsFor({ items: expected.map((e) => e.itemId) }, ['items']);
   // The billed lines start again only when the expected set itself changes: a refresh of the shared lookups gives the same
   // set a new object, and must not wipe the figures typed
   const expectedKey = expectedLinesKey(expected);
@@ -511,6 +572,31 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
   /** An item's name: from the expected lines the service sent (they carry it), else the catalogue. */
   const itemLabel = (itemId: string) => expected.find((e) => e.itemId === itemId)?.itemName ?? lookups.items?.get(itemId)?.name ?? 'an item';
   const grnsWaiting = !!supplierId && grnIds.length > 0 && expected.length === 0;
+  const ready = !!head.no.trim() && !!check && !checkError && !expectedError && !checking && !rateRefused && rulesReady;
+  // D2-50: the review opens only when the bill is ready (the button's own checks); the bill goes to Tally as a Purchase
+  // voucher. Procurement takes no request key here: a second entry of the same supplier bill number is refused (DUPLICATE_DOC)
+  const enterNow = async () => {
+    if (!ready || !check) return;
+    await confirmFinal({
+      ...billEntryReview({
+        supplierName: supplierLabel || 'the supplier',
+        supplierBillNo: head.no.trim(),
+        billDate: head.date,
+        check,
+        grnNos: unbilled.filter((g) => grnIds.includes(g.id)).map((g) => g.grnNo),
+        lines: expected.map((e) => ({ name: itemLabel(e.itemId), qty: Number(lines[e.poLineId]?.qty) || 0, rate: Number(lines[e.poLineId]?.rate) || 0, gstRate: lines[e.poLineId]?.gstRate ?? e.expectedGstRate, precision: lookups.items?.get(e.itemId)?.uomPrecision })),
+      }),
+      send: () =>
+        enter.mutateAsync(undefined, {
+          onSuccess: (b) => {
+            toast[b.status === 'AWAITING_ACCEPTANCE' ? 'warning' : 'success'](
+              `${numberOr(b.billRef, 'Bill')} entered${b.status === 'AWAITING_ACCEPTANCE' ? ' — differences wait for the supervisor' : b.status === 'NOTED' ? ' with your note on the differences' : ': matches the PO and receipts'}.`,
+            );
+            onClose();
+          },
+        }),
+    });
+  };
 
   return (
     <Modal
@@ -525,19 +611,10 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
             Close
           </Button>
           <Button
-            disabled={!head.no.trim() || !check || !!checkError || !!expectedError || checking || rateRefused || !rulesReady}
+            disabled={!ready}
             busy={enter.isPending}
             busyLabel="Entering…"
-            onClick={() =>
-              enter.mutate(undefined, {
-                onSuccess: (b) => {
-                  toast[b.status === 'AWAITING_ACCEPTANCE' ? 'warning' : 'success'](
-                    `${b.billRef} entered${b.status === 'AWAITING_ACCEPTANCE' ? ' — differences wait for the supervisor' : b.status === 'NOTED' ? ' with your note on the differences' : ': matches the PO and receipts'}.`,
-                  );
-                  onClose();
-                },
-              })
-            }
+            onClick={() => void enterNow()}
           >
             <FileCheck2 className="h-4 w-4" /> Enter bill
           </Button>

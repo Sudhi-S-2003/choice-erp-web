@@ -11,7 +11,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS } from './endpoints';
-import { PageMetaSchema, totalOf } from './paging';
+import { PageMetaSchema } from './paging';
 
 const text = z.string().nullish();
 const num = z.number().nullish();
@@ -44,7 +44,12 @@ const DiscrepancySchema = z.object({
   verifiedAt: z.string(),
 });
 export type ApiDiscrepancy = z.infer<typeof DiscrepancySchema>;
-const DiscrepancyPageSchema = z.object({ items: z.array(DiscrepancySchema), pagination: PageMetaSchema });
+// Page 1 numbered (the count); a page read by cursor has no total (0.2.0 step 2a-2)
+const DiscrepancyPageSchema = z.object({
+  items: z.array(DiscrepancySchema),
+  pagination: z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null(), totalCapped: z.boolean().optional() })]),
+  nextCursor: text,
+});
 
 export interface DiscrepancyFilters {
   reason?: DiscrepancyReason | '';
@@ -54,26 +59,33 @@ export interface DiscrepancyFilters {
   to?: string;
 }
 
+/** One page asked by cursor (0.2.0 step 2a-2): page 1 sends neither a page nor a cursor, a later page its cursor only. */
+export interface DiscrepancyAsk {
+  cursor?: string;
+  limit: number;
+  sortOrder?: 'asc' | 'desc';
+}
+
 /** The query the service takes: only what is set, the search trimmed (SearchText: at most 100, no control characters). */
-export const discrepancyQuery = (f: DiscrepancyFilters, page: number, limit: number) => {
+export const discrepancyQuery = (f: DiscrepancyFilters, p: DiscrepancyAsk) => {
   const search = f.search?.trim() ?? '';
   return {
-    page: Math.max(1, page),
-    limit: Math.min(Math.max(1, limit), 100),
+    ...(p.cursor && { cursor: p.cursor }),
+    limit: Math.min(Math.max(1, p.limit), 100),
     reason: f.reason || undefined,
     godownId: f.godownId || undefined,
     search: lookupCode(search) || undefined,
     from: f.from || undefined,
     to: f.to || undefined,
     sortBy: 'verifiedAt' as const,
-    sortOrder: 'desc' as const,
+    sortOrder: p.sortOrder ?? ('desc' as const),
   };
 };
 
-/** GET /inventory/discrepancies: one page, newest first, with the total. */
-export async function listDiscrepancies(f: DiscrepancyFilters, page: number, limit: number, signal?: AbortSignal) {
-  const r = await request(ENDPOINTS.screens010.pickDiscrepancies, { query: discrepancyQuery(f, page, limit), signal, schema: DiscrepancyPageSchema });
-  return { rows: r.items, ...totalOf(r.pagination) };
+/** GET /inventory/discrepancies: one page by cursor, newest first unless asked; page 1 with the total. */
+export async function listDiscrepancies(f: DiscrepancyFilters, p: DiscrepancyAsk, signal?: AbortSignal) {
+  const r = await request(ENDPOINTS.screens010.pickDiscrepancies, { query: discrepancyQuery(f, p), signal, schema: DiscrepancyPageSchema });
+  return { rows: r.items, total: r.pagination.totalItems, capped: r.pagination.totalCapped === true, nextCursor: r.nextCursor ?? null };
 }
 
 // ---------------------------------------------------------------- the code lookup
@@ -91,7 +103,6 @@ const LookupBatchSchema = z.object({
   quarantined: z.number(),
   available: z.number(),
 });
-export type ApiLookupBatch = z.infer<typeof LookupBatchSchema>;
 
 const LookupSchema = z.object({
   id: z.string(),

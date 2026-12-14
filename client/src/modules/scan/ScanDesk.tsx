@@ -10,13 +10,13 @@ import { VirtualList, blockSpacer, tableSpacer } from '../../components/VirtualL
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useOpenScanCount, useScans, type ScanFilter } from '../../hooks/useApi';
-import { usePageState } from '../../hooks/usePager';
+import { useServerList } from '../../hooks/useServerList';
 import { useScanActions } from '../../hooks/useScanActions';
 import { countOf, listCount } from '../../lib/format';
 import { businessToday, formatInstant } from '../../lib/time';
 import { isRangeSet } from '../../components/DateRangeField';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
-import { oneOf, range, useListFilters } from '../../hooks/useListFilters';
+import { oneOf, range } from '../../hooks/useListFilters';
 import { SCAN_DESK, SCAN_STATUS_LABEL } from '../../domain/scan';
 import { useWritesPaused } from '../../store/network';
 import { toast } from '../../store/toast';
@@ -53,6 +53,8 @@ const FILTERS: { value: ScanFilter; label: string }[] = [
 ];
 /** Beside the default "To confirm" (the address leaves it out). */
 const SHOWN = ['CONVERTED', 'DISCARDED', 'ALL'] as const satisfies readonly ScanFilter[];
+/** One order, the service's (ListDocumentsQueryDto): no sort is sent. */
+const SCAN_SORTS = ['createdAt'] as const;
 
 export default function ScanDesk({ kind }: { kind: ScanKind }) {
   const desk = DESK[kind];
@@ -61,14 +63,15 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
   const paused = useWritesPaused();
   const scanActions = useScanActions();
   // Which scans and the two dates in the address (27 Nov 2026: in memory before), in the shared bar
-  const f = useListFilters({ show: oneOf(SHOWN, 'show'), docDate: range('docFrom', 'docTo'), scanned: range() });
+  // 0.2.0 step 2a-2: paged by cursor (useServerList: the cursor and size in the address, a filter change starts again), in the
+  // service's own order (newest first; by the document's date when only that date is asked)
+  const f = useServerList({ filters: { show: oneOf(SHOWN, 'show'), docDate: range('docFrom', 'docTo'), scanned: range() }, sorts: SCAN_SORTS, sort: { by: 'createdAt', order: 'desc' } });
   const filter: ScanFilter = f.values.show || 'OPEN';
-  // Numbered pages from the server (a new filter goes back to page 1); the list polls while a row is being read
+  // The list polls while a row is being read
   // The document's own date (a supplier bill's bill date) and the day it was scanned, both sent to the server
   const { docDate, scanned } = f.values;
   const dated = isRangeSet(docDate) || isRangeSet(scanned);
-  const pages = usePageState(`${filter}|${docDate.from}~${docDate.to}|${scanned.from}~${scanned.to}`);
-  const { data, isLoading, isFetching, error } = useScans(kind, filter, pages.page, pages.pageSize, { invoiceFrom: docDate.from, invoiceTo: docDate.to, from: scanned.from, to: scanned.to });
+  const { data, isLoading, isFetching, error } = useScans(kind, filter, { cursor: f.query.cursor, limit: f.query.limit }, { invoiceFrom: docDate.from, invoiceTo: docDate.to, from: scanned.from, to: scanned.to });
   const refreshing = isFetching && !isLoading && !(data?.rows ?? []).some((r) => r.status === 'READING');
   const { data: open = 0 } = useOpenScanCount(kind);
   const [reading, setReading] = useState<string | null>(null);
@@ -153,7 +156,7 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
             onChange: (v) => choose(v as ScanFilter),
             options: FILTERS.filter((o) => o.value !== 'ALL'),
           }}
-          count={data ? { total: data.total, capped: data.capped, noun: ['scan', 'scans'] } : undefined}
+          count={data ? { ...f.count(data), noun: ['scan', 'scans'] } : undefined}
           onClear={f.clear}
           keysName="Scanned documents"
         />
@@ -181,7 +184,7 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
             <div className="relative">
               <PageLoadingIndicator active={refreshing} />
               <ScanRows rows={rows} base={desk.base} />
-              <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="scans" loading={refreshing} />
+              <Pagination {...f.bar(data, refreshing)} noun="scans" />
             </div>
           )}
         </ResultsRegion>

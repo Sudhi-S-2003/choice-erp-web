@@ -5,7 +5,8 @@
 //   complained get no e-mail; email:outbox_manage lets one get e-mail again, with a reason (DELETE /email/suppressions/:id).
 // - Notice opt-outs (GET /email/opt-outs, PUT /email/opt-outs/:customerId, customer:manage or email:outbox_manage):
 //   customers who stopped notices, by the link in a notice or on their word to staff; invoices and receipts still go.
-// Each list pages on the server; its filters are the service's own.
+// Each list pages on the server by cursor (0.2.0 step 2a-2: useServerList, the cursor and size in the address; each list is a tab
+// of its own, so no prefix), in the service's one order; its filters are the service's own.
 import { AtSign, BellOff, BellRing, MailX, ShieldCheck } from 'lucide-react';
 import { useId, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -14,7 +15,7 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { LoadFailed } from '../../components/messages';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
-import { oneOf, range, text, useListFilters } from '../../hooks/useListFilters';
+import { oneOf, range, text } from '../../hooks/useListFilters';
 import { moreMatches, SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import {
   Badge,
@@ -41,7 +42,7 @@ import { useAppMutation } from '../../hooks/useAppMutation';
 import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useCustomersWithoutEmail, useEmailOptOuts, useEmailSuppressions } from '../../hooks/useEmail';
 import { useEmailActions } from '../../hooks/useEmailActions';
-import { usePageState } from '../../hooks/usePager';
+import { useServerList } from '../../hooks/useServerList';
 import { useKeys } from '../../keyboard/useKeys';
 import { keyHint } from '../../keyboard/keys';
 import { businessToday, formatInstant } from '../../lib/time';
@@ -70,9 +71,14 @@ async function askReason(title: string, message: string, confirmLabel: string, t
 
 // ---------------------------------------------------------------- customers without e-mail
 
+/** The services' one order for each list (the DTOs take no sort). */
+const BY_CUSTOMER = ['customerId'] as const;
+const BY_BLOCKED = ['at'] as const;
+const BY_CHANGE = ['changedAt'] as const;
+
 export function CustomersWithoutEmail() {
-  const pages = usePageState('missing');
-  const { data, isLoading, isFetching, error, refetch } = useCustomersWithoutEmail(pages.page, pages.pageSize);
+  const list = useServerList({ filters: {}, sorts: BY_CUSTOMER, sort: { by: 'customerId', order: 'asc' } });
+  const { data, isLoading, isFetching, error, refetch } = useCustomersWithoutEmail({ cursor: list.query.cursor, limit: list.query.limit });
   const can = useActor().can;
   const refreshing = isFetching && !isLoading;
   return (
@@ -121,7 +127,7 @@ export function CustomersWithoutEmail() {
               </TBody>
             </Table>
           </TableScroll>
-          <Pagination page={pages.page} pageSize={pages.pageSize} total={data.total} more={data.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="customers" loading={refreshing} />
+          <Pagination {...list.bar(data, refreshing)} noun="customers" />
         </div>
       )}
     </ResultsRegion>
@@ -138,15 +144,15 @@ export function BlockedAddresses({ base }: { base: string }) {
   const email = useEmailActions();
   const mayRemove = actor.can(DESK_ACCESS.emailSuppressionRemove);
   // The address, why and the days in the address (27 Nov 2026: in memory before), in the shared bar
-  const f = useListFilters({ q: text(undefined, 100), why: oneOf(REASONS, 'why'), blocked: range() });
+  const f = useServerList({ filters: { q: text(undefined, 100), why: oneOf(REASONS, 'why'), blocked: range() }, sorts: BY_BLOCKED, sort: { by: 'at', order: 'desc' } });
   const reason = f.values.why || null;
   const typed = f.values.q;
   const search = useDebouncedValue(typed.trim());
   const { from, to } = f.values.blocked;
   const [today] = useState(() => businessToday());
   const filters = useMemo(() => ({ reason: reason ?? undefined, search: growingSearch(search), from: from || undefined, to: to || undefined }), [reason, search, from, to]);
-  const pages = usePageState(JSON.stringify(filters));
-  const { data, isLoading, isFetching, error, refetch } = useEmailSuppressions(filters, pages.page, pages.pageSize);
+  const { data, isLoading, isFetching, error, refetch } = useEmailSuppressions(filters, { cursor: f.query.cursor, limit: f.query.limit });
+  const counted = f.count(data);
   const refreshing = isFetching && !isLoading;
   const filtered = !!(reason || search || from || to);
   const clear = f.clear;
@@ -172,7 +178,7 @@ export function BlockedAddresses({ base }: { base: string }) {
           search={{ value: typed, onChange: (v) => f.set('q', v.slice(0, 100)), placeholder: 'Part of the address', label: 'Search the blocked addresses' }}
           dates={[{ id: 'blocked', label: 'Blocked', value: { from, to }, onChange: (r) => f.set('blocked', r), max: today }]}
           chips={{ id: 'why', label: 'Why', value: f.values.why, onChange: (v) => f.set('why', v as SuppressionReason | ''), options: REASONS.map((r) => ({ value: r, label: REASON_LABEL[r] })) }}
-          count={data ? { total: data.pagination.totalItems, capped: data.pagination.totalCapped, noun: ['address', 'addresses'] } : undefined}
+          count={data ? { total: counted.total, capped: counted.capped, noun: ['address', 'addresses'] } : undefined}
           onClear={f.clear}
           keysName="Blocked addresses"
         />
@@ -183,7 +189,7 @@ export function BlockedAddresses({ base }: { base: string }) {
           <LoadFailed error={error} onRetry={refetch} what="the blocked addresses" />
         ) : !data ? (
           <SkeletonTable columns={4} rows={6} widths={[2.4, 1, 1.4, 1]} label="Loading the blocked addresses…" />
-        ) : data.items.length === 0 ? (
+        ) : data.rows.length === 0 ? (
           <EmptyState
             icon={ShieldCheck}
             title={filtered ? 'No blocked address matches these filters' : 'No address is blocked'}
@@ -206,7 +212,7 @@ export function BlockedAddresses({ base }: { base: string }) {
                   )}
                 </THead>
                 <TBody>
-                  {data.items.map((s) => (
+                  {data.rows.map((s) => (
                     <TR key={s.id} className="align-top" hover={false}>
                       <TD>
                         <div className="break-all font-medium text-slate-900">{s.address}</div>
@@ -235,7 +241,7 @@ export function BlockedAddresses({ base }: { base: string }) {
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data.pagination.totalItems} more={data.pagination.totalCapped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="addresses" loading={refreshing} />
+            <Pagination {...f.bar(data, refreshing)} noun="addresses" />
           </div>
         )}
       </ResultsRegion>
@@ -248,13 +254,13 @@ export function BlockedAddresses({ base }: { base: string }) {
 export function NoticeOptOuts() {
   const email = useEmailActions();
   // Which customers and the days in the address (27 Nov 2026: in memory before), in the shared bar
-  const f = useListFilters({ show: oneOf(['out', 'in'] as const, 'show'), changed: range() });
+  const f = useServerList({ filters: { show: oneOf(['out', 'in'] as const, 'show'), changed: range() }, sorts: BY_CHANGE, sort: { by: 'changedAt', order: 'desc' } });
   const state = f.values.show || null;
   const optedOut = state === 'out' ? true : state === 'in' ? false : undefined;
   // Changed between two business days, asked of the server
   const changed = f.values.changed;
-  const pages = usePageState(`${state}|${changed.from}~${changed.to}`);
-  const { data, isLoading, isFetching, error, refetch } = useEmailOptOuts(optedOut, pages.page, pages.pageSize, true, changed);
+  const { data, isLoading, isFetching, error, refetch } = useEmailOptOuts(optedOut, { cursor: f.query.cursor, limit: f.query.limit }, true, changed);
+  const counted = f.count(data);
   const refreshing = isFetching && !isLoading;
   const [stopping, setStopping] = useState(false);
   const change = useAction(({ o, out, why }: { o: { customerId: string; customerName: string }; out: boolean; why: string }) => email.setOptOut(o.customerId, out, why));
@@ -289,7 +295,7 @@ export function NoticeOptOuts() {
             { value: 'in', label: 'Getting notices again' },
           ],
         }}
-        count={data ? { total: data.pagination.totalItems, capped: data.pagination.totalCapped, noun: ['customer', 'customers'] } : undefined}
+        count={data ? { total: counted.total, capped: counted.capped, noun: ['customer', 'customers'] } : undefined}
         onClear={f.clear}
         keysName="Notice opt-outs"
         actions={
@@ -303,7 +309,7 @@ export function NoticeOptOuts() {
           <LoadFailed error={error} onRetry={refetch} what="the notice opt-outs" />
         ) : !data ? (
           <SkeletonTable columns={4} rows={6} widths={[2.2, 1, 2, 1]} label="Loading the notice opt-outs…" />
-        ) : data.items.length === 0 ? (
+        ) : data.rows.length === 0 ? (
           <FilteredEmpty
             filtered={f.active > 0}
             noun="customers"
@@ -324,7 +330,7 @@ export function NoticeOptOuts() {
                   </TH>
                 </THead>
                 <TBody>
-                  {data.items.map((o) => (
+                  {data.rows.map((o) => (
                     <TR key={o.id} className="align-top" hover={false}>
                       <TD>
                         <div className="break-words font-medium text-slate-900">{o.customerName ?? o.customerId}</div>
@@ -346,7 +352,7 @@ export function NoticeOptOuts() {
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data.pagination.totalItems} more={data.pagination.totalCapped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="customers" loading={refreshing} />
+            <Pagination {...f.bar(data, refreshing)} noun="customers" />
           </div>
         )}
       </ResultsRegion>

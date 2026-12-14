@@ -2,7 +2,8 @@
 // cards need (review of 19 Nov 2026: P2, P5, P9). Each list hook sends `page` and `limit` (at most 100) and answers the
 // page's rows with `total`, the server's count of every row matching the filters, so a list never stops at the newest
 // 100 and a count on screen is never the browser's copy. The last page stays on screen while the next loads.
-import type { AlertsPageQuery, ApiAlerts, ApiBatchRow, ApiDamageRow, ApiPickedTask, ApiPickTask, ApiStockDoc, ApiTransfer, PickedQuery, PickingQueueQuery } from '../api/inventory';
+import type { AlertsPageQuery, ApiAlerts, ApiBatchRow, ApiDamagePage, ApiPickedPage, ApiPickTask, ApiStockDocPage, ApiTransfer, PickedQuery, PickingQueueQuery } from '../api/inventory';
+import { cursorPageOf, type CursorPageOf, type ServerListQuery } from './useServerList';
 import { lowStockItemView, pickTaskToOrderView, toAlertsPage, toDamageLog, toItemBatch, toLineBatch, toNearExpiryPage, toPickedRow, toStockDoc, toTransferView, type AlertsPage, type LineBatch, type NearExpiryPageView, type PickedRow } from '../api/inventoryViews';
 import type { ApiNearExpiryPage, ExpiryStage } from '../api/billingStock';
 import type { ApiProductRequest } from '../api/scan';
@@ -10,7 +11,7 @@ import { toProductRequest, type ProductRequestView } from '../api/scanViews';
 import type { DamageLogList, StockDocList } from '../domain/answers';
 import type { TransferView } from '../domain/transfers';
 import type { ItemView, OrderView } from '../domain/views';
-import type { ItemBatch } from '../types';
+import type { ItemBatch, ProductRequestStatus } from '../types';
 import { useSourced } from './useApi';
 import type { PageOf } from './usePagedLists';
 import { totalOf } from '../api/paging';
@@ -77,48 +78,43 @@ export const usePickingQueuePage = (q: Omit<PickingQueueQuery, 'search'> & { sea
  * pick first, with the server's total. A service from before 19 Nov 2026 has no such route: the query fails with its 404
  * ("Cannot GET"), which the screen tells apart (api/errors.ts isMissingRoute) from a real failure.
  */
-export const usePickedPage = (q: Omit<PickedQuery, 'search'> & { search?: string; enabled?: boolean }) =>
-  useSourced<PageOf<PickedRow>, { items: ApiPickedTask[]; total: number; capped?: boolean }>({
+export const usePickedPage = (q: Omit<PickedQuery, 'search' | 'cursor' | 'limit'> & Pick<ServerListQuery, 'cursor' | 'limit'> & { search?: string; enabled?: boolean }) =>
+  useSourced<CursorPageOf<PickedRow>, ApiPickedPage>({
     route: 'GET /inventory/picked',
-    key: ['picked-page', searchOf(q.search) ?? '', q.godownId ?? '', q.itemId ?? '', q.customerId ?? '', q.deliveryRequired ?? '', q.from ?? '', q.to ?? '', q.page, q.limit],
-    live: async (b, signal) => {
-      const r = await b.listPicked({ ...q, limit: limitOf(q.limit), search: searchOf(q.search) }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
+    key: ['picked-page', searchOf(q.search) ?? '', q.godownId ?? '', q.itemId ?? '', q.customerId ?? '', q.deliveryRequired ?? '', q.from ?? '', q.to ?? '', q.cursor ?? '', q.limit],
+    // The route has one order (newest pick first) and takes no sortBy or sortOrder: the cursor and the filters only
+    live: (b, signal) => b.listPicked({ cursor: q.cursor, limit: limitOf(q.limit), godownId: q.godownId, itemId: q.itemId, customerId: q.customerId, deliveryRequired: q.deliveryRequired, search: searchOf(q.search), from: q.from, to: q.to }, signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: r.items.map((t) => toPickedRow(t, lookups)), total: r.total, capped: r.capped }),
+    adapt: (r, lookups) => cursorPageOf(r, (t) => toPickedRow(t, lookups)),
     enabled: q.enabled ?? true,
     keepPrevious: true,
     noRetry: true,
   });
 
-/** GET /inventory/damage-log, one page, newest first. */
-export const useDamagePage = (q: { page: number; limit: number; from?: string; to?: string }) =>
-  useSourced<PageOf<DamageLogList[number]>, { items: ApiDamageRow[]; total: number; capped?: boolean }>({
+/**
+ * GET /inventory/damage-log, one page by cursor (loggedAt, the one sort; the order asked for). `from`/`to` (logged days) and
+ * the other filters the route takes are sent to the server, never applied to fetched rows.
+ */
+export const useDamagePage = (q: ServerListQuery<'loggedAt'> & { from?: string; to?: string }) =>
+  useSourced<CursorPageOf<DamageLogList[number]>, ApiDamagePage>({
     route: 'GET /inventory/damage-log',
-    key: ['damage-page', q.from ?? '', q.to ?? '', q.page, q.limit],
-    live: async (b, signal) => {
-      const r = await b.listDamage({ page: q.page, limit: limitOf(q.limit), sortBy: 'loggedAt', sortOrder: 'desc', from: q.from || undefined, to: q.to || undefined }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
+    key: ['damage-page', q.from ?? '', q.to ?? '', q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listDamage({ cursor: q.cursor || undefined, limit: limitOf(q.limit), sortBy: 'loggedAt', sortOrder: q.sortOrder, from: q.from || undefined, to: q.to || undefined }, signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: r.items.map((d) => toDamageLog(d, lookups)), total: r.total, capped: r.capped }),
+    adapt: (r, lookups) => cursorPageOf(r, (d) => toDamageLog(d, lookups)),
     keepPrevious: true,
   });
 
 /**
- * GET /stock-docs (stock_doc:view), one page of every status, newest first: the godown's latest documents. The value at
- * cost comes back only with pricing:cost_view; a role switch empties the cache, so no role is needed in the key.
+ * GET /stock-docs (stock_doc:view), one page of every status by cursor (createdAt, the one sort): the godown's latest documents.
+ * The value at cost comes back only with pricing:cost_view; a role switch empties the cache, so no role is needed in the key.
  */
-export const useGodownStockDocPage = (q: { page: number; limit: number; actorId: string; from?: string; to?: string }) =>
-  useSourced<PageOf<StockDocList[number]>, { items: ApiStockDoc[]; total: number; capped?: boolean }>({
+export const useGodownStockDocPage = (q: ServerListQuery<'createdAt'> & { actorId: string; tally?: string; from?: string; to?: string }) =>
+  useSourced<CursorPageOf<StockDocList[number]>, ApiStockDocPage>({
     route: 'GET /stock-docs',
-    key: ['stock-docs-latest', q.page, q.limit, q.actorId, q.from ?? '', q.to ?? ''],
-    live: async (b, signal) => {
-      const r = await b.listStockDocs({ page: q.page, limit: limitOf(q.limit), sortBy: 'createdAt', sortOrder: 'desc', from: q.from || undefined, to: q.to || undefined }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
-    adapt: (r) => ({ rows: r.items.map(toStockDoc), total: r.total, capped: r.capped }),
+    key: ['stock-docs-latest', q.sortOrder, q.cursor ?? '', q.limit, q.actorId, q.tally ?? '', q.from ?? '', q.to ?? ''],
+    live: (b, signal) => b.listStockDocs({ cursor: q.cursor || undefined, limit: limitOf(q.limit), sortBy: 'createdAt', sortOrder: q.sortOrder, tally: q.tally || undefined, from: q.from || undefined, to: q.to || undefined }, signal),
+    adapt: (r) => cursorPageOf(r, toStockDoc),
     keepPrevious: true,
   });
 
@@ -143,35 +139,36 @@ export const useTransfer = (id: string | undefined) =>
   });
 
 /**
- * GET /inventory/items, one page by name with the server's search (each word in name, SKU, brand, HSN or code), brand
- * and category, and the total. Each item's batches come from the desk's loaded item master (lookups), which reads every
- * batch with stock; an item not there yet shows none until it loads.
+ * GET /inventory/items, one page by name with the server's search (each word in name, SKU, brand, HSN or code), brand,
+ * category and (0.2.0 B5) `heldIn`: only items with a lot holding something at that godown, and the total. The rows carry no
+ * batches: each card reads its own item's (useItemBatchesEverywhere / useItemBatchesAt), never a master of every batch.
  */
-export const useItemStockPage = (q: { page: number; limit: number; search?: string; brandId?: string; categoryId?: string; showDormant?: boolean; enabled?: boolean }) =>
+export const useItemStockPage = (q: { page: number; limit: number; search?: string; brandId?: string; categoryId?: string; showDormant?: boolean; heldIn?: string; enabled?: boolean }) =>
   useSourced<PageOf<ItemView>, { items: ItemView[]; total: number; capped?: boolean }>({
     route: 'GET /inventory/items',
-    key: ['item-stock-page', searchOf(q.search) ?? '', q.brandId ?? '', q.categoryId ?? '', q.showDormant ?? true, q.page, q.limit],
+    key: ['item-stock-page', searchOf(q.search) ?? '', q.brandId ?? '', q.categoryId ?? '', q.showDormant ?? true, q.heldIn ?? '', q.page, q.limit],
     live: async (b, signal) => {
-      const r = await b.listItemStockPage({ page: q.page, limit: limitOf(q.limit), search: searchOf(q.search), brandId: q.brandId, categoryId: q.categoryId, showDormant: q.showDormant }, signal);
+      const r = await b.listItemStockPage({ page: q.page, limit: limitOf(q.limit), search: searchOf(q.search), brandId: q.brandId, categoryId: q.categoryId, showDormant: q.showDormant, heldIn: q.heldIn }, signal);
       return { items: r.rows.map((i) => ({ ...b.liveItemView(i), batches: [], nextExpiry: null })), total: r.total, capped: r.capped };
     },
-    // The items directory alone (each item's batches); no customers, people or seller block
-    lookups: ['items'],
-    adapt: (r, lookups) => ({
-      rows: r.items.map((i) => {
-        const known = lookups.items?.get(i.id);
-        return known ? { ...i, batches: known.batches, nextExpiry: known.nextExpiry } : i;
-      }),
-      total: r.total, capped: r.capped,
-    }),
+    adapt: (r) => ({ rows: r.items, total: r.total, capped: r.capped }),
     enabled: q.enabled ?? true,
     keepPrevious: true,
   });
 
+/** Whether the book holds any lot the opening import posted as estimated (GET /inventory/batches?estimated=true, one row). */
+export const useEstimatedStockExists = () =>
+  useSourced<boolean, { items: unknown[] }>({
+    route: 'GET /inventory/batches',
+    key: ['item-stock-page', 'estimated'],
+    live: async (_b, signal) => (await loadInventory()).listEstimatedBatches(signal),
+    adapt: (r) => r.items.length > 0,
+  }).data === true;
+
 // ---------------------------------------------------------------- scan desks
 
 /** GET /products/requests, one page of one status (or every status), newest first. */
-export const useProductRequestPage = (q: { page: number; limit: number; status?: 'PENDING' | 'APPROVED' | 'REJECTED'; from?: string; to?: string }) =>
+export const useProductRequestPage = (q: { page: number; limit: number; status?: ProductRequestStatus; from?: string; to?: string }) =>
   useSourced<PageOf<ProductRequestView>, { items: ApiProductRequest[]; total: number; capped?: boolean }>({
     route: 'GET /products/requests',
     key: ['product-requests-page', q.status ?? 'all', q.from ?? '', q.to ?? '', q.page, q.limit],

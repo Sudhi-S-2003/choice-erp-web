@@ -9,6 +9,7 @@ import { batchLabel } from '../../domain/inventory';
 import { usePageState } from '../../hooks/usePager';
 import { useCountDetail } from '../../hooks/useSupervisorPages';
 import { countOf, formatINR, formatQty } from '../../lib/format';
+import { docNoText, hasNumber } from '../../lib/docNo';
 
 type Show = 'VARIANCE' | 'HELD' | 'ALL';
 
@@ -110,7 +111,7 @@ export function CountDetail({ countId, show: first = 'VARIANCE', onClose }: { co
                 {docs.map((d) => (
                   <li key={d.docId}>
                     <Badge>
-                      <span className="font-mono">{d.docNo}</span>
+                      <span className={hasNumber(d.docNo) ? 'font-mono' : undefined}>{docNoText(d.docNo)}</span>
                       {d.lines ? ` · ${countOf(d.lines, 'batch', 'batches')}` : ''}
                     </Badge>
                   </li>

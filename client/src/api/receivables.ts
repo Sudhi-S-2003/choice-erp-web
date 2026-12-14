@@ -19,14 +19,15 @@ import { request, type Query } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
 import { PageMetaSchema, totalOf } from './paging';
 import { LiveCustomerSchema } from './masters';
-import { isApiError, isMissingRoute, refusesParam } from './errors';
+import { isApiError, refusesParam } from './errors';
+import { TallyRequestShape } from './tallyRequests';
 
 const text = z.string().nullish();
 
 const ListPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]);
 
-/** A fresh idempotency key for one write (credit notes, office cash): a retry of the same write reuses it. */
-export const newRequestId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+/** A new idempotency key (lib/requestId.ts), here for the callers that took it from this module. */
+export { newRequestId } from '../lib/requestId';
 
 /** Notes and coins by face value, as the counter counts them. Only counts above zero come back. */
 export type DenominationMap = Partial<Record<'500' | '200' | '100' | '50' | '20' | '10' | '5' | '2' | '1', number>>;
@@ -36,7 +37,7 @@ const DenominationSchema = z.record(z.number());
 
 const AgedBillSchema = z.object({
   id: z.string(),
-  ref: z.string(),
+  ref: text,
   billDate: z.string(),
   dueDate: z.string(),
   amount: z.number(),
@@ -59,6 +60,8 @@ export const StandingSchema = z.object({
   availableAfter: z.number(),
   utilisationPct: z.number().nullable(),
   bills: z.array(AgedBillSchema),
+  /** How many open bills the customer has in all; `bills` holds the 20 most overdue of one customer (0.2.0 A4), none on a list row (A1). */
+  billsTotal: z.number().optional(),
 });
 
 const CreditCheckSchema = z.object({
@@ -91,7 +94,7 @@ const LedgerSchema = z.object({
       /** A plain date for OPENING_BILL rows, an ISO datetime for every other kind. */
       date: z.string(),
       kind: z.string(),
-      ref: z.string(),
+      ref: text,
       detail: z.string(),
       debit: z.number(),
       credit: z.number(),
@@ -107,9 +110,14 @@ const LedgerSchema = z.object({
   creditOnAccount: z.number(),
   openBills: z.array(AgedBillSchema.extend({ bucket: z.string() })),
   buckets: z.array(BucketSchema),
-  awaitingCollection: z.array(z.object({ orderId: z.string(), invoiceNo: z.string(), amount: z.number(), status: z.string() })),
+  awaitingCollection: z.array(z.object({ orderId: z.string(), invoiceNo: text, amount: z.number(), status: z.string() })),
 });
 export type ApiLedger = z.infer<typeof LedgerSchema>;
+/**
+ * A page of the running ledger read by cursor (A3, 0.2.0 step 2a-2): the entries and the balances only. The summary (credits, open
+ * bills, ageing, awaiting collection) comes with the first page alone, so a cursor page is never read for it.
+ */
+const LedgerCursorPageSchema = LedgerSchema.pick({ customerId: true, openingBalance: true, entries: true, closingBalance: true, nextCursor: true });
 
 // ---------------------------------------------------------------- receipts and collections
 
@@ -124,7 +132,9 @@ const ReceiptComponentSchema = z.object({
 
 export const ReceiptSchema = z.object({
   id: z.string(),
-  receiptNo: z.string(),
+  // Null while the number is pending from Tally (0.2.0 step 4-3); origin TALLY: brought in from Tally (D2-40, the "From Tally" badge)
+  receiptNo: text,
+  origin: text,
   customerId: z.string(),
   orderId: text,
   tripId: text,
@@ -132,9 +142,16 @@ export const ReceiptSchema = z.object({
   change: z.number(),
   context: z.string(),
   components: z.array(ReceiptComponentSchema),
-  allocations: z.array(z.object({ billId: z.string(), ref: z.string(), amount: z.number() })),
+  allocations: z.array(z.object({ billId: z.string(), ref: text, amount: z.number() })),
   createdBy: z.string(),
   createdAt: z.string(),
+  // 0.2.0 piece 13a: the receipt's undo (ACTIVE or REVERSED, who, when, why; the number kept) and its request waiting for Tally.
+  // Optional, so an older answer still reads
+  status: text,
+  reversedAt: text,
+  reversedBy: text,
+  reverseReason: text,
+  ...TallyRequestShape,
 });
 export type ApiReceipt = z.infer<typeof ReceiptSchema>;
 
@@ -182,7 +199,7 @@ const TripSchema = z.object({
   collector: StaffRefSchema.nullish(),
   cashCollected: z.number(),
   cheques: z.array(
-    z.object({ receiptId: z.string(), receiptNo: z.string(), orderId: text, number: z.string(), bankName: z.string(), chequeDate: z.string(), amount: z.number(), photoUrl: z.string() }),
+    z.object({ receiptId: z.string(), receiptNo: text, orderId: text, number: z.string(), bankName: z.string(), chequeDate: z.string(), amount: z.number(), photoUrl: z.string() }),
   ),
   chequeTotal: z.number(),
   /** The 19 Nov 2026 update: when the trip closed (null while on the road). An older service leaves it out. */
@@ -260,7 +277,7 @@ const CounterDaySchema = z.object({
   receipts: z.array(
     z.object({
       id: z.string(),
-      receiptNo: z.string(),
+      receiptNo: text,
       context: z.string(),
       total: z.number(),
       change: z.number(),
@@ -281,7 +298,7 @@ const CounterDaySchema = z.object({
   closed: z.boolean(),
   closing: ClosingSchema.nullable(),
   officeCash: z.number(),
-  pettyToday: z.array(z.object({ id: z.string(), ref: z.string(), narration: z.string(), amount: z.number() })),
+  pettyToday: z.array(z.object({ id: z.string(), ref: text, narration: z.string(), amount: z.number() })),
   history: z.array(ClosingSchema),
 });
 export type ApiCounterDay = z.infer<typeof CounterDaySchema>;
@@ -324,10 +341,15 @@ const CreditNoteLineSchema = z.object({
 
 export const CreditNoteSchema = z.object({
   id: z.string(),
-  /** Null until the note is issued. */
+  /** Null until the note is issued, and after it while its number is pending from Tally (0.2.0 step 4-3). */
   cnNo: text,
+  // D2-40: CHOICE_ERP made in the app, TALLY typed in Tally and brought in (the "From Tally" badge)
+  origin: text,
   kind: z.enum(['GOODS_RETURN', 'PRICE_CORRECTION', 'ON_ACCOUNT']),
   kindLabel: z.string(),
+  /** 0.2.0 D2-52: false on a note without reference, with gstNote its words; optional, so an older service's answer still reads */
+  withReference: z.boolean().optional(),
+  gstNote: text.optional(),
   status: z.enum(['AWAITING_APPROVAL', 'ISSUED', 'REJECTED', 'REVERSED']),
   customerId: z.string(),
   customer: z.object({ id: z.string(), code: z.string(), name: z.string(), gstin: text, address: z.string(), area: z.string(), pincode: z.string(), stateCode: z.string(), sisterCompany: text }),
@@ -347,7 +369,7 @@ export const CreditNoteSchema = z.object({
   discountAmount: z.number(),
   roundOff: z.number(),
   total: z.number(),
-  allocations: z.array(z.object({ billId: z.string(), ref: z.string(), amount: z.number(), source: z.string(), at: z.string() })),
+  allocations: z.array(z.object({ billId: z.string(), ref: text, amount: z.number(), source: z.string(), at: z.string() })),
   onAccount: z.number(),
   refundCash: z.boolean(),
   cashRefunded: z.number(),
@@ -368,14 +390,22 @@ export const CreditNoteSchema = z.object({
   decidedAt: text,
   decisionNote: text,
   issuedAt: text,
+  // 0.2.0 piece 13a: a reversal or set-off waiting for Tally (a set-off is a change: ALTER), and the last refusal
+  ...TallyRequestShape,
 });
 export type ApiCreditNote = z.infer<typeof CreditNoteSchema>;
+/**
+ * A list row of credit notes (0.2.0 A8, read so since step 2a-2): how many lines and allocations the note has, not the lines and
+ * allocations themselves; one note's are on GET /receivables/credit-notes/:id.
+ */
+const CreditNoteRowSchema = CreditNoteSchema.omit({ lines: true, allocations: true }).extend({ lineCount: z.number(), allocationCount: z.number() });
+export type ApiCreditNoteRow = z.infer<typeof CreditNoteRowSchema>;
 /**
  * A page of credit notes. The 19 Nov 2026 update adds `summary`, how many notes match the filters and what they come to (null on the
  * cursor path): optional, so an older service's answer still reads.
  */
 const CreditNotePageSchema = z.object({
-  items: z.array(CreditNoteSchema),
+  items: z.array(CreditNoteRowSchema),
   pagination: ListPaginationSchema,
   nextCursor: z.string().nullable(),
   summary: z.object({ count: z.number(), total: z.number() }).nullish(),
@@ -383,7 +413,7 @@ const CreditNotePageSchema = z.object({
 
 const CreditableInvoiceSchema = z.object({
   id: z.string(),
-  invoiceNo: z.string(),
+  invoiceNo: text,
   orderNo: z.string(),
   invoicedAt: text,
   grandTotal: z.number(),
@@ -393,12 +423,18 @@ const CreditableInvoiceSchema = z.object({
   refundable: z.number(),
   openOnBill: z.number(),
   discountAmount: z.number(),
+  /** How many lines the invoice has (0.2.0 A8). */
+  lineCount: z.number(),
   lines: z.array(
     z.object({ id: z.string(), itemId: z.string(), name: z.string(), uom: z.string(), qty: z.number(), rate: z.number(), gstRate: z.number(), taxable: z.number(), qtyLeft: z.number(), valueLeft: z.number() }),
   ),
 });
+/** One invoice a note can go against, with what is left on each of its lines (GET /receivables/credit-notes/invoices/:orderId). */
 export type ApiCreditableInvoice = z.infer<typeof CreditableInvoiceSchema>;
-const CreditableInvoicePageSchema = z.object({ items: z.array(CreditableInvoiceSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullable() });
+/** A row of the creditable invoices: its lineCount, not its lines (0.2.0 A8, since step 2a-2): those come with the invoice chosen. */
+const CreditableInvoiceRowSchema = CreditableInvoiceSchema.omit({ lines: true });
+export type ApiCreditableInvoiceRow = z.infer<typeof CreditableInvoiceRowSchema>;
+const CreditableInvoicePageSchema = z.object({ items: z.array(CreditableInvoiceRowSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullable() });
 
 const CreditNotePreviewSchema = z.object({
   subtotal: z.number(),
@@ -412,6 +448,8 @@ const CreditNotePreviewSchema = z.object({
   approvalReasons: z.array(z.string()),
   isInterState: z.boolean(),
   invoiceNo: text,
+  withReference: z.boolean().optional(),
+  gstNote: text.optional(),
 });
 export type ApiCreditNotePreview = z.infer<typeof CreditNotePreviewSchema>;
 
@@ -421,21 +459,24 @@ export interface CreditNoteBody {
   note?: string;
   /** The invoice's ORDER id (from listCreditableInvoices), for a goods return or a price correction. */
   orderId?: string;
-  /** For a note on account. */
+  /** For a note without reference (ON_ACCOUNT): the customer, and the amount taken off their balance, with no GST (0.2.0 D2-52). */
   customerId?: string;
   refundCash?: boolean;
-  lines: { orderItemId?: string; itemId?: string; qty?: number; rate?: number; value?: number }[];
+  amount?: number;
+  /** A note with reference: its invoice's lines. A note without reference has none. */
+  lines?: { orderItemId?: string; qty?: number; value?: number }[];
 }
 
 // ---------------------------------------------------------------- office cash
 
 const BankSchema = z.object({ id: z.string(), name: z.string(), tallyName: text, active: z.boolean() });
 const HeadSchema = z.object({ id: z.string(), name: z.string(), tallyName: text, group: text, sampledCount: z.number(), active: z.boolean() });
-const ReversalFields = { reversedBy: text, reversedAt: text, reversalReason: text };
+// 0.2.0 piece 13a: with the reversal's request waiting for Tally (the voucher stands until Tally confirms the cancel)
+const ReversalFields = { reversedBy: text, reversedAt: text, reversalReason: text, ...TallyRequestShape, /* D2-40 (0.2.0 step 4-4): TALLY when brought in from Tally */ origin: text };
 
 const PettySchema = z.object({
   id: z.string(),
-  voucherNo: z.string(),
+  voucherNo: text,
   headId: z.string(),
   paidTo: z.string(),
   amount: z.number(),
@@ -449,10 +490,10 @@ const PettySchema = z.object({
   paidAt: text,
   ...ReversalFields,
 });
-const MdSchema = z.object({ id: z.string(), voucherNo: z.string(), amount: z.number(), note: text, debitLedger: z.string(), creditLedger: z.string(), createdBy: z.string(), createdAt: z.string(), ...ReversalFields });
+const MdSchema = z.object({ id: z.string(), voucherNo: text, amount: z.number(), note: text, debitLedger: z.string(), creditLedger: z.string(), createdBy: z.string(), createdAt: z.string(), ...ReversalFields });
 const ContraSchema = z.object({
   id: z.string(),
-  voucherNo: z.string(),
+  voucherNo: text,
   type: z.enum(['DEPOSIT', 'WITHDRAWAL', 'BANK_TO_BANK']),
   fromBankId: text,
   toBankId: text,
@@ -471,7 +512,7 @@ const BookRowSchema = z.object({
   date: z.string(),
   kind: z.string(),
   kindLabel: z.string(),
-  ref: z.string(),
+  ref: text,
   cashIn: z.number(),
   cashOut: z.number(),
   balance: z.number(),
@@ -521,12 +562,17 @@ const byId = (id: string) => ({ id });
 export const getCustomerLedger = (customerId: string, params: Query = {}, signal?: AbortSignal) =>
   request(pathOf(ENDPOINTS.customers.ledger, byId(customerId)), { query: { limit: 100, ...params }, signal, schema: LedgerSchema });
 
+/** A later page of the running ledger, by the cursor the page before gave: its entries and balances only (no summary since 0.2.0 step 2a-2). */
+const getLedgerCursorPage = (customerId: string, params: Query & { cursor: string }, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.customers.ledger, byId(customerId)), { query: { limit: 100, ...params }, signal, schema: LedgerCursorPageSchema });
+
 /** GET /customers/:id/credit-check: the standing with an order of `orderAmount` added. A block is an answer, not an error. */
 export const checkCredit = (customerId: string, orderAmount = 0, signal?: AbortSignal) =>
   request(pathOf(ENDPOINTS.customers.creditCheck, byId(customerId)), { query: { orderAmount }, signal, schema: CreditCheckSchema });
 
 /** POST /receivables/collections: one receipt over split tenders, spread oldest bill first. */
-export const recordCollection = (body: CollectionBody) => request(ENDPOINTS.receivables.collections, { body, schema: CollectionResultSchema });
+// sourceRequestId (0.2.0 F7): the form's own key, so a repeat after a lost reply answers the receipt already made
+export const recordCollection = (body: CollectionBody, sourceRequestId: string) => request(ENDPOINTS.receivables.collections, { body: { ...body, sourceRequestId }, schema: CollectionResultSchema });
 
 /** GET /receivables/receipts: counter, delivery and collection receipts (filter by `context`). */
 export const listReceipts = (params: Query = {}, signal?: AbortSignal) =>
@@ -535,22 +581,14 @@ export const listReceipts = (params: Query = {}, signal?: AbortSignal) =>
 /** GET /receivables/receipts/:id (customer:ledger_view or receivables:collect, the 19 Nov 2026 update): one receipt, the list's row. 404 RECEIPT_NOT_FOUND. */
 export const getReceipt = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.receivables.receipt, byId(id)), { signal, schema: ReceiptListItemSchema });
 
-/**
- * One receipt by id; null when the book has none. A service from before 19 Nov 2026 has no read by id (404 "Cannot GET"): the
- * receipt is then looked for in `searches` (receipt lists narrowed by customer and day), in order, as before.
- */
-export async function findReceipt(id: string, searches: readonly Query[], signal?: AbortSignal): Promise<ApiReceiptListItem | null> {
+/** One receipt, read by id; null when the book has none (404 RECEIPT_NOT_FOUND). */
+export async function findReceipt(id: string, signal?: AbortSignal): Promise<ApiReceiptListItem | null> {
   try {
     return await getReceipt(id, signal);
   } catch (e) {
     if (isApiError(e) && e.status === 404 && e.code === 'RECEIPT_NOT_FOUND') return null;
-    if (!isMissingRoute(e)) throw e;
+    throw e;
   }
-  for (const search of searches) {
-    const found = (await listReceipts(search, signal)).items.find((r) => r.id === id);
-    if (found) return found;
-  }
-  return null;
 }
 
 /**
@@ -571,7 +609,7 @@ export async function readLedgerPeriod(
     const entries = [...first.entries];
     let { nextCursor: cursor, openingBalance } = first;
     for (let i = 1; cursor && i < maxPages; i++) {
-      const next = await getCustomerLedger(customerId, { limit: 100, cursor, from: period.from, entriesOrder: 'desc' }, signal);
+      const next = await getLedgerCursorPage(customerId, { limit: 100, cursor, from: period.from, entriesOrder: 'desc' }, signal);
       entries.push(...next.entries);
       cursor = next.nextCursor;
       openingBalance = next.openingBalance;
@@ -584,7 +622,7 @@ export async function readLedgerPeriod(
   const entries = [...first.entries];
   let cursor = first.nextCursor;
   for (let i = 1; cursor && i < maxPages; i++) {
-    const next = await getCustomerLedger(customerId, { limit: 100, cursor, to: period.to }, signal);
+    const next = await getLedgerCursorPage(customerId, { limit: 100, cursor, to: period.to }, signal);
     entries.push(...next.entries);
     cursor = next.nextCursor;
   }
@@ -664,29 +702,58 @@ export const listCreditNotes = (params: Query = {}, signal?: AbortSignal) =>
 export type CreditNoteFlag = 'OPEN' | 'ACKNOWLEDGED';
 
 export interface CreditNotePageQuery {
-  page: number;
+  /** A numbered page (the supervisor's queues); a register sends `cursor` instead, and neither on its first page. */
+  page?: number;
+  /** The page after the one that gave this cursor (0.2.0 step 2a-2); never with `page`. */
+  cursor?: string;
   limit: number;
   status?: string;
   flag?: CreditNoteFlag;
+  /** Where its voucher is in Tally now; sorted as a status is. */
+  tally?: 'IN_TALLY' | 'CANCELLED' | 'REMOVED';
   /** Issued on or after / on or before (business days): the service then sorts by issuedAt. */
   issuedFrom?: string;
   issuedTo?: string;
+  /** createdAt (default), issuedAt or total: issuedAt and total only with no other filter, or inside issue dates (issuedAt). */
+  sortBy?: 'createdAt' | 'issuedAt' | 'total';
+  sortOrder?: 'asc' | 'desc';
 }
+
+/** The query of one credit-note page: the cursor or the page (never both: a 400), the filters set, at most 100 rows. */
+export const creditNotePageParams = (q: CreditNotePageQuery): Query => ({
+  ...(q.cursor ? { cursor: q.cursor } : q.page !== undefined ? { page: q.page } : {}),
+  limit: Math.min(Math.max(1, q.limit), 100),
+  status: q.status || undefined,
+  flag: q.flag,
+  tally: q.tally,
+  issuedFrom: q.issuedFrom || undefined,
+  issuedTo: q.issuedTo || undefined,
+  sortBy: q.sortBy,
+  sortOrder: q.sortOrder,
+});
 
 /**
  * One page of credit notes with the summary, or `unsupported` when the service is older and refuses
  * `flag` (400): the screen then says the list comes with the update instead of an empty one. `summary` is null from an
- * older service (the screen then shows no totals rather than the page's own).
+ * older service (the screen then shows no totals rather than the page's own), and on a page read by cursor, as `pagination.totalItems`.
  */
 export async function listCreditNotePage(
   q: CreditNotePageQuery,
   signal?: AbortSignal,
-): Promise<{ items: ApiCreditNote[]; total: number; summary: { count: number; total: number } | null; unsupported: boolean }> {
+): Promise<{
+  items: ApiCreditNoteRow[];
+  total: number;
+  capped: boolean;
+  pagination: { totalItems: number | null; totalCapped?: boolean } | null;
+  nextCursor: string | null;
+  summary: { count: number; total: number } | null;
+  unsupported: boolean;
+}> {
   try {
-    const r = await listCreditNotes({ page: q.page, limit: Math.min(Math.max(1, q.limit), 100), status: q.status || undefined, flag: q.flag, issuedFrom: q.issuedFrom || undefined, issuedTo: q.issuedTo || undefined }, signal);
-    return { items: r.items, ...totalOf(r.pagination), summary: r.summary ?? null, unsupported: false };
+    const r = await listCreditNotes(creditNotePageParams(q), signal);
+    return { items: r.items, ...totalOf(r.pagination), pagination: r.pagination, nextCursor: r.nextCursor ?? null, summary: r.summary ?? null, unsupported: false };
   } catch (e) {
-    if (q.flag && refusesParam(e, 'flag')) return { items: [], total: 0, summary: null, unsupported: true };
+    if (q.flag && refusesParam(e, 'flag')) return { items: [], total: 0, capped: false, pagination: null, nextCursor: null, summary: null, unsupported: true };
     throw e;
   }
 }
@@ -697,15 +764,22 @@ export const getCreditNote = (noteId: string, signal?: AbortSignal) => request(p
 export const listCreditableInvoices = (search = '', signal?: AbortSignal) =>
   request(ENDPOINTS.receivables.creditNoteInvoices, { query: { search: search.trim() || undefined, limit: 50 }, signal, schema: CreditableInvoicePageSchema });
 
+/**
+ * GET /receivables/credit-notes/invoices/:orderId (0.2.0 A8): the invoice chosen, with what is left on each of its lines. 404
+ * ORDER_NOT_FOUND when the book has no such order; 409 when a note cannot go against it (not invoiced, not delivered).
+ */
+export const getCreditableInvoice = (orderId: string, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.receivables.creditNoteInvoice, { orderId }), { signal, schema: CreditableInvoiceSchema });
+
 /** POST /receivables/credit-notes/preview: the figures and whether it would wait for the supervisor. Writes nothing. */
 export const previewCreditNote = (body: CreditNoteBody, signal?: AbortSignal) => request(ENDPOINTS.receivables.creditNotePreview, { body, signal, schema: CreditNotePreviewSchema });
 
 /** POST /receivables/credit-notes: raise a note (by name: customer:credit_note_raise). Issued at once up to the limit. */
-export const createCreditNote = (body: CreditNoteBody, sourceRequestId = newRequestId('cn')) =>
+export const createCreditNote = (body: CreditNoteBody, sourceRequestId: string) =>
   request(ENDPOINTS.receivables.creditNotes, { body: { ...body, sourceRequestId }, schema: CreditNoteSchema });
 
 /** POST /receivables/credit-notes/:id/set-off: credit on account against open bills (oldest first unless billIds). */
-export const setOffCreditNote = (noteId: string, body: { amount?: number; billIds?: string[] }, sourceRequestId = newRequestId('so')) =>
+export const setOffCreditNote = (noteId: string, body: { amount?: number; billIds?: string[] }, sourceRequestId: string) =>
   request(pathOf(ENDPOINTS.receivables.creditNoteSetOff, byId(noteId)), { body: { ...body, sourceRequestId }, schema: CreditNoteSchema });
 
 /** GET /office-cash: the balance, the book and the vouchers. */
@@ -717,15 +791,15 @@ export const listOfficeCashEntries = (params: { limit: number; cursor?: string; 
   request(ENDPOINTS.officeCash.entries, { query: { limit: Math.min(params.limit, 100), cursor: params.cursor, from: params.from || undefined, to: params.to || undefined }, signal, schema: BookPageSchema });
 
 /** POST /office-cash/contra: cash to or from the bank, or bank to bank. */
-export const recordContra = (body: ContraBody, sourceRequestId = newRequestId('ctr')) =>
+export const recordContra = (body: ContraBody, sourceRequestId: string) =>
   request(ENDPOINTS.officeCash.contra, { body: { ...body, sourceRequestId }, schema: ContraSchema });
 
 /** POST /office-cash/petty: a petty cash voucher (by name: petty_cash:raise). Paid at once up to the limit. */
-export const raisePetty = (body: { headId: string; paidTo: string; amount: number; note?: string }, sourceRequestId = newRequestId('pcv')) =>
+export const raisePetty = (body: { headId: string; paidTo: string; amount: number; note?: string }, sourceRequestId: string) =>
   request(ENDPOINTS.officeCash.petty, { body: { ...body, sourceRequestId }, schema: PettySchema });
 
 /** POST /office-cash/cash-to-md. */
-export const cashToMd = (body: { amount: number; note?: string }, sourceRequestId = newRequestId('cmd')) =>
+export const cashToMd = (body: { amount: number; note?: string }, sourceRequestId: string) =>
   request(ENDPOINTS.officeCash.cashToMd, { body: { ...body, sourceRequestId }, schema: MdSchema });
 
 /**
@@ -735,10 +809,10 @@ export const cashToMd = (body: { amount: number; note?: string }, sourceRequestI
  * Refusals: 404 VOUCHER_NOT_FOUND, 409 ALREADY_REVERSED, 409 INVALID_STATE (petty not paid), 409 OFFICE_CASH_SHORT (undoing a
  * withdrawal would take the cash below zero).
  */
-export const reverseOfficeVoucher = (voucherId: string, reason: string, sourceRequestId = newRequestId('rev')) =>
+export const reverseOfficeVoucher = (voucherId: string, reason: string, sourceRequestId: string) =>
   request(pathOf(ENDPOINTS.screens010.officeCashReverse, byId(voucherId)), {
     body: { reason: reason.trim(), sourceRequestId },
-    schema: z.object({ voucherType: z.enum(['MD', 'CONTRA', 'PETTY']), id: z.string(), voucherNo: z.string(), ...ReversalFields }).passthrough(),
+    schema: z.object({ voucherType: z.enum(['MD', 'CONTRA', 'PETTY']), id: z.string(), voucherNo: text, ...ReversalFields }).passthrough(),
   });
 
 // ---------------------------------------------------------------- who owes what (GET /receivables)
@@ -781,8 +855,8 @@ const ReceivablesFilteredSchema = z.object({
   overdueTotal: z.number(),
   buckets: z.array(z.object({ key: z.enum(AGE_BUCKET_KEYS), label: z.string(), amount: z.number(), bills: z.number(), customers: z.number() })),
 });
-export type ApiReceivablesFiltered = z.infer<typeof ReceivablesFilteredSchema>;
-const ReceivablesOverviewSchema = ReceivablePageSchema.extend({ summary: ReceivablesSummarySchema, filtered: ReceivablesFilteredSchema.nullish() });
+// summary and filtered come with page 1 only (Q3, 0.2.0 step 2a-2): null on any later page (api/paging.ts keeps page 1's)
+const ReceivablesOverviewSchema = ReceivablePageSchema.extend({ summary: ReceivablesSummarySchema.nullish(), filtered: ReceivablesFilteredSchema.nullish() });
 
 export interface ReceivablesPageParams {
   page: number;

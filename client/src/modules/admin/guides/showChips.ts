@@ -1,4 +1,4 @@
-// The blog's tags and reader groups: which to show (active, inactive or all), as the filter bar's chips (29 Nov 2026: a
+// The blog's tags and the staff groups: which to show (active, inactive or all), as the filter bar's chips (29 Nov 2026: a
 // three-button switch before the search, styled like a sub-page switch). In the address as `?show=inactive|all`; none is
 // active, the list's first view, so being on it is not a filter and "Clear filters" comes back to it. Pure.
 import type { ChipFacet } from '../../../components/SearchFilterBar';

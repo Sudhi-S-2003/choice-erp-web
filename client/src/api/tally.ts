@@ -1,13 +1,13 @@
-// The Tally sync on tally-sync-service (port 4011): the console (agent health, the queue, what needs a person,
+// The Tally sync on tally-sync-service (port 4011): the console (connector health, the queue, what needs a person,
 // differences with Tally, the nightly check, names in Tally), one job whole, search, the XML, and the supervisor's actions.
 // Shapes are the real answers (the staging traces and the service's DTOs). Paths come from ./endpoints.ts.
 //
 // Where the service differs from 07-CROSS-CUTTING-SERVICES.md (the service is the truth):
 // - There is no GET /tally/status, no POST /tally/sync and no tally:sync_trigger. The console is GET /tally/console; the
-//   agent on the Tally PC leases jobs by itself. A person can send the next job, pause, or start the nightly check.
-// - The agent counts as connected only while its hello is under 2 minutes old (health.agent).
-// - POST /tally/nightly answers 202 at once ({ runId, state }); the run finishes when the agent's exports arrive (the
-//   console's nightly list shows it), or fails after 2 hours. No agent: the run is saved FAILED.
+//   connector on the Tally PC leases jobs by itself. A person can send the next job, pause, or start the nightly check.
+// - The connector counts as connected only while its hello is under 2 minutes old (health.connector).
+// - POST /tally/nightly answers 202 at once ({ runId, state }); the run finishes when the connector's exports arrive (the
+//   console's nightly list shows it); a person's run fails after 2 hours, the system's waits for Tally up to 7 days. No connector: FAILED.
 // - Bringing a Tally-only entry into the app is POST /tally/differences/:id/bring-in, no body: tally-sync calls the
 //   owning service itself. A refused bring-in still answers 200, with `brought: false`.
 // - A date range's XML is a raw XML file (fetched as a blob); one job's XML is JSON.
@@ -44,7 +44,7 @@ const JobRowSchema = z.object({
   errorText: text,
   /** The server's plain words for the error; null while Tally is only away. */
   howToFix: text,
-  problem: z.object({ id: z.string(), kind: z.string(), name: z.string() }).nullish(),
+  problem: z.object({ id: z.string(), kind: z.string(), name: z.string(), tallyName: text }).nullish(),
   origin: z.string(),
   /** Confirmed, then Tally stopped, and it could not be read again since. */
   notChecked: z.object({ since: z.string(), text: z.string() }).nullish(),
@@ -106,7 +106,10 @@ export type ApiTallyDifferencePage = z.infer<typeof DifferencePageSchema>;
 const NightlySchema = z.object({
   id: z.string(),
   state: z.enum(['WAITING_FOR_TALLY', 'DONE', 'FAILED']),
+  /** When the run started (a person asked, or the system: the evening, or the pairing). */
   at: z.string(),
+  /** When it finished or failed; null while it waits for Tally, which may be hours or days later (19 Dec 2026). */
+  finishedAt: text,
   /** Empty while waiting or after a failure. */
   compared: z.object({
     voucherBuckets: n.nullish(),
@@ -139,9 +142,9 @@ const ConsoleSchema = z.object({
   tallyCompany: z.string(),
   mode: z.string(),
   health: z.object({
-    /** A hello from the agent in the last 2 minutes. */
-    agent: z.boolean(),
-    agentVersion: text,
+    /** A hello from the connector in the last 2 minutes. */
+    connector: z.boolean(),
+    connectorVersion: text,
     lastHelloAt: text,
     reachable: z.boolean(),
     companyOpen: z.boolean(),
@@ -158,6 +161,8 @@ const ConsoleSchema = z.object({
   lanes: z.object({ MASTER: n, VOUCHER: n }),
   oldestAgeMs: n.nullish(),
   averageDelayMs: n.nullish(),
+  /** 0.2.0 step 3-3: the app's vouchers still waiting for Tally's number; the list is GET /tally/jobs?view=numbers-waiting. */
+  numbersWaiting: z.object({ count: n, atLeast: z.boolean().nullish(), oldestAt: text, oldestAgeMs: n.nullish() }).nullish(),
   needsPerson: z.array(JobRowSchema),
   notChecked: z.array(JobRowSchema).nullish(),
   queue: z.array(JobRowSchema),
@@ -213,7 +218,8 @@ const datesOf = (d: TallyDates) => ({ from: d.from || undefined, to: d.to || und
 export const searchTally = (q: string, p: TallyPage, signal?: AbortSignal, d: TallyDates = {}) => request(ENDPOINTS.tally.search, { query: { q: q.trim().slice(0, 100), ...pageOf(p), ...datesOf(d) }, signal, schema: JobPageSchema });
 
 /** GET /tally/jobs (tally:view): one of the console's lists, a page at a time. */
-export type TallyJobList = 'needs-person' | 'queue' | 'not-checked' | 'recent';
+/** numbers-waiting (0.2.0 step 3-3): the app's vouchers still waiting for Tally's number, oldest first; it takes no document dates. */
+export type TallyJobList = 'needs-person' | 'queue' | 'not-checked' | 'recent' | 'numbers-waiting';
 export const listTallyJobs = (view: TallyJobList, p: TallyPage, signal?: AbortSignal, d: TallyDates = {}) => request(ENDPOINTS.tally.jobs, { query: { view, ...pageOf(p), ...datesOf(d) }, signal, schema: JobPageSchema });
 
 /** GET /tally/differences (tally:view): newest first, a page at a time. */
@@ -298,10 +304,10 @@ export function getTallyChip(ref: string): Promise<ApiTallyChip | null> {
 
 const noteBody = (note: string) => ({ note: note.trim() });
 
-/** POST /tally/pause: stop or resume sending (send-next and reading go on). */
-export const pauseTally = (paused: boolean) => request(ENDPOINTS.tally.pause, { body: { paused }, schema: z.object({ paused: z.boolean() }) });
+/** POST /tally/pause: stop or resume sending for this company (send-next and reading go on; the other company carries on). The reason is required and kept in the audit (0.2.0 step 3-5). */
+export const pauseTally = (paused: boolean, note: string) => request(ENDPOINTS.tally.pause, { body: { paused, ...noteBody(note) }, schema: z.object({ paused: z.boolean() }) });
 
-/** POST /tally/send-next: hands the next job to the agent (the result shows on the console later). */
+/** POST /tally/send-next: hands the next job to the connector (the result shows on the console later). */
 export const sendNextToTally = () => request(ENDPOINTS.tally.sendNext, { method: 'POST', schema: z.object({ did: z.string(), text: z.string() }) });
 
 /** POST /tally/jobs/:id/retry: a failed job back in the queue. */
@@ -336,8 +342,13 @@ export const bringInDifference = (id: string, seen?: string | null) =>
 /** POST /tally/nightly (202): starts the night check, or lets one that waits for the end of the office hours go on now. */
 export const startNightly = () => request(ENDPOINTS.tally.nightly, { method: 'POST', schema: z.object({ runId: z.string(), state: z.string(), requests: n }) });
 
-/** PUT /tally/sync-start: only documents from this date (00:00 Indian time) are queued; moving it back queues the older. */
-export const setSyncStart = (date: string) => request(ENDPOINTS.tally.syncStart, { method: 'PUT', body: { date }, schema: z.object({ syncStart: z.string(), queuedOlder: n }) });
+/** GET /tally/sync-start/preview: what moving the sync start to a date would queue, and the earliest date allowed (0.2.0 piece 12). Nothing changes. */
+export const previewSyncStart = (date: string) =>
+  request(ENDPOINTS.tally.syncStartPreview, { query: { date }, schema: z.object({ syncStart: z.string(), date: z.string(), back: z.boolean(), floor: z.string(), allowed: z.boolean(), noteRequired: z.boolean(), queued: n, uncounted: z.array(z.string()) }) });
+
+/** PUT /tally/sync-start: only documents from this date (00:00 Indian time) are queued; moving it back queues the older, needs a note (kept in the audit) and stays at or after the floor. */
+export const setSyncStart = (date: string, note?: string) =>
+  request(ENDPOINTS.tally.syncStart, { method: 'PUT', body: { date, ...(note?.trim() ? noteBody(note) : {}) }, schema: z.object({ syncStart: z.string(), queuedOlder: n }) });
 
 /** PUT /tally/tender-banks/:mode: which bank a payment mode posts to (null unsets it). */
 export const setTenderBank = (mode: 'UPI' | 'BANK' | 'CARD' | 'CHEQUE', bankId: string | null) =>

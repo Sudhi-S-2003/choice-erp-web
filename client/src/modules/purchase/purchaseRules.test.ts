@@ -8,6 +8,7 @@ describe('GST_RATE_CHOICES', () => {
   it('offers every GST rate, in order, as the picker shows it', () => {
     expect(GST_RATE_CHOICES).toEqual([
       { value: '0', label: '0%' },
+      { value: '3', label: '3%' },
       { value: '5', label: '5%' },
       { value: '12', label: '12%' },
       { value: '18', label: '18%' },

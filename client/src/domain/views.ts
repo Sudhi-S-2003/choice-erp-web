@@ -22,6 +22,7 @@ import type {
   Vehicle,
 } from '../types';
 import type { CreditAssessment } from './credit';
+import type { TallyRequestFields } from './tallyRequest';
 import type { GodownStock } from './stock';
 
 export interface OrderLineView extends OrderItem {
@@ -38,7 +39,11 @@ export interface ClaimTagView extends ClaimTag {
   byUser: User | null;
 }
 
-export interface ReceiptView extends Receipt {
+/** 0.2.0 piece 13a: with its undo (status ACTIVE or REVERSED, when, why) and its request waiting for Tally. */
+export interface ReceiptView extends Receipt, TallyRequestFields {
+  status?: string | null;
+  reversedAt?: string | null;
+  reverseReason?: string | null;
   customer: Customer;
   company: Company;
   /** Null for collections against old bills — see `allocations`. */
@@ -97,7 +102,7 @@ export interface OrderAllowanceView {
 /** A cheque the driver collected on delivery (C1), for the counter to verify at handover. */
 export interface TripCheque {
   receiptId: string;
-  receiptNo: string;
+  receiptNo: string | null;
   orderId: string;
   invoiceNo: string | null;
   customer: string;
@@ -139,12 +144,22 @@ export interface TripView extends DeliveryTrip {
 /** A trip stop's statutory documents: what is present, and whether an e-Way Bill is needed at all. */
 export interface StopDocuments {
   invoiceNo: string | null;
+  /** Invoiced (0.2.0 piece 13): the moment, set while the number may still be pending from Tally. */
+  invoicedAt?: string | null;
   /** The e-Invoice's IRN, once generated. */
   irn: string | null;
   ewbNo: string | null;
   /** By compliance's rule, when the service can read it; null when it cannot say (never guessed here). */
   ewayBillNeeded: boolean | null;
   ewayStatus: string | null;
+  /** 0.2.0 step 5-11b: the issued bill (its id opens it for Extend), its validity and the end of its extend window. */
+  ewayBillId?: string | null;
+  ewayValidUpto?: string | null;
+  ewayExtendableUntil?: string | null;
+  /** EXPIRED, or ACTIVE past its validity: the release is held until it is extended or the order comes off. */
+  ewayExpired?: boolean | null;
+  /** Invoiced by a release of this trip that did not finish: keeps its invoice, and is no returned order. */
+  invoicedByEarlierAttempt?: boolean;
 }
 
 /** D: an undelivered stop taken off a trip by a supervisor override. */

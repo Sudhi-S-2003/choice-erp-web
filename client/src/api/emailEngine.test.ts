@@ -104,8 +104,7 @@ const ROW = {
 
 describe('the outbox', () => {
   it('asks one page with only the filters given, newest first', async () => {
-    expect(messagePageQuery({ search: '  ', statuses: ['FAILED', 'FAILED'], template: 'invoice.copy', from: '2026-11-01' }, 0, 500)).toEqual({
-      page: 1,
+    expect(messagePageQuery({ search: '  ', statuses: ['FAILED', 'FAILED'], template: 'invoice.copy', from: '2026-11-01' }, { limit: 500 })).toEqual({
       limit: 100,
       search: undefined,
       status: 'FAILED',
@@ -117,13 +116,16 @@ describe('the outbox', () => {
       sortOrder: 'desc',
     });
     answer({ items: [ROW], pagination: meta(140), nextCursor: 'abc', counts: { DELIVERED: 120, FAILED: 2 }, allMessages: 147, sender: SENDER });
-    const page = toMessagePage(await listMessages({ statuses: ['DELIVERED'], customerId: 'cust-105' }, 2, 25));
+    const page = toMessagePage(await listMessages({ statuses: ['DELIVERED'], customerId: 'cust-105' }, { cursor: 'c2', limit: 25 }));
     expect(urlOf().pathname).toBe('/api/email/messages');
     expect(urlOf().searchParams.get('status')).toBe('DELIVERED');
     expect(urlOf().searchParams.get('customerId')).toBe('cust-105');
-    expect(urlOf().searchParams.get('page')).toBe('2');
+    // A later page sends its cursor only, never a page number (0.2.0 step 2a-2)
+    expect(urlOf().searchParams.get('cursor')).toBe('c2');
+    expect(urlOf().searchParams.has('page')).toBe(false);
     expect(headers()).toMatchObject({ 'X-Company-Id': 'CTL' });
     expect(page.total).toBe(140);
+    expect(page.nextCursor).toBe('abc');
     expect(page.counts).toEqual({ DELIVERED: 120, FAILED: 2 });
     expect(page.allMessages).toBe(147);
     expect(page.sender.allowList).toEqual({ addresses: 2, domains: 1 });
@@ -132,7 +134,7 @@ describe('the outbox', () => {
 
   it('keeps a status the screen does not know yet, and names a custom template by its key', async () => {
     answer({ items: [{ ...ROW, status: 'QUARANTINED', templateKey: 'custom.price_list_update' }], pagination: { totalItems: 1, limit: 25 }, nextCursor: null, counts: null, allMessages: null, sender: { name: 'none', configured: false } });
-    const page = toMessagePage(await listMessages({}, 1, 25));
+    const page = toMessagePage(await listMessages({}, { limit: 25 }));
     expect(page.rows[0].status).toBe('QUARANTINED');
     expect(page.rows[0].templateName).toBe('custom.price_list_update');
     expect(page.counts).toBeNull();

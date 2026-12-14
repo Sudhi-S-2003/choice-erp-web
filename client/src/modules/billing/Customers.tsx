@@ -15,7 +15,7 @@ import { useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import type { OwnerTotalsView } from '../../api/adminViews';
 import type { ReceivableRowView } from '../../api/billingViews';
-import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
+import { moreMatches, SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { flag, id as idSpec, oneOf, text, useListFilters } from '../../hooks/useListFilters';
@@ -26,7 +26,8 @@ import { LoadFailed, Notice } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { LIVE, useOwners } from '../../hooks/useApi';
+import { CUSTOMER_OWNER_SCOPES, invalidateLive } from '../../hooks/liveCache';
+import { useMyOwner, useOwnerById, useOwnerPage, useOwnerSearch, type OwnerRow } from '../../hooks/useOwners';
 import { useReceivablesPage, useSettled } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
 import { useAppMutation } from '../../hooks/useAppMutation';
@@ -37,7 +38,8 @@ import { toast } from '../../store/toast';
 import { CustomerForm, ImportCustomers } from './CustomerMaster';
 import { CUSTOMER_COLUMNS } from './columns';
 import { round2 } from '../../lib/calc';
-import { csvFileName, downloadCsv, toCsv } from '../../lib/csv';
+import { csvFileName, downloadCsv } from '../../lib/csv';
+import { exportOwnersCsv } from '../../api/owners';
 import { countOf, formatINR, plural } from '../../lib/format';
 import { formatBusinessDate } from '../../lib/time';
 import { CHANNEL_LABEL } from '../../domain/channels';
@@ -47,6 +49,9 @@ import { ownerHistoryLabel, ownerLabel, UNASSIGNED, UNASSIGNED_GROUP } from '../
 import type { CustomerType } from '../../types';
 import { stepsOnly } from '../../api/paging';
 import { TallyFreshness } from '../../components/TallyFreshness';
+
+/** A selection box's label: 44 px to a finger (16 px box, 14 px of padding round it, taken back by a negative margin). */
+const TOUCH_BOX = 'inline-flex [@media(pointer:coarse)]:-m-3.5 [@media(pointer:coarse)]:p-3.5';
 
 export const CUSTOMER_TYPE_LABEL: Record<CustomerType, string> = { HORECA: 'HoReCa', SUPERMARKET: 'Supermarket', RETAIL: 'Retail', WALKIN: 'Walk-in' };
 
@@ -63,8 +68,19 @@ const MINE = 'MINE';
 /** PUT /customers/owner takes at most this many customers at once. */
 const MAX_ASSIGN = 500;
 const NO_ROWS: ReceivableRowView[] = [];
+const NO_OWNERS: OwnerRow[] = [];
 
 const loadLive = () => import('../../api/billingLive');
+
+/** One line of the totals by owner: GET /owners' totals of an owner, or of the customers with none. */
+const ownerTotalsLine = (id: string | null, name: string, count: number, t: OwnerTotalsView | null | undefined) => ({
+  id,
+  name,
+  customers: t?.customers ?? count,
+  outstanding: t?.outstanding ?? 0,
+  overdue: t?.overdue ?? 0,
+  buckets: t?.buckets ?? null,
+});
 
 /**
  * The customer column: the name (a link, so the row opens from the keyboard too), its code, type, channel and terms in words,
@@ -90,13 +106,18 @@ export function CustomerCell({ row: r }: { row: ReceivableRowView }) {
 }
 
 export default function Customers() {
-  // Deactivated owners too (M1): a deactivated customer that still owes may be under one; only owners in use are assigned to
-  const { data: ownerData } = useOwners(true);
-  const owners = useMemo(() => (ownerData?.owners ?? []).filter((o) => o.active || o.totals.outstanding !== 0), [ownerData]);
   const actor = useActor();
   // Assigning customers to collection owners.
   const supervisor = actor.can(DESK_ACCESS.ownerAssign);
-  const mine = owners.filter((o) => o.staffUserId === actor.id);
+  // 0.2.0 9d: the owners are read a page or a search at a time (GET /owners?withDues=true: the active ones, and a deactivated
+  // one (M1) while a customer of it still has a balance), never every owner into the browser. The totals by owner page on the
+  // server; the owner filter and the bulk assign search there; the person's own owner is read by its link.
+  const ownerPages = usePageState('owners');
+  const ownerPanel = useOwnerPage({ page: ownerPages.page, limit: ownerPages.pageSize, withDues: true });
+  const panelRows = ownerPanel.data?.rows ?? NO_OWNERS;
+  const ownersTotal = ownerPanel.data?.total ?? 0;
+  const hasOwners = ownersTotal > 0;
+  const myOwner = useMyOwner(actor.id);
   const navigate = useNavigate();
   const [, setParams] = useSearchParams();
   // Every filter in the address, under the keys the dashboard's and owners' links already use
@@ -114,7 +135,15 @@ export default function Customers() {
   const showInactive = f.values.inactive;
   const [selected, setSelected] = useState<Set<string>>(new Set());
   // One page from the server, searched (name or code) and filtered by owner there; a person is linked to one owner at most
-  const ownerId = owner === MINE ? mine[0]?.id : owner || undefined;
+  const ownerId = owner === MINE ? myOwner?.id : owner || undefined;
+  // The chosen owner, named and aged from its own read (a page of owners may not hold it)
+  const byId = useOwnerById(owner && owner !== MINE ? owner : null);
+  const chosenOwner = owner === MINE ? myOwner : byId.owner;
+  // The owner filter searches the server: the owners the totals show (withDues), the first 50 matching what is typed
+  const [ownerText, setOwnerText] = useState('');
+  const ownerSearch = useOwnerSearch(ownerText, hasOwners, 'withDues');
+  // The bulk assign searches the owners in use only
+  const [assignText, setAssignText] = useState('');
   const search = f.values.q;
   const settled = useSettled(search.trim());
   const pages = usePageState(`${settled}|${ownerId ?? ''}|${bucket ?? ''}|${overdueOnly}|${showInactive}`);
@@ -160,7 +189,7 @@ export default function Customers() {
     onSuccess: () => {
       setSelected(new Set());
       setReason('');
-      void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE });
+      void invalidateLive(qc, ...CUSTOMER_OWNER_SCOPES);
     },
   });
 
@@ -168,34 +197,31 @@ export default function Customers() {
   const shown = rows;
   const pageFiltered = !!(bucket || overdueOnly);
 
-  // Totals by owner, as GET /owners sums them (Unassigned last; the sister company's ledger has no owner and is left out)
+  // Totals by owner, as GET /owners sums them: this page of owners, and Unassigned after the last page (the sister company's ledger
+  // has no owner and is left out)
+  const unassigned = ownerPanel.data?.unassigned;
+  const lastOwnerPage = ownerPages.page * ownerPages.pageSize >= ownersTotal;
   const ownerTotals = useMemo(() => {
-    const line = (id: string | null, name: string, count: number, t: OwnerTotalsView | null | undefined) => ({
-      id,
-      name,
-      customers: t?.customers ?? count,
-      outstanding: t?.outstanding ?? 0,
-      overdue: t?.overdue ?? 0,
-      buckets: t?.buckets ?? null,
-    });
-    return [...owners.map((o) => line(o.id, ownerHistoryLabel(o), o.customerCount, o.totals)), line(null, ownerLabel(null), ownerData?.unassigned.customerCount ?? 0, ownerData?.unassigned.totals)];
-  }, [owners, ownerData]);
-  // The ageing: the whole book's (the service's summary), or the owner's when one is chosen (GET /owners buckets)
-  const ownerLine = ownerId ? ownerTotals.find((t) => (t.id ?? UNASSIGNED) === ownerId) : undefined;
-  const ownerBuckets = ownerLine?.buckets && ownerLine.buckets.length === AGE_BUCKETS.length ? ownerLine.buckets : null;
+    const lines = panelRows.map((o) => ownerTotalsLine(o.id, ownerHistoryLabel(o), o.customerCount, o.totals));
+    return lastOwnerPage && unassigned ? [...lines, ownerTotalsLine(null, ownerLabel(null), unassigned.customerCount, unassigned.totals)] : lines;
+  }, [panelRows, unassigned, lastOwnerPage]);
+  // The ageing: the whole book's (the service's summary), or the chosen owner's (its GET /owners buckets), or Unassigned's
+  const ownerTotalsChosen = ownerId === UNASSIGNED ? unassigned?.totals : ownerId ? chosenOwner?.totals : undefined;
+  const ownerBuckets = ownerTotalsChosen?.buckets && ownerTotalsChosen.buckets.length === AGE_BUCKETS.length ? ownerTotalsChosen.buckets : null;
   const totals = AGE_BUCKETS.map((b, i) => ({ ...b, amount: round2(ownerBuckets ? ownerBuckets[i] : (summary?.buckets.find((x) => x.key === b.key)?.amount ?? 0)) }));
   const grand = round2(totals.reduce((s, t) => s + t.amount, 0));
-  const ageingOf = ownerId && ownerBuckets ? (owner === MINE ? 'my customers' : ownerLabel(owners.find((o) => o.id === owner))) : 'the whole book';
+  const ageingOf = ownerId && ownerBuckets ? (owner === MINE ? 'my customers' : ownerLabel(ownerId === UNASSIGNED ? null : chosenOwner)) : 'the whole book';
 
-  const exportOwners = () =>
-    downloadCsv(
-      csvFileName('Receivables by collection owner'),
-      toCsv(
-        ['Collection owner', 'Customers with dues', 'Outstanding', 'Overdue', ...AGE_BUCKETS.map((b) => (b.key === 'CURRENT' ? b.label : `${b.label} past due`))],
-        ownerTotals.map((t) => [t.name, t.customers, t.outstanding, t.overdue, ...(t.buckets ?? AGE_BUCKETS.map(() => null))]),
-        [null, 0, 2, 2, 2, 2, 2, 2, 2],
-      ),
-    );
+  // Built by the server from every owner (0.2.0 9c), not from the pages this screen loaded
+  const exportOwners = async () => {
+    try {
+      const name = csvFileName('Receivables by collection owner');
+      downloadCsv(name, await exportOwnersCsv());
+      toast.success(`${name} downloaded.`);
+    } catch (e) {
+      toast.error(e as Error);
+    }
+  };
 
   const setOwner = (v: string) => {
     if (v === owner) return; // the same owner picked again keeps the ticked customers
@@ -211,14 +237,20 @@ export default function Customers() {
     f.clear();
     setSelected(new Set());
   };
-  // The owner filter, and the bulk assign's owners (each with the Tally group the customers move to)
+  // The owner filter (the server's answer for what is typed), and the bulk assign's owners in use (each with the Tally group the
+  // customers move to)
   const ownerFilterOptions: SelectOption[] = [
-    { value: '', label: 'All owners' },
-    ...(mine.length > 0 ? [{ value: MINE, label: 'My customers' }] : []),
-    ...owners.map((o) => ({ value: o.id, label: ownerHistoryLabel(o) })),
+    ...(myOwner ? [{ value: MINE, label: 'My customers' }] : []),
+    ...(ownerSearch.data?.rows ?? NO_OWNERS).map((o) => ({ value: o.id, label: ownerHistoryLabel(o) })),
     { value: UNASSIGNED, label: 'Unassigned' },
   ];
-  const assignOptions: SelectOption[] = [...owners.filter((o) => o.active).map((o) => ({ value: o.id, label: ownerLabel(o), hint: o.tallyGroup })), { value: UNASSIGNED, label: 'Unassigned', hint: UNASSIGNED_GROUP }];
+  const ownerFilterName = owner === MINE ? 'My customers' : owner === UNASSIGNED ? 'Unassigned' : chosenOwner ? ownerHistoryLabel(chosenOwner) : owner ? 'One owner' : null;
+  const assigning = supervisor && hasOwners && selected.size > 0;
+  const assignSearch = useOwnerSearch(assignText, assigning, 'active');
+  const assignOptions: SelectOption[] = [
+    ...(assignSearch.data?.rows ?? NO_OWNERS).map((o) => ({ value: o.id, label: ownerLabel(o), hint: o.tallyGroup })),
+    { value: UNASSIGNED, label: 'Unassigned', hint: UNASSIGNED_GROUP },
+  ];
   const selectable = shown.filter((r) => !r.customer.sisterCompany);
   const allSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.customer.id));
   const toggle = (id: string) => setSelected((s) => {
@@ -290,11 +322,11 @@ export default function Customers() {
         </div>
       </section>
 
-      {owners.length > 0 && (
+      {hasOwners && (
         <section className="card mb-5 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
             <span className="text-sm font-semibold text-slate-900">Totals by collection owner</span>
-            <Button size="sm" variant="secondary" offline="ok" onClick={exportOwners}>
+            <Button size="sm" variant="secondary" onClick={() => void exportOwners()}>
               <Download className="h-3.5 w-3.5" /> CSV
             </Button>
           </div>
@@ -327,6 +359,20 @@ export default function Customers() {
               </TBody>
             </Table>
           </TableScroll>
+          {/* The owners page on the server; the list's own keys ([ ] PageUp PageDown) stay with the customers below */}
+          {ownersTotal > ownerPages.pageSize && (
+            <Pagination
+              className="border-t border-slate-100 px-5 py-2"
+              page={ownerPages.page}
+              pageSize={ownerPages.pageSize}
+              total={ownersTotal}
+              onPageChange={ownerPages.setPage}
+              onPageSizeChange={ownerPages.setPageSize}
+              noun="owners"
+              keyboard={false}
+              loading={ownerPanel.isFetching && !ownerPanel.isLoading}
+            />
+          )}
         </section>
       )}
 
@@ -337,8 +383,18 @@ export default function Customers() {
         className="mb-3"
         search={{ value: search, onChange: (v) => f.set('q', v), placeholder: 'Customer name or code…', label: 'Search customers' }}
         filters={[
-          ...(owners.length > 0
-            ? [{ id: 'owner', label: 'Collection owner', value: owner, onChange: setOwner, allLabel: 'All owners', options: ownerFilterOptions.filter((o) => o.value !== '') }]
+          ...(hasOwners
+            ? [
+                {
+                  id: 'owner',
+                  label: 'Collection owner',
+                  value: owner,
+                  onChange: setOwner,
+                  allLabel: 'All owners',
+                  options: ownerFilterOptions,
+                  search: { placeholder: 'Owner name or Tally group', onSearch: setOwnerText, loading: ownerSearch.isFetching, total: ownerSearch.data?.total, capped: ownerSearch.data?.capped, selectedName: ownerFilterName },
+                },
+              ]
             : []),
           {
             id: 'bucket',
@@ -356,7 +412,7 @@ export default function Customers() {
         ]}
         count={{ total: page.isLoading || unsupported ? null : page.data?.total, capped: page.data?.capped, noun: ['customer', 'customers'] }}
         actions={
-          mine.length > 0 &&
+          myOwner &&
           owner !== MINE && (
             <Button size="sm" variant="secondary" onClick={() => setOwner(MINE)}>
               <UserCheck className="h-3.5 w-3.5" /> My customers
@@ -366,12 +422,24 @@ export default function Customers() {
         keysName="Customers"
       />
 
-      {supervisor && owners.length > 0 && selected.size > 0 && (
+      {assigning && (
         <section className="card mb-3 flex flex-wrap items-end gap-3 p-4 ring-1 ring-brand-200">
           <div className="text-sm font-semibold text-slate-900">
             Assign {countOf(selected.size, 'customer')} to
           </div>
-          <SearchSelect ariaLabel="New owner" placeholder="Choose an owner…" className="h-9 w-auto py-1 text-sm" value={assignTo} onChange={setAssignTo} options={assignOptions} />
+          <SearchSelect
+            ariaLabel="New owner"
+            placeholder="Choose an owner…"
+            className="h-9 w-auto py-1 text-sm"
+            value={assignTo}
+            onChange={setAssignTo}
+            options={assignOptions}
+            search
+            searchPlaceholder="Owner name or Tally group"
+            onSearch={setAssignText}
+            loading={assignSearch.isFetching}
+            more={moreMatches(assignOptions.length - 1, assignSearch.data?.total, assignSearch.data?.capped)}
+          />
           <input className="input h-9 min-w-[min(16rem,100%)] flex-1 py-1 text-sm" placeholder="Reason (audited; the Tally group changes at the next sync)" value={reason} onChange={(e) => setReason(e.target.value)} />
           <Button size="sm" disabled={!assignTo || reason.trim().length < 3 || selected.size > MAX_ASSIGN} busy={assign.isPending} busyLabel="Assigning…" onClick={() => assign.mutate()}>
             Assign
@@ -419,14 +487,16 @@ export default function Customers() {
             <THead>
               <TH>
                 <span className="flex items-center gap-3">
-                  {supervisor && owners.length > 0 && (
-                    <input
-                      type="checkbox"
-                      aria-label="Select all shown"
-                      className="h-4 w-4 rounded border-slate-300"
-                      checked={allSelected}
-                      onChange={() => setSelected(allSelected ? new Set() : new Set(selectable.map((r) => r.customer.id)))}
-                    />
+                  {supervisor && hasOwners && (
+                    <label className={TOUCH_BOX}>
+                      <input
+                        type="checkbox"
+                        aria-label="Select all shown"
+                        className="h-4 w-4 rounded border-slate-300"
+                        checked={allSelected}
+                        onChange={() => setSelected(allSelected ? new Set() : new Set(selectable.map((r) => r.customer.id)))}
+                      />
+                    </label>
                   )}
                   Customer
                 </span>
@@ -452,10 +522,14 @@ export default function Customers() {
                 <TR key={r.customer.id} interactive onClick={() => navigate(`/billing/customers/${r.customer.id}`)}>
                   <TD>
                     <span className="flex items-start gap-3">
-                      {supervisor && owners.length > 0 && (
+                      {supervisor && hasOwners && (
+                        // On a touch screen the box's own label reaches 44 px around it (13 Dec 2026, UI audit: 16 px boxes on a
+                        // phone), with the same place in the row: the padding is taken back by a negative margin
                         <span onClick={(e) => e.stopPropagation()} className="pt-0.5">
                           {!r.customer.sisterCompany ? (
-                            <input type="checkbox" aria-label={`Select ${r.customer.name}`} className="h-4 w-4 rounded border-slate-300" checked={selected.has(r.customer.id)} onChange={() => toggle(r.customer.id)} />
+                            <label className={TOUCH_BOX}>
+                              <input type="checkbox" aria-label={`Select ${r.customer.name}`} className="h-4 w-4 rounded border-slate-300" checked={selected.has(r.customer.id)} onChange={() => toggle(r.customer.id)} />
+                            </label>
                           ) : (
                             <span className="inline-block h-4 w-4" />
                           )}

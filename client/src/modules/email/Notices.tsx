@@ -6,13 +6,16 @@
 import { Megaphone, Play, Send } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { NoticeView } from '../../api/emailViews';
+import { noticeGroupRefusal } from '../../api/email';
+import { NOTICE_NOT_SENDABLE, type NoticeView } from '../../api/emailViews';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { LoadFailed } from '../../components/messages';
-import { moreMatches } from '../../components/SearchSelect';
+import { moreMatches, SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { Button, MappedBadge, Pagination, Segmented, SkeletonTable, TextArea, confirm, cx, type StatusLook } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useCustomerSearch } from '../../hooks/useApi';
+import { useRequestKey } from '../../hooks/useRequestKey';
+import { useCustomerGroupList } from '../../hooks/useCustomerGroups';
 import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useEmailStatusCounts, useNoticePreview, useNotices } from '../../hooks/useEmail';
 import { useEmailActions } from '../../hooks/useEmailActions';
@@ -43,7 +46,7 @@ export const NOTICE_TITLE_MIN = 3;
 export const NOTICE_TITLE_MAX = 150;
 export const NOTICE_BODY_MAX = 3000;
 
-type Audience = { kind: 'ALL' } | { kind: 'TYPES'; types: string[] } | { kind: 'CUSTOMERS'; customerIds: string[] };
+type Audience = { kind: 'ALL' } | { kind: 'TYPES'; types: string[] } | { kind: 'CUSTOMERS'; customerIds: string[] } | { kind: 'GROUP'; groupId: string };
 
 /** What a notice still lacks before the service would take it (null: ready). Said beside the button, never a silent grey. */
 export function noticeMissing(n: { title: string; body: string; audience: Audience }): string | null {
@@ -53,6 +56,7 @@ export function noticeMissing(n: { title: string; body: string; audience: Audien
   if (!n.body.trim()) return 'Write the notice.';
   if (n.audience.kind === 'TYPES' && n.audience.types.length === 0) return 'Choose at least one customer type.';
   if (n.audience.kind === 'CUSTOMERS' && n.audience.customerIds.length === 0) return 'Choose at least one customer.';
+  if (n.audience.kind === 'GROUP' && !n.audience.groupId) return 'Choose a customer group.';
   return null;
 }
 
@@ -68,10 +72,47 @@ interface Picked {
   email: string | null;
 }
 
+/** The customer group a notice goes to (0.2.0 step 5-11). */
+interface PickedGroup {
+  id: string;
+  name: string;
+  memberCount: number;
+}
+
+/** Active customer groups searched on the server (one page of 50 matches); the chosen one stays named whatever the next search finds. */
+function GroupPicker({ value, onChange, enabled }: { value: PickedGroup | null; onChange: (g: PickedGroup | null) => void; enabled: boolean }) {
+  const [text, setText] = useState('');
+  const page = useCustomerGroupList({ q: text, status: 'ACTIVE' }, 50, enabled);
+  const items = page.data?.pages[0]?.items;
+  const options = useMemo<SelectOption[]>(() => (items ?? []).map((g) => ({ value: g.id, label: g.name, hint: countOf(g.memberCount, 'customer') })), [items]);
+  const pick = (id: string) => {
+    const g = items?.find((x) => x.id === id);
+    onChange(g ? { id: g.id, name: g.name, memberCount: g.memberCount } : null);
+  };
+  return (
+    <SearchSelect
+      ariaLabel="Customer group"
+      value={value?.id ?? ''}
+      onChange={pick}
+      options={options}
+      onSearch={setText}
+      loading={page.isFetching}
+      search
+      placeholder="Choose a customer group"
+      searchPlaceholder="Group name"
+      selectedLabel={value?.name}
+      more={page.hasNextPage ? 'More groups match: type to narrow' : undefined}
+      disabled={!enabled}
+    />
+  );
+}
+
 export default function Notices({ base }: { base: string }) {
   const actor = useActor();
   const email = useEmailActions();
   const canSend = actor.can(DESK_ACCESS.noticeSend);
+  // 0.2.0 step 5-11: a customer group as the audience, picked from GET /customers/groups (customer:read)
+  const canPickGroup = actor.can(DESK_ACCESS.customerGroupsView);
   const seesOutbox = actor.can(DESK_ACCESS.emailOutbox);
   const counts = useEmailStatusCounts(seesOutbox);
   const allow = counts.data?.sender.allowList ?? null;
@@ -80,6 +121,7 @@ export default function Notices({ base }: { base: string }) {
   const [kind, setKind] = useState<Audience['kind']>('ALL');
   const [types, setTypes] = useState<string[]>(['HORECA']);
   const [picked, setPicked] = useState<Picked[]>([]);
+  const [group, setGroup] = useState<PickedGroup | null>(null);
   const ids = useMemo(() => picked.map((c) => c.id), [picked]);
   // Chosen customers: searched on the server once typing pauses (one page of matches), never the whole directory
   const [find, setFind] = useState('');
@@ -93,9 +135,9 @@ export default function Notices({ base }: { base: string }) {
   }, [found, ids, picked]);
   const toggle = (c: Picked, on: boolean) => setPicked((list) => (on ? [...list.filter((x) => x.id !== c.id), c] : list.filter((x) => x.id !== c.id)));
   const input = useMemo(() => {
-    const audience: Audience = kind === 'ALL' ? { kind } : kind === 'TYPES' ? { kind, types } : { kind, customerIds: ids };
+    const audience: Audience = kind === 'ALL' ? { kind } : kind === 'TYPES' ? { kind, types } : kind === 'GROUP' ? { kind, groupId: group?.id ?? '' } : { kind, customerIds: ids };
     return { title, body, audience };
-  }, [title, body, kind, types, ids]);
+  }, [title, body, kind, types, ids, group]);
   const titleShort = title.trim().length > 0 && title.trim().length < NOTICE_TITLE_MIN;
   const missing = noticeMissing(input);
   const ready = missing === null;
@@ -107,15 +149,18 @@ export default function Notices({ base }: { base: string }) {
   }, [input]);
   const settled = debounced === input;
   const { data: preview, error, isFetching: previewing, refetch: refetchPreview } = useNoticePreview(debounced, canSend && noticeMissing(debounced) === null);
-  const send = useAction(() => email.sendNotice(input));
+  // 0.2.0 part 5-20b (N3): one clientRequestId while the notice is the same, so a second press or a retry after a lost answer
+  // answers the first notice instead of sending it twice; an edited notice, or the next one after a success, gets a new one
+  const noticeKey = useRequestKey('notice');
+  const send = useAction(() => noticeKey.run(input, (key) => email.sendNotice(input, key)), noticeGroupRefusal);
   const skipped = preview ? preview.total - preview.withEmail : 0;
   const checking = ready && (!settled || previewing || !preview);
   // A notice cannot be called back once it goes: the count and the subject are said before it does
   const askSend = async () => {
     if (!preview) return;
     const ok = await confirm({
-      title: `Send “${title.trim()}” to ${countOf(preview.total, 'customer')}?`,
-      message: `${countOf(preview.withEmail, 'e-mail')} go out${skipped ? `; ${countOf(skipped, 'customer')} without an address ${skipped === 1 ? 'is' : 'are'} skipped` : ''}. Customers who stopped notices are left out. A sent notice cannot be called back.`,
+      title: `Send “${title.trim()}” to ${countOf(preview.total, 'customer', undefined, preview.totalCapped)}${preview.group ? ` of ${preview.group.name}` : ''}?`,
+      message: `${countOf(preview.withEmail, 'e-mail', undefined, preview.withEmailCapped)} go out${skipped ? `; ${countOf(skipped, 'customer')} without an address ${skipped === 1 ? 'is' : 'are'} skipped` : ''}. Customers who stopped notices are left out. A sent notice cannot be called back.`,
       confirmLabel: 'Send notice',
       tone: 'warning',
     });
@@ -123,7 +168,7 @@ export default function Notices({ base }: { base: string }) {
     send.mutate(undefined, {
       onSuccess: (r) => {
         toast.success(
-          `${r.noticeNo}: ${countOf(r.queued, 'e-mail')} to go${r.skipped ? `, ${countOf(r.skipped, 'customer')} skipped` : ''}${r.unsubscribed ? ` (${countOf(r.unsubscribed, 'customer')} stopped notices)` : ''}.`,
+          `${r.duplicate ? `${r.noticeNo} was already sent` : `${r.noticeNo}: ${countOf(r.queued, 'e-mail', undefined, r.countsCapped)} to go${r.skipped ? `, ${countOf(r.skipped, 'customer')} skipped` : ''}${r.unsubscribed ? ` (${countOf(r.unsubscribed, 'customer')} stopped notices)` : ''}`}.`,
         );
         setTitle('');
         setBody('');
@@ -159,7 +204,12 @@ export default function Notices({ base }: { base: string }) {
             <span className="label" id="notice-to">
               Send to
             </span>
-            <Segmented ariaLabel="Send to" value={kind} onChange={setKind} options={[{ value: 'ALL', label: 'All customers' }, { value: 'TYPES', label: 'Customer types' }, { value: 'CUSTOMERS', label: 'Chosen customers' }]} />
+            <Segmented ariaLabel="Send to" value={kind} onChange={setKind} options={[{ value: 'ALL', label: 'All customers' }, { value: 'TYPES', label: 'Customer types' }, { value: 'CUSTOMERS', label: 'Chosen customers' }, ...(canPickGroup ? [{ value: 'GROUP' as const, label: 'A customer group' }] : [])]} />
+            {kind === 'GROUP' && (
+              <div className="mt-2">
+                <GroupPicker value={group} onChange={setGroup} enabled={canSend && canPickGroup} />
+              </div>
+            )}
             {kind === 'TYPES' && (
               <div className="mt-2 flex flex-wrap gap-2" role="group" aria-labelledby="notice-to">
                 {TYPES.map((ty) => (
@@ -209,7 +259,7 @@ export default function Notices({ base }: { base: string }) {
           </div>
           {error && (
             <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700" role="alert">
-              {error.message}
+              {noticeGroupRefusal(error) ?? error.message}
             </p>
           )}
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -221,9 +271,14 @@ export default function Notices({ base }: { base: string }) {
               <span className="text-xs text-slate-600" role="status">
                 No customer matches the chosen group.
               </span>
+            ) : preview && settled && !preview.sendable ? (
+              // 0.2.0 part 5-20b: the service refuses a notice with no unsubscribe link (409 UNSUBSCRIBE_NOT_CONFIGURED); said before Send
+              <span className="text-xs text-amber-800" role="status">
+                {NOTICE_NOT_SENDABLE}
+              </span>
             ) : null}
-            <Button offline="pause" disabled={!ready || checking || !preview || preview.total === 0} busy={send.isPending} busyLabel="Sending…" onClick={() => void askSend()}>
-              <Send className="h-4 w-4" aria-hidden="true" /> {!ready ? 'Send notice' : checking ? 'Checking who gets it…' : `Send to ${countOf(preview?.total ?? 0, 'customer')}`}
+            <Button offline="pause" disabled={!ready || checking || !preview || preview.total === 0 || !preview.sendable} busy={send.isPending} busyLabel="Sending…" onClick={() => void askSend()}>
+              <Send className="h-4 w-4" aria-hidden="true" /> {!ready ? 'Send notice' : checking ? 'Checking who gets it…' : `Send to ${countOf(preview?.total ?? 0, 'customer', undefined, preview?.totalCapped)}`}
             </Button>
           </div>
           {preview && (
@@ -235,8 +290,13 @@ export default function Notices({ base }: { base: string }) {
                 title="Notice: preview"
                 note={`Preview${preview.sampleCustomer ? `, as ${preview.sampleCustomer} gets it` : ''}. Not sent.`}
               />
+              {preview.group && (
+                <p className="mt-3 text-xs text-slate-600">
+                  To the customer group {preview.group.name} ({countOf(preview.group.memberCount, 'customer')} in it; the deactivated ones and the sister company's ledger are left out).
+                </p>
+              )}
               <p className="mt-3 text-xs text-slate-600">
-                {preview.withEmail.toLocaleString('en-IN')} with an address ·{' '}
+                {preview.withEmail.toLocaleString('en-IN')}{preview.withEmailCapped ? ' or more' : ''} with an address ·{' '}
                 {skipped > 0 ? `${skipped.toLocaleString('en-IN')} skipped (no address)${preview.skippedNames.length ? `${preview.skippedPartial ? ', for example ' : ': '}${preview.skippedNames.join(', ')}` : ''}` : 'none skipped'}
               </p>
               {allow && (
@@ -285,12 +345,16 @@ function SentNotices({ base, seesOutbox, canSend }: { base: string; seesOutbox: 
             {data.rows.map((n) => (
               <li key={n.id} className="py-2">
                 <div className="flex flex-wrap justify-between gap-2">
-                  <span className="min-w-0 break-words font-medium text-slate-900">{n.title}</span>
+                  <span className="min-w-0 break-words font-medium text-slate-900">
+                    {n.kind === 'STATEMENT' && <span className="mr-2 rounded bg-violet-50 px-1.5 py-0.5 text-[11px] font-semibold text-violet-800">Statements{n.month ? ` · ${n.month}` : ''}</span>}
+                    {n.title}
+                  </span>
                   <span className="font-mono text-xs text-slate-600">{n.noticeNo}</span>
                 </div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-600">
                   <MappedBadge map={NOTICE_STATUS} value={n.status} />
                   <span>
+                    {n.audience.kind === 'GROUP' && n.audience.groupName ? `${n.audience.groupName} · ` : ''}
                     {countOf(n.recipients, 'customer')} · {countOf(n.queued, 'e-mail')} put in the outbox
                     {n.skipped ? ` · ${n.skipped.toLocaleString('en-IN')} skipped` : ''} · {formatInstant(n.createdAt)}
                   </span>
@@ -298,7 +362,7 @@ function SentNotices({ base, seesOutbox, canSend }: { base: string; seesOutbox: 
                 <div className="mt-1 flex flex-wrap gap-3">
                   {seesOutbox && n.queued > 0 && (
                     <Link
-                      to={outboxLink(base, 'notice.broadcast', n.title)}
+                      to={n.kind === 'STATEMENT' ? outboxLink(base, 'statement.monthly') : outboxLink(base, 'notice.broadcast', n.title)}
                       className="inline-flex min-h-[32px] items-center text-xs font-semibold text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px]"
                     >
                       See what happened to each e-mail

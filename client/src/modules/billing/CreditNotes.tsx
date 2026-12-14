@@ -1,14 +1,18 @@
-// A4: credit notes. Billing raises one for goods returned, a price correction or an on-account credit; the note is issued at once
+// A4: credit notes. Billing raises one for goods returned, a price correction or a credit without reference (0.2.0 D2-52: a value
+// and a reason only, no GST, no IRN); the note is issued at once
 // up to the limit, above it (and for a cash refund) it waits for the supervisor. Goods go to the godown's phone queue for inspection;
 // the customer's credit does not wait for that. Goods flagged as not received are acknowledged here.
-// URL: /billing/credit-notes?note=<id> opens a note; /billing/credit-notes/new?order=<id>&invoice=<no> or ?customer=<id> starts one.
+// URL: /billing/credit-notes?note=<id> opens a note; /billing/credit-notes/new?order=<id> (an older link's &invoice=<no> is ignored) or ?customer=<id> starts one.
 // 27 Nov 2026: the status and the issue days live in the address (?status=, ?issuedFrom=&issuedTo=) and sit in the one filter
 // bar (the status as chips, "All" first) with the count; opening and closing a note keeps them. The service takes no search.
+import { useRequestKey } from '../../hooks/useRequestKey';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
-import { oneOf, range, useListFilters } from '../../hooks/useListFilters';
+import { oneOf, range } from '../../hooks/useListFilters';
+import { useServerList } from '../../hooks/useServerList';
+import type { SortDirection } from '../../components/Table';
 import { withParam } from '../../domain/listParams';
-import { AlertTriangle, ArrowLeft, CheckCircle2, FileMinus2, FileText, Package, Plus, ShieldAlert, Trash2, Undo2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, FileMinus2, FileText, Plus, ShieldAlert, Undo2 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from '../../hooks/useDebounce';
 import { useKeys } from '../../keyboard/useKeys';
@@ -20,26 +24,34 @@ import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAdminActions } from '../../hooks/useAdminActions';
 import { useBillingActions } from '../../hooks/useBillingActions';
-import { useAction, useCreditNote, useCreditNotePreview, useCreditableInvoices, useCustomer, useCustomerPicker, useInvoiceForCredit, useItemPicker, useSettings } from '../../hooks/useApi';
+import { useAction, useCreditNote, useCreditNotePreview, useCreditableInvoices, useCustomer, useCustomerPicker, useInvoiceForCredit, useSettings } from '../../hooks/useApi';
 import { LoadFailed, Notice } from '../../components/messages';
-import { useCreditNotePage, type CreditNoteStatusFilter } from '../../hooks/usePagedLists';
-import { usePageState } from '../../hooks/usePager';
+import { useCreditNoteCount, useCreditNotePage, type CreditNoteSort, type CreditNoteStatusFilter } from '../../hooks/usePagedLists';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
 import { Pagination } from '../../components/Pagination';
-import { pdfFileName } from '../../lib/pdf';
 import { countOf, countText, formatINR, formatQty } from '../../lib/format';
-import { formatRate, rateOf, rateProblem, RATE_STEP } from '../../lib/rate';
+import { formatRate } from '../../lib/rate';
 import { businessToday, formatInstant } from '../../lib/time';
 import { isRangeSet } from '../../components/DateRangeField';
-import { CREDIT_NOTE_KIND_LABEL, CREDIT_NOTE_REASONS, CREDIT_NOTE_REASON_LABEL, type CreditNoteView } from '../../domain/creditNotes';
-import type { CustomerView, ItemView } from '../../domain/views';
+import { CREDIT_NOTE_KIND_LABEL, CREDIT_NOTE_REASONS, CREDIT_NOTE_REASON_LABEL, isWithReference, WITHOUT_REFERENCE_TEXT, withoutReferenceBody, type CreditNoteView, type InvoiceForCredit } from '../../domain/creditNotes';
+import type { CustomerView } from '../../domain/views';
 import { askNote } from '../../store/noteDialog';
+import { confirmFinal } from '../../store/confirm';
+import { creditNoteReview, setOffReview } from './finalReviews';
 import { toast } from '../../store/toast';
 import type { CreditNoteKind, CreditNoteReason, CreditNoteStatus } from '../../types';
-import { CreditNoteSheet } from '../documents/CreditNoteSheet';
-import { DownloadButton } from '../documents/Downloads';
+import { DocumentButton } from '../../components/DocumentButton';
+import { DocumentPdfView } from '../../components/DocumentPdfView';
+import { creditNoteChoices, officeCashVoucherDoc } from '../../lib/documentRefs';
 import { TallyChip } from '../../components/TallyChip';
+import { TALLY_STANDINGS, tallyFacet } from '../../components/tallyFilter';
 import { CREDIT_NOTE_COLUMNS } from './columns';
+import { TallyRequestBadge, TallyRequestNote } from '../../components/TallyRequestNote';
+import { canWithdraw, mayRequestCancel, PROVEN_IN_T0, setOffOutcomeWords, tallyRequestRefusal } from '../../domain/tallyRequest';
+import { useTallyRequestActions } from '../../hooks/useTallyRequestActions';
+import { useTallyWithdraw } from '../../hooks/useTallyWithdraw';
+import { DocNo, FromTallyBadge } from '../../components/DocNo';
+import { docNoText, hasNumber, numberOr, printWaitsText } from '../../lib/docNo';
 
 const REASON_OPTIONS = CREDIT_NOTE_REASONS.map((r) => ({ value: r, label: CREDIT_NOTE_REASON_LABEL[r] }));
 
@@ -63,7 +75,8 @@ const FLAGS_SHOWN = 10;
 /** The statuses a link may name; none is All. */
 const NOTE_STATUSES = ['AWAITING_APPROVAL', 'ISSUED', 'REJECTED', 'REVERSED'] as const satisfies readonly CreditNoteStatusFilter[];
 const NO_CUSTOMERS: CustomerView[] = [];
-const NO_ITEMS: ItemView[] = [];
+/** The register's header sorts: the time made, and the total on the whole list (a status or issue days keep the time order). */
+const CREDIT_NOTE_SORTS = ['createdAt', 'total'] as const satisfies readonly CreditNoteSort[];
 
 export const CreditNoteStatusBadge = ({ status }: { status: CreditNoteStatus }) => {
   const { label, tone } = lookOf(STATUS, status);
@@ -72,6 +85,18 @@ export const CreditNoteStatusBadge = ({ status }: { status: CreditNoteStatus }) 
 
 /** What the note credits and where the credit went, shared with the supervisor's approvals. */
 export function CreditNoteLines({ note: n }: { note: CreditNoteView }) {
+  // A note without reference (0.2.0 D2-52) has no lines: the value alone, with no GST
+  if (!isWithReference(n.kind)) {
+    return (
+      <div className="space-y-1 text-sm">
+        <p className="text-xs font-semibold text-sky-900">{WITHOUT_REFERENCE_TEXT}</p>
+        <div className="flex justify-between gap-2">
+          <span className="min-w-0 text-slate-700">Credit to the customer's balance: {n.reasonLabel}</span>
+          <span className="shrink-0 tabular-nums">{formatINR(n.total)}</span>
+        </div>
+      </div>
+    );
+  }
   return (
     <ul className="space-y-0.5 text-sm">
       {n.lines.map((l) => (
@@ -89,14 +114,60 @@ export function CreditNoteLines({ note: n }: { note: CreditNoteView }) {
   );
 }
 
+/**
+ * A list row's lines, read on demand (0.2.0 A8: a row of the list carries `lineCount`, not the lines): a button opens them, then
+ * GET /receivables/credit-notes/:id reads the one note. A note without reference has no lines and shows at once.
+ */
+export function CreditNoteLinesOnDemand({ note: n }: { note: CreditNoteView }) {
+  const [open, setOpen] = useState(false);
+  const { data: one, error, isLoading, refetch } = useCreditNote(open && isWithReference(n.kind) ? n.id : undefined);
+  if (!isWithReference(n.kind)) return <CreditNoteLines note={n} />;
+  if (!open)
+    return (
+      <Button size="sm" variant="ghost" onClick={() => setOpen(true)} aria-label={`Show the lines of ${n.cnNo ?? `the ${n.kindLabel.toLowerCase()} note`}`}>
+        Show {countOf(n.lineCount, 'line')}
+      </Button>
+    );
+  if (error && !one) return <LoadFailed error={error} onRetry={refetch} what="the note's lines" />;
+  if (isLoading || !one) return <p role="status" className="text-sm text-slate-500">Loading the lines…</p>;
+  return <CreditNoteLines note={one} />;
+}
+
+/** What the godown signed off as not received on a flagged note, read with the one note (a list row carries no lines, A8). */
+export function NotReceivedLines({ note: n }: { note: CreditNoteView }) {
+  const { data: one, error, isLoading, refetch } = useCreditNote(n.id);
+  if (error && !one) return <LoadFailed error={error} onRetry={refetch} what="the lines not received" />;
+  if (isLoading || !one)
+    return (
+      <p role="status" className="mt-2 text-sm text-rose-800">
+        {n.inspection?.notReceivedQty ?? 0} not received, signed off by {n.inspectedByName}
+      </p>
+    );
+  return (
+    <ul className="mt-2 space-y-1 text-sm text-rose-800">
+      {one.lines
+        .filter((l) => (l.notReceivedQty ?? 0) > 0)
+        .map((l) => (
+          <li key={l.id} className="flex gap-1.5">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {l.notReceivedQty} {l.item.primaryUom} {l.item.name} not received, signed off by {n.inspectedByName}
+          </li>
+        ))}
+    </ul>
+  );
+}
+
 function CreditNoteModal({ note: n, onClose }: { note: CreditNoteView | null; onClose: () => void }) {
   const actor = useActor();
   const billing = useBillingActions();
   // POST /inventory/returns/:id/acknowledge (customer:return_flag_ack): the id is the return inspection's, not the note's
   const admin = useAdminActions();
-  const setOff = useAction(({ id }: { id: string }) => billing.setOffCredit(id, {}, actor.id));
+  const setOffKey = useRequestKey('so');
+  const setOff = useAction(({ id }: { id: string }) => setOffKey.run({ id }, (key) => billing.setOffCredit(id, {}, actor.id, key)), tallyRequestRefusal);
   const ack = useAction(({ id, note }: { id: string; note: string }) => admin.acknowledgeReturnFlag(id, note, actor.id));
-  const canSetOff = actor.can(DESK_ACCESS.creditNoteSetOff);
+  const tally = useTallyRequestActions();
+  const withdraw = useTallyWithdraw(tally.withdrawCreditNote);
+  // 0.2.0 piece 13a: no new set-off while a change or cancel waits for Tally, or once its cancel is final (F-c)
+  const canSetOff = PROVEN_IN_T0.creditNoteSetOff && actor.can(DESK_ACCESS.creditNoteSetOff) && (!n || mayRequestCancel(n));
   const canAck = actor.can(DESK_ACCESS.returnFlagAck);
   if (!n) return null;
   const i = n.inspection;
@@ -107,22 +178,42 @@ function CreditNoteModal({ note: n, onClose }: { note: CreditNoteView | null; on
       // Opened by raising the note (its form has left the screen): back on the note's row in the list
       returnFocus={() => document.querySelector<HTMLElement>(`tr[data-note-id="${n.id}"]`)}
       size="lg"
-      title={<span className="flex flex-wrap items-center gap-2">{n.cnNo ?? `${n.kindLabel}, not issued`}<TallyChip kind="CREDIT_NOTE" docId={n.id} /></span>}
+      title={<span className="flex flex-wrap items-center gap-2"><CreditNoteNo note={n} /><FromTallyBadge origin={n.origin} /><TallyChip kind="CREDIT_NOTE" docId={n.id} /></span>}
       footer={
         <>
           {n.onAccount > 0 && canSetOff && (
             <Tooltip content={n.customerHasOpenBills ? null : 'This customer has no open bills to set it against'} focusable={!n.customerHasOpenBills}>
-              <Button variant="secondary" disabled={!n.customerHasOpenBills} busy={setOff.isPending} busyLabel="Setting off…" onClick={() => setOff.mutate({ id: n.id }, { onSuccess: (r) => toast.success(`${r.cnNo}: credit set against open bills; ${formatINR(r.onAccount)} left on account.`) })}>
+              <Button variant="secondary" disabled={!n.customerHasOpenBills} busy={setOff.isPending} busyLabel="Setting off…" onClick={() =>
+                  void confirmFinal({
+                    ...setOffReview({ cnNo: n.cnNo, customer: n.customer.name, onAccount: n.onAccount }),
+                    send: () => setOff.mutateAsync({ id: n.id }, { onSuccess: (r) => toast.success(setOffOutcomeWords(r.cnNo ?? n.cnNo ?? null, r, formatINR(r.onAccount))) }),
+                  })
+                }
+              >
                 Set {formatINR(n.onAccount)} against bills
               </Button>
             </Tooltip>
           )}
-          {n.cnNo && <DownloadButton label="Download PDF" size="md" icon={<FileText className="h-4 w-4" />} build={() => [<CreditNoteSheet key={n.id} note={n} />]} fileName={pdfFileName('credit-note', n.cnNo)} />}
+          {/* The cash paid back is an office cash voucher of its own (receivables' PDF, the refund kind keyed by the note) */}
+          {n.status !== 'AWAITING_APPROVAL' && n.status !== 'REJECTED' && n.refundCash && <DocumentButton label="Refund voucher" title={`Cash refund on ${numberOr(n.cnNo, 'the credit note')}`} doc={officeCashVoucherDoc('refund', n.id)} access={DESK_ACCESS.officeCashVoucherPdf} waitsFor={printWaitsText({ no: n.cnNo })} size="md" icon={<FileText className="h-4 w-4" aria-hidden />} />}
         </>
       }
     >
       <div className="space-y-4">
-        {n.onAccount > 0 && !n.customerHasOpenBills && <p className="text-xs text-slate-500">{formatINR(n.onAccount)} stays on the customer's account: they have no open bills to set it against yet.</p>}
+        {/* 0.2.0 piece 13a: a set-off (a change) or a reverse (a cancel) waiting for Tally, a refusal, or the cancel Tally confirmed.
+            Withdraw is behind the permission of the action that waits. */}
+        <TallyRequestNote
+          doc={n}
+          undone={n.status === 'REVERSED'}
+          noun="credit note"
+          withdrawing={withdraw.busyId === n.id}
+          onWithdraw={
+            actor.can(n.tallyRequest === 'ALTER' ? DESK_ACCESS.creditNoteSetOff : DESK_ACCESS.creditNoteReverse) && canWithdraw(n, withdraw.wasSent(n.id))
+              ? () => void withdraw.ask({ id: n.id, noun: 'credit note', number: n.cnNo ?? n.kindLabel, action: n.tallyRequest === 'ALTER' ? 'ALTER' : 'CANCEL' })
+              : undefined
+          }
+        />
+        {n.onAccount > 0 && !n.customerHasOpenBills &&<p className="text-xs text-slate-500">{formatINR(n.onAccount)} stays on the customer's account: they have no open bills to set it against yet.</p>}
         <div className="flex flex-wrap items-center gap-2">
           <CreditNoteStatusBadge status={n.status} />
           {GOODS[n.goodsStage] && <Badge tone={GOODS[n.goodsStage]!.tone}>{GOODS[n.goodsStage]!.label}</Badge>}
@@ -161,8 +252,8 @@ function CreditNoteModal({ note: n, onClose }: { note: CreditNoteView | null; on
                     busy={ack.isPending}
                     busyLabel="Saving…"
                     onClick={async () => {
-                      const note = await askNote({ title: `Goods not received on ${n.cnNo}`, message: 'The credit stands. Note what you did about the goods.', label: 'What was done?', confirmLabel: 'Acknowledge', tone: 'warning' });
-                      if (note) ack.mutate({ id: i.id, note }, { onSuccess: () => toast.success(`${n.cnNo}: goods not received acknowledged.`) });
+                      const note = await askNote({ title: `Goods not received on ${numberOr(n.cnNo, 'the credit note')}`, message: 'The credit stands. Note what you did about the goods.', label: 'What was done?', confirmLabel: 'Acknowledge', tone: 'warning' });
+                      if (note) ack.mutate({ id: i.id, note }, { onSuccess: () => toast.success(`${numberOr(n.cnNo, 'Credit note')}: goods not received acknowledged.`) });
                     }}
                   >
                     <ShieldAlert className="h-4 w-4" /> Acknowledge goods not received
@@ -171,13 +262,34 @@ function CreditNoteModal({ note: n, onClose }: { note: CreditNoteView | null; on
               ))}
           </section>
         )}
-        <div className="overflow-x-auto rounded-xl ring-1 ring-slate-200">
-          <div className="min-w-[640px] p-4">
-            <CreditNoteSheet note={n} />
-          </div>
-        </div>
+        {/* An issued note is compliance's one PDF (0.2.0 D2-48); one not issued yet has no document, only its lines */}
+        {/* 0.2.0 step 4-5: an issued note waits for its number from Tally before it is printed (409 NUMBER_PENDING) */}
+        {isIssuedNote(n) && !hasNumber(n.cnNo) && actor.can(DESK_ACCESS.taxInvoicePdf) && <Notice tone="neutral">{printWaitsText({ no: n.cnNo, origin: n.origin })}</Notice>}
+        {hasNumber(n.cnNo) && actor.can(DESK_ACCESS.taxInvoicePdf) ? <CreditNotePdf id={n.id} cnNo={n.cnNo} /> : <CreditNoteLines note={n} />}
       </div>
     </Modal>
+  );
+}
+
+
+/** Whether a note is issued (approved, or needing no approval): its number is then Tally's to give, and may still be pending. */
+const isIssuedNote = (n: Pick<CreditNoteView, 'status'>) => n.status === 'ISSUED' || n.status === 'REVERSED';
+
+/** A note's number: the number; "Not issued" before approval; the amber chip while an issued note waits for Tally's number. */
+function CreditNoteNo({ note: n, short }: { note: Pick<CreditNoteView, 'cnNo' | 'status' | 'origin' | 'kindLabel'>; short?: boolean }) {
+  if (hasNumber(n.cnNo) || isIssuedNote(n)) return <DocNo no={n.cnNo} origin={n.origin} short={short} />;
+  return <span>{short ? 'Not issued' : `${n.kindLabel}, not issued`}</span>;
+}
+/** The issued note's PDF, both copies or one (the original for the recipient, the duplicate for the supplier). */
+function CreditNotePdf({ id, cnNo }: { id: string; cnNo: string }) {
+  const [copy, setCopy] = useState('0');
+  const choices = creditNoteChoices(id);
+  const picked = choices[Number(copy)] ?? choices[0];
+  return (
+    <div className="space-y-3">
+      <Segmented ariaLabel="Copy" value={copy} options={choices.map((c, i) => ({ value: String(i), label: c.label }))} onChange={setCopy} />
+      <DocumentPdfView doc={picked.doc} title={`Credit note ${cnNo}, ${picked.label}`} height="60vh" />
+    </div>
   );
 }
 
@@ -199,31 +311,42 @@ export default function CreditNotes() {
     },
   ]);
   const [params, setParams] = useSearchParams();
-  const f = useListFilters({ status: oneOf(NOTE_STATUSES), issued: range('issuedFrom', 'issuedTo') });
-  const filter: 'ALL' | CreditNoteStatus = f.values.status || 'ALL';
-  const setFilter = (v: 'ALL' | CreditNoteStatus) => f.set('status', v === 'ALL' ? '' : (v as CreditNoteStatusFilter));
+  // 0.2.0 step 2a-2: the register pages by cursor (useServerList: the cursor, sort and size in the address with the filters), sorted
+  // on the server: by the time made, or by total on the whole list (receivables CREDIT_NOTE_SORT_COLUMNS: a status or issue days
+  // keep the time order; inside issue days the service lists by the issue date)
+  const list = useServerList({
+    filters: { status: oneOf(NOTE_STATUSES), issued: range('issuedFrom', 'issuedTo'), tally: oneOf(TALLY_STANDINGS) },
+    sorts: CREDIT_NOTE_SORTS,
+    sort: { by: 'createdAt', order: 'desc' },
+  });
+  const filter: 'ALL' | CreditNoteStatus = list.values.status || 'ALL';
+  const setFilter = (v: 'ALL' | CreditNoteStatus) => list.set('status', v === 'ALL' ? '' : (v as CreditNoteStatusFilter));
   // Issued between (business days): the service then lists by issue date
-  const issued = f.values.issued;
+  const issued = list.values.issued;
   const status = filter === 'ALL' ? null : (filter as CreditNoteStatusFilter);
-  const pages = usePageState(`${filter}|${issued.from}|${issued.to}`);
-  const paged = useCreditNotePage({ page: pages.page, limit: pages.pageSize, status, issuedFrom: issued.from || undefined, issuedTo: issued.to || undefined });
+  const tally = list.values.tally;
+  const paged = useCreditNotePage({ ...list.query, status, tally: tally || undefined, issuedFrom: issued.from || undefined, issuedTo: issued.to || undefined });
   const dated = isRangeSet(issued);
+  // The total sort goes with the whole list only; with a filter the Date header turns the time order
+  const filtered = !!status || dated || !!tally;
+  const dateSort: SortDirection = filtered || list.sort.by === 'createdAt' ? list.sort.order : 'none';
   const pagedFailed = !paged.data && paged.error ? paged.error : null;
-  const allCount = useCreditNotePage({ page: 1, limit: 1 }).data?.total;
-  const awaitingCount = useCreditNotePage({ page: 1, limit: 1, status: 'AWAITING_APPROVAL' }).data?.total;
-  const issuedPage = useCreditNotePage({ page: 1, limit: 1, status: 'ISSUED' }).data;
-  const issuedCount = issuedPage?.total;
-  // What the issued notes come to (the 19 Nov 2026 update's summary); null from an older service
+  const counted = list.count(paged.data);
+  // The chips' counts: the menu badge's one-row reads (one cached answer each)
+  const allCount = useCreditNoteCount({}).data?.total;
+  const awaitingCount = useCreditNoteCount({ status: 'AWAITING_APPROVAL' }).data?.total;
+  // The issued notes' first page of one row: their count and what they come to (the 19 Nov 2026 update's summary); null from an older service
+  const issuedPage = useCreditNotePage({ limit: 1, sortBy: 'createdAt', sortOrder: 'desc', status: 'ISSUED' }).data;
+  const issuedCount = issuedPage?.total ?? undefined;
   const credited = issuedPage?.summary ?? null;
   const shown = paged.data?.rows ?? [];
   const refreshing = paged.isFetching && !paged.isLoading;
   const noteId = params.get('note');
-  const listed = shown.find((n) => n.id === noteId);
-  // A note linked from elsewhere (the ledger, a scan) that is not on this page: read it on its own
-  const { data: single } = useCreditNote(noteId && !listed ? noteId : undefined);
-  const open = listed ?? (single as CreditNoteView | undefined) ?? null;
+  // The note opened (from a row, a link from the ledger or a scan) is read on its own: a row of the list carries no lines (A8)
+  const { data: single } = useCreditNote(noteId || undefined);
+  const open = noteId ? (single ?? null) : null;
   // Goods credited but neither received nor acknowledged (flag=OPEN), the newest FLAGS_SHOWN with the server's count
-  const flagged = useCreditNotePage({ page: 1, limit: FLAGS_SHOWN, flag: 'OPEN' }).data;
+  const flagged = useCreditNotePage({ limit: FLAGS_SHOWN, sortBy: 'createdAt', sortOrder: 'desc', flag: 'OPEN' }).data;
   const flags = flagged?.rows ?? [];
   const flagsTotal = flagged?.total ?? 0;
   return (
@@ -231,7 +354,7 @@ export default function CreditNotes() {
       <PageHeader
         eyebrow="Sales desk"
         title="Credit notes"
-        subtitle="Goods returned, price corrections and on-account credits. The credit goes on the customer's account straight away; returned stock moves only when the godown signs off."
+        subtitle="Goods returned and price corrections against an invoice (with GST), and credits without reference (the balance only, no GST). The credit goes on the customer's account straight away; returned stock moves only when the godown signs off."
         actions={
           actor.canByName(DESK_BY_NAME.creditNoteRaise) && (
             <Button onClick={() => navigate('/billing/credit-notes/new')}>
@@ -252,7 +375,7 @@ export default function CreditNotes() {
               <li key={n.id} className="flex flex-wrap items-center gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
                 <button type="button" className="font-mono font-semibold text-brand-700 hover:underline" onClick={() => setParams((p) => withParam(p, 'note', n.id))}>
-                  {n.cnNo}
+                  {docNoText(n.cnNo)}
                 </button>
                 <span className="text-slate-600">
                   {n.customer.name}: {n.inspection!.notReceivedQty} not received at {n.inspectedByName ? `${n.inspectedByName}'s sign-off` : 'sign-off'}
@@ -263,8 +386,9 @@ export default function CreditNotes() {
         </section>
       )}
       <SearchFilterBar
-        onClear={f.clear}
-        dates={[{ id: 'issued', label: 'Issued', placeholder: 'Any issue date', value: issued, onChange: (r) => f.set('issued', r), max: businessToday() }]}
+        onClear={list.clear}
+        dates={[{ id: 'issued', label: 'Issued', placeholder: 'Any issue date', value: issued, onChange: (r) => list.set('issued', r), max: businessToday() }]}
+        filters={[tallyFacet(tally, (t) => list.set('tally', t))]}
         chips={{
           id: 'status',
           label: 'Status',
@@ -280,7 +404,7 @@ export default function CreditNotes() {
             { value: 'REVERSED', label: 'Reversed' },
           ],
         }}
-        count={{ total: paged.isLoading ? null : paged.data?.total, capped: paged.data?.capped, noun: ['credit note', 'credit notes'] }}
+        count={{ total: paged.isLoading ? null : counted.total, capped: counted.capped, noun: ['credit note', 'credit notes'] }}
         actions={
           credited && (
             <span className="text-sm text-slate-500">
@@ -298,10 +422,10 @@ export default function CreditNotes() {
         <SkeletonTable columns={8} rows={8} widths={[1.4, 1.3, 2, 1.6, 1.4, 1, 1, 1.4]} label="Loading credit notes…" />
       ) : shown.length === 0 ? (
         <FilteredEmpty
-          filtered={dated}
+          filtered={dated || !!tally}
           noun="credit notes"
-          onClear={f.clear}
-          hint="Choose other dates, or clear the filters to see every note."
+          onClear={list.clear}
+          hint="Choose other filters, or clear the filters to see every note."
           empty={{
             icon: FileMinus2,
             title: filter === 'ALL' ? 'No credit notes yet' : 'No credit notes with this status',
@@ -317,11 +441,13 @@ export default function CreditNotes() {
           <Table className={cx(CREDIT_NOTE_COLUMNS.min, 'tabular-nums')}>
             <THead tint="cash">
               <TH width={CREDIT_NOTE_COLUMNS.widths.note}>Credit note</TH>
-              <TH width={CREDIT_NOTE_COLUMNS.widths.date}>Date</TH>
+              <TH width={CREDIT_NOTE_COLUMNS.widths.date} sort={dateSort} onSort={() => list.onSort('createdAt')}>
+                Date
+              </TH>
               <TH>Customer</TH>
               <TH width={CREDIT_NOTE_COLUMNS.widths.kind}>Kind · against</TH>
               <TH width={CREDIT_NOTE_COLUMNS.widths.reason}>Reason</TH>
-              <TH numeric width={CREDIT_NOTE_COLUMNS.widths.total}>
+              <TH numeric width={CREDIT_NOTE_COLUMNS.widths.total} sort={filtered ? undefined : list.sortOf('total')} onSort={filtered ? undefined : () => list.onSort('total')}>
                 Total
               </TH>
               <TH numeric width={CREDIT_NOTE_COLUMNS.widths.onAccount}>
@@ -333,9 +459,10 @@ export default function CreditNotes() {
               {shown.map((n) => (
                 <TR key={n.id} data-note-id={n.id} onOpen={() => setParams((p) => withParam(p, 'note', n.id))}>
                   <TD nowrap className="font-mono text-xs font-semibold">
-                    {n.cnNo ?? 'Not issued'}
+                    <CreditNoteNo note={n} short />
                     <div>
                       <TallyChip kind="CREDIT_NOTE" docId={n.id} />
+                      <TallyRequestBadge doc={n} undone={n.status === 'REVERSED'} />
                     </div>
                   </TD>
                   <TD nowrap className="text-xs text-slate-500">
@@ -362,22 +489,13 @@ export default function CreditNotes() {
             </TBody>
           </Table>
         </TableScroll>
-        <Pagination page={pages.page} pageSize={pages.pageSize} total={paged.data?.total ?? 0} more={paged.data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="credit notes" loading={refreshing} />
+        <Pagination {...list.bar(paged.data, refreshing)} noun="credit notes" />
         </div>
       )}
       </ResultsRegion>
       <CreditNoteModal note={open} onClose={() => setParams((p) => withParam(p, 'note', ''))} />
     </div>
   );
-}
-
-interface AccountLine {
-  key: number;
-  itemId: string | null;
-  goods: boolean;
-  qty: string;
-  rate: string;
-  value: string;
 }
 
 /** A positive number, or null when the box is empty or not a number. */
@@ -394,8 +512,8 @@ export function NewCreditNote() {
   const { data: settings } = useSettings();
   const [kind, setKind] = useState<CreditNoteKind>(params.get('customer') ? 'ON_ACCOUNT' : 'GOODS_RETURN');
   const [orderId, setOrderId] = useState<string | null>(params.get('order'));
-  // The chosen invoice's number: the invoice is read back by it, so one older than the latest page still loads
-  const [invoiceNo, setInvoiceNo] = useState<string | null>(params.get('invoice'));
+  // The invoice picked from the list (a row, no lines); the invoice itself is read by its order id (A8)
+  const [picked, setPicked] = useState<InvoiceForCredit | null>(null);
   const [search, setSearch] = useState('');
   const searched = useDebouncedValue(search, SEARCH_DEBOUNCE_MS);
   const [active, setActive] = useState(0);
@@ -403,24 +521,22 @@ export function NewCreditNote() {
   const linesRef = useRef<HTMLElement>(null);
   const [customerId, setCustomerId] = useState<string | null>(params.get('customer'));
   const [entered, setEntered] = useState<Record<string, string>>({});
-  const [account, setAccount] = useState<AccountLine[]>([{ key: 1, itemId: null, goods: false, qty: '', rate: '', value: '' }]);
+  // A note without reference (0.2.0 D2-52): the amount alone, with no GST
+  const [amount, setAmount] = useState('');
   const [reason, setReason] = useState<CreditNoteReason | ''>('');
   const [note, setNote] = useState('');
   const [refund, setRefund] = useState(false);
   const { data: invoices = [] } = useCreditableInvoices(searched);
-  const { data: loaded } = useInvoiceForCredit(kind === 'ON_ACCOUNT' ? null : orderId, invoiceNo);
-  // The row picked from the list stands in while the invoice loads, so the list does not flash back
-  const invoice = loaded ?? (orderId && kind !== 'ON_ACCOUNT' ? invoices.find((o) => o.id === orderId) : undefined);
-  // Customers and items searched on the server as they are typed; the chosen ones are kept (a customer read by id when the
-  // page opens on one)
+  const { data: loaded } = useInvoiceForCredit(kind === 'ON_ACCOUNT' ? null : orderId);
+  // The row picked from the list stands in while the invoice and its lines load (A8: a list row carries no lines), so the
+  // list does not flash back
+  const invoice = loaded ?? (picked && picked.id === orderId && kind !== 'ON_ACCOUNT' ? picked : undefined);
+  // Customers searched on the server as they are typed; the chosen one is kept (read by id when the page opens on one)
   const [customerText, setCustomerText] = useState('');
-  const { data: customerMatches } = useCustomerPicker(useDebouncedValue(customerText, SEARCH_DEBOUNCE_MS), kind === 'ON_ACCOUNT');
+  const customerSearch = useCustomerPicker(useDebouncedValue(customerText, SEARCH_DEBOUNCE_MS), kind === 'ON_ACCOUNT');
   const [pickedCustomer, setPickedCustomer] = useState<CustomerView | null>(null);
   const { data: customerById } = useCustomer(customerId && pickedCustomer?.id !== customerId ? customerId : null);
   const customer = (pickedCustomer?.id === customerId ? pickedCustomer : null) ?? customerById ?? null;
-  const [itemText, setItemText] = useState('');
-  const { data: itemMatches } = useItemPicker(useDebouncedValue(itemText, SEARCH_DEBOUNCE_MS), { showDormant: true }, kind === 'ON_ACCOUNT');
-  const [pickedItems, setPickedItems] = useState<ReadonlyMap<string, ItemView>>(new Map());
   // Raising a credit note is billing's own duty, held by name (the service refuses the supervisor's wildcard)
   const canRaise = actor.canByName(DESK_BY_NAME.creditNoteRaise);
 
@@ -429,12 +545,12 @@ export function NewCreditNote() {
   useEffect(() => setActive(0), [searched]);
   // An invoice chosen (by Enter, a click or the link that opened this): the first line to fill takes focus, as Tally moves
   // on to the next field
-  const invoiceId = invoice?.id;
+  const invoiceId = loaded?.id;
   useEffect(() => {
     if (invoiceId) linesRef.current?.querySelector<HTMLElement>('input:not([disabled])')?.focus();
   }, [invoiceId, kind]);
-  const pick = (o: { id: string; invoiceNo: string | null }) => {
-    setInvoiceNo(o.invoiceNo);
+  const pick = (o: InvoiceForCredit) => {
+    setPicked(o);
     setOrderId(o.id);
   };
   useEffect(() => {
@@ -443,38 +559,49 @@ export function NewCreditNote() {
 
   const input = useMemo(() => {
     if (!reason) return null;
+    // Without reference: a value and a reason only, never a line (goods and GST name their invoice)
+    if (!isWithReference(kind)) return withoutReferenceBody({ customerId, amount: num(amount), reason, note });
     const base = { kind, reason, note, refundCash: refund };
-    if (kind === 'ON_ACCOUNT') {
-      if (account.some((l) => l.itemId && l.goods && rateProblem(l.rate))) return null;
-      const lines = account
-        .filter((l) => l.itemId)
-        .map((l) => (l.goods ? { itemId: l.itemId!, qty: num(l.qty), rate: rateOf(l.rate) || null } : { itemId: l.itemId!, value: num(l.value) }));
-      return customerId && lines.length ? { ...base, customerId, lines } : null;
-    }
-    if (!invoice) return null;
-    const lines = invoice.lines.flatMap((l) => {
+    if (!loaded) return null;
+    const lines = loaded.lines.flatMap((l) => {
       const v = num(entered[l.id] ?? '');
       if (v == null) return [];
       return [kind === 'GOODS_RETURN' ? { orderItemId: l.id, qty: v } : { orderItemId: l.id, value: v }];
     });
-    return lines.length ? { ...base, orderId: invoice.id, lines } : null;
-  }, [kind, reason, note, refund, account, customerId, invoice, entered]);
+    return lines.length ? { ...base, orderId: loaded.id, lines } : null;
+  }, [kind, reason, note, refund, amount, customerId, loaded, entered]);
 
   const { data: preview, error: previewError } = useCreditNotePreview(input);
-  const raise = useAction(() => billing.raiseCreditNote(input, actor.id));
+  const raiseKey = useRequestKey('cn');
+  const raise = useAction(() => raiseKey.run(input, (key) => billing.raiseCreditNote(input, actor.id, key)));
   const previewOk = !!input && !previewError && !!preview;
   const canSubmit = previewOk && !raise.isPending && (reason !== 'OTHER' || !!note.trim());
 
-  const submit = () =>
-    raise.mutate(undefined, {
-      onSuccess: (n) => {
-        if (n.status === 'ISSUED') toast.success(`${n.cnNo} issued for ${formatINR(n.total)}.${n.lines.some((l) => l.qty != null) ? ' The godown checks the goods next.' : ''}`);
-        else toast.warning(`${formatINR(n.total)} credit note is waiting for the supervisor.`);
-        navigate(`/billing/credit-notes?note=${n.id}`);
-      },
+  // D2-50: the form checked (the preview answered), then the review; only its Confirm raises the note, with the form's
+  // kept key, so a retry after a lost reply answers the note already made
+  const submit = () => {
+    if (!canSubmit || !input || !preview) return;
+    void confirmFinal({
+      ...creditNoteReview({
+        kind: `Credit note, ${CREDIT_NOTE_KIND_LABEL[kind].toLowerCase()}`,
+        customer: invoice?.customer.name ?? customer?.name,
+        invoiceNo: kind === 'ON_ACCOUNT' ? null : invoice?.invoiceNo,
+        total: preview.grandTotal,
+        lineCount: 'lines' in input ? input.lines.length : 0,
+        waits: preview.approvalReasons.length > 0,
+        refund,
+        withoutReference: !isWithReference(kind),
+      }),
+      send: () =>
+        raise.mutateAsync(undefined, {
+          onSuccess: (n) => {
+            if (n.status === 'ISSUED') toast.success(`${numberOr(n.cnNo, 'Credit note')} issued for ${formatINR(n.total)}.${n.lines.some((l) => l.qty != null) ? ' The godown checks the goods next.' : ''}`);
+            else toast.warning(`${formatINR(n.total)} credit note is waiting for the supervisor.`);
+            navigate(`/billing/credit-notes?note=${n.id}`);
+          },
+        }),
     });
-
-  const setLine = (key: number, patch: Partial<AccountLine>) => setAccount((xs) => xs.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  };
 
   return (
     <div className="max-w-5xl space-y-5">
@@ -500,19 +627,20 @@ export function NewCreditNote() {
         <p className="text-sm text-slate-500">
           {kind === 'GOODS_RETURN' && 'Choose the invoice lines that came back. Rate and GST come from the invoice, and the godown inspects the goods before stock moves.'}
           {kind === 'PRICE_CORRECTION' && 'Value only: enter the taxable value to credit on each invoice line. No stock moves.'}
-          {kind === 'ON_ACCOUNT' && 'No invoice: the credit sits on the customer’s account and can later be set against bills. Goods are optional.'}
+          {kind === 'ON_ACCOUNT' && 'No invoice: a value and a reason only. It reduces the customer’s balance and can later be set against bills. No GST, no e-Invoice and not in GSTR-1. Goods returned, or a credit with GST, must name their invoice.'}
         </p>
 
         {kind === 'ON_ACCOUNT' ? (
           <div>
             <span className="label">Customer</span>
             <Combobox<CustomerView>
-              options={customerMatches?.rows ?? NO_CUSTOMERS}
+              options={customerSearch.data?.rows ?? NO_CUSTOMERS}
               value={customer}
               getKey={(c) => c.id}
               getLabel={(c) => c.name}
               filter={(c, q) => tokenMatch(q, c.name, c.code, c.phone, c.gstin)}
               onQueryChange={setCustomerText}
+              source={customerSearch}
               onSelect={(c) => {
                 setPickedCustomer(c);
                 setCustomerId(c.id);
@@ -529,7 +657,7 @@ export function NewCreditNote() {
         ) : invoice ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-sm">
             <span>
-              <b className="font-mono">{invoice.invoiceNo}</b> · {invoice.customer.name} · {formatINR(invoice.grandTotal)}
+              <b><DocNo no={invoice.invoiceNo} short /></b> · {invoice.customer.name} · {formatINR(invoice.grandTotal)}
               <span className="ml-1 text-xs text-slate-500">{invoice.openOnBill > 0 ? `${formatINR(invoice.openOnBill)} open on the bill` : 'nothing open on the bill: the credit goes on account'}</span>
             </span>
             <button
@@ -537,7 +665,6 @@ export function NewCreditNote() {
               className="min-h-[44px] rounded-lg px-2 text-xs font-semibold text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
               onClick={() => {
                 setOrderId(null);
-                setInvoiceNo(null);
               }}
             >
               Change invoice
@@ -597,7 +724,7 @@ export function NewCreditNote() {
                   className={cx('flex min-h-[44px] cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm', i === active ? 'bg-brand-50 text-brand-900' : 'hover:bg-brand-50/40')}
                 >
                   <span>
-                    <b className="font-mono">{o.invoiceNo}</b> · {o.customer.name}
+                    <b><DocNo no={o.invoiceNo} short /></b> · {o.customer.name}
                   </span>
                   <span className="text-xs tabular-nums text-slate-500">
                     {formatInstant(o.invoicedAt)} · {formatINR(o.grandTotal)}
@@ -616,7 +743,12 @@ export function NewCreditNote() {
         </p>
       )}
 
-      {kind !== 'ON_ACCOUNT' && invoice && (
+      {kind !== 'ON_ACCOUNT' && invoice && !loaded && (
+        <p role="status" className="text-sm text-slate-500">
+          Loading the invoice's lines…
+        </p>
+      )}
+      {kind !== 'ON_ACCOUNT' && loaded && (
         <section ref={linesRef} className="card p-5">
           <SectionTitle>{kind === 'GOODS_RETURN' ? 'Quantity returned' : 'Value to credit (before GST)'}</SectionTitle>
           {/* The invoice's lines with a box to fill on each: compact rows, scrolling sideways in a narrow window */}
@@ -633,7 +765,7 @@ export function NewCreditNote() {
                 </TH>
               </THead>
               <TBody>
-                {invoice.lines.map((l) => {
+                {loaded.lines.map((l) => {
                   const left = kind === 'GOODS_RETURN' ? l.qtyLeft : l.valueLeft;
                   return (
                     <TR key={l.id} hover={false}>
@@ -661,79 +793,21 @@ export function NewCreditNote() {
               </TBody>
             </Table>
           </TableScroll>
-          {invoice.discountAmount > 0 && <p className="mt-2 text-xs text-slate-500">This invoice has a {formatINR(invoice.discountAmount)} discount after tax: a return gives back only its share of it.</p>}
+          {loaded.discountAmount > 0 && <p className="mt-2 text-xs text-slate-500">This invoice has a {formatINR(loaded.discountAmount)} discount after tax: a return gives back only its share of it.</p>}
         </section>
       )}
 
       {kind === 'ON_ACCOUNT' && (
         <section className="card space-y-3 p-5">
-          <SectionTitle
-            action={
-              <button type="button" className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700" onClick={() => setAccount((xs) => [...xs, { key: Date.now(), itemId: null, goods: false, qty: '', rate: '', value: '' }])}>
-                <Plus className="h-3 w-3" /> Add line
-              </button>
-            }
-          >
-            Lines
-          </SectionTitle>
-          <p className="-mt-1 text-xs text-slate-500">Tally lists an item on every line, even a value-only one. Tick goods only when stock is coming back: the godown then inspects it.</p>
-          {account.map((l) => {
-            const item = (l.itemId && pickedItems.get(l.itemId)) || null;
-            return (
-              <div key={l.key} className="grid gap-2 rounded-xl p-3 ring-1 ring-slate-200 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
-                <div>
-                  <span className="label">Item</span>
-                  <Combobox<ItemView>
-                    options={itemMatches?.rows ?? NO_ITEMS}
-                    value={item}
-                    getKey={(i) => i.id}
-                    getLabel={(i) => i.name}
-                    filter={(i, q) => tokenMatch(q, i.name, i.sku, i.shortCode ?? '', i.brand ?? '', i.hsnCode)}
-                    onQueryChange={setItemText}
-                    onSelect={(i) => {
-                      setPickedItems((m) => new Map(m).set(i.id, i));
-                      setLine(l.key, { itemId: i.id });
-                    }}
-                    placeholder="Search item…"
-                    renderOption={(i) => (
-                      <div className="flex justify-between gap-2">
-                        <span className="font-medium">{i.name}</span>
-                        <span className="font-mono text-xs text-slate-400">{i.sku}</span>
-                      </div>
-                    )}
-                  />
-                </div>
-                <div className="flex flex-wrap items-end gap-2">
-                  <label className="flex min-h-[40px] items-center gap-1.5 text-xs font-semibold text-slate-600">
-                    <input type="checkbox" checked={l.goods} onChange={(e) => setLine(l.key, { goods: e.target.checked })} /> <Package className="h-3.5 w-3.5" /> Goods back
-                  </label>
-                  {l.goods ? (
-                    <>
-                      <label className="block w-24">
-                        <span className="label">Qty</span>
-                        <NumberInput min={0} className="text-right" value={l.qty} onChange={(e) => setLine(l.key, { qty: e.target.value })} />
-                      </label>
-                      <label className="block w-28">
-                        <span className="label">Rate ₹</span>
-                        <NumberInput min={0} step={RATE_STEP} className="text-right" value={l.rate} onChange={(e) => setLine(l.key, { rate: e.target.value })} />
-                        {rateProblem(l.rate) && <span className="mt-1 block text-xs text-rose-700">{rateProblem(l.rate)}</span>}
-                      </label>
-                    </>
-                  ) : (
-                    <label className="block w-36">
-                      <span className="label">₹ taxable</span>
-                      <NumberInput min={0} className="text-right" value={l.value} onChange={(e) => setLine(l.key, { value: e.target.value })} />
-                    </label>
-                  )}
-                  {account.length > 1 && (
-                    <button type="button" aria-label="Remove line" className="rounded p-2 text-slate-400 hover:text-rose-600" onClick={() => setAccount((xs) => xs.filter((x) => x.key !== l.key))}>
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+          <SectionTitle>Amount</SectionTitle>
+          <p className="-mt-1 rounded-xl bg-sky-50 px-3 py-2 text-sm text-sky-900 ring-1 ring-inset ring-sky-200">{WITHOUT_REFERENCE_TEXT}. No e-Invoice and no GSTR-1 row; Tally gets it as a financial note.</p>
+          <label className="block max-w-xs">
+            <span className="label">Amount to credit ₹ (no GST)</span>
+            <NumberInput min={0} step={0.01} className="text-right" value={amount} onChange={(e) => setAmount(e.target.value)} aria-describedby={`${listId}-amount-help`} />
+            <span id={`${listId}-amount-help`} className="mt-1 block text-xs text-slate-500">
+              The customer's balance goes down by exactly this amount.
+            </span>
+          </label>
         </section>
       )}
 
@@ -767,9 +841,9 @@ export function NewCreditNote() {
           ) : preview && input ? (
             <>
               <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-0.5 text-sm tabular-nums">
-                <dt className="text-slate-600">Taxable value</dt>
+                <dt className="text-slate-600">{isWithReference(kind) ? 'Taxable value' : 'Amount (no GST)'}</dt>
                 <dd className="text-right">{formatINR(preview.subtotal)}</dd>
-                {preview.isInterState ? (
+                {!isWithReference(kind) ? null : preview.isInterState ? (
                   <>
                     <dt className="text-slate-600">IGST</dt>
                     <dd className="text-right">{formatINR(preview.igstAmount)}</dd>

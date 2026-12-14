@@ -9,13 +9,17 @@ import { useActor } from '../../hooks/useActor';
 import { useOrder } from '../../hooks/useApi';
 import { round2 } from '../../lib/calc';
 import { andList, formatINR, formatQty } from '../../lib/format';
+import { hasNumber } from '../../lib/docNo';
 import { getGeo, NO_LOCATION, processChequePhoto, processPodPhoto } from '../../lib/pod';
 import { MobileSheet } from '../../layouts/Layouts';
 import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
+import { confirmFinal } from '../../store/confirm';
 import { DriverHeader, PaymentBadge, useActiveTrip } from './RunSheet';
+import { deliveryReview } from './driverReviews';
 import { PhoneReadProblem, PhoneSheetSkeleton, readProblem } from '../inventory/PhoneSkeletons';
 import { businessToday } from '../../lib/time';
+import { DocNo } from '../../components/DocNo';
 
 /** Opens the hidden camera input: a real button, so Tab and Enter reach it as well as a tap (a label is not a Tab stop). */
 function PickPhoto({ input, className, children }: { input: string; className: string; children: ReactNode }) {
@@ -117,7 +121,7 @@ export default function StopDelivery() {
         },
         actor.id,
       ],
-      `Deliver ${order?.invoiceNo ?? ''} · ${order?.customer.name ?? ''}`,
+      `Deliver ${order ? (order.invoiceNo ?? order.orderNo) : ''} · ${order?.customer.name ?? ''}`,
       [`order:${id}`],
     ),
   );
@@ -211,7 +215,7 @@ export default function StopDelivery() {
     try {
       const g = await getGeo();
       setGeo(g);
-      setPhoto(await processPodPhoto(file, order.invoiceNo, g));
+      setPhoto(await processPodPhoto(file, hasNumber(order.invoiceNo) ? order.invoiceNo : order.orderNo, g));
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -230,7 +234,7 @@ export default function StopDelivery() {
               <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-teal-600" /> {order.customer.address}
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-              <span className="font-mono text-sm font-semibold">{order.invoiceNo}</span>
+              <span className="text-sm font-semibold"><DocNo no={order.invoiceNo} /></span>
               <a href={`tel:${order.customer.phone}`} className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl bg-teal-50 px-3 text-sm font-semibold text-teal-700">
                 <Phone className="h-4 w-4" /> {order.customer.phone}
               </a>
@@ -384,7 +388,17 @@ export default function StopDelivery() {
               disabled={!ready}
               busy={deliver.isPending}
               busyLabel="Submitting proof…"
-              onClick={() =>
+              onClick={async () => {
+                if (!ready) return;
+                // D2-50: the proof and the collection, reviewed first. It may be kept on the phone (offline): the review
+                // needs no connection, and the outbox item's id stays the delivery's request key as before
+                const collection = [
+                  ...(canCash && Number(cash) > 0 ? [{ mode: 'CASH' as const, amount: Number(cash) }] : []),
+                  ...(canCash && Number(upi) > 0 ? [{ mode: 'UPI' as const, amount: Number(upi) }] : []),
+                  ...(canCheque && Number(chq) > 0 ? [{ mode: 'CHEQUE' as const, amount: Number(chq), reference: chqNo.trim() }] : []),
+                ];
+                const ok = await confirmFinal(deliveryReview({ invoiceNo: order.invoiceNo, orderNo: order.orderNo, customer: order.customer.name, due, items: order.items.length, receiver, collection }));
+                if (!ok) return;
                 deliver.mutate(undefined, {
                   // Kept on the phone: the outbox says it is saved and will sync; sent: the message below
                   onQueued: () => navigate('/driver/run-sheet'),
@@ -392,8 +406,8 @@ export default function StopDelivery() {
                     toast.success(`${order.invoiceNo ? `${order.invoiceNo} · ` : ''}${order.customer.name} delivered.`);
                     navigate('/driver/run-sheet');
                   },
-                })
-              }
+                });
+              }}
             >
               <CheckCircle2 className="h-5 w-5" /> Submit proof & mark delivered
             </Button>

@@ -2,6 +2,8 @@
 // Review 19 Nov 2026: the ledger pages on the server, newest entries first (GET /purchase/suppliers/:id/ledger with `page`,
 // `limit` and `sortOrder=desc`); each entry keeps the running balance the service works out over the whole ledger.
 // 0.1.0 (M4): a supplier is deactivated and brought back here with a reason; its bills, payments and ledger go on.
+// 0.2.0 step 2a-2: the entries page by cursor (useServerList; cursor and size in the address); the open bills and the ageing
+// come with page 1 only, so they are read from page 1 (one entry) whatever page of entries is on screen.
 import { ArrowLeft, CalendarClock, ClipboardList, Pencil, Power, RotateCcw, ShieldAlert, Wallet } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -12,14 +14,14 @@ import { VirtualList, tableSpacer } from '../../components/VirtualList';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAppMutation } from '../../hooks/useAppMutation';
-import { usePageState } from '../../hooks/usePager';
-import { useSupplierLedgerPage } from '../../hooks/usePurchaseLists';
+import { useServerList } from '../../hooks/useServerList';
+import { useSupplierLedgerPage, useSupplierLedgerSummary } from '../../hooks/usePurchaseLists';
 import { useSupplierMasterActions } from '../../hooks/useSupplierMaster';
 import { Pagination } from '../../components/Pagination';
 import { countOf, formatINR } from '../../lib/format';
 import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 import { DateRangeField, formatRange, isRangeSet } from '../../components/DateRangeField';
-import { range, useListFilters } from '../../hooks/useListFilters';
+import { range } from '../../hooks/useListFilters';
 import { askReason } from '../../store/noteDialog';
 import { stateName } from '../../lib/gstStates';
 import { AGE_BUCKETS } from '../../domain/collections';
@@ -28,19 +30,24 @@ import { PayModal } from './Payments';
 import { BillStatusBadge } from './shared';
 import { SupplierForm } from './Suppliers';
 import { TallyFreshness } from '../../components/TallyFreshness';
+import { DocNo } from '../../components/DocNo';
+import { docNoText } from '../../lib/docNo';
 
 export default function SupplierLedger() {
   const { id } = useParams();
-  // The ledger one page at a time from the server, newest first; another supplier opens on page 1
+  // The ledger one page at a time from the server by cursor, newest first (the route's one order); another supplier opens on page 1
   // The entries between two business days, asked of the server
-  // The ledger's entry days live in the address (?from=&to=; 27 Nov 2026): a refresh or Back from a bill keeps them
-  const ledgerFilters = useListFilters({ period: range('from', 'to') });
-  const period = ledgerFilters.values.period;
-  const setPeriod = (r: typeof period) => ledgerFilters.set('period', r);
-  const pages = usePageState(`${id ?? ''}|${period.from}~${period.to}`);
-  const { data: page, isLoading, isFetching, error, refetch } = useSupplierLedgerPage(id, pages.page, pages.pageSize, period);
+  // The ledger's entry days live in the address (?from=&to=; 27 Nov 2026) with the cursor and size: a refresh or Back from a bill keeps them
+  const ledgerList = useServerList({ filters: { period: range('from', 'to') }, sorts: ['date'] as const, sort: { by: 'date', order: 'desc' } });
+  const period = ledgerList.values.period;
+  const setPeriod = (r: typeof period) => ledgerList.set('period', r);
+  // The supplier, its open bills and the ageing: page 1 of its ledger (they come with page 1 only, whatever page is on screen)
+  const summary = useSupplierLedgerSummary(id);
+  const ledgerPage = useSupplierLedgerPage(id, ledgerList.query, period);
+  const { isLoading, isFetching, error, refetch } = summary;
   // The last page stays on screen while the next loads, but never another supplier's
-  const data = page?.supplier.id === id ? page : undefined;
+  const data = summary.data?.supplier.id === id ? summary.data : undefined;
+  const page = ledgerPage.data?.supplier.id === id ? ledgerPage.data : undefined;
   const ledgerBox = useRef<HTMLDivElement>(null);
   const actor = useActor();
   const navigate = useNavigate();
@@ -87,8 +94,8 @@ export default function SupplierLedger() {
   const seeBills = actor.can(DESK_ACCESS.billsView);
   const seePayments = actor.can(DESK_ACCESS.paymentsView);
   const total = data.buckets.reduce((x, b) => x + b.amount, 0);
-  const entries = data.entries;
-  const refreshing = isFetching && !isLoading;
+  const entries = page?.rows ?? [];
+  const refreshing = ledgerPage.isFetching;
 
   return (
     <div className="space-y-5">
@@ -137,7 +144,7 @@ export default function SupplierLedger() {
       </MetricGrid>
 
       <section className="card p-5">
-        <SectionTitle action={<span className="text-xs text-slate-600">By days past each bill's due date (bill date + {s.paymentTermsDays} days)</span>}>Payables ageing</SectionTitle>
+        <SectionTitle action={<span className="block text-xs text-slate-600">By days past each bill's due date (bill date + {s.paymentTermsDays} days)</span>}>Payables ageing</SectionTitle>
         {total > 0 && (
           <div className="mb-3 flex h-3 gap-0.5 overflow-hidden rounded-full">
             {data.buckets
@@ -181,10 +188,10 @@ export default function SupplierLedger() {
                     <TR key={b.id} className="align-top">
                       <TD>
                         {b.status === 'OPENING' || !seeBills ? (
-                          <span className="font-mono text-xs font-semibold">{b.billRef}</span>
+                          <span className="text-xs font-semibold"><DocNo no={b.billRef} short /></span>
                         ) : (
                           <Link to={`/purchase/bills?bill=${b.id}`} className="font-mono text-xs font-semibold text-brand-700 hover:underline">
-                            {b.billRef}
+                            {docNoText(b.billRef)}
                           </Link>
                         )}
                         <div className="flex flex-wrap items-center gap-1 text-xs text-slate-600">
@@ -207,12 +214,12 @@ export default function SupplierLedger() {
         </section>
 
         <section className="card p-5">
-          <SectionTitle action={<span className="text-xs text-slate-600">Newest first; each balance is the running balance after that entry</span>}>Ledger</SectionTitle>
+          <SectionTitle action={<span className="block text-xs text-slate-600">Newest first; each balance is the running balance after that entry</span>}>Ledger</SectionTitle>
           <DateRangeField label="Entry date" placeholder="Every entry" value={period} onChange={setPeriod} max={businessToday()} className="mb-3 w-full sm:w-[15.5rem]" />
           {isRangeSet(period) && entries.length === 0 && !refreshing && <p className="mb-3 text-sm text-slate-600">No ledger entry {formatRange(period, 'text')}.</p>}
           <div className="relative">
             <PageLoadingIndicator active={refreshing} />
-            {error && <LoadFailed error={error} onRetry={refetch} what="this page of the ledger" />}
+            {ledgerPage.error && <LoadFailed error={ledgerPage.error} onRetry={ledgerPage.refetch} what="this page of the ledger" />}
             {/* Fixed column widths: another page of entries never moves the columns */}
             <TableScroll label="Ledger" scrollRef={ledgerBox}>
               <Table density="compact" className="min-w-[720px] tabular-nums">
@@ -239,10 +246,10 @@ export default function SupplierLedger() {
                         <TD>
                           {(e.kind === 'PAYMENT' && seePayments) || (e.kind === 'BILL' && seeBills) ? (
                             <Link to={e.kind === 'PAYMENT' ? `/purchase/payments?pay=${e.paymentId}` : `/purchase/bills?bill=${e.billId}`} className="whitespace-nowrap font-mono text-xs font-semibold text-brand-700 hover:underline">
-                              {e.ref}
+                              {docNoText(e.ref)}
                             </Link>
                           ) : (
-                            <span className="whitespace-nowrap font-mono text-xs font-semibold text-slate-700">{e.ref}</span>
+                            <span className="text-xs font-semibold text-slate-700"><DocNo no={e.ref} short /></span>
                           )}
                           {e.kind === 'PAYMENT' && (
                             <Badge tone="emerald" className="ml-1">
@@ -264,7 +271,7 @@ export default function SupplierLedger() {
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data.total} more={data.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="ledger lines" loading={refreshing} />
+            <Pagination {...ledgerList.bar(page, refreshing)} noun="ledger lines" />
           </div>
           <p className="mt-2 text-right text-xs text-slate-600">Closing balance {formatINR(data.closingBalance)} = open bills</p>
         </section>

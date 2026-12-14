@@ -23,9 +23,10 @@ import { usePageState, useStayOnLastPage } from '../../hooks/usePager';
 import { formatINR } from '../../lib/format';
 import { businessToday, formatInstant } from '../../lib/time';
 import { useAdminActions } from '../../hooks/useAdminActions';
+import { confirmFinal } from '../../store/confirm';
 import { toast } from '../../store/toast';
 import { CreditPanel } from '../billing/shared';
-import { ApproveCreditDialog } from './ApproveCreditDialog';
+import { ApproveCreditDialog, holdDecisionReview } from './ApproveCreditDialog';
 
 const NO_HOLDS: CreditHoldRow[] = [];
 /** Cards a page: each one reads its order and a credit check, so fewer than a register's rows. */
@@ -265,7 +266,12 @@ function HoldCard({ hold }: { hold: CreditHoldRow }) {
             disabled={!note.trim() || approving}
             busy={reject.isPending}
             busyLabel="Rejecting…"
-            onClick={() => reject.mutate(undefined, { onSuccess: () => toast.info(`${order.orderNo} returned to billing as a draft; stock released.`) })}
+            onClick={() =>
+              void confirmFinal({
+                ...holdDecisionReview({ hold: 'credit', decision: 'reject', orderNo: order.orderNo, customer: customer?.name ?? hold.customerName, amount: order.grandTotal, note }),
+                send: () => reject.mutateAsync(undefined, { onSuccess: () => toast.info(`${order.orderNo} returned to billing as a draft; stock released.`) }),
+              })
+            }
           >
             <Undo2 className="h-4 w-4" /> Reject / request advance<span className="sr-only"> for {order.orderNo}</span>
           </Button>

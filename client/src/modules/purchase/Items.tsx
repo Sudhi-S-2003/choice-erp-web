@@ -138,13 +138,14 @@ export default function Items() {
           keysName="Items"
         />
       </div>
-      {/* The results keep their place while the search changes: the search box never moves. KeyTable gives its table no
-          room of its own, so the wrapper sets the table's least width (the columns' widths plus room for the name) */}
+      {/* The results keep their place while the search changes: the search box never moves. The table's least width (the
+          columns' widths plus room for the name) is KeyTable's `minWidth` */}
       <ResultsRegion className="space-y-5" aria-busy={paged.isFetching || undefined}>
         {paged.error && <ErrorBox error={paged.error} />}
-        <div ref={tableWrap} className="[&_table]:min-w-[940px]">
+        <div ref={tableWrap}>
           <KeyTable
             label="Items"
+            minWidth="940px"
             rows={paged.data?.rows}
             columns={columns}
             rowKey={rowKey}

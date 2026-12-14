@@ -4,20 +4,18 @@
 // every key, so a filter change is a new read and Back shows the last answer at once.
 import { keepPreviousData, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
-import type { AudienceChange, ApiDraftOutline, ApiFindHit, ApiSection, SectionFields, ApiAudience, ApiFeedback, ApiTag, ApiTagPage, TagQuery, ApiGuide, ApiGuideRow, ApiManagedGuide, ApiManagedRow, ApiMember, ApiReaderGroup, ApiReaderGroupPage, ApiRevision, GroupQuery, GuideFields, GuideQuery, ManageQuery, MemberQuery } from '../api/blogs';
+import type { AudienceChange, ApiDraftOutline, ApiFindHit, ApiLinkedFromRow, ApiSearchMiss, ApiSection, SearchMissQuery, SectionFields, ApiAudience, ApiFeedback, ApiTag, ApiTagPage, TagQuery, ApiGuide, ApiGuideRow, ApiManagedGuide, ApiManagedRow, ApiRevision, GuideFields, GuideQuery, ManageQuery } from '../api/blogs';
 import { useLiveInfinite, useOpenInfinite, type CursorPage } from './useInfiniteKeyset';
-import { isApiError } from '../api/errors';
 import { allows } from '../auth/can';
 import { ROUTES } from '../auth/routes.generated';
 import { useSession } from '../auth/session';
+import { forgetDraft, knownDraftVersion, noteDraftOpened, noteDraftWrite } from '../domain/draftVersions';
 import { invalidateLive } from './liveCache';
+import { retryRead } from './readPolicy';
 import { LIVE, useSourced } from './useApi';
 
 const load = () => import('../api/blogs');
 type Api = Awaited<ReturnType<typeof load>>;
-
-/** Retry a read only when the server could not be reached; a 404 (no such guide, or no guides service yet) is an answer. */
-const retry = (failures: number, error: Error) => failures < 2 && isApiError(error) && error.isUnreachable;
 
 /** Signed in with a book open: the signed-in routes; anything else reads the public ones. */
 export const useSignedIn = () => useSession((s) => s.status === 'signed-in' && !!s.activeCompany);
@@ -60,7 +58,28 @@ export function useGuide(slug: string | undefined): UseQueryResult<ApiGuide, Err
     queryFn: async ({ signal }) => (await load()).getPublicGuide(slug!, signal),
     enabled: !signedIn && !!slug,
     staleTime: 60_000,
-    retry,
+    retry: retryRead,
+  });
+  return signedIn ? staff : open;
+}
+
+/** Related posts (0.2.0 part 5-8e): GET /blogs/:slug/related signed in, else GET /blogs/public/:slug/related; only for a tagged post. */
+export function useRelatedGuides(slug: string, enabled: boolean): UseQueryResult<ApiGuideRow[], Error> {
+  const signedIn = useSignedIn();
+  const staff = useSourced<ApiGuideRow[], { items: ApiGuideRow[] }>({
+    route: 'GET /blogs/:slug/related',
+    key: ['guide-related', slug],
+    live: async (_b, signal) => (await load()).getRelatedGuides(slug, true, signal),
+    adapt: (r) => r.items,
+    enabled: signedIn && enabled,
+    noRetry: true,
+  });
+  const open = useQuery({
+    queryKey: ['public-guide-related', slug],
+    queryFn: async ({ signal }) => (await (await load()).getRelatedGuides(slug, false, signal)).items,
+    enabled: !signedIn && enabled,
+    staleTime: 60_000,
+    retry: retryRead,
   });
   return signedIn ? staff : open;
 }
@@ -109,7 +128,54 @@ export const useGuideRevisionList = (id: string | undefined, limit: number, enab
   });
 
 
-/** Reader groups (the manage page, and the audience picker's search). */
+/** One published version's sections with their words, part by part (0.2.0 part 5-20b): read in the restore dialog before loading it. */
+export const useRevisionSections = (id: string | undefined, revision: number | null) =>
+  useLiveInfinite<ApiSection>({
+    route: 'GET /blogs/manage/:id/revisions/:version/sections',
+    key: ['guide-revision-sections', id, revision],
+    fetch: async (cursor, signal) => (await load()).listRevisionSections(id!, revision!, cursor, signal),
+    enabled: !!id && revision !== null,
+  });
+
+/** The published posts linking to this one, part by part (0.2.0 part 5-20b): shown before it is taken down or deleted. */
+export const useLinkedFrom = (id: string | undefined, enabled = true) =>
+  useLiveInfinite<ApiLinkedFromRow>({
+    route: 'GET /blogs/manage/:id/linked-from',
+    key: ['guide-linked-from', id],
+    fetch: async (cursor, signal) => (await load()).listLinkedFrom(id!, cursor, signal),
+    enabled: enabled && !!id,
+  });
+
+/**
+ * A guide opened from a search's answer, told to the service (0.2.0 part 5-20b, D2-59 B12): fire and forget. The call returns at
+ * once, nothing waits for it, and a failure is never shown; once it settles it refreshes the `guideSearches` scope (the managers'
+ * "found guides, none opened" list, should this browser hold it).
+ */
+export function useSearchClick(): (searchId: string | null | undefined) => void {
+  const qc = useQueryClient();
+  return useCallback(
+    (searchId) => {
+      if (!searchId) return;
+      void load()
+        .then((m) => m.sendSearchClick(searchId))
+        .then(
+          () => void invalidateLive(qc, 'guideSearches'),
+          () => undefined,
+        );
+    },
+    [qc],
+  );
+}
+
+/** The searches that found nothing, or found guides no one opened, newest first, part by part, no total (0.2.0 part 5-20b). */
+export const useSearchMisses = (q: SearchMissQuery) =>
+  useLiveInfinite<ApiSearchMiss>({
+    route: 'GET /blogs/manage/search-misses',
+    key: ['guide-search-misses', q.kind, q.from ?? '', q.to ?? ''],
+    fetch: async (cursor, signal) => (await load()).listSearchMisses(q, cursor, signal),
+    keepPrevious: true,
+  });
+
 /** What readers said about a guide, part by part, newest first (helpful or not, or both). */
 export const useGuideFeedbackList = (id: string | undefined, helpful: boolean | undefined, enabled: boolean) =>
   useLiveInfinite<ApiFeedback>({
@@ -118,45 +184,6 @@ export const useGuideFeedbackList = (id: string | undefined, helpful: boolean | 
     fetch: async (cursor, signal) => (await load()).listFeedback(id!, helpful, cursor, 20, signal),
     enabled: enabled && !!id,
   });
-
-export const useReaderGroups = (q: GroupQuery, cursor: string | undefined, limit: number, enabled = true) =>
-  useSourced<ApiReaderGroupPage, ApiReaderGroupPage>({
-    route: 'GET /blogs/groups',
-    key: ['reader-groups', q.q?.trim() ?? '', q.active ?? '', cursor ?? '', limit],
-    live: async (_b, signal) => (await load()).listReaderGroups(q, cursor, limit, signal),
-    adapt: (p) => p,
-    enabled,
-    keepPrevious: true,
-  });
-
-/** The reader groups' manage page, part by part (by name). */
-export const useReaderGroupList = (q: GroupQuery, limit: number) =>
-  useLiveInfinite<ApiReaderGroup>({
-    route: 'GET /blogs/groups',
-    key: ['reader-groups-list', q.q?.trim() ?? '', q.active ?? '', limit],
-    fetch: async (cursor, signal) => (await load()).listReaderGroups(q, cursor, limit, signal),
-  });
-
-
-export const useReaderGroup = (id: string | undefined) =>
-  useSourced<ApiReaderGroup, ApiReaderGroup>({
-    route: 'GET /blogs/groups/:id',
-    key: ['reader-group', id],
-    live: async (_b, signal) => (await load()).getReaderGroup(id!, signal),
-    adapt: (g) => g,
-    enabled: !!id,
-    noRetry: true,
-  });
-
-/** A group's members, part by part (the server's cursor; the name search and the added-date range sent to it). */
-export const useGroupMemberList = (id: string | undefined, q: MemberQuery, limit: number) =>
-  useLiveInfinite<ApiMember>({
-    route: 'GET /blogs/groups/:id/members',
-    key: ['reader-group-members', id, q.q?.trim() ?? '', q.from ?? '', q.to ?? '', limit],
-    fetch: async (cursor, signal) => (await load()).listMembers(id!, q, cursor, limit, signal),
-    enabled: !!id,
-  });
-
 
 /**
  * Staff to add, searched on the server: GET /staff/users?search= (active people, one page of 50 per term, the last answer kept
@@ -171,9 +198,14 @@ export function useStaffSearch(text: string, enabled = true) {
     enabled: enabled && !!company && allows(held, ROUTES['GET /staff/users'].anyOf),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
-    retry,
+    retry: retryRead,
   });
 }
+
+/** A section write's answer, its draftVersion counted for the publish (0.2.0 part 5-8d). */
+const draftWrote = <T extends { draftVersion?: number | null }>(id: string, answer: T): T => (noteDraftWrite(id, answer.draftVersion), answer);
+/** A publish's or a restore's answer: the guide as the service checked it under its lock, its draftVersion held from now on. */
+const draftRead = <T extends { id: string; draftVersion?: number | null }>(g: T): T => (noteDraftOpened(g.id, g.draftVersion), g);
 
 export function useGuideActions() {
   const qc = useQueryClient();
@@ -188,42 +220,32 @@ export function useGuideActions() {
     return {
       create: (body: GuideFields) => write((m) => m.createGuide(body)),
       patch: (id: string, version: number, fields: Partial<GuideFields>) => write((m) => m.patchGuide(id, version, fields)),
-      publish: (id: string, version: number) => write((m) => m.publishGuide(id, version)),
+      /** With the draft's version this editor counted (0.2.0 part 5-8d, domain/draftVersions.ts); the answer's is the one held after. */
+      publish: (id: string, version: number, tellReaders?: boolean) => write(async (m) => draftRead(await m.publishGuide(id, version, knownDraftVersion(id), tellReaders))),
       unpublish: (id: string, version: number, reason: string) => write((m) => m.unpublishGuide(id, version, reason)),
+      /** A draft never published, deleted for good (its sections, tags and readers with it). */
+      deleteDraft: (id: string, version: number) =>
+        write(async (m) => {
+          const gone = await m.deleteDraftGuide(id, version, knownDraftVersion(id));
+          forgetDraft(id);
+          return gone;
+        }),
       /** A reader's helpful-or-not (the guide's counts and the feedback list change). */
       feedback: (slug: string, body: { helpful: boolean; note?: string }) => write((m) => m.putFeedback(slug, body)),
       /** An earlier version back into the draft (the service copies its sections). */
-      restore: (id: string, revision: number, articleVersion: number) => write((m) => m.restoreRevision(id, revision, articleVersion)),
+      restore: (id: string, revision: number, articleVersion: number) => write(async (m) => draftRead(await m.restoreRevision(id, revision, articleVersion, knownDraftVersion(id)))),
+      /** An old address taken off (0.2.0 part 5-20b): it no longer opens the post. Refreshes the `guides` scope (the guide, its lists). */
+      removeOldSlug: (id: string, slug: string) => write((m) => m.removeOldSlug(id, slug)),
       /** Section 16.6: chosen readers added or removed in steps. */
       audienceAdd: (id: string, change: AudienceChange) => write((m) => m.addToAudience(id, change)),
       audienceRemove: (id: string, change: AudienceChange) => write((m) => m.removeFromAudience(id, change)),
-      createSection: (id: string, body: SectionFields & { afterSectionId?: string | null }) => write((m) => m.createSection(id, body)),
-      patchSection: (id: string, sectionId: string, version: number, fields: Partial<SectionFields>) => write((m) => m.patchSection(id, sectionId, version, fields)),
-      moveSection: (id: string, sectionId: string, afterSectionId: string | null) => write((m) => m.moveSection(id, sectionId, afterSectionId)),
-      removeSection: (id: string, sectionId: string) => write((m) => m.removeSection(id, sectionId)),
+      // Every section write answers the guide's new draftVersion, counted for the publish (domain/draftVersions.ts)
+      createSection: (id: string, body: SectionFields & { afterSectionId?: string | null }) => write(async (m) => draftWrote(id, await m.createSection(id, body))),
+      patchSection: (id: string, sectionId: string, version: number, fields: Partial<SectionFields>) => write(async (m) => draftWrote(id, await m.patchSection(id, sectionId, version, fields))),
+      moveSection: (id: string, sectionId: string, afterSectionId: string | null) => write(async (m) => draftWrote(id, await m.moveSection(id, sectionId, afterSectionId))),
+      removeSection: (id: string, sectionId: string) => write(async (m) => draftWrote(id, await m.removeSection(id, sectionId))),
       /** One batch of up to 50 (the caller sends the batches in turn). */
-      importSections: (id: string, sections: readonly SectionFields[]) => write((m) => m.importSections(id, sections)),
-    };
-  }, [qc]);
-}
-
-export function useReaderGroupActions() {
-  const qc = useQueryClient();
-  return useMemo(() => {
-    const write = async <T,>(run: (m: Api) => Promise<T>): Promise<T> => {
-      try {
-        return await run(await load());
-      } finally {
-        void invalidateLive(qc, 'readerGroups');
-      }
-    };
-    return {
-      create: (body: { name: string; description: string }) => write((m) => m.createReaderGroup(body)),
-      patch: (id: string, version: number, body: { name?: string; description?: string }) => write((m) => m.patchReaderGroup(id, version, body)),
-      deactivate: (id: string, reason: string) => write((m) => m.deactivateReaderGroup(id, reason)),
-      reactivate: (id: string, reason: string) => write((m) => m.reactivateReaderGroup(id, reason)),
-      addMembers: (id: string, userIds: readonly string[]) => write((m) => m.addMembers(id, userIds)),
-      removeMembers: (id: string, userIds: readonly string[]) => write((m) => m.removeMembers(id, userIds)),
+      importSections: (id: string, sections: readonly SectionFields[]) => write(async (m) => draftWrote(id, await m.importSections(id, sections))),
     };
   }, [qc]);
 }
@@ -244,7 +266,7 @@ export function useTagSearch(text: string, enabled = true) {
     enabled,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
-    retry,
+    retry: retryRead,
   });
 }
 

@@ -12,7 +12,7 @@ import { APP_NAME } from '../lib/pageTitle';
 import { cx } from './ui';
 
 /** The guides the support service's seed publishes (contract section 4). Add a slug here only with its seed. */
-export const SEEDED_GUIDE_SLUGS = ['tally-external-apps'] as const;
+export const SEEDED_GUIDE_SLUGS = ['tally-external-apps', 'tally-connector-setup'] as const;
 export type SeededGuideSlug = (typeof SEEDED_GUIDE_SLUGS)[number];
 
 /** Where a guide was opened from, in the navigation's state. */

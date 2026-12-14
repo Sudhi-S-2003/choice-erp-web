@@ -4,7 +4,7 @@
 // The MD may view. 0.1.0 (M1): paged and searched on the server; an owner is added, changed, deactivated with a reason (no
 // active customer left) and brought back here, never deleted. Renaming one never changes its Tally group.
 import { ArrowRight, Loader2, Pencil, Plus, Power, RotateCcw, UserRound } from 'lucide-react';
-import { useId, useMemo, useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { LoadFailed } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
@@ -14,7 +14,9 @@ import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { Badge, Button, ButtonKey, Field, Dialog, ErrorBox, ResultsRegion, SkeletonTable } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useStaffDirectory } from '../../hooks/useApi';
+import { useAction } from '../../hooks/useApi';
+import { StaffPicker } from '../../components/StaffPicker';
+import { useNamesById } from '../../hooks/useNames';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useOwnerActions, useOwnerPage, type OwnerRow } from '../../hooks/useOwners';
 import { flag, text, useListFilters } from '../../hooks/useListFilters';
@@ -39,7 +41,6 @@ export default function CollectionOwners() {
   const settled = useSettled(search.trim());
   const pages = usePageState(`${settled}|${showAll}`);
   const { data, error, isLoading, isFetching, refetch } = useOwnerPage({ page: pages.page, limit: pages.pageSize, search: settled, includeInactive: showAll });
-  const users = useStaffDirectory();
   const actor = useActor();
   const canLink = actor.can(DESK_ACCESS.ownerStaffLink);
   const canManage = actor.can(DESK_ACCESS.ownerManage);
@@ -55,7 +56,9 @@ export default function CollectionOwners() {
   const owners = data?.rows ?? [];
   // One list for every owner's picker: "Not linked" first, then each person (the username is searched too)
   const fieldId = useId();
-  const staffOptions = useMemo<SelectOption[]>(() => [{ value: '', label: 'Not linked' }, ...users.map((u) => ({ value: u.id, label: u.fullName, hint: u.username }))], [users]);
+  // The people linked, named by id (0.2.0 B2): the picker itself searches the staff on the server (StaffPicker)
+  const linked = useNamesById('users', owners.map((o) => o.staffUserId ?? ''));
+  const NOT_LINKED: SelectOption[] = [{ value: '', label: 'Not linked' }];
 
   const onStatus = async (o: OwnerRow) => {
     const reason = await askReason(
@@ -127,21 +130,28 @@ export default function CollectionOwners() {
                         </span>
                       )}
                     </label>
-                    <SearchSelect
-                      id={`${fieldId}-${o.id}`}
-                      className="min-h-[40px]"
-                      busy={link.isPending}
-                      value={o.staffUserId ?? ''}
-                      options={o.active ? staffOptions : staffOptions.filter((s) => s.value === '' || s.value === o.staffUserId)}
-                      // A person linked but not in this book's active staff list still shows by name
-                      selectedLabel={o.staff?.fullName}
-                      onChange={(v) =>
-                        link.mutate(
-                          { ownerId: o.id, userId: v || null },
-                          { onSuccess: (r) => toast.success(r.staffUserId ? `${o.name} linked to ${users.find((u) => u.id === r.staffUserId)?.fullName ?? o.staff?.fullName ?? 'the chosen person'}.` : `${o.name} unlinked.`) },
-                        )
-                      }
-                    />
+                    {o.active ? (
+                      // Searched on the server (this book's active staff); a person linked but no longer active still shows by name
+                      <StaffPicker
+                        id={`${fieldId}-${o.id}`}
+                        className="min-h-[40px]"
+                        value={o.staffUserId ?? ''}
+                        none="Not linked"
+                        name={o.staff?.fullName ?? linked.get(o.staffUserId ?? '')?.fullName}
+                        disabled={link.isPending}
+                        onChange={(v) => link.mutate({ ownerId: o.id, userId: v || null }, { onSuccess: (r) => toast.success(r.staffUserId ? `${o.name} is linked.` : `${o.name} unlinked.`) })}
+                      />
+                    ) : (
+                      // A deactivated owner can only be unlinked
+                      <SearchSelect
+                        id={`${fieldId}-${o.id}`}
+                        className="min-h-[40px]"
+                        busy={link.isPending}
+                        value={o.staffUserId ?? ''}
+                        options={o.staffUserId ? [...NOT_LINKED, { value: o.staffUserId, label: o.staff?.fullName ?? linked.get(o.staffUserId)?.fullName ?? 'The linked person' }] : NOT_LINKED}
+                        onChange={(v) => link.mutate({ ownerId: o.id, userId: v || null }, { onSuccess: () => toast.success(`${o.name} unlinked.`) })}
+                      />
+                    )}
                   </div>
                 ) : (
                   <div className="text-xs text-slate-500">

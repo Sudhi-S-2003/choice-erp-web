@@ -4,7 +4,7 @@
 // then confirmed); the MD views. Customer prices, the levels and the updates at work are in ./prices.
 // Tally keeps no price lists: each list starts from the latest sampled rate for that level (else at any
 // level) and items never sampled stay blank until a price is entered.
-// The lists page on the server: the search (once typing pauses), the filters and the page go to the service, and the
+// The lists page on the server: the search (once typing pauses), the filters, the sort and the cursor go to the service, and the
 // counts on screen are the service's own.
 import { Download, History, Tags, Upload } from 'lucide-react';
 import { useId, useMemo, useState } from 'react';
@@ -14,7 +14,10 @@ import { ItemFilters } from '../../components/ItemFilters';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { SectionNav } from '../../components/SectionNav';
 import { oneOf as oneOfParam, withParam } from '../../domain/listParams';
-import { id, text, useListFilters } from '../../hooks/useListFilters';
+import { PRICE_TAB_VALUES, PRICE_TABS, priceTabTo, type PriceTab } from './prices/priceTabs';
+import { id, text } from '../../hooks/useListFilters';
+import { useServerList } from '../../hooks/useServerList';
+import { PRICE_LIST_SORTS } from '../../api/settings';
 import { LoadFailed } from '../../components/messages';
 import {
   Badge,
@@ -51,6 +54,7 @@ import { DateRangeField, EMPTY_RANGE, formatRange, isRangeSet, type DateRange } 
 import { useAdminActions } from '../../hooks/useAdminActions';
 import type { ItemFilter } from '../../domain/itemMaster';
 import type { PriceImportPreview, PriceListRow } from '../../domain/pricing';
+import { confirmFinal, type FinalRequest } from '../../store/confirm';
 import { toast } from '../../store/toast';
 import type { ListLevel } from '../../types';
 import { CustomerPrices } from './prices/CustomerPrices';
@@ -83,8 +87,8 @@ export default function PriceLists({ inSettings }: { inSettings?: boolean }) {
   );
 }
 
-const TABS = ['LISTS', 'CUSTOMER', 'LEVELS', 'UPDATES'] as const;
-type Tab = (typeof TABS)[number];
+// The parts: ./prices/priceTabs.ts, which the screen search reads too
+type Tab = PriceTab;
 
 function PriceListsBody({ tabs }: { tabs: 'primary' | 'secondary' }) {
   const actor = useActor();
@@ -96,17 +100,12 @@ function PriceListsBody({ tabs }: { tabs: 'primary' | 'secondary' }) {
   // price lists holds (purchase's does not): without it the tab is not offered
   const customers = actor.can(DESK_ACCESS.customerRead) && actor.can(DESK_ACCESS.customerPricesView);
   // A Customer prices link opened by someone without that part shows the first part, as the tabs do
-  const asked: Tab = oneOfParam(params, 'tab', TABS) || 'LISTS';
+  const asked: Tab = oneOfParam(params, 'tab', PRICE_TAB_VALUES) || 'LISTS';
   const tab: Tab = asked === 'CUSTOMER' && !customers ? 'LISTS' : asked;
   // The parts as tabs (29 Nov 2026: a switch, which is for views of one list, not for parts of a page); each part in the
   // address (?tab=), another part opening clean as before, and Back returning to the last part
   const sections = useMemo(
-    () => [
-      { to: pathname, label: 'Level price lists' },
-      ...(customers ? [{ to: `${pathname}?tab=CUSTOMER`, label: 'Customer prices' }] : []),
-      { to: `${pathname}?tab=LEVELS`, label: 'Price levels' },
-      { to: `${pathname}?tab=UPDATES`, label: 'Updates at work' },
-    ],
+    () => PRICE_TABS.filter((t) => customers || !t.customers).map((t) => ({ to: priceTabTo(pathname, t.value), label: t.label })),
     [pathname, customers],
   );
   return (
@@ -129,36 +128,43 @@ function LevelLists() {
   const actor = useActor();
   const canEdit = actor.heldCan(DESK_ACCESS.priceListEdit);
   // The search, brand, category and "No price on" in the address (27 Nov 2026: lost on refresh and Back before)
-  const f = useListFilters({ q: text(), brand: id(), category: id(), blank: id() });
+  // The page by cursor, the sort (name or SKU, price-list.dto.ts) and the page size in the address too (0.2.0 step 2a-2); a new
+  // search, filter, sort or size starts again at page 1
+  const list = useServerList({ filters: { q: text(), brand: id(), category: id(), blank: id() }, sorts: PRICE_LIST_SORTS, sort: { by: 'name', order: 'asc' }, pageSizes: PAGE_SIZES, defaultSize: PAGE_SIZES[1] });
+  const f = list;
   const [, setParams] = useSearchParams();
   const search = f.values.q;
   // One request when typing pauses, not one per key
   const term = useDebouncedValue(search.trim());
   const filter: ItemFilter = { brandId: f.values.brand || undefined, categoryId: f.values.category || undefined };
   const blankOn = f.values.blank as ListLevel | '';
-  const [page, setPage] = useState(1);
-  const [size, setSize] = useState<number>(PAGE_SIZES[1]);
-  const query = useMemo(() => ({ search: term, brandId: filter.brandId, categoryId: filter.categoryId, blankOn: blankOn || undefined }), [term, filter.brandId, filter.categoryId, blankOn]);
-  const { data, isLoading, isFetching, error, refetch } = usePriceListPage(query, page, size);
+  const query = { search: term, brandId: filter.brandId, categoryId: filter.categoryId, blankOn: blankOn || undefined };
+  const { data, isLoading, isFetching, error, refetch } = usePriceListPage({ ...query, ...list.query });
+  // The tiles and the choices' counts come with page 1 only: on a later page they are page 1's (the same cached answer)
+  const first = usePriceListPage({ ...query, ...list.query, cursor: undefined }, !!list.cursor);
+  const tiles = list.cursor ? first.data?.tiles : data?.tiles;
   const levels = data?.levels ?? NO_LEVELS;
   // Each level that has items without a price, with its count ("All items" is the bar's own first choice)
-  const blankOptions = useMemo(() => levels.map((l) => ({ value: l.code, label: `No ${l.name} price (${(data?.blank[l.code] ?? 0).toLocaleString('en-IN')})` })), [levels, data?.blank]);
+  const blankOptions = useMemo(
+    () => levels.map((l) => ({ value: l.code, label: tiles ? `No ${l.name} price (${(tiles.blank[l.code] ?? 0).toLocaleString('en-IN')})` : `No ${l.name} price` })),
+    [levels, tiles],
+  );
   // The row being edited is read by its id from the latest answer, so the modal shows the prices as saved
   const [editingId, setEditingId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const rows = data?.rows ?? [];
-  const matching = data?.matching ?? 0;
+  const matching = list.count(data);
   const editing = editingId ? (rows.find((r) => r.item.id === editingId) ?? null) : null;
-  // A new search or filter starts again at the first page (and lets go of a row that has left the page)
+  // A new search or filter starts again at the first page (useServerList drops the cursor) and lets go of a row that has left the page
   const refine = (change: () => void) => {
     change();
-    setPage(1);
     setEditingId(null);
   };
   const setFilter = (next: ItemFilter) =>
     refine(() => {
       // Brand and category change one at a time (ItemFilters), but its own "Clear filters" takes both off at once: one write
-      if (next.brandId !== filter.brandId && next.categoryId !== filter.categoryId) setParams((p) => withParam(withParam(p, 'brand', next.brandId), 'category', next.categoryId), { replace: true });
+      if (next.brandId !== filter.brandId && next.categoryId !== filter.categoryId)
+        setParams((p) => withParam(withParam(withParam(p, 'brand', next.brandId), 'category', next.categoryId), 'cursor', ''), { replace: true });
       else if (next.brandId !== filter.brandId) f.set('brand', next.brandId ?? '');
       else f.set('category', next.categoryId ?? '');
     });
@@ -177,7 +183,7 @@ function LevelLists() {
       <SearchFilterBar
         search={{ value: search, onChange: (v) => refine(() => f.set('q', v)), placeholder: 'Search item, SKU, Tally name or code…', label: 'Search the price list' }}
         filters={[{ id: 'blank', label: 'No price on', value: blankOn, onChange: (v) => refine(() => f.set('blank', v)), allLabel: 'All items', options: blankOptions }]}
-        count={{ total: data?.matching, noun: ['item', 'items'], loading: isLoading }}
+        count={{ total: matching.total, capped: matching.capped, noun: ['item', 'items'], loading: isLoading }}
         onClear={() => refine(f.clear)}
         keysName="Price lists"
         actions={
@@ -200,7 +206,13 @@ function LevelLists() {
           <div key={l.code} className="card p-3">
             <div className="text-xs font-medium text-slate-500">{l.name}</div>
             <div className="text-lg font-semibold tabular-nums text-slate-900">
-              {((data?.total ?? 0) - (data?.blank[l.code] ?? 0)).toLocaleString('en-IN')} <span className="text-sm font-normal text-slate-500">priced · {(data?.blank[l.code] ?? 0).toLocaleString('en-IN')} blank</span>
+              {tiles ? (
+                <>
+                  {(tiles.items - (tiles.blank[l.code] ?? 0)).toLocaleString('en-IN')} <span className="text-sm font-normal text-slate-500">priced · {(tiles.blank[l.code] ?? 0).toLocaleString('en-IN')} blank</span>
+                </>
+              ) : (
+                '–'
+              )}
             </div>
           </div>
         ))}
@@ -212,16 +224,22 @@ function LevelLists() {
         {error && !data ? (
           <LoadFailed error={error} onRetry={refetch} what="the price lists" />
         ) : isLoading ? (
-          <SkeletonTable columns={7} rows={8} widths={[2.6, 1, 1, 1, 1, 1, 0.8]} label="Loading the price lists…" />
+          <SkeletonTable columns={8} rows={8} widths={[1, 2.6, 1, 1, 1, 1, 1, 0.8]} label="Loading the price lists…" />
         ) : rows.length === 0 ? (
           <FilteredEmpty filtered={f.active > 0} noun="items" onClear={() => refine(f.clear)} empty={{ icon: <Tags className="h-7 w-7" />, title: 'No items yet' }} />
         ) : (
           <section className="card overflow-hidden">
             <TableScroll label="Price list items" floatingHeader>
               {/* A book may have up to 20 lists: the table widens with them and scrolls */}
-              <Table style={{ minWidth: `${30 + levels.length * 8}rem` }}>
+              <Table style={{ minWidth: `${38 + levels.length * 8}rem` }}>
                 <THead>
-                  <TH>Item</TH>
+                  {/* The two orders the route serves: by SKU (unique) and by name */}
+                  <TH width="8rem" sort={list.sortOf('sku')} onSort={() => list.onSort('sku')}>
+                    SKU
+                  </TH>
+                  <TH sort={list.sortOf('name')} onSort={() => list.onSort('name')}>
+                    Item
+                  </TH>
                   {levels.map((l) => (
                     <TH key={l.code} numeric width="8rem">
                       {l.name}
@@ -235,10 +253,11 @@ function LevelLists() {
                 <TBody>
                   {rows.map((r) => (
                     <TR key={r.item.id} className="align-top">
+                      <TD className="font-mono text-xs text-slate-600">{r.item.sku}</TD>
                       <TD>
                         <div className="font-medium text-slate-900">{r.item.name}</div>
                         <div className="text-xs text-slate-500">
-                          {r.item.sku} · {r.item.primaryUom} · GST {r.item.gstRate}%{r.item.brand && ` · ${r.item.brand}`}
+                          {r.item.primaryUom} · GST {r.item.gstRate}%{r.item.brand && ` · ${r.item.brand}`}
                           {r.customerPrices > 0 && <span className="text-indigo-700"> · {countOf(r.customerPrices, 'customer price')}</span>}
                         </div>
                       </TD>
@@ -273,19 +292,7 @@ function LevelLists() {
               </Table>
             </TableScroll>
             <div className="border-t border-slate-100 px-4 py-2">
-              <Pagination
-                page={page}
-                pageSize={size}
-                total={matching}
-                onPageChange={setPage}
-                onPageSizeChange={(s) => {
-                  setSize(s);
-                  setPage(1);
-                }}
-                pageSizeOptions={PAGE_SIZES}
-                loading={isFetching}
-                noun="items"
-              />
+              <Pagination {...list.bar(data, isFetching)} noun="items" />
             </div>
           </section>
         )}
@@ -338,11 +345,15 @@ function EditPriceModal({ row, levels, canEdit, onClose }: { row: PriceListRow |
             busy={save.isPending}
             busyLabel="Saving…"
             onClick={() =>
-              save.mutate(undefined, {
-                onSuccess: (c) => {
+              void confirmFinal({
+                ...listPriceReview({ item: row.item.name, list: levelName(level), now: current?.price ?? null, price: rateOf(price)!, from, today: today() }),
+                send: () =>
+                  save.mutateAsync(undefined, {
+                    onSuccess: (c) => {
                   toast.success(`${levelName(level)} price ${formatRate(c.newPrice!)} ${c.effectiveFrom === today() ? 'from today' : `from ${formatBusinessDate(c.effectiveFrom!)}`}.`);
                   reset();
-                },
+                    },
+                  }),
               })
             }
           >
@@ -400,10 +411,18 @@ function EditPriceModal({ row, levels, canEdit, onClose }: { row: PriceListRow |
                     busy={cancelScheduled.isPending && cancelScheduled.variables?.level === l}
                     busyLabel="Cancelling…"
                     onClick={() =>
-                      cancelScheduled.mutate(
-                        { level: l, effectiveFrom: row.levels[l].scheduled!.effectiveFrom },
-                        { onSuccess: () => toast.info(`${levelName(l)} change from ${formatBusinessDate(row.levels[l].scheduled!.effectiveFrom)} cancelled; the price stays ${row.levels[l].price != null ? formatRate(row.levels[l].price!) : 'blank'}.`) },
-                      )
+                      void confirmFinal({
+                        title: `Cancel the ${levelName(l)} change?`,
+                        document: `Price change for ${row.item.name}`,
+                        party: levelName(l),
+                        figures: [
+                          { label: 'Price now', value: row.levels[l].price != null ? formatRate(row.levels[l].price!) : 'blank' },
+                          { label: 'Change cancelled', value: `${formatRate(row.levels[l].scheduled!.price)} from ${formatBusinessDate(row.levels[l].scheduled!.effectiveFrom)}` },
+                        ],
+                        tally: false,
+                        confirmLabel: 'Cancel change',
+                        send: () => cancelScheduled.mutateAsync({ level: l, effectiveFrom: row.levels[l].scheduled!.effectiveFrom }, { onSuccess: () => toast.info(`${levelName(l)} change from ${formatBusinessDate(row.levels[l].scheduled!.effectiveFrom)} cancelled; the price stays ${row.levels[l].price != null ? formatRate(row.levels[l].price!) : 'blank'}.`) }),
+                      })
                     }
                   >
                     Cancel change
@@ -496,11 +515,15 @@ function ImportModal({ open, onClose }: { open: boolean; onClose: () => void }) 
           busy={post.isPending}
           busyLabel="Importing…"
           onClick={() =>
-            post.mutate(undefined, {
-              onSuccess: (r) => {
+            void confirmFinal({
+              ...priceImportReview(name, preview!, reason),
+              send: () =>
+                post.mutateAsync(undefined, {
+                  onSuccess: (r) => {
                 toast.success(`${countOf(r.changes, 'price')} changed on ${countOf(r.items, 'item')}.`);
                 close();
-              },
+                  },
+                }),
             })
           }
         >
@@ -571,4 +594,37 @@ function ImportModal({ open, onClose }: { open: boolean; onClose: () => void }) 
       </div>
     </Modal>
   );
+}
+
+/** The review before a list price is saved (D2-50): the item, the list, the price now and the new one from its day. */
+export function listPriceReview(a: { item: string; list: string; now: number | null; price: number; from: string; today: string }): FinalRequest {
+  return {
+    title: `Save the ${a.list} price for ${a.item}?`,
+    document: `List price for ${a.item}`,
+    party: a.list,
+    figures: [
+      { label: 'Price now', value: a.now != null ? formatRate(a.now) : 'blank' },
+      { label: 'New price', value: formatRate(a.price) },
+      { label: 'Effective from', value: a.from === a.today ? 'Today' : formatBusinessDate(a.from) },
+    ],
+    // Tally keeps no price lists (this file's header): the price is the ERP's own
+    tally: false,
+    confirmLabel: 'Save price',
+  };
+}
+
+/** The review before a price-list CSV is imported: the file, the rows read and the prices it changes. */
+export function priceImportReview(file: string, p: Pick<PriceImportPreview, 'valid' | 'changes' | 'unchanged'>, reason: string): FinalRequest {
+  return {
+    title: 'Import these prices?',
+    document: `Price lists from ${file}`,
+    figures: [
+      { label: 'Rows read', value: p.valid.toLocaleString('en-IN') },
+      { label: 'Prices changed', value: p.changes.toLocaleString('en-IN') },
+      { label: 'Unchanged', value: p.unchanged.toLocaleString('en-IN') },
+      { label: 'Reason', value: reason.trim() },
+    ],
+    tally: false,
+    confirmLabel: 'Confirm import',
+  };
 }

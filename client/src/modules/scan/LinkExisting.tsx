@@ -13,7 +13,8 @@ import { linkToExisting, type LinkTarget } from '../../api/scan';
 import type { ScanDetailView } from '../../api/scanViews';
 import { moreMatches, SearchSelect } from '../../components/SearchSelect';
 import { Button, Dialog, Notice } from '../../components/ui';
-import { LIVE, useAction } from '../../hooks/useApi';
+import { useAction } from '../../hooks/useApi';
+import { invalidateLive, scanLinkScopes } from '../../hooks/liveCache';
 import { useBillFinder, useOrderFinder } from '../../hooks/useScreens010';
 import { toast } from '../../store/toast';
 
@@ -47,7 +48,7 @@ export function LinkExistingDialog({ scan, open, onClose }: { scan: ScanDetailVi
       {
         onSuccess: () => {
           toast.success(`${scan.scanNo} is linked to ${chosen.label.split(' · ')[0]}. Nothing new was created.`);
-          void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE });
+          void invalidateLive(qc, ...scanLinkScopes(isOrder ? 'ORDER' : 'PURCHASE_BILL'));
           onClose();
         },
       },

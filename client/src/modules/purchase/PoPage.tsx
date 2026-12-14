@@ -9,9 +9,11 @@ import { LoadFailed, Notice } from '../../components/messages';
 import { moreMatches, SearchSelect } from '../../components/SearchSelect';
 import { Badge, Button, CodeChip, DateField, Disclosure, EmptyState, Modal, NumberInput, PageHeader, SectionTitle, Select, cx, Table, TableScroll, TBody, TD, TextArea, TH, THead, TR } from '../../components/ui';
 import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
+import { StaffPicker } from '../../components/StaffPicker';
+import { useNamesById } from '../../hooks/useNames';
 import { useActor } from '../../hooks/useActor';
 import { DocumentTotals } from '../../components/DocumentTotals';
-import { useAction, useBillingLookups, useCompanyRules, useGodowns, useInspectors, usePurchaseOrder, useReorderFor } from '../../hooks/useApi';
+import { useAction, useLookupsFor, useCompanyRules, useGodowns, usePurchaseOrder, useReorderFor } from '../../hooks/useApi';
 import { useItemPicker, useSupplierRecord, useSupplierSearch, type ItemPick } from '../../hooks/usePurchaseLists';
 import { usePurchaseActions } from '../../hooks/usePurchaseActions';
 import { GST_RATE_CHOICES, poFormOf, poSourceKey, type PoSource } from './purchaseRules';
@@ -21,13 +23,16 @@ import { formatRate, PURCHASE_RATE_STEP, purchaseRateOf, purchaseRateProblem } f
 import { addDays, businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 import { usableGodowns } from '../../lib/godown';
 import { isApiError } from '../../api/errors';
-import { pdfFileName } from '../../lib/pdf';
 import { EDITABLE_PO, REJECT_REASON_LABEL, type PoView } from '../../domain/purchase';
 import type { ReorderSuggestion } from '../../domain/reorder';
 import { toast } from '../../store/toast';
-import { DownloadButton } from '../documents/Downloads';
-import { GrnStatusBadge, PoSheet, PoStatusBadge } from './shared';
+import { DocumentButton } from '../../components/DocumentButton';
+import { HistoryPanel } from '../../components/HistoryPanel';
+import { purchaseOrderDoc } from '../../lib/documentRefs';
+import { GrnStatusBadge, PoStatusBadge } from './shared';
 import { askNote } from '../../store/noteDialog';
+import { confirmFinal } from '../../store/confirm';
+import { arrivalReview, poStepReview } from './finalReviews';
 
 interface Line {
   itemId: string;
@@ -79,7 +84,6 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
   const navigate = useNavigate();
   const { data: godowns = [], refetch: refetchGodowns } = useGodowns();
   const { data: rules } = useCompanyRules();
-  const lookups = useBillingLookups();
   const purchase = usePurchaseActions();
   const canWork = actor.heldCan(DESK_ACCESS.poWork);
   const editable = !po || EDITABLE_PO.includes(po.status);
@@ -98,6 +102,8 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const initial = useMemo(() => poFormOf(sourceRef.current, inDays(3)), [sourceKey]);
   const [form, setForm] = useState(initial);
+  // The lines' items named by id (0.2.0 B2: no item directory); a picked item comes with its own
+  const lookups = useLookupsFor({ items: form.lines.map((l) => l.itemId) }, ['items']);
   useEffect(() => setForm(initial), [initial]);
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
   const [arrival, setArrival] = useState(false);
@@ -131,7 +137,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
   };
   const itemMore = moreMatches(picker.rows.length, picker.total, picker.capped);
   const amounts = form.lines.map((l) => lineAmounts(round3(Number(l.qty) || 0), Number(l.rate) || 0, l.gstRate, inter));
-  const totals = orderTotals(amounts);
+  const totals = orderTotals(amounts, 0, 0, inter);
   // The service decides (strictly above the limit); this is the same rule, for the warning while typing
   const limit = rules?.poApprovalLimit ?? 50000;
   // A new PO goes to the first active godown until another is chosen. Only active godowns are offered (procurement does not
@@ -183,7 +189,8 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
           po && (
             <div className="flex flex-wrap items-center gap-2">
               <PoStatusBadge status={po.status} />
-              <DownloadButton label="PO PDF" icon={<FileText className="h-3.5 w-3.5" />} fileName={pdfFileName(po.poNo, 'purchase-order')} build={() => [<PoSheet key="po" po={po} />]} />
+              {/* The PO as procurement's one PDF: its prices need the cost view as well, or the route refuses it */}
+              <DocumentButton label="PO PDF" title={`Purchase order ${po.poNo}`} doc={purchaseOrderDoc(po.id)} access={DESK_ACCESS.purchaseOrderPdf} alsoNeeds={DESK_ACCESS.purchaseOrderCost} icon={<FileText className="h-3.5 w-3.5" aria-hidden />} />
             </div>
           )
         }
@@ -341,7 +348,9 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
                     </p>
                   )}
                   {dup && <p className="text-xs text-rose-700">Already on this PO — change that line's quantity.</p>}
-                  <div className="mt-2 grid grid-cols-2 gap-2">
+                  {/* One column under 375 px (13 Dec 2026, UI audit): beside the rate, the quantity box between its two 48 px
+                      steppers was 20 px wide at 320 px */}
+                  <div className="mt-2 grid grid-cols-1 gap-2 min-[375px]:grid-cols-2">
                     <div>
                       <span className="label">Quantity{it ? ` (${it.primaryUom})` : ''}</span>
                       <div className="flex items-stretch">
@@ -535,12 +544,27 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
               <Save className="h-4 w-4" /> {po ? 'Save changes' : 'Save draft'}
             </Button>
             {po?.status === 'DRAFT' && po.needsApproval && (
-              <Button disabled={dirty} busy={submit.isPending} busyLabel="Sending…" onClick={() => submit.mutate(undefined, { onSuccess: () => toast.success(`${po.poNo} sent to the supervisor for approval.`) })}>
+              <Button
+                disabled={dirty}
+                busy={submit.isPending}
+                busyLabel="Sending…"
+                onClick={() =>
+                  void confirmFinal({ ...poStepReview(po, 'submit'), send: () => submit.mutateAsync(undefined, { onSuccess: () => toast.success(`${po.poNo} sent to the supervisor for approval.`) }) })
+                }
+              >
                 <ShieldCheck className="h-4 w-4" /> Send for approval
               </Button>
             )}
             {po && ((po.status === 'DRAFT' && !po.needsApproval) || po.status === 'APPROVED') && (
-              <Button variant="success" disabled={dirty} busy={send.isPending} busyLabel="Marking sent…" onClick={() => send.mutate(undefined, { onSuccess: () => toast.success(`${po.poNo} marked sent. Download the PO PDF for the supplier.`) })}>
+              <Button
+                variant="success"
+                disabled={dirty}
+                busy={send.isPending}
+                busyLabel="Marking sent…"
+                onClick={() =>
+                  void confirmFinal({ ...poStepReview(po, 'send'), send: () => send.mutateAsync(undefined, { onSuccess: () => toast.success(`${po.poNo} marked sent. Download the PO PDF for the supplier.`) }) })
+                }
+              >
                 <Send className="h-4 w-4" /> Mark as sent
               </Button>
             )}
@@ -590,6 +614,8 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
           </Button>
         </div>
       )}
+      {/* 0.2.0 part 5-20b: the PO's trail (purchase:po_read); its amounts read "[amount hidden]" without the cost view */}
+      {po && <HistoryPanel of={{ kind: 'purchaseOrder', id: po.id }} />}
       {po && <ArrivalModal po={po} open={arrival} onClose={() => setArrival(false)} />}
     </div>
   );
@@ -719,7 +745,7 @@ function PoDetail({ po }: { po: PoView }) {
 /** Step 1 of receiving: what the supplier's delivery note says arrived, and who inspects it. */
 export function ArrivalModal({ po, open, onClose }: { po: PoView; open: boolean; onClose: () => void }) {
   const actor = useActor();
-  const godownPeople = useInspectors();
+  // The inspector is searched on the server among those whose roles grant goods inspection by name (StaffPicker)
   const purchase = usePurchaseActions();
   const openQty = (l: PoView['lines'][number]) => round3(Math.max(0, l.qty - l.progress.accepted - l.progress.inspecting));
   const blank = () => ({
@@ -732,8 +758,9 @@ export function ArrivalModal({ po, open, onClose }: { po: PoView; open: boolean;
   const [f, setF] = useState(blank);
   const inspectorField = useId();
   const dateField = useId();
-  // The inspector: the one chosen, else the first who can inspect in this company
-  const assignedTo = f.assignedTo || godownPeople[0]?.id || '';
+  // The inspector chosen (this person by default when they can inspect), named for the review
+  const assignedTo = f.assignedTo;
+  const inspectorName = useNamesById('users', assignedTo ? [assignedTo] : []).get(assignedTo)?.fullName;
   useEffect(() => {
     if (open) setF(blank());
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -745,6 +772,26 @@ export function ArrivalModal({ po, open, onClose }: { po: PoView; open: boolean;
     ),
   );
   const any = po.lines.some((l) => Number(f.qty[l.id]) > 0);
+  // D2-50: the review opens only when the arrival is complete (the button's own checks). Procurement takes no request key
+  // for an arrival: the same supplier note again is refused (DUPLICATE_DOC)
+  const recordNow = async () => {
+    if (!f.doc.trim() || !any || !assignedTo) return;
+    await confirmFinal({
+      ...arrivalReview({
+        po,
+        supplierDocNo: f.doc,
+        inspector: inspectorName ? shortName(inspectorName) : 'the godown',
+        lines: po.lines.map((l) => ({ name: l.item.name, qty: Number(f.qty[l.id]) || 0, precision: l.item.uomPrecision, uom: l.item.primaryUom })),
+      }),
+      send: () =>
+        record.mutateAsync(undefined, {
+          onSuccess: (g) => {
+            toast.success(`${g.grnNo} recorded and assigned for inspection.`);
+            onClose();
+          },
+        }),
+    });
+  };
   return (
     <Modal
       open={open}
@@ -761,14 +808,7 @@ export function ArrivalModal({ po, open, onClose }: { po: PoView; open: boolean;
             disabled={!f.doc.trim() || !any || !assignedTo}
             busy={record.isPending}
             busyLabel="Recording…"
-            onClick={() =>
-              record.mutate(undefined, {
-                onSuccess: (g) => {
-                  toast.success(`${g.grnNo} recorded and assigned for inspection.`);
-                  onClose();
-                },
-              })
-            }
+            onClick={() => void recordNow()}
           >
             <Truck className="h-4 w-4" /> Record arrival
           </Button>
@@ -795,11 +835,12 @@ export function ArrivalModal({ po, open, onClose }: { po: PoView; open: boolean;
           <label htmlFor={inspectorField} className="label">
             Inspection by
           </label>
-          <SearchSelect
+          <StaffPicker
+            holds={DESK_BY_NAME.goodsInspector[0]}
             id={inspectorField}
+            placeholder="Choose who inspects"
             value={assignedTo}
             onChange={(v) => setF({ ...f, assignedTo: v })}
-            options={godownPeople.length === 0 ? [{ value: '', label: 'No one can inspect in this company' }] : godownPeople.map((u) => ({ value: u.id, label: shortName(u.fullName), hint: u.username }))}
           />
         </div>
       </div>

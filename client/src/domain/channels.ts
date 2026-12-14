@@ -21,3 +21,12 @@ export const CHANNEL_SERIES: Record<Channel, InvoiceSeriesKey> = { INSTITUTIONAL
 /** The customer's default channel: the form's choice, never read from the name (P6 D-M2); Institutional when none is known. */
 export const channelOf = (c: Pick<Customer, 'channel'>): Channel => c.channel ?? 'INSTITUTIONAL';
 
+
+/**
+ * An invoice's series in words, from compliance's `seriesChannel` (0.2.0 step 4-1: retail or not comes from the series, never
+ * from the number, which may still be pending from Tally): "Retail series". Null for a credit note or an unknown channel.
+ */
+export function seriesChannelText(channel: string | null | undefined): string | null {
+  const label = channel && (CHANNELS as readonly string[]).includes(channel) ? CHANNEL_LABEL[channel as Channel] : null;
+  return label ? `${label} series` : null;
+}

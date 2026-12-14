@@ -184,7 +184,7 @@ function Products({ customerId, name, active, canEdit }: { customerId: string; n
   });
   const askSave = async () => {
     if (!list.length || bad || list.length > MAX_PRICE_ROWS) return;
-    const reason = await askReason({ title: `Save ${countOf(list.length, 'price')} for ${name}?`, message: 'All of them are saved, or none. Orders made from now on take them.', confirmLabel: 'Save', label: 'Reason (logged)', placeholder: 'Annual contract rates' });
+    const reason = await askReason({ title: `Save ${countOf(list.length, 'price')} for ${name}?`, message: 'All of them are saved, or none. Orders made from now on take them.', confirmLabel: 'Save', label: 'Reason (logged)', placeholder: 'Annual contract rates', review: { document: `Customer prices for ${name}`, party: name, figures: [{ label: 'Prices saved', value: list.length.toLocaleString('en-IN') }], tally: false } });
     if (reason) save.mutate({ reason });
   };
   useKeys('Customer prices', edits ? [{ id: 'save', run: () => void askSave() }] : []);

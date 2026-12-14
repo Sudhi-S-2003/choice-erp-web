@@ -1,7 +1,10 @@
 // A4: the office cash book. Counter closing moves the counted cash in; cash to the MD, Contra, petty cash and credit note refunds draw
 // on it, and nothing may take it below zero. Billing and the supervisor record vouchers; billing raises petty cash; the MD views.
 // Web 0.1.0: the supervisor reverses a cash-to-MD, contra or paid petty voucher with a reason (POST /office-cash/:id/reverse).
-import { ArrowDownToLine, ArrowRightLeft, Banknote, Coins, FileSpreadsheet, HandCoins, Landmark, ReceiptText, Undo2 } from 'lucide-react';
+// 0.2.0 9c (D2-48): each petty cash, cash-to-MD and Contra voucher opens as receivables' one PDF (Voucher PDF); a credit
+// note's cash refund voucher opens from the note.
+import { useRequestKey } from '../../hooks/useRequestKey';
+import { ArrowDownToLine, ArrowRightLeft, Banknote, Coins, FileSpreadsheet, FileText, HandCoins, Landmark, ReceiptText, Undo2 } from 'lucide-react';
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useKeys } from '../../keyboard/useKeys';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -26,9 +29,19 @@ import { range, useListFilters } from '../../hooks/useListFilters';
 import { CONTRA_TYPE_LABEL } from '../../domain/officeCash';
 import { toast } from '../../store/toast';
 import { askReason } from '../../store/noteDialog';
+import { confirmFinal } from '../../store/confirm';
+import { cashToMdReview, contraReview, pettyReview, reverseVoucherReview } from './cashReviews';
 import type { ContraType, PettyVoucherStatus } from '../../types';
 import { TallyChip } from '../../components/TallyChip';
+import { DocumentButton } from '../../components/DocumentButton';
+import { officeCashVoucherDoc, type OfficeCashVoucherKind } from '../../lib/documentRefs';
 import { CASH_BOOK_COLUMNS, CONTRA_COLUMNS, MD_COLUMNS, PETTY_COLUMNS } from './columns';
+import { TallyRequestNote } from '../../components/TallyRequestNote';
+import { canWithdraw, mayRequestCancel, PROVEN_IN_T0, reverseOutcomeWords, tallyRequestRefusal, type TallyRequestFields } from '../../domain/tallyRequest';
+import { useTallyRequestActions } from '../../hooks/useTallyRequestActions';
+import { useTallyWithdraw } from '../../hooks/useTallyWithdraw';
+import { DocNo } from '../../components/DocNo';
+import { namedDoc, numberOr, printWaitsText } from '../../lib/docNo';
 
 type Tab = 'BOOK' | 'PETTY' | 'MD' | 'CONTRA';
 
@@ -55,7 +68,8 @@ function CashToMdForm({ balance }: { balance: number }) {
   const billing = useBillingActions();
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
-  const save = useAction(() => billing.cashToMd({ amount: Number(amount), note }, actor.id));
+  const key = useRequestKey('cmd');
+  const save = useAction(() => { const body = { amount: Number(amount), note }; return key.run(body, (k) => billing.cashToMd(body, actor.id, k)); });
   const over = Number(amount) > balance;
   return (
     <section className="card space-y-3 p-5">
@@ -75,15 +89,21 @@ function CashToMdForm({ balance }: { balance: number }) {
         disabled={!amountOk(amount) || over}
         busy={save.isPending}
         busyLabel="Recording…"
-        onClick={() =>
-          save.mutate(undefined, {
-            onSuccess: (v) => {
-              toast.success(`${v.voucherNo}: ${formatINR(v.amount)} to the MD.`);
-              setAmount('');
-              setNote('');
-            },
-          })
-        }
+        onClick={() => {
+          if (!amountOk(amount) || over) return;
+          // D2-50: the review first; it sends with the form's kept key, and a failure keeps it open for the same key
+          void confirmFinal({
+            ...cashToMdReview({ amount: Number(amount), balance, note }),
+            send: () =>
+              save.mutateAsync(undefined, {
+                onSuccess: (v) => {
+                  toast.success(`${numberOr(v.voucherNo, 'Voucher')}: ${formatINR(v.amount)} to the MD.`);
+                  setAmount('');
+                  setNote('');
+                },
+              }),
+          });
+        }}
       >
         <HandCoins className="h-4 w-4" /> Record cash to the MD
       </Button>
@@ -101,7 +121,8 @@ function ContraForm({ balance, banks }: { balance: number; banks: { id: string; 
   const [reference, setReference] = useState('');
   const ids = useId();
   const active = banks.filter((b) => b.active);
-  const save = useAction(() => billing.recordContra({ type, amount: Number(amount), fromBankId: from || null, toBankId: to || null, reference }, actor.id));
+  const key = useRequestKey('ctr');
+  const save = useAction(() => { const body = { type, amount: Number(amount), fromBankId: from || null, toBankId: to || null, reference }; return key.run(body, (k) => billing.recordContra(body, actor.id, k)); });
   const needFrom = type !== 'DEPOSIT';
   const needTo = type !== 'WITHDRAWAL';
   const over = type === 'DEPOSIT' && Number(amount) > balance;
@@ -162,15 +183,21 @@ function ContraForm({ balance, banks }: { balance: number; banks: { id: string; 
         disabled={!ready}
         busy={save.isPending}
         busyLabel="Recording…"
-        onClick={() =>
-          save.mutate(undefined, {
-            onSuccess: (v) => {
-              toast.success(`${v.voucherNo}: ${formatINR(v.amount)} recorded.`);
-              setAmount('');
-              setReference('');
-            },
-          })
-        }
+        onClick={() => {
+          if (!ready) return;
+          const bank = (id: string) => (id ? (active.find((b) => b.id === id)?.name ?? null) : null);
+          void confirmFinal({
+            ...contraReview({ kind: CONTRA_TYPE_LABEL[type], amount: Number(amount), from: needFrom ? bank(from) : null, to: needTo ? bank(to) : null, reference }),
+            send: () =>
+              save.mutateAsync(undefined, {
+                onSuccess: (v) => {
+                  toast.success(`${numberOr(v.voucherNo, 'Voucher')}: ${formatINR(v.amount)} recorded.`);
+                  setAmount('');
+                  setReference('');
+                },
+              }),
+          });
+        }}
       >
         <ArrowRightLeft className="h-4 w-4" /> Record contra
       </Button>
@@ -186,9 +213,11 @@ function PettyForm({ balance, limit, heads }: { balance: number; limit: number; 
   const [paidTo, setPaidTo] = useState('');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
-  const save = useAction(() => billing.raisePetty({ headId, paidTo, amount: Number(amount), note }, actor.id));
+  const key = useRequestKey('pcv');
+  const save = useAction(() => { const body = { headId, paidTo, amount: Number(amount), note }; return key.run(body, (k) => billing.raisePetty(body, actor.id, k)); });
   const over = Number(amount) > balance;
   const aboveLimit = Number(amount) > limit;
+  const pettyReady = !!headId && !!paidTo.trim() && amountOk(amount) && !over;
   return (
     <section className="card space-y-3 p-5">
       <SectionTitle>Petty cash voucher</SectionTitle>
@@ -214,20 +243,25 @@ function PettyForm({ balance, limit, heads }: { balance: number; limit: number; 
       </label>
       <Button
         className="w-full"
-        disabled={!headId || !paidTo.trim() || !amountOk(amount) || over}
+        disabled={!pettyReady}
         busy={save.isPending}
         busyLabel="Saving voucher…"
-        onClick={() =>
-          save.mutate(undefined, {
-            onSuccess: (v) => {
-              if (v.status === 'PAID') toast.success(`${v.voucherNo}: ${formatINR(v.amount)} paid to ${v.paidTo}.`);
-              else toast.warning(`${v.voucherNo} is waiting for the supervisor.`);
-              setAmount('');
-              setPaidTo('');
-              setNote('');
-            },
-          })
-        }
+        onClick={() => {
+          if (!pettyReady) return;
+          void confirmFinal({
+            ...pettyReview({ head: heads.find((h) => h.id === headId)?.name ?? '', paidTo, amount: Number(amount), note, aboveLimit }),
+            send: () =>
+              save.mutateAsync(undefined, {
+                onSuccess: (v) => {
+                  if (v.status === 'PAID') toast.success(`${numberOr(v.voucherNo, 'Voucher')}: ${formatINR(v.amount)} paid to ${v.paidTo}.`);
+                  else toast.warning(`${numberOr(v.voucherNo, 'Voucher')} is waiting for the supervisor.`);
+                  setAmount('');
+                  setPaidTo('');
+                  setNote('');
+                },
+              }),
+          });
+        }}
       >
         <ReceiptText className="h-4 w-4" /> {aboveLimit ? 'Send to the supervisor' : 'Pay voucher'}
       </Button>
@@ -357,7 +391,7 @@ export default function OfficeCash() {
                     {formatBusinessDate(r.date)}
                   </TD>
                   <TD nowrap className="font-mono text-xs font-semibold">
-                    {r.ref}
+                    <DocNo no={r.ref} short />
                   </TD>
                   <TD nowrap className="text-xs">
                     {r.kindLabel}
@@ -403,10 +437,11 @@ export default function OfficeCash() {
               {petty.rows.map((v) => (
                 <TR key={v.id} hover={false}>
                   <TD nowrap className="font-mono text-xs font-semibold">
-                    {v.voucherNo}
+                    <DocNo no={v.voucherNo} origin={v.origin} short />
                     <div>
                       <TallyChip kind="PETTY_CASH" docId={v.id} />
                       <VoucherReversalCell v={v} what={`Petty cash to ${v.paidTo}`} eligible={v.status === 'PAID'} reverser={reverser} />
+                      <VoucherPdf kind="petty" id={v.id} voucherNo={v.voucherNo} />
                     </div>
                   </TD>
                   <TD nowrap className="text-xs text-slate-500">
@@ -451,10 +486,11 @@ export default function OfficeCash() {
               {md.rows.map((v) => (
                 <TR key={v.id} hover={false}>
                   <TD nowrap className="font-mono text-xs font-semibold">
-                    {v.voucherNo}
+                    <DocNo no={v.voucherNo} origin={v.origin} short />
                     <div>
                       <TallyChip kind="CASH_TO_MD" docId={v.id} />
                       <VoucherReversalCell v={v} what="Cash to the MD" eligible reverser={reverser} />
+                      <VoucherPdf kind="cash-to-md" id={v.id} voucherNo={v.voucherNo} />
                     </div>
                   </TD>
                   <TD nowrap className="text-xs text-slate-500">
@@ -500,10 +536,11 @@ export default function OfficeCash() {
                 {contras.rows.map((v) => (
                   <TR key={v.id} hover={false}>
                     <TD nowrap className="font-mono text-xs font-semibold">
-                      {v.voucherNo}
+                      <DocNo no={v.voucherNo} origin={v.origin} short />
                       <div>
                         <TallyChip kind="CONTRA" docId={v.id} />
                         <VoucherReversalCell v={v} what={v.typeLabel} eligible reverser={reverser} />
+                        <VoucherPdf kind="contra" id={v.id} voucherNo={v.voucherNo} />
                       </div>
                     </TD>
                     <TD nowrap className="text-xs text-slate-500">
@@ -531,15 +568,18 @@ export default function OfficeCash() {
   );
 }
 
-// ---------------------------------------------------------------- reversing a voucher (web 0.1.0)
+// ---------------------------------------------------------------- reversing a voucher (web 0.1.0; 0.2.0 piece 13a)
 // POST /office-cash/:id/reverse (office_cash:reverse, the supervisor's): a cash-to-MD, contra or paid petty voucher is undone
 // with a reason. The book gets the opposite line under the same number; the voucher shows who reversed it, when and why.
 // The reason dialog is the confirmation (it names the voucher, the amount and that it cannot be undone). The refusals the
-// service gives are said in words (already reversed, petty not paid, the cash would go below zero).
+// service gives are said in words (already reversed, petty not paid, the cash would go below zero). 0.2.0 piece 13a (D2-49
+// amended): a voucher that may be in Tally is not reversed at once: the service records "Cancel requested: waits for Tally",
+// nothing moves until Tally confirms the cancel, and the request can be withdrawn until it is handed to Tally.
 
-interface Reversible {
+interface Reversible extends TallyRequestFields {
   id: string;
-  voucherNo: string;
+  voucherNo: string | null;
+  origin?: string | null;
   amount: number;
   reversedAt?: string | null;
   reversalReason?: string | null;
@@ -552,30 +592,37 @@ export function reverseRefusal(e: Error): string | null {
   if (err.code === 'INVALID_STATE') return 'Not reversed: only a paid petty cash voucher can be reversed.';
   if (err.code === 'OFFICE_CASH_SHORT') return 'Not reversed: undoing it would take the office cash below zero.';
   if (err.status === 404) return 'Not reversed: that voucher is no longer there.';
-  return null;
+  const words = tallyRequestRefusal(e);
+  return words ? `Not reversed: ${words}` : null;
 }
 
 /** One reverse action for the whole page: the button of the voucher on its way turns, the others wait. */
 function useVoucherReverser() {
   const actor = useActor();
   const billing = useBillingActions();
-  const reverse = useAction((v: { id: string; reason: string }) => billing.reverseOfficeVoucher(v.id, v.reason), reverseRefusal);
-  const may = actor.can(DESK_ACCESS.officeCashReverse);
+  const tally = useTallyRequestActions();
+  const reverseKey = useRequestKey('rev');
+  const reverse = useAction((v: { id: string; reason: string }) => reverseKey.run(v, (k) => billing.reverseOfficeVoucher(v.id, v.reason, k)), reverseRefusal);
+  const withdraw = useTallyWithdraw(tally.withdrawOfficeCash);
+  const may = PROVEN_IN_T0.officeCashReverse && actor.can(DESK_ACCESS.officeCashReverse);
+  const mayWithdraw = actor.can(DESK_ACCESS.officeCashRequestWithdraw);
   const { mutate, isPending, variables } = reverse;
   const ask = useCallback(
     async (v: Reversible, what: string) => {
       const reason = await askReason({
-        title: `Reverse ${v.voucherNo}?`,
-        message: `${what}, ${formatINR(v.amount)}. Its cash book line is undone by an opposite line under the same number (a bank-to-bank contra has none and is only marked), and the voucher shows it was reversed. This cannot be undone.`,
+        title: `Reverse ${numberOr(v.voucherNo, 'voucher')}?`,
+        message: `${what}, ${formatINR(v.amount)}. Its cash book line is undone by an opposite line under the same number (a bank-to-bank contra has none and is only marked), and the voucher shows it was reversed. If it may be in Tally already, the reversal waits for Tally to cancel it and nothing moves until then. This cannot be undone.`,
         confirmLabel: 'Reverse voucher',
         tone: 'danger',
+        // D2-50: Tally-bound, so the reason is the last step of a final post (the same review; Enter never confirms)
+        review: reverseVoucherReview({ voucherNo: v.voucherNo, amount: v.amount, what }),
       });
       if (reason === null) return;
-      mutate({ id: v.id, reason }, { onSuccess: (r) => toast.success(`${r.voucherNo} reversed: the opposite line is in the cash book.`) });
+      mutate({ id: v.id, reason }, { onSuccess: (r) => toast.success(reverseOutcomeWords(r.voucherNo ?? null, r, 'the opposite line is in the cash book.')) });
     },
     [mutate],
   );
-  return { may, ask, busyId: isPending ? (variables?.id ?? null) : null };
+  return { may, mayWithdraw, ask, busyId: isPending ? (variables?.id ?? null) : null, withdraw };
 }
 
 function VoucherReversalCell({ v, what, eligible, reverser }: { v: Reversible; what: string; eligible: boolean; reverser: ReturnType<typeof useVoucherReverser> }) {
@@ -584,21 +631,56 @@ function VoucherReversalCell({ v, what, eligible, reverser }: { v: Reversible; w
       <div className="mt-1 whitespace-normal font-sans text-[11px] font-normal text-rose-700">
         <Badge tone="rose">Reversed</Badge> <span className="text-slate-600">{formatInstant(v.reversedAt)}</span>
         {v.reversalReason && <span className="block break-words text-slate-600">{v.reversalReason}</span>}
+        <TallyRequestNote doc={v} undone noun="voucher" compact />
       </div>
     );
-  if (!reverser.may || !eligible) return null;
+  const withdrawable = reverser.mayWithdraw && canWithdraw(v, reverser.withdraw.wasSent(v.id));
+  const note = (
+    <TallyRequestNote
+      doc={v}
+      noun="voucher"
+      compact
+      withdrawing={reverser.withdraw.busyId === v.id}
+      onWithdraw={withdrawable ? () => void reverser.withdraw.ask({ id: v.id, noun: 'voucher', number: v.voucherNo, action: 'CANCEL' }) : undefined}
+    />
+  );
+  if (!reverser.may || !eligible || !mayRequestCancel(v)) return note;
   return (
-    <Button
+    <>
+      {note}
+      <Button
+        size="sm"
+        variant="ghost"
+        offline="pause"
+        className="mt-1 px-1.5 font-sans text-xs text-rose-700"
+        disabled={reverser.busyId !== null && reverser.busyId !== v.id}
+        busy={reverser.busyId === v.id}
+        busyLabel="Reversing…"
+        onClick={() => void reverser.ask(v, what)}
+      >
+        <Undo2 className="h-3.5 w-3.5" aria-hidden /> Reverse<span className="sr-only"> {numberOr(v.voucherNo, 'voucher')}</span>
+      </Button>
+    </>
+  );
+}
+
+/** The voucher as receivables' one PDF (0.2.0 D2-48), for those who may view office cash. */
+function VoucherPdf({ kind, id, voucherNo }: { kind: OfficeCashVoucherKind; id: string; voucherNo: string | null }) {
+  return (
+    <DocumentButton
       size="sm"
       variant="ghost"
-      offline="pause"
-      className="mt-1 px-1.5 font-sans text-xs text-rose-700"
-      disabled={reverser.busyId !== null && reverser.busyId !== v.id}
-      busy={reverser.busyId === v.id}
-      busyLabel="Reversing…"
-      onClick={() => void reverser.ask(v, what)}
-    >
-      <Undo2 className="h-3.5 w-3.5" aria-hidden /> Reverse<span className="sr-only"> {v.voucherNo}</span>
-    </Button>
+      className="mt-1 px-1.5 font-sans text-xs"
+      label={
+        <>
+          Voucher PDF<span className="sr-only"> {numberOr(voucherNo, 'voucher')}</span>
+        </>
+      }
+      title={namedDoc('Voucher', voucherNo)}
+      waitsFor={printWaitsText({ no: voucherNo })}
+      doc={officeCashVoucherDoc(kind, id)}
+      access={DESK_ACCESS.officeCashVoucherPdf}
+      icon={<FileText className="h-3.5 w-3.5" aria-hidden />}
+    />
   );
 }

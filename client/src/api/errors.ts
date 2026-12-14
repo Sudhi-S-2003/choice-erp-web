@@ -50,10 +50,33 @@ export const UNREACHABLE_MESSAGE = "Can't reach the server. Check the connection
 export const LIST_WORDS: Readonly<Record<string, string>> = {
   USE_CURSOR: 'That page is too far down the list to open on its own. Narrow the filters, or go there with Next.',
   INVALID_CURSOR: 'The list changed since this page was opened. Go back to its first page.',
-  SEARCH_TOO_BROAD: 'Too many rows match this search to look through them all. Type more of the text, or choose dates or another filter.',
+  // 0.2.0 step 5-17: scan's document search and Tally's name-fix search answer it too (details.matches: how many it stopped at)
+  SEARCH_TOO_BROAD: 'Too many rows match this search to look through them all. Search for more of the text, or choose dates or another filter.',
+  // 0.2.0 step 5-17 (document-scan): a search in the bill's date order with no bill dates
+  SEARCH_NEEDS_DATES: 'A search in invoice date order needs the invoice dates. Search for more of the text, or choose dates or another filter.',
   SORT_NOT_SUPPORTED: 'This list cannot be put in that order with these filters. Leave out a filter, or use the usual order.',
   SORT_RANGE_TOO_LARGE: 'These dates hold too many rows to put in that order. Choose a shorter period, or use the usual order.',
 };
+
+/** The end of dispatch's PAPERS_PENDING sentence, which names only billing's queues. */
+const PAPERS_TAIL = /billing sees why on the e-Invoice and e-Way Bill queues\.?$/;
+
+/**
+ * 409 PAPERS_PENDING (a trip's start or a delivery waits for its stops' papers) names where each missing paper is followed up
+ * (0.2.0 step 4-5): an invoice number still to come from Tally on the Tally sync's "Waiting for Tally's number" list, an IRN or
+ * an e-Way Bill on billing's e-Invoice and e-Way Bill queues. The service's sentence is kept; only its last words change.
+ */
+export function papersPendingText(message: string, details: unknown): string {
+  const stops = typeof details === 'object' && details !== null ? (details as { stops?: unknown }).stops : null;
+  const missing = new Set<unknown>(Array.isArray(stops) ? stops.flatMap((s: { missing?: unknown }) => (Array.isArray(s?.missing) ? s.missing : [])) : []);
+  const where = [
+    missing.has('INVOICE') && "the invoice numbers still to come from Tally are on Tally sync, Jobs, \"Waiting for Tally's number\" (the supervisor)",
+    (missing.has('IRN') || missing.has('EWAY_BILL')) && 'the IRN and e-Way Bills on billing’s e-Invoices & e-Way Bills queues',
+  ].filter((w): w is string => !!w);
+  if (where.length === 0) return message;
+  const tail = `${where.join('; ')}.`;
+  return PAPERS_TAIL.test(message) ? message.replace(PAPERS_TAIL, tail) : `${message} ${tail.charAt(0).toUpperCase()}${tail.slice(1)}`;
+}
 
 /**
  * Builds an ApiError from a failed answer. The envelope is `{ success: false, error: { code, message, details }, requestId }`;
@@ -77,6 +100,7 @@ export function errorFromResponse(status: number, body: unknown, headers: Header
           ? UNREACHABLE_MESSAGE
           : `The server refused this (${status}).`);
   const details = err?.details ?? null;
+  const words = code === 'PAPERS_PENDING' ? papersPendingText(message, details) : message;
   const fromDetails =
     typeof details === 'object' && details !== null && typeof (details as { retryAfterSeconds?: unknown }).retryAfterSeconds === 'number'
       ? (details as { retryAfterSeconds: number }).retryAfterSeconds
@@ -85,7 +109,7 @@ export function errorFromResponse(status: number, body: unknown, headers: Header
   return new ApiError({
     status,
     code,
-    message,
+    message: words,
     details,
     requestId: typeof env.requestId === 'string' ? env.requestId : headers.get('X-Request-Id'),
     retryAfterSeconds: fromDetails ?? (Number.isFinite(header) && header > 0 ? header : null),

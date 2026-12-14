@@ -23,12 +23,15 @@ const LISTS: { value: TallyJobList; label: string }[] = [
   { value: 'queue', label: 'Waiting' },
   { value: 'not-checked', label: 'Not checked after a stop' },
   { value: 'recent', label: 'Latest in Tally' },
+  // 0.2.0 step 4-5: the app's vouchers still waiting for Tally's number (the console's numbersWaiting), oldest first
+  { value: 'numbers-waiting', label: "Waiting for Tally's number" },
 ];
 const EMPTY: Record<TallyJobList, string> = {
   'needs-person': 'Nothing needs a person.',
-  queue: 'The queue is empty: every document that should be in Tally has been sent.',
+  queue: 'Nothing is waiting to be sent.',
   'not-checked': 'Everything Tally confirmed was read again after it stopped.',
   recent: 'Nothing is in Tally yet.',
+  'numbers-waiting': 'Every voucher Tally numbers has its number.',
 };
 const LIST_VALUES = LISTS.map((l) => l.value);
 /** The list the panel opens on (no `list` in the address): the bar's first chip, not a filter. */
@@ -47,6 +50,8 @@ export function jobListChips(data: TallyConsoleView, list: TallyJobList, searchi
     'needs-person': whole(data.needsPerson, data.more.needsPerson),
     queue: whole(data.queue, data.more.queue),
     'not-checked': whole(data.notChecked, data.more.notChecked),
+    // The console's own count of the numbers waiting (stopped at its cap: then no figure); no document dates narrow it
+    'numbers-waiting': data.numbersWaiting && !data.numbersWaiting.atLeast ? data.numbersWaiting.count : null,
     // The latest in Tally is history, not work: no figure
     recent: null,
   };
@@ -73,7 +78,9 @@ export function JobsPanel({ data, canRun, onOpen }: { data: TallyConsoleView; ca
   // Document dates narrow the lists and the search on the server (newest document first then)
   const docDates = f.values.docDates;
   const pages = useKeysetPages(`${list}|${words}|${docDates.from}~${docDates.to}`);
-  const jobs = useCursorList(pages, useTallyJobs(list, words, pageOf(pages), true, docDates));
+  // The numbers-waiting list takes no document dates (the service refuses them with it): it is always the whole list, oldest first
+  const numbersList = list === 'numbers-waiting' && !words;
+  const jobs = useCursorList(pages, useTallyJobs(list, words, pageOf(pages), true, numbersList ? {} : docDates));
   const [range, setRange] = useState<DateRange>(EMPTY_RANGE);
   const fieldId = useId();
   const tally = useTallyActions();
@@ -103,7 +110,12 @@ export function JobsPanel({ data, canRun, onOpen }: { data: TallyConsoleView; ca
             keysName="Tally sync"
           />
           {/* 29 Nov 2026: the four lists were a switch that vanished while searching; now the bar's chips, always in view */}
-          {searching && <p className="text-xs text-slate-600">The search looks in all four lists. Choose a list to leave the search.</p>}
+          {searching && <p className="text-xs text-slate-600">The search looks in every list. Choose a list to leave the search.</p>}
+          {numbersList && (
+            <p className="text-xs text-slate-600">
+              Saved in the app and sent to Tally, waiting for the number Tally gives (oldest first). Each document shows "Number pending from Tally" until then; its print and e-mail wait for it.{dated ? ' Document dates do not narrow this list.' : ''}
+            </p>
+          )}
           {list === 'not-checked' && !words && (
             <p className="text-xs text-slate-600">Tally confirmed these and stopped soon after; they could not be read again since. Resume the reads, or look in Tally.</p>
           )}
@@ -112,7 +124,7 @@ export function JobsPanel({ data, canRun, onOpen }: { data: TallyConsoleView; ca
               <LoadFailed error={jobs.error} onRetry={jobs.refetch} what="the jobs" />
             ) : jobs.isLoading ? (
               <SkeletonTable columns={4} rows={6} tableOnly label="Loading the jobs…" />
-            ) : jobs.rows.length === 0 && (!!words || dated) ? (
+            ) : jobs.rows.length === 0 && (!!words || (dated && !numbersList)) ? (
               <FilteredEmpty compact filtered noun="jobs" onClear={f.clear} empty={{ title: EMPTY[list] }} />
             ) : list === 'needs-person' && !words ? (
               <PersonList rows={jobs.rows} banks={data.banks} canRun={canRun} onOpen={onOpen} />

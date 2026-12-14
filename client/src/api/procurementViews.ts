@@ -5,7 +5,7 @@
 import type { AgeBucket, BucketTotal } from '../domain/collections';
 import type { IncomingRow } from '../domain/intercompany';
 import type { AgedPayable, BillCheck, BillFlagView, BillLineView, BillView, ExpectedLine, PaymentView, SupplierLedgerEntry, SupplierView } from '../domain/payables';
-import type { GrnView, PoView } from '../domain/purchase';
+import type { GrnView, PoRowView, PoView } from '../domain/purchase';
 import type { ReorderSuggestion } from '../domain/reorder';
 import type { BillFlag, Company, CompanyCode, Godown, IncomingLine, PurchaseBillLine, StockItem, Supplier, User, UserRole } from '../types';
 import type { OrderLookups } from './billingViews';
@@ -24,6 +24,7 @@ import type {
   ApiOpenBill,
   ApiPayment,
   ApiPo,
+  ApiPoRow,
   ApiReorderRow,
   ApiRules,
   ApiSupplier,
@@ -31,6 +32,7 @@ import type {
   ApiUserRef,
 } from './procurement';
 import { round2 } from '../lib/calc';
+import { tallyFieldsOf } from '../domain/tallyRequest';
 
 /** What the purchase adapters join: the desk's loaded masters, plus the supplier list where an answer names only the supplier. */
 export interface PurchaseLookups extends OrderLookups {
@@ -189,7 +191,7 @@ const ageOf = (key: string): AgeBucket => AGE_KEYS.find((k) => k === key) ?? 'CU
 /** An open bill from the ledger (the list's own fields; the rest of a bill is not on it). */
 const toAgedPayable = (b: ApiOpenBill, supplierId: string): AgedPayable => ({
   id: b.id,
-  billRef: b.billRef,
+  billRef: b.billRef ?? null,
   supplierId,
   supplierBillNo: b.supplierBillNo,
   billDate: b.billDate,
@@ -218,14 +220,40 @@ const toAgedPayable = (b: ApiOpenBill, supplierId: string): AgedPayable => ({
 });
 
 export function toSupplierLedger(l: ApiSupplierLedger) {
-  const entries: SupplierLedgerEntry[] = l.items.map((e) => ({ ...e, billId: e.billId ?? null, paymentId: e.paymentId ?? null }));
+  const entries: SupplierLedgerEntry[] = l.items.map((e) => ({ ...e, ref: e.ref ?? null, billId: e.billId ?? null, paymentId: e.paymentId ?? null }));
   const buckets: BucketTotal[] = l.buckets.map((b) => ({ key: ageOf(b.key), label: b.label, amount: b.amount, bills: b.bills }));
   return { supplier: toSupplierView(l.supplier), entries, closingBalance: l.closingBalance, openBills: l.openBills.map((b) => toAgedPayable(b, l.supplier.id)), buckets };
 }
 
 // ---------------------------------------------------------------- purchase orders
 
+/** A list row (A7): the header, `lineCount` and `grnCount`; its lines and receiving notes come with GET /purchase/orders/:id. */
+export function toPoRowView(p: ApiPoRow, lookups: PurchaseLookups = {}): PoRowView {
+  return { ...poHeaderOf(p, lookups), lineCount: p.lineCount, grnCount: p.grnCount };
+}
+
 export function toPoView(p: ApiPo, lookups: PurchaseLookups = {}): PoView {
+  return {
+    ...poHeaderOf(p, lookups),
+    lines: p.lines.map((l) => ({
+      id: l.id,
+      itemId: l.itemId,
+      qty: l.qty,
+      rate: l.rate ?? 0,
+      gstRate: l.gstRate,
+      taxableAmount: l.taxableAmount ?? 0,
+      cgstAmount: l.cgstAmount ?? 0,
+      sgstAmount: l.sgstAmount ?? 0,
+      igstAmount: l.igstAmount ?? 0,
+      lineTotal: l.lineTotal ?? 0,
+      item: itemOf({ itemId: l.itemId, sku: l.sku, name: l.itemName, uom: l.uom, uomPrecision: l.uomPrecision, hsnCode: l.hsnCode, gstRate: l.gstRate, rate: l.rate }, lookups),
+      progress: { ...l.progress, itemId: l.itemId, rate: l.rate ?? 0 },
+    })),
+    grns: p.grns.map((g) => ({ id: g.id, grnNo: g.grnNo, status: g.status, supplierDocNo: g.supplierDocNo, createdAt: g.createdAt, billId: g.billId ?? null })),
+  };
+}
+
+function poHeaderOf(p: Omit<ApiPo, 'lines' | 'grns'>, lookups: PurchaseLookups): Omit<PoView, 'lines' | 'grns'> {
   return {
     id: p.id,
     poNo: p.poNo,
@@ -263,23 +291,8 @@ export function toPoView(p: ApiPo, lookups: PurchaseLookups = {}): PoView {
     approvedByUser: userOf(p.approvedByUser, p.approvalBy, lookups),
     rejectedByUser: userOf(p.rejectedByUser, p.rejectedBy, lookups),
     sentByUser: userOf(p.sentByUser, p.sentBy, lookups),
-    lines: p.lines.map((l) => ({
-      id: l.id,
-      itemId: l.itemId,
-      qty: l.qty,
-      rate: l.rate ?? 0,
-      gstRate: l.gstRate,
-      taxableAmount: l.taxableAmount ?? 0,
-      cgstAmount: l.cgstAmount ?? 0,
-      sgstAmount: l.sgstAmount ?? 0,
-      igstAmount: l.igstAmount ?? 0,
-      lineTotal: l.lineTotal ?? 0,
-      item: itemOf({ itemId: l.itemId, sku: l.sku, name: l.itemName, uom: l.uom, uomPrecision: l.uomPrecision, hsnCode: l.hsnCode, gstRate: l.gstRate, rate: l.rate }, lookups),
-      progress: { ...l.progress, itemId: l.itemId, rate: l.rate ?? 0 },
-    })),
     needsApproval: p.needsApproval ?? false,
     approvalLimit: p.approvalLimit ?? 0,
-    grns: p.grns.map((g) => ({ id: g.id, grnNo: g.grnNo, status: g.status, supplierDocNo: g.supplierDocNo, createdAt: g.createdAt, billId: g.billId ?? null })),
     pendingQty: p.pendingQty,
   };
 }
@@ -439,7 +452,8 @@ export const toBillRowLine = (l: ApiBillRowLine, lookups: PurchaseLookups = {}):
 export function toBillView(b: ApiBill, lookups: PurchaseLookups = {}): BillView {
   return {
     id: b.id,
-    billRef: b.billRef,
+    billRef: b.billRef ?? null,
+    origin: b.origin ?? null,
     supplierId: b.supplierId,
     supplierBillNo: b.supplierBillNo,
     billDate: b.billDate,
@@ -467,9 +481,11 @@ export function toBillView(b: ApiBill, lookups: PurchaseLookups = {}): BillView 
     lines: b.lines.map((l) => toBillRowLine(l, lookups)),
     flagTexts: b.flagTexts,
     payable: b.payable,
-    payments: b.payments ?? [],
+    payments: (b.payments ?? []).map((p) => ({ ...p, voucherNo: p.voucherNo ?? null })),
     createdByUser: userOf(b.createdByUser, b.createdBy, lookups),
     acceptedByUser: userOf(b.acceptedByUser, b.acceptedBy, lookups),
+    // 0.2.0 piece 13a: a cancel waiting for Tally, who asked by name, and the last refusal
+    ...tallyFieldsOf({ ...b, tallyRequestedByName: b.tallyRequestedByName ?? b.tallyRequestedByUser?.fullName ?? null }),
   };
 }
 
@@ -504,7 +520,8 @@ export const toBillCheck = (c: ApiBillCheck): BillCheck & { flagTexts: string[];
 
 export const toPaymentView = (p: ApiPayment, lookups: PurchaseLookups = {}): PaymentView => ({
   id: p.id,
-  voucherNo: p.voucherNo,
+  voucherNo: p.voucherNo ?? null,
+  origin: p.origin ?? null,
   supplierId: p.supplierId,
   mode: p.mode,
   amount: p.amount,
@@ -515,8 +532,14 @@ export const toPaymentView = (p: ApiPayment, lookups: PurchaseLookups = {}): Pay
   note: p.note ?? null,
   createdBy: p.paidById,
   createdAt: p.createdAt,
-  allocations: p.allocations.map((a) => ({ billId: a.billId, ref: a.ref, amount: a.amount, supplierBillNo: a.supplierBillNo, billDate: a.billDate ?? '' })),
+  allocations: p.allocations.map((a) => ({ billId: a.billId, ref: a.ref ?? null, amount: a.amount, supplierBillNo: a.supplierBillNo, billDate: a.billDate ?? '' })),
   supplier: supplierOf(p.supplier, lookups),
   company: companyOf(p.company, lookups),
   paidBy: p.paidBy,
+  // 0.2.0 piece 13a: the undo and the request waiting for Tally
+  status: p.status ?? 'ACTIVE',
+  reversedAt: p.reversedAt ?? null,
+  reversedByName: p.reversedByName ?? null,
+  reverseReason: p.reverseReason ?? null,
+  ...tallyFieldsOf(p),
 });

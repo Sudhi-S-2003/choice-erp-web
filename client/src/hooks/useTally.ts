@@ -2,7 +2,7 @@
 // connection, what is read from Tally, the number series, the voucher types and the names in Tally. The calls of api/tallyAdmin.ts
 // load the first time a Tally screen needs one. Keys are named in hooks/liveCache.ts, scope `tally`.
 import type { ApiTallyDifferencePage, ApiTallyJobPage, ApiNightlyPage, DifferenceFilters, TallyDates, TallyJobList, TallyPage } from '../api/tally';
-import type { ApiNameFix, ApiTallyConnection, ApiTallyFreshness, ApiTallyMapping, ApiTallyPull, ApiTallySeries, ApiTallyVoucherType, NameFixKind } from '../api/tallyAdmin';
+import type { ApiConnectorVersions, ApiNameFix, ApiNumberGap, ApiOpeningBills, ApiReadTemplate, ApiTallyConnection, ApiTallyFreshness, ApiTallyMapping, ApiTallyPull, ApiTallySeries, ApiTallySetup, ApiTallyVoucherType, NameFixKind } from '../api/tallyAdmin';
 import { toDifference, toJobRow, toNightly, type NightlyRunView, type TallyDifferenceView, type TallyJobRowView, type TallyRows } from '../api/tallyViews';
 import { useSourced } from './useApi';
 
@@ -111,4 +111,75 @@ export const useNameFixes = (f: { kind?: NameFixKind; automatic?: boolean; searc
     adapt: rowsOf,
     enabled,
     keepPrevious: true,
+  });
+
+/**
+ * GET /tally/setup (tally:manage, 0.2.0 step 3-4): the guided setup of a Tally PC. Before pairing, `clientId` is the external app
+ * chosen. Asked again every 10 seconds (slower in a long wait) while a step waits on the PC (the enrolment, the first hello, a list being read).
+ */
+export const useTallySetup = (clientId: string | null, enabled = true) =>
+  useSourced<ApiTallySetup, ApiTallySetup>({
+    route: 'GET /tally/setup',
+    key: ['tally-setup', clientId ?? ''],
+    live: async (_b, signal) => (await load()).getTallySetup(clientId, signal),
+    adapt: (s) => s,
+    enabled,
+    // The app chosen is let go once paired (SetupPanel): the pairing stays on screen while the read without it answers. A reset of
+    // this key (a disable, hooks/useTallyActions.ts patchDisabled) has no answer to keep, so the old pairing is never shown again
+    keepPrevious: true,
+    poll: { ms: 10_000, while: (s) => setupWaits(s) },
+  });
+
+/**
+ * GET /tally/connector/versions (tally:manage): the connector this book's PC runs against the latest and the required version, and
+ * the version history (0.2.0 part 5-8c). One small list from code; asked again with the setup while the first hello is awaited.
+ */
+export const useConnectorVersions = (enabled = true) =>
+  useSourced<ApiConnectorVersions, ApiConnectorVersions>({
+    route: 'GET /tally/connector/versions',
+    key: ['tally-connector-versions'],
+    live: async (_b, signal) => (await load()).getConnectorVersions(signal),
+    adapt: (v) => v,
+    enabled,
+    poll: { ms: 10_000, while: (v) => v.paired && !v.yours },
+  });
+
+/** Whether a step of the setup waits on the PC: the enrolment of the app chosen, the connector's first hello, or a list of Tally's being read. */
+export function setupWaits(s: ApiTallySetup): boolean {
+  if (s.app?.found && s.app.enrolled === false) return true;
+  if (s.connection && !s.connector.heard) return true;
+  return s.lists.masters.reading || s.lists.types.reading;
+}
+
+/**
+ * GET /tally/opening-bills (tally:view): the opening-bills read at cut-over. While the read waits (it is made once office hours end)
+ * it is asked again each minute, and no more once it is done or failed.
+ */
+export const useOpeningBills = () =>
+  useSourced<ApiOpeningBills, ApiOpeningBills>({
+    route: 'GET /tally/opening-bills',
+    key: ['tally-opening-bills'],
+    live: async (_b, signal) => (await load()).getOpeningBills(signal),
+    adapt: (o) => o,
+    poll: { ms: 60_000, while: (o) => o.run?.state === 'WAITING' },
+  });
+
+/** GET /tally/number-gaps (tally:view): one page, newest found first; asked again while a look waits for the next change read. */
+export const useNumberGaps = (p: TallyPage) =>
+  useSourced<TallyRows<ApiNumberGap>, { items: ApiNumberGap[]; nextCursor: string | null }>({
+    route: 'GET /tally/number-gaps',
+    key: ['tally-number-gaps', p.cursor ?? '', p.limit],
+    live: async (_b, signal) => (await load()).listNumberGaps(p, signal),
+    adapt: rowsOf,
+    keepPrevious: true,
+    poll: { ms: 30_000, while: (r) => r.items.some((g) => g.lookAgain?.waiting) },
+  });
+
+/** GET /tally/read-templates (tally:view): each kind of read sent to Tally, its cost and whether it is suspect (0.2.0 step 5-4). One small list. */
+export const useReadTemplates = () =>
+  useSourced<{ mode: string; items: ApiReadTemplate[] }, { mode: string; items: ApiReadTemplate[] }>({
+    route: 'GET /tally/read-templates',
+    key: ['tally-read-templates'],
+    live: async (_b, signal) => (await load()).listReadTemplates(signal),
+    adapt: (r) => r,
   });

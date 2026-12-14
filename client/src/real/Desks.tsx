@@ -25,9 +25,10 @@ import { OfflineBanner } from '../components/Offline';
 import { SkipLink } from '../components/SkipLink';
 import { useFocusRecovery } from '../components/useFocusRecovery';
 import { deskRoutes, useScrollReset } from '../desks/deskRoutes';
-import { LIVE } from '../hooks/useApi';
+import { invalidateLive } from '../hooks/liveCache';
+import { FrameReads } from '../hooks/readScope';
 import { useAppBar } from '../lib/appTop';
-import { setLiveWriteListener } from '../store/outbox';
+import { OUTBOX_WRITE_SCOPES, setLiveWriteListener } from '../store/outbox';
 import { TopBarControls, useShellCommands } from './shell';
 
 export default function Desks() {
@@ -36,9 +37,10 @@ export default function Desks() {
   const shell = useShellCommands();
   useScrollReset();
 
-  // A change from the phone desks' outbox (now, or replayed after a reconnect) refreshes every live answer
+  // A change from the phone desks' outbox (now, or replayed after a reconnect) refreshes the live answers it touched (0.2.0 step
+  // 5-20a: each call's scopes, store/outbox.ts OUTBOX_WRITE_SCOPES), never every one
   useEffect(() => {
-    setLiveWriteListener(() => void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE }));
+    setLiveWriteListener((op) => void invalidateLive(qc, ...OUTBOX_WRITE_SCOPES[op]));
     return () => setLiveWriteListener(() => undefined);
   }, [qc]);
 
@@ -75,10 +77,13 @@ export default function Desks() {
           boundary: this wraps a desk's whole layout (its menus too), so no fade or scroll keeping here; each layout's own
           boundary does that for its screens. */}
       <ScreenBoundary area="layout">
-        <Routes key={company ?? 'none'}>
-          {deskRoutes()}
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        {/* The layouts' own reads are the frame's; each page inside them is a page again (layouts/Layouts.tsx PageAccess) */}
+        <FrameReads>
+          <Routes key={company ?? 'none'}>
+            {deskRoutes()}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </FrameReads>
       </ScreenBoundary>
       {shell.dialogs}
     </div>

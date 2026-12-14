@@ -5,7 +5,7 @@ import { ACCESS, type Rule } from '../auth/access';
 import { allows } from '../auth/can';
 import { allowedDesk, deskOf } from '../auth/desks';
 import { ROUTES } from '../auth/routes.generated';
-import { pageReads } from '../layouts/deskNav';
+import { pageReads, type NavChild } from '../layouts/deskNav';
 
 export interface Screen {
   key: string;
@@ -16,12 +16,19 @@ export interface Screen {
   group: 'Supervisor' | 'You' | 'Blog' | 'Help';
   /** Other words people type in Go To. */
   keywords?: string;
+  /** Its parts the screen search finds once something is typed (real/screenSearch.ts): a "new" page, a tab. */
+  children?: readonly NavChild[];
 }
 
 export const SCREENS: readonly Screen[] = [
   { key: 'home', label: 'Overview', route: '/', group: 'You', keywords: 'home start desks' },
   { key: 'staff', label: 'Staff', route: '/admin/staff', anyOf: ACCESS.staffScreen, group: 'Supervisor', keywords: 'people users accounts employees' },
-  { key: 'roles', label: 'Roles and permissions', route: '/admin/roles', anyOf: ACCESS.rolesScreen, group: 'Supervisor', keywords: 'access rights permissions' },
+  { key: 'roles', label: 'Roles and permissions', route: '/admin/roles', anyOf: ACCESS.rolesScreen, group: 'Supervisor', keywords: 'access rights permissions', children: [{ to: '/admin/roles/new', label: 'New role', keywords: 'make create', needs: [ACCESS.roleCreate] }] },
+  // 0.2.0 part 8: the staff records' managed lists
+  { key: 'designations', label: 'Designations', route: '/admin/designations', anyOf: ACCESS.designationsScreen, group: 'Supervisor', keywords: 'job titles staff records' },
+  { key: 'leavingReasons', label: 'Leaving reasons', route: '/admin/leaving-reasons', anyOf: ACCESS.leavingReasonsScreen, group: 'Supervisor', keywords: 'resigned retired left staff records' },
+  // 0.2.0 part 3: staff groups
+  { key: 'staffGroups', label: 'Staff groups', route: '/admin/staff-groups', anyOf: ACCESS.staffGroupsScreen, group: 'Supervisor', keywords: 'teams sets of people audience members' },
   { key: 'notifications', label: 'Notifications', route: '/notifications', group: 'You', keywords: 'alerts inbox bell announcements messages approvals' },
   { key: 'account', label: 'My account', route: '/account', group: 'You', keywords: 'password sessions devices profile' },
   { key: 'shortcuts', label: 'Keyboard shortcuts', route: '/help/shortcuts', group: 'Help', keywords: 'keys help tally cheat sheet' },

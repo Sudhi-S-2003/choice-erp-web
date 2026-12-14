@@ -18,6 +18,9 @@ import { download, request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
 import { PageMetaSchema } from './paging';
 
+/** A page of a list read by cursor (0.2.0 step 2a-2): page 1 counts (`totalItems`, capped at 1,000), a page read by cursor does not (null). */
+const CursorPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null(), totalCapped: z.boolean().optional() })]);
+
 const n = z.number();
 const nn = z.number().nullable();
 /** A cost figure: left out of the answer for a caller who may not see cost. */
@@ -209,7 +212,7 @@ const DashboardSchema = z.object({
     waiting: n,
     /** Only the newest 100 are listed; the rest are in the report. */
     manualCapped: z.boolean(),
-    manual: z.array(z.object({ id: z.string(), docNo: z.string(), kind: z.string(), lines: z.string(), reason: z.string(), status: z.string(), statusLabel: z.string(), value: cost })),
+    manual: z.array(z.object({ id: z.string(), docNo: z.string().nullish(), kind: z.string(), lines: z.string(), reason: z.string(), status: z.string(), statusLabel: z.string(), value: cost })),
   }),
   cash: z.object({
     officeBalance: n,
@@ -287,7 +290,8 @@ export async function refreshDashboard(): Promise<void> {
 
 // ---------------------------------------------------------------- reports
 
-const CatalogEntrySchema = z.object({ id: z.string(), title: z.string(), description: z.string(), snapshot: z.boolean(), filters: z.array(z.string()) });
+/** `sortBy`: the column keys the report sorts by (its own order when none is asked); `paging` cursor since 0.2.0 step 2a-1. */
+const CatalogEntrySchema = z.object({ id: z.string(), title: z.string(), description: z.string(), snapshot: z.boolean(), filters: z.array(z.string()), sortBy: z.array(z.string()).optional() });
 export type ApiReportMeta = z.infer<typeof CatalogEntrySchema>;
 
 /** GET /reports (any signed-in person): the reports this person may run, an empty list for someone with none. */
@@ -313,8 +317,9 @@ const ReportPageSchema = z.object({
   columns: z.array(ColumnSchema),
   /** One page of rows; numeric cells are numbers or null; helper ids ride along (orderId, customerId …). */
   items: z.array(z.record(z.string(), z.unknown())),
-  pagination: PageMetaSchema,
-  /** Over every row, not the page. The service sends these five on page 1 alone; page 1's are kept (paging.ts). */
+  pagination: CursorPaginationSchema,
+  nextCursor: z.string().nullish(),
+  /** Over every row, not the page. The service sends these five on page 1 alone (null on a page read by cursor); the screen keeps page 1's. */
   totals: z.record(z.string(), z.number().nullable()).nullable(),
   summary: z.array(z.object({ label: z.string(), value: n, kind: z.string(), hint: text })).nullable(),
   notes: z.array(z.string()).nullable(),
@@ -335,20 +340,37 @@ export interface ApiReportQuery {
 
 const reportFilters = (q: ApiReportQuery) => ({ from: q.from, to: q.to, collectionOwnerId: q.collectionOwnerId, marginBy: q.marginBy });
 
-export interface ApiReport extends Omit<ApiReportPage, 'items' | 'pagination'> {
+export interface ApiReport extends Omit<ApiReportPage, 'items' | 'pagination' | 'nextCursor'> {
   rows: Record<string, unknown>[];
-  /** Every row matching, across the pages. */
-  totalRows: number;
+  /** Every row matching, as page 1 counted it (capped at 1,000); null on a page read by cursor. */
+  totalRows: number | null;
   capped: boolean;
-  more: boolean;
+  /** The next page's cursor; null at the end. */
+  nextCursor: string | null;
 }
 
-/** GET /reports/:reportId, one page (Stage 8): `limit` rows (at most 100) of page `page`; totals, cards and notes cover all rows. */
-export async function getReportPage(q: ApiReportQuery, page: number, limit: number, signal?: AbortSignal): Promise<ApiReport> {
+/** How one page of a report (or of the activity log) is asked for: no cursor on page 1, the previous page's cursor after it. */
+export interface CursorAsk {
+  cursor?: string;
+  limit: number;
+  /** A report's column key (its catalogue `sortBy`); none is the report's own order. */
+  sortBy?: string;
+  sortOrder?: 'asc' | 'desc';
+}
+
+/** The paging part of a cursor read: the cursor only when there is one, never a page number; the sort only when one is asked. */
+const cursorQuery = (p: CursorAsk) => ({ ...(p.cursor && { cursor: p.cursor }), limit: Math.min(Math.max(1, p.limit), 100), ...(p.sortBy && { sortBy: p.sortBy }), ...((p.sortBy || p.sortOrder) && { sortOrder: p.sortOrder }) });
+
+/**
+ * GET /reports/:reportId, one page by cursor (0.2.0 step 2a-2): `limit` rows (at most 100) in the order asked for; page 1 carries
+ * the count and the totals, cards, notes, totals by owner and reconciliation over every row, a page read by cursor none of them
+ * (the screen keeps page 1's).
+ */
+export async function getReportPage(q: ApiReportQuery, p: CursorAsk, signal?: AbortSignal): Promise<ApiReport> {
   const path = pathOf(ENDPOINTS.analytics.report, { reportId: q.reportId });
-  const r = await request(path, { query: { ...reportFilters(q), page, limit: Math.min(limit, 100) }, signal, schema: ReportPageSchema });
-  const { items, pagination, ...rest } = r;
-  return { ...rest, rows: items, totalRows: pagination.totalItems, capped: pagination.totalCapped === true, more: pagination.hasNextPage };
+  const r = await request(path, { query: { ...reportFilters(q), ...cursorQuery(p) }, signal, schema: ReportPageSchema });
+  const { items, pagination, nextCursor, ...rest } = r;
+  return { ...rest, rows: items, totalRows: pagination.totalItems, capped: pagination.totalCapped === true, nextCursor: nextCursor ?? null };
 }
 /** GET /reports/:reportId/export.csv: every row, a totals row, and the owner block for collections and ageing. */
 export function downloadReportCsv(q: ApiReportQuery) {
@@ -369,7 +391,7 @@ const ActivityRowSchema = z.object({
   order: z.object({ id: z.string(), orderNo: text, invoiceNo: text }).nullable(),
   customer: z.object({ id: z.string(), name: z.string() }).nullable(),
   trip: z.object({ id: z.string(), tripNumber: z.string() }).nullable(),
-  receipt: z.object({ id: z.string(), receiptNo: z.string(), context: text }).nullable(),
+  receipt: z.object({ id: z.string(), receiptNo: z.string().nullish(), context: text }).nullable(),
   batch: z.object({ id: z.string(), batchNumber: z.string(), itemName: z.string(), godownId: text, godown: z.string() }).nullable(),
   closing: z.object({ id: z.string(), date: text, opening: z.boolean().optional() }).nullable(),
   supplier: z.object({ id: z.string(), name: z.string() }).nullable(),
@@ -383,7 +405,7 @@ export type ApiActivityRow = z.infer<typeof ActivityRowSchema>;
 
 const ActivityPageSchema = z.object({
   items: z.array(ActivityRowSchema),
-  pagination: PageMetaSchema,
+  pagination: CursorPaginationSchema,
   nextCursor: text,
   /** Page 1 only (kept on the later ones): the book's entries (and the bookless ones), unfiltered, counted up to 1,000. */
   total: z.number().nullish(),
@@ -407,22 +429,34 @@ const activityFilters = (f: ApiActivityQuery) => ({ q: f.q?.trim() || undefined,
 
 export interface ApiActivity {
   rows: ApiActivityRow[];
-  /** Every entry of the book; `totalCapped`: that many or more. */
-  total: number;
+  /** Every entry of the book; `totalCapped`: that many or more. Page 1 only: null on a page read by cursor. */
+  total: number | null;
   totalCapped: boolean;
-  /** Entries per area; null when there are too many to count. */
+  /** Entries per area; null when there are too many to count, and on a page read by cursor. */
   byArea: Record<string, number> | null;
-  /** The entries matching the filter; `matchedCapped`: that many or more. */
-  matched: number;
+  /** The entries matching the filter; `matchedCapped`: that many or more. Page 1 only: null on a page read by cursor. */
+  matched: number | null;
   matchedCapped: boolean;
-  more: boolean;
+  /** The next page's cursor; null at the end. */
+  nextCursor: string | null;
 }
 
-/** GET /activity, one page (Stage 8) of `limit` rows, newest first; the book's counts are page 1's (paging.ts). */
-export async function getActivityPage(f: ApiActivityQuery, page: number, limit: number, signal?: AbortSignal): Promise<ApiActivity> {
-  const r = await request(ENDPOINTS.analytics.activity, { query: { ...activityFilters(f), page, limit: Math.min(limit, 100) }, signal, schema: ActivityPageSchema });
-  const { totalItems: matched, totalCapped } = r.pagination;
-  return { rows: r.items, total: r.total ?? matched, totalCapped: r.totalCapped === true, byArea: r.byArea ?? null, matched, matchedCapped: totalCapped === true, more: r.pagination.hasNextPage };
+/**
+ * GET /activity, one page by cursor (0.2.0 step 2a-2) of `limit` rows by the time (newest first unless asked): no cursor on page 1,
+ * which counts the matches and carries the book's counts; the previous page's cursor after it (no counts: the screen keeps page 1's).
+ */
+export async function getActivityPage(f: ApiActivityQuery, p: CursorAsk, signal?: AbortSignal): Promise<ApiActivity> {
+  const r = await request(ENDPOINTS.analytics.activity, { query: { ...activityFilters(f), ...cursorQuery({ ...p, sortBy: undefined }) }, signal, schema: ActivityPageSchema });
+  const matched = r.pagination.totalItems;
+  return {
+    rows: r.items,
+    total: r.total ?? null,
+    totalCapped: r.totalCapped === true,
+    byArea: r.byArea ?? null,
+    matched,
+    matchedCapped: r.pagination.totalCapped === true,
+    nextCursor: r.nextCursor ?? null,
+  };
 }
 /** GET /activity/export.csv (audit:trail_view): every matching entry, newest first, the same 19 columns as on screen. */
 export function downloadActivityCsv(f: ApiActivityQuery) {

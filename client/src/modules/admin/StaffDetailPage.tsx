@@ -1,24 +1,35 @@
 // One person's account (GET /staff/users/:id): the details, roles and books, and the supervisor's actions, each confirmed
 // in words that name the person and the consequence. Every action is in the "Actions" menu (keyboard: Tab to it, Enter) and
 // as a button where it is most used.
+// 0.2.0 part 8 (staff records): the phone line in its four cases (StaffRecordParts.tsx), the staff number, designation,
+// joining date and "Service: 20 years 8 months 20 days" with the service badge, the employment history, and Record leaving /
+// Record rejoining / Record joining date / Correct (EmploymentDialogs.tsx). Employment is apart from access: a person who
+// left cannot be enabled until their rejoining is recorded (409 STAFF_LEFT), so Enable is replaced by the reason.
+// 0.2.0 D2-14: Reset password is one dialog (ResetPasswordDialog.tsx): a one-time code by e-mail, 30 minutes, or the temporary
+// password shown once; with no address on file only the temporary password.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Loader2, MoreHorizontal } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { staffApi, type Account, type ResetResult } from '../../api/staff';
+import { recordedByName, staffApi, type Account, type EmploymentPeriod, type ResetResult } from '../../api/staff';
 import { ACCESS } from '../../auth/access';
 import { useSession } from '../../auth/session';
 import { useAllows } from '../../auth/useAccess';
 import { Menu, MENU_BUTTON, type MenuItem } from '../../components/Menu';
 import { Badge, Button, DetailRow, ErrorBox, PageHeader, SkeletonRows } from '../../components/ui';
 import { licenceChip } from '../../domain/licence';
-import { formatDay, formatInstant } from '../../lib/time';
+import { serviceLength, serviceText, startText } from '../../domain/service';
+import { businessToday, formatDay, formatInstant } from '../../lib/time';
 import { companyName } from '../../real/companies';
 import { confirm } from '../../store/confirm';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import { EditDetailsDialog } from './EditDetailsDialog';
+import { CorrectPeriodDialog, LeavingDialog, RecordJoiningDialog, RejoinDialog } from './EmploymentDialogs';
 import { RolesBooksDialog } from './RolesBooksDialog';
+import { ServiceBadge } from './ServiceBadge';
+import { EmploymentHistory, PhoneLine } from './StaffRecordParts';
+import { ResetPasswordDialog, type ResetMethod } from './ResetPasswordDialog';
 import { refreshStaff } from './staffCache';
 import { TemporaryPasswordDialog } from './TemporaryPasswordDialog';
 import { withStaffWords } from './words';
@@ -32,8 +43,10 @@ export function StaffDetailPage() {
   const account = useQuery({ queryKey: ['staff', 'one', id], queryFn: ({ signal }) => staffApi.get(id, signal) });
   // The roles dialog searches GET /admin/roles itself (RolePicker.tsx), so only those who may read it change roles
   const canReadRoles = may(ACCESS.rolesScreen);
-  const [editing, setEditing] = useState<null | 'details' | 'access'>(null);
+  const [editing, setEditing] = useState<null | 'details' | 'contact' | 'access' | 'leave' | 'rejoin' | 'joining'>(null);
+  const [correcting, setCorrecting] = useState<EmploymentPeriod | null>(null);
   const [reset, setReset] = useState<ResetResult | null>(null);
+  const [resetting, setResetting] = useState(false);
 
   // The answer is the account as saved; every list that names staff is refreshed (the Staff screen, the desks' pickers)
   const saved = (next: Account) => {
@@ -47,7 +60,7 @@ export function StaffDetailPage() {
   // The answer may carry a temporary password: the mutation keeps no copy once it is done with (gcTime 0, reset on close)
   const resetPassword = useMutation({
     gcTime: 0,
-    mutationFn: (method: 'TEMPORARY_PASSWORD' | 'EMAIL_CODE') => staffApi.resetPassword(id, method),
+    mutationFn: (method: ResetMethod) => staffApi.resetPassword(id, method),
     onSuccess: (r) => {
       void queryClient.invalidateQueries({ queryKey: ['staff', 'one', id] });
       if (r.method === 'TEMPORARY_PASSWORD') setReset(r);
@@ -83,22 +96,10 @@ export function StaffDetailPage() {
   const askEnable = async () => {
     if (await confirm({ title: `Enable ${a.fullName}'s account?`, message: 'They can sign in again with their password.', confirmLabel: 'Enable account' })) enable.mutate();
   };
-  const askResetTemporary = async () => {
-    const ok = await confirm({
-      title: `Reset ${a.fullName}'s password?`,
-      message: 'They get a temporary password, shown to you once, and are signed out on every device. They choose a new password when they next sign in.',
-      confirmLabel: 'Reset password',
-      tone: 'danger',
-    });
-    if (ok) resetPassword.mutate('TEMPORARY_PASSWORD');
-  };
-  const askResetEmail = async () => {
-    const ok = await confirm({
-      title: `E-mail ${a.fullName} a code to reset the password?`,
-      message: `An 8-digit code goes to ${a.email}. It works for 15 minutes. They stay signed in until they use it.`,
-      confirmLabel: 'Send code',
-    });
-    if (ok) resetPassword.mutate('EMAIL_CODE');
+  // One dialog, one choice (0.2.0 D2-14): a code by e-mail (30 minutes, once) or a temporary password shown once
+  const chooseReset = (method: ResetMethod) => {
+    setResetting(false);
+    resetPassword.mutate(method);
   };
 
   // Roles can be changed only by someone who may also read the role list; books need no list
@@ -110,21 +111,41 @@ export function StaffDetailPage() {
   const canReset = may(ACCESS.staffResetPassword) && !own;
   const licence = licenceChip(a.licenceExpiry);
   const accessLabel = editsRoles && editsBooks ? 'Roles and books' : editsRoles ? 'Roles' : 'Books';
+  // Employment (0.2.0 part 8): working or left, the current period's joining day, every period
+  const employment = a.employment ?? null;
+  const left = employment?.status === 'LEFT';
+  const joinedOn = employment?.joinedOn ?? null;
+  const periods = employment?.periods ?? [];
+  const today = businessToday();
+  const length = serviceLength(joinedOn, today);
+  const canEdit = may(ACCESS.staffEdit);
+  // Rejoining chooses the roles again, from the searched role list
+  const canRejoin = left && may(ACCESS.staffRejoin) && canReadRoles;
+  const canLeave = !left && may(ACCESS.staffLeave) && !own;
+  const canRecordJoining = periods.length === 0 && !joinedOn && may(ACCESS.staffRecordJoining);
+  const canCorrect = may(ACCESS.staffCorrectPeriod);
   const actions: MenuItem[] = [
-    ...(may(ACCESS.staffEdit) ? [{ key: 'details', label: 'Edit details', text: 'Edit details', hint: 'Name, e-mail, phone, driving licence', onSelect: () => setEditing('details') }] : []),
+    ...(canEdit ? [{ key: 'details', label: 'Edit details', text: 'Edit details', hint: 'Name, e-mail, phone, staff no., designation, contact', onSelect: () => setEditing('details') }] : []),
     ...(canAccess ? [{ key: 'access', label: accessLabel, text: accessLabel, onSelect: () => setEditing('access') }] : []),
+    ...(canLeave || canRejoin || canRecordJoining ? [{ key: 'sepE', kind: 'separator' as const, label: '' }] : []),
+    ...(canRecordJoining ? [{ key: 'joining', label: 'Record joining date', text: 'Record joining date', onSelect: () => setEditing('joining') }] : []),
+    ...(canLeave ? [{ key: 'leave', label: 'Record leaving', text: 'Record leaving', hint: 'Ends their access', tone: 'danger' as const, onSelect: () => setEditing('leave') }] : []),
+    ...(canRejoin ? [{ key: 'rejoin', label: 'Record rejoining', text: 'Record rejoining', onSelect: () => setEditing('rejoin') }] : []),
     ...(canReset
       ? [
           { key: 'sep1', kind: 'separator' as const, label: '' },
-          { key: 'temp', label: 'Reset with a temporary password', text: 'Reset with a temporary password', disabled: !a.isActive, reason: 'Enable the account first', onSelect: () => void askResetTemporary() },
-          { key: 'code', label: 'E-mail a reset code', text: 'E-mail a reset code', disabled: !a.isActive, reason: 'Enable the account first', onSelect: () => void askResetEmail() },
+          { key: 'reset', label: 'Reset password', text: 'Reset password', hint: a.email ? 'A code by e-mail, or a temporary password' : 'A temporary password', disabled: !a.isActive, reason: 'Enable the account first', onSelect: () => setResetting(true) },
         ]
       : []),
     ...(a.isActive && may(ACCESS.staffDisable) && !own
       ? [{ key: 'sep2', kind: 'separator' as const, label: '' }, { key: 'disable', label: 'Disable account', text: 'Disable account', tone: 'danger' as const, onSelect: () => void askDisable() }]
       : []),
+    // A person who left is enabled only after their rejoining is recorded (the API refuses with STAFF_LEFT)
     ...(!a.isActive && may(ACCESS.staffEnable)
-      ? [{ key: 'sep2', kind: 'separator' as const, label: '' }, { key: 'enable', label: 'Enable account', text: 'Enable account', onSelect: () => void askEnable() }]
+      ? [
+          { key: 'sep2', kind: 'separator' as const, label: '' },
+          { key: 'enable', label: 'Enable account', text: 'Enable account', disabled: left, reason: 'They left: record their rejoining first', onSelect: () => void askEnable() },
+        ]
       : []),
   ];
 
@@ -138,7 +159,9 @@ export function StaffDetailPage() {
         subtitle={
           <span className="inline-flex flex-wrap items-center gap-2">
             <span className="font-mono">{a.username}</span>
+            {left && <Badge tone="rose">Left{employment?.leftOn ? ` ${formatDay(employment.leftOn)}` : ''}</Badge>}
             {a.isActive ? <Badge tone="emerald" dot>Active</Badge> : <Badge tone="slate">Disabled</Badge>}
+            <ServiceBadge joinedOn={joinedOn} employment={employment?.status} />
             {a.mustChangePassword && <Badge tone="amber">Must set a password</Badge>}
             {licence && <Badge tone={licence.tone}>{licence.text}</Badge>}
           </span>
@@ -170,8 +193,49 @@ export function StaffDetailPage() {
       />
 
       <section className="card divide-y divide-slate-100">
-        <DetailRow label="E-mail">{a.email}</DetailRow>
-        <DetailRow label="Phone">{a.phone ?? '—'}</DetailRow>
+        <DetailRow label="Phone">
+          <PhoneLine account={a} onChooseContact={canEdit ? () => setEditing('contact') : undefined} />
+        </DetailRow>
+        <DetailRow label="E-mail">{a.email ?? <span className="text-slate-600">None</span>}</DetailRow>
+        <DetailRow label="Staff no.">{a.employeeCode ? <span className="font-mono">{a.employeeCode}</span> : <span className="text-slate-600">None</span>}</DetailRow>
+        <DetailRow label="Designation">
+          {a.designation ? (
+            <>
+              {a.designation.name}
+              {!a.designation.active && <span className="text-slate-500"> (no longer offered)</span>}
+            </>
+          ) : (
+            <span className="text-slate-600">None</span>
+          )}
+        </DetailRow>
+        <DetailRow label="Joined the company">
+          {joinedOn ? (
+            formatDay(joinedOn)
+          ) : (
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <span className="text-slate-600">Not recorded</span>
+              {canRecordJoining && (
+                <Button size="sm" variant="secondary" offline="ok" onClick={() => setEditing('joining')}>
+                  Record joining date
+                </Button>
+              )}
+            </span>
+          )}
+        </DetailRow>
+        <DetailRow label="Service">
+          {left ? (
+            <span className="text-slate-700">Left{employment?.leftOn ? ` on ${formatDay(employment.leftOn)}` : ''}</span>
+          ) : length ? (
+            <span className="inline-flex flex-wrap items-center gap-2">
+              {serviceText(length)}
+              <ServiceBadge joinedOn={joinedOn} employment={employment?.status} />
+            </span>
+          ) : joinedOn ? (
+            `Starts ${startText(joinedOn, today)}`
+          ) : (
+            <span className="text-slate-600">No joining date</span>
+          )}
+        </DetailRow>
         {(a.isDriver || a.licenceNo || a.licenceExpiry) && (
           <DetailRow label="Driving licence">
             {a.licenceNo ? <span className="font-mono">{a.licenceNo}</span> : <span className="text-slate-500">No number recorded</span>}
@@ -199,18 +263,46 @@ export function StaffDetailPage() {
         </DetailRow>
         <DetailRow label="Added">
           {formatInstant(a.createdAt)}
-          {a.createdBy && <span className="text-slate-500"> by {a.createdBy.name}</span>}
+          {recordedByName(a.createdBy) && <span className="text-slate-500"> by {recordedByName(a.createdBy)}</span>}
         </DetailRow>
         {!a.isActive && (
           <DetailRow label="Disabled">
             {a.disabledAt ? formatInstant(a.disabledAt) : ''}
-            {a.disabledBy && <span className="text-slate-500"> by {a.disabledBy.name}</span>}
+            {recordedByName(a.disabledBy) && <span className="text-slate-500"> by {recordedByName(a.disabledBy)}</span>}
             {a.disabledReason && <span className="block text-slate-600">"{a.disabledReason}"</span>}
+            {left && may(ACCESS.staffEnable) && <span className="block text-slate-600">They left the company: record their rejoining before enabling the account.</span>}
           </DetailRow>
         )}
       </section>
 
-      <EditDetailsDialog open={editing === 'details'} account={a} onClose={() => setEditing(null)} onSaved={saved} />
+      <section className="card mt-4" aria-labelledby="employment-history">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-4">
+          <h2 id="employment-history" className="text-base font-semibold text-slate-900">
+            Employment history
+          </h2>
+          <span className="inline-flex flex-wrap gap-2">
+            {canLeave && (
+              <Button size="sm" variant="secondary" offline="ok" onClick={() => setEditing('leave')}>
+                Record leaving
+              </Button>
+            )}
+            {canRejoin && (
+              <Button size="sm" variant="secondary" offline="ok" onClick={() => setEditing('rejoin')}>
+                Record rejoining
+              </Button>
+            )}
+          </span>
+        </div>
+        <div className="mt-3">
+          <EmploymentHistory periods={periods} onCorrect={canCorrect ? setCorrecting : undefined} />
+        </div>
+      </section>
+
+      <EditDetailsDialog open={editing === 'details' || editing === 'contact'} focus={editing === 'contact' ? 'contactVia' : undefined} account={a} onClose={() => setEditing(null)} onSaved={saved} />
+      {editing === 'leave' && <LeavingDialog account={a} onClose={() => setEditing(null)} onSaved={saved} />}
+      {editing === 'rejoin' && <RejoinDialog account={a} onClose={() => setEditing(null)} onSaved={(next) => (saved(next), refreshStaff(queryClient, { roles: true, except: id }))} />}
+      {editing === 'joining' && <RecordJoiningDialog account={a} onClose={() => setEditing(null)} onSaved={saved} />}
+      {correcting && <CorrectPeriodDialog account={a} period={correcting} onClose={() => setCorrecting(null)} onSaved={saved} />}
       <RolesBooksDialog
         open={editing === 'access'}
         account={a}
@@ -219,6 +311,7 @@ export function StaffDetailPage() {
         onClose={() => setEditing(null)}
         onSaved={() => void account.refetch()}
       />
+      {resetting && <ResetPasswordDialog fullName={a.fullName} email={a.email} onClose={() => setResetting(false)} onChoose={chooseReset} />}
       {reset && (
         <TemporaryPasswordDialog
           title={`New temporary password for ${a.fullName}`}

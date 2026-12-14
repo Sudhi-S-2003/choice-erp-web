@@ -90,6 +90,9 @@ const MaintenanceSchema = z.object({
   workshop: text,
   cost: z.number().nullish(),
   note: text,
+  // A stay entered by mistake and cancelled while open (0.2.0 piece 9d): endedAt is when, no reading or cost
+  cancelledAt: text,
+  cancelReason: text,
 });
 export type MaintenanceStay = z.infer<typeof MaintenanceSchema>;
 const MaintenancePageSchema = z.object({ items: z.array(MaintenanceSchema), pagination: PageMetaSchema });
@@ -131,6 +134,17 @@ export const startMaintenance = (id: string, body: { reason: string; expectedBac
   request(pathOf(ENDPOINTS.fleet.vehicleMaintenance, { id }), { body, schema: VehicleDetailSchema });
 export const endMaintenance = (id: string, body: { odometer: number; cost?: number; workshop?: string; note?: string }) =>
   request(pathOf(ENDPOINTS.fleet.vehicleMaintenanceEnd, { id }), { body, schema: VehicleDetailSchema });
+/** PUT .../maintenance/:stayId: the open stay's work, workshop and expected return; a field left out is cleared. */
+export interface CorrectStayBody {
+  reason: string;
+  workshop?: string;
+  expectedBackOn?: string;
+}
+export const correctMaintenance = (id: string, stayId: string, body: CorrectStayBody) =>
+  request(pathOf(ENDPOINTS.fleet.vehicleMaintenanceStay, { id, stayId }), { method: 'PUT', body, schema: VehicleDetailSchema });
+/** POST .../maintenance/:stayId/cancel: a stay entered by mistake; the vehicle is free again at the reading it went in with. */
+export const cancelMaintenance = (id: string, stayId: string, reason: string) =>
+  request(pathOf(ENDPOINTS.fleet.vehicleMaintenanceCancel, { id, stayId }), { body: { reason: reason.trim() }, schema: VehicleDetailSchema });
 // `from`, `to`: business days the stay began (startedAt), both included
 export const listMaintenance = (id: string, q: { page: number; limit: number; from?: string; to?: string }, signal?: AbortSignal) =>
   request(pathOf(ENDPOINTS.fleet.vehicleMaintenance, { id }), { query: { ...q, from: q.from || undefined, to: q.to || undefined }, signal, schema: MaintenancePageSchema });
@@ -186,6 +200,7 @@ export const VEHICLE_EVENTS = [
   'REINSTATED',
   'MAINTENANCE_STARTED',
   'MAINTENANCE_ENDED',
+  'MAINTENANCE_CANCELLED',
 ] as const;
 export type VehicleEvent = (typeof VEHICLE_EVENTS)[number];
 export const VEHICLE_EVENT_LABEL: Record<VehicleEvent, string> = {
@@ -202,6 +217,7 @@ export const VEHICLE_EVENT_LABEL: Record<VehicleEvent, string> = {
   REINSTATED: 'Back in service',
   MAINTENANCE_STARTED: 'Into the workshop',
   MAINTENANCE_ENDED: 'Back from the workshop',
+  MAINTENANCE_CANCELLED: 'Workshop stay cancelled',
 };
 
 const HistorySchema = z.object({

@@ -218,14 +218,30 @@ const PriceListRowSchema = z.object({
 export type ApiPriceListRow = z.infer<typeof PriceListRowSchema>;
 const LevelCountSchema = z.record(z.string(), z.number());
 const ListLevelSchema = z.object({ id: z.string(), code: z.string(), name: z.string() });
-const PriceListPageSchema = z.object({ date: z.string(), total: z.number(), levels: z.array(ListLevelSchema), blank: LevelCountSchema, items: z.array(PriceListRowSchema), pagination: PageMetaSchema });
+/** A list's page envelope: page 1's count, or none on a page read by cursor. */
+const ListPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]);
+// The tiles' counts (`total`, `blank`) come with page 1 only (0.2.0 step 2a-2): null on a page read by cursor
+const PriceListPageSchema = z.object({
+  date: z.string(),
+  total: z.number().nullable(),
+  levels: z.array(ListLevelSchema),
+  blank: LevelCountSchema.nullable(),
+  items: z.array(PriceListRowSchema),
+  pagination: ListPaginationSchema,
+  nextCursor: z.string().nullish(),
+});
 export interface ApiPriceLists {
   date: string;
-  total: number;
+  /** Every item of the book, and per list the items with no price in force: page 1 only (null on a cursor page). */
+  total: number | null;
   levels: z.infer<typeof ListLevelSchema>[];
-  blank: z.infer<typeof LevelCountSchema>;
+  blank: z.infer<typeof LevelCountSchema> | null;
   rows: ApiPriceListRow[];
 }
+
+/** The orders GET /inventory/price-lists serves (price-list.dto.ts): by name (its natural one) or by the unique SKU. */
+export const PRICE_LIST_SORTS = ['name', 'sku'] as const;
+export type PriceListSort = (typeof PRICE_LIST_SORTS)[number];
 
 export interface PriceListParams {
   search?: string;
@@ -234,16 +250,23 @@ export interface PriceListParams {
   blankOn?: ApiListLevel;
 }
 
-/** One page of the price lists: `totalItems` counts every item matching the filters, across the pages. */
+/** One page of the price lists: page 1's count of every item matching the filters (null by cursor) and the next page's cursor. */
 export interface ApiPriceListPage extends ApiPriceLists {
-  totalItems: number;
+  pagination: z.infer<typeof ListPaginationSchema>;
+  nextCursor: string | null;
 }
 
-/** GET /inventory/price-lists (pricing:view), one page by name (`limit` at most 100): the screen pages on the server. */
-export async function listPriceListPage(params: PriceListParams & { page: number; limit: number }, signal?: AbortSignal): Promise<ApiPriceListPage> {
-  const query = { ...params, search: params.search?.trim() || undefined, limit: Math.min(Math.max(1, params.limit), 100) };
+/**
+ * GET /inventory/price-lists (pricing:view), one page by cursor (none on page 1; never a page number) in the order asked for,
+ * `limit` at most 100: the screen pages on the server.
+ */
+export async function listPriceListPage(
+  params: PriceListParams & { cursor?: string; limit: number; sortBy: PriceListSort; sortOrder: 'asc' | 'desc' },
+  signal?: AbortSignal,
+): Promise<ApiPriceListPage> {
+  const query = { ...params, cursor: params.cursor || undefined, search: params.search?.trim() || undefined, limit: Math.min(Math.max(1, params.limit), 100) };
   const res = await request(ENDPOINTS.settings.priceLists, { query, signal, schema: PriceListPageSchema });
-  return { date: res.date, total: res.total, levels: res.levels, blank: res.blank, rows: res.items, totalItems: res.pagination.totalItems };
+  return { date: res.date, total: res.total, levels: res.levels, blank: res.blank, rows: res.items, pagination: res.pagination, nextCursor: res.nextCursor ?? null };
 }
 
 const HistoryRowSchema = z.object({
@@ -391,34 +414,54 @@ const WmLinkRowSchema = z.object({
 });
 export type ApiWmLinkRow = z.infer<typeof WmLinkRowSchema>;
 const WmCountsSchema = z.object({ EXACT: z.number(), NORMALISED: z.number(), MANUAL: z.number(), WM_ONLY: z.number(), NONE: z.number(), check: z.number() });
-const WmLinksPageSchema = z.object({ applies: z.boolean(), counts: WmCountsSchema, items: z.array(WmLinkRowSchema), pagination: PageMetaSchema });
+// The link counts come with page 1 only (0.2.0 step 2a-2): null on a page read by cursor
+const WmLinksPageSchema = z.object({ applies: z.boolean(), counts: WmCountsSchema.nullable(), items: z.array(WmLinkRowSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullish() });
 export interface ApiWmLinks {
   /** False when the book has no World Market godown: then there is nothing to review. */
   applies: boolean;
-  counts: z.infer<typeof WmCountsSchema>;
+  /** The whole book's count per link: page 1 only (null on a cursor page). */
+  counts: z.infer<typeof WmCountsSchema> | null;
   rows: ApiWmLinkRow[];
 }
 
 /** Which links a World Market page holds: every link, the flagged ones, or one kind. */
 export type WmShow = 'ALL' | 'CHECK' | 'WM_ONLY' | 'NONE';
+/** The orders the route serves (world-market.dto.ts): the desk's (flagged links first, its default: no sortBy sent), by name or by SKU. */
+export const WM_SORTS = ['deskOrder', 'name', 'sku'] as const;
+export type WmSort = (typeof WM_SORTS)[number];
 export interface ApiWmLinkPage extends ApiWmLinks {
-  /** Every link matching the filters, across the pages (`counts` are the whole book's). */
-  totalItems: number;
+  /** Page 1's count of every link matching the filters (null by cursor). */
+  pagination: z.infer<typeof ListPaginationSchema>;
+  nextCursor: string | null;
 }
 
-/** The query one World Market page sends: the service's own search, link and check filters (world-market.dto.ts). */
-export const worldMarketQuery = (p: { page: number; limit: number; search?: string; show: WmShow }) => ({
-  page: p.page,
+export interface WmPageParams {
+  cursor?: string;
+  limit: number;
+  search?: string;
+  show: WmShow;
+  sortBy: WmSort;
+  sortOrder: 'asc' | 'desc';
+}
+
+/**
+ * The query one World Market page sends: the service's own search, link and check filters (world-market.dto.ts), the cursor
+ * (none on page 1; never a page number) and the order. The desk's order is the route's default, so it sends no sortBy.
+ */
+export const worldMarketQuery = (p: WmPageParams) => ({
+  cursor: p.cursor || undefined,
   limit: Math.min(Math.max(1, p.limit), 100),
   search: p.search?.trim().slice(0, 100) || undefined,
   link: p.show === 'WM_ONLY' || p.show === 'NONE' ? p.show : undefined,
   check: p.show === 'CHECK' ? true : undefined,
+  sortBy: p.sortBy === 'deskOrder' ? undefined : p.sortBy,
+  sortOrder: p.sortBy === 'deskOrder' ? undefined : p.sortOrder,
 });
 
-/** GET /inventory/items/world-market (admin:settings:manage or view), one page, flagged links first. */
-export async function listWorldMarketPage(p: { page: number; limit: number; search?: string; show: WmShow }, signal?: AbortSignal): Promise<ApiWmLinkPage> {
+/** GET /inventory/items/world-market (admin:settings:manage or view), one page by cursor, flagged links first unless sorted. */
+export async function listWorldMarketPage(p: WmPageParams, signal?: AbortSignal): Promise<ApiWmLinkPage> {
   const res = await request(ENDPOINTS.inventory.worldMarket, { query: worldMarketQuery(p), signal, schema: WmLinksPageSchema });
-  return { applies: res.applies, counts: res.counts, rows: res.items, totalItems: res.pagination.totalItems };
+  return { applies: res.applies, counts: res.counts, rows: res.items, pagination: res.pagination, nextCursor: res.nextCursor ?? null };
 }
 
 /** The item a World Market change answers with (for a link: the main product the WM- item joined). */

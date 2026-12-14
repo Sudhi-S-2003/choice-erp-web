@@ -24,6 +24,7 @@ import { VersionHistory } from './VersionHistory';
 import { MessageBody } from './MessagePage';
 import { noticeMissing } from './Notices';
 import Outbox, { outboxSections, outboxStatusOptions } from './Outbox';
+import { EMAIL_STATUS_LABEL, HELD_AT_PROVIDER_NOTE } from '../../domain/email';
 import { activeSection } from '../../components/SectionNav';
 import { clearOutboxFilters, outboxFiltersOf, outboxLink, withOutboxFilter } from './outboxFilters';
 import TemplateEditor, { IssuesPanel } from './TemplateEditor';
@@ -155,6 +156,9 @@ const MESSAGE = {
   podPhotoUrl: null,
   orderNo: null,
   invoiceNo: 'CW-05696/26-27',
+  // 0.2.0 step 5-12: the frozen copies
+  cc: [] as string[],
+  bcc: [] as string[],
 };
 const message = (): MessageView => toMessageView(MESSAGE as Parameters<typeof toMessageView>[0]);
 
@@ -489,10 +493,15 @@ describe('the outbox', () => {
 
   it('offers each status as a chip with the whole book’s count, a chosen one with none included', () => {
     expect(outboxStatusOptions(null).map((o) => o.count)).toEqual(Array(8).fill(null));
-    const opts = outboxStatusOptions({ SENT: 4, DELAYED: 2, HELD: 0 }, 'HELD');
+    const opts = outboxStatusOptions({ SENT: 4, DELAYED: 2, HELD_AT_PROVIDER: 0 }, 'HELD_AT_PROVIDER');
     expect(opts.find((o) => o.value === 'SENT')).toEqual({ value: 'SENT', label: 'Sent', count: 4 });
     expect(opts.find((o) => o.value === 'FAILED')?.count).toBe(0);
-    expect(opts.map((o) => o.value).slice(8)).toEqual(['DELAYED', 'HELD']);
+    expect(opts.map((o) => o.value).slice(8)).toEqual(['DELAYED', 'HELD_AT_PROVIDER']);
+  });
+
+  it('names mail Postal holds, and says Postal deletes it after 7 days unless released (D2-45)', () => {
+    expect(EMAIL_STATUS_LABEL.HELD_AT_PROVIDER).toBe('Held by the mail server');
+    expect(HELD_AT_PROVIDER_NOTE).toMatch(/deletes held e-mail after 7 days unless it is released/);
   });
 
   it('has the customer as one of the bar’s filters, its pill taken off by the one "Clear filters" too', () => {

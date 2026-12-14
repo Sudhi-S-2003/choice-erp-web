@@ -26,12 +26,15 @@ import { useSupplierRecord, useSupplierSearch } from '../../hooks/usePurchaseLis
 import { useScanActions } from '../../hooks/useScanActions';
 import { countOf, formatINR, formatQty } from '../../lib/format';
 import { formatRate, PURCHASE_RATE_STEP, purchaseRateOf, purchaseRateProblem, rateOf, rateProblem, RATE_STEP } from '../../lib/rate';
+import { isPhone } from '../../lib/documentPdf';
 import { formatBusinessDate, formatInstant } from '../../lib/time';
 import { shortGodown, usableGodowns } from '../../lib/godown';
 import { LINE_STATE_LABEL, SCAN_DESK, type LineAnalysis, type LineState, type ProductSuggestion, type ScanOverrides } from '../../domain/scan';
 import { GST_RATES } from '../../domain/schemas';
 import type { ItemView } from '../../domain/views';
 import { askNote } from '../../store/noteDialog';
+import { confirmFinal } from '../../store/confirm';
+import { billEntryReview } from '../purchase/finalReviews';
 import { toast } from '../../store/toast';
 import type { PaymentMode, PriceLevel, ScanKind } from '../../types';
 import { loadDraftIntoEntry } from '../billing/OrderDetail';
@@ -41,6 +44,7 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { CostRuleQuestions } from '../purchase/CostRuleQuestions';
 import { costRuleRefusal, costRulesReady, mergeQuestions, type BillCostQuestion, type CostChoice, type CostChoices } from '../../domain/costRule';
 import { useLevelName, usePriceLevels } from '../../hooks/usePriceLevels';
+import { numberOr } from '../../lib/docNo';
 
 /** No cost-rule question yet: a stable empty list. */
 const NO_QUESTIONS: BillCostQuestion[] = [];
@@ -153,9 +157,12 @@ function Original({ scan }: { scan: ScanDetailView }) {
           </div>
         )
       ) : isPdf ? (
-        <object data={url} type="application/pdf" className="h-[70vh] w-full" aria-label={scan.file.name}>
+        // A frame, not an <object>: the site's policy (sws.toml) allows no plug-in content
+        isPhone() ? (
           <p className="p-4 text-sm text-slate-600">This browser can’t show the PDF here; download it.</p>
-        </object>
+        ) : (
+          <iframe title={scan.file.name} src={url} className="h-[70vh] w-full border-0" />
+        )
       ) : (
         <img src={url} alt={`Scanned ${scan.fileName}`} className="max-h-[50vh] w-full bg-slate-50 object-contain xl:max-h-[75vh]" />
       )}
@@ -226,7 +233,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
   // party is read on its own, for its label and, on an order, its credit limit
   const [partyText, setPartyText] = useState('');
   const partyQuery = useDebouncedValue(partyText);
-  const { data: customerMatches } = useCustomerPicker(partyQuery, isOrder);
+  const customerSearch = useCustomerPicker(partyQuery, isOrder);
   // A supplier's last bill is still entered: deactivated ones are offered too, marked
   const supplierMatches = useSupplierSearch(partyQuery, !isOrder, true);
   const matchedPartyId = a?.party.partyId ?? null;
@@ -347,22 +354,37 @@ function ScanReview({ kind }: { kind: ScanKind }) {
           }
         },
       });
-    else
-      toBill.mutate(undefined, {
-        onSuccess: (round) => {
-          // The last check named a line that asks the cost rule: shown now, nothing entered
-          if (round.kind === 'ask') {
-            setLateQuestions(round.questions);
-            toast.info("Say how this bill's rate applies to the lots below, then confirm again.", { key: 'scan-cost-rule' });
-            return;
-          }
-          const r = round.result;
-          toast[r.billStatus === 'AWAITING_ACCEPTANCE' ? 'warning' : 'success'](
-            `${scanNo} confirmed: ${r.billRef} entered${r.billStatus === 'AWAITING_ACCEPTANCE' ? '; differences wait for the supervisor' : r.billStatus === 'NOTED' ? ' with your note on the differences' : ': matches the PO and receipts'}.`,
-          );
-        },
+    else if (bill && check)
+      // D2-50: the bill goes to Tally as a Purchase voucher, so the button and F4 open the review (after the checks above)
+      // and only F or the review's button enters it. The scan service takes no request key: a scan already converted, and
+      // the same supplier bill number, are refused
+      void confirmFinal({
+        ...billEntryReview({
+          supplierName: supplierRecord?.id === bill.supplierId ? supplierRecord.name : 'the supplier',
+          supplierBillNo: bill.supplierBillNo,
+          billDate: bill.billDate,
+          check,
+          grnNos: a?.grn?.nos,
+          lines: used.map((r) => ({ name: r.item?.name ?? r.l.line.description, qty: r.qty ?? 0, rate: r.rate ?? 0, gstRate: r.l.gstRate ?? 0, precision: r.item?.uomPrecision })),
+        }),
+        title: `Confirm ${scanNo} as supplier bill ${bill.supplierBillNo}?`,
+        send: () =>
+          toBill.mutateAsync(undefined, {
+            onSuccess: (round) => {
+              // The last check named a line that asks the cost rule: shown now, nothing entered
+              if (round.kind === 'ask') {
+                setLateQuestions(round.questions);
+                toast.info("Say how this bill's rate applies to the lots below, then confirm again.", { key: 'scan-cost-rule' });
+                return;
+              }
+              const r = round.result;
+              toast[r.billStatus === 'AWAITING_ACCEPTANCE' ? 'warning' : 'success'](
+                `${scanNo} confirmed: ${numberOr(r.billRef, 'bill')} entered${r.billStatus === 'AWAITING_ACCEPTANCE' ? '; differences wait for the supervisor' : r.billStatus === 'NOTED' ? ' with your note on the differences' : ': matches the PO and receipts'}.`,
+              );
+            },
+          }),
       });
-  }, [open, blocked, isOrder, toOrder, toBill, navigate, scanActions, scanNo]);
+  }, [open, blocked, isOrder, toOrder, toBill, navigate, scanActions, scanNo, bill, check, supplierRecord, a, used]);
   const setCostChoice = useCallback((poLineId: string, c: CostChoice) => setCostChoices((xs) => ({ ...xs, [poLineId]: c })), []);
 
   // Keyboard-first: F4 confirms, as in order entry (keyboard/keys.ts scanConfirm). Through the key engine, so it wins over
@@ -396,7 +418,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
 
   const customerParty = (c: { id: string; name: string; code: string; area: string; phone: string }) => ({ id: c.id, label: c.name, sub: `${c.code} · ${c.area} · ${c.phone}` });
   const supplierParty = (s: { id: string; name: string; code: string; gstin: string; active: boolean }) => ({ id: s.id, label: `${s.name}${s.active ? '' : ' (inactive)'}`, sub: `${s.code} · ${s.gstin}` });
-  const parties = isOrder ? (customerMatches?.rows ?? []).map(customerParty) : supplierMatches.rows.map(supplierParty);
+  const parties = isOrder ? (customerSearch.data?.rows ?? []).map(customerParty) : supplierMatches.rows.map(supplierParty);
   const party = !matchedPartyId ? null : isOrder ? (customer ? customerParty(customer) : null) : supplierRecord?.id === matchedPartyId ? supplierParty(supplierRecord) : null;
 
   return (
@@ -465,6 +487,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
                     getLabel={(p) => p.label}
                     filter={(p, q) => tokenMatch(q, p.label, p.sub)}
                     onQueryChange={setPartyText}
+                    source={isOrder ? customerSearch : undefined}
                     onSelect={(p) => setPartyId(p.id)}
                     placeholder={isOrder ? 'Choose the customer…' : 'Choose the supplier…'}
                     className="flex-1"
@@ -595,7 +618,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
                             )}
                             {l.request && (
                               <div className="text-xs text-violet-700">
-                                {l.request.requestNo}: {l.request.status === 'PENDING' ? 'waiting for purchase or the supervisor' : l.request.status === 'REJECTED' ? `rejected — ${l.request.decisionNote}` : 'approved'}
+                                {l.request.requestNo}: {l.request.status === 'PENDING' ? 'waiting for purchase or the supervisor' : l.request.status === 'REJECTED' ? `rejected — ${l.request.decisionNote}` : l.request.status === 'WITHDRAWN' ? 'withdrawn by the requester' : 'approved'}
                               </div>
                             )}
                             {block && <div className="text-xs font-semibold text-rose-700">To do: {block}</div>}
@@ -609,7 +632,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
                               </Button>
                             ) : (
                               <>
-                                {(l.state === 'UNMATCHED' || l.state === 'NEEDS_CHOICE') && (!l.request || l.request.status === 'REJECTED') && (
+                                {(l.state === 'UNMATCHED' || l.state === 'NEEDS_CHOICE') && (!l.request || l.request.status === 'REJECTED' || l.request.status === 'WITHDRAWN') && (
                                   <Button size="sm" variant="secondary" offline="pause" onClick={() => setNewFor(l)} tooltip="Create as new product (needs approval)">
                                     <PackagePlus className="h-4 w-4" /> New product
                                   </Button>
@@ -715,7 +738,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
                   {isOrder
                     ? `${countOf(used.length, 'line')} go on a draft order at ${levelName(a.priceLevel)} prices; ${rows.filter((r) => r.skip).length} left off. Nothing is reserved until you submit the draft.`
                     : `${countOf(used.length, 'line')} billed against ${a.grn?.nos.join(', ') || '—'}; ${rows.filter((r) => r.skip).length} left off.`}{' '}
-                  <span className="kbd">F4</span> confirms.
+                  <span className="kbd">F4</span> {isOrder ? 'confirms.' : 'opens the review before the bill is entered.'}
                 </p>
                 <div className="flex flex-wrap justify-end gap-2">
                   {mayLink && (

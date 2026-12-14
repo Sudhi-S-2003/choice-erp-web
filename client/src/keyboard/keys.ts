@@ -28,10 +28,15 @@ export interface KeyDef {
 
 export const KEYS = {
   // Everywhere: the app shell
-  goTo: { keys: ['Alt+G', 'Ctrl+K'], does: 'Go To: find a screen or a command and open it', tally: 'Go To', group: 'Everywhere', inFields: true },
+  // Ctrl+K first, the one shown everywhere: Chrome's Gemini panel takes Alt+G before the page sees it (web walk, 14 Dec 2026).
+  // Alt+G stays, Tally's key, for a browser that leaves it free.
+  goTo: { keys: ['Ctrl+K', 'Alt+G'], does: 'Go To: find a screen or a command and open it (Alt+G too, where the browser leaves it free: Chrome keeps it for Gemini)', tally: 'Go To', group: 'Everywhere', inFields: true },
   switchTo: { keys: ['Ctrl+G'], does: 'Switch To: the same search, opening in place of this screen', tally: 'Switch To', group: 'Everywhere', inFields: true },
   switchBook: { keys: ['F3'], does: 'Switch book (CTL or FS), for a person with both', tally: 'Switch company', group: 'Everywhere', inFields: true },
   help: { keys: ['F1', 'Ctrl+F1', '?'], does: 'The keys that work on this screen', tally: 'Help', group: 'Everywhere', inFields: ['F1', 'Ctrl+F1'] },
+  // Owner, 15 Dec 2026. TallyPrime has no refresh key and uses Alt+R mostly to repeat a narration while entering a voucher; a page
+  // that makes a new record has no Refresh, so it takes nothing away there. Ctrl+R stays the browser's, and F5 is Payment.
+  refresh: { keys: ['Alt+R'], does: 'Refresh this screen: read its lists and figures again (not while making a new record). In Tally this key repeats a narration', group: 'Everywhere', inFields: true },
   back: { keys: ['Esc'], does: 'Back one screen (anything open, such as a list or a calendar, closes first)', tally: 'Back', group: 'Everywhere', inFields: false },
   closeScreen: { keys: ['Ctrl+Q'], does: 'Close this screen and go to your home screen', tally: 'Quit', group: 'Everywhere', inFields: true },
   messages: { keys: ['Alt+T'], does: 'Move to the newest message; Esc there closes it', group: 'Messages', inFields: true },
@@ -69,12 +74,16 @@ export const KEYS = {
   // Dialogs
   dialogClose: { keys: ['Esc'], does: 'Close the dialog; asks first if it has changes', tally: 'Back', group: 'Dialogs', inFields: true },
   confirmYes: { keys: ['Y', 'Ctrl+A'], does: 'In a confirmation: yes, do it', tally: 'Yes; Accept', group: 'Dialogs', inFields: false },
+  // D2-50: a final post and a delete each have their own key, so the habit of Y or Ctrl+A cannot post or delete. Neither is
+  // a Tally key in a question (Tally's own delete is Alt+D, then Y); Enter presses only the focused button, which there is Cancel
+  confirmFinal: { keys: ['F'], does: 'In the review before a final or Tally-bound post (Cancel has the focus): post it. Y, Ctrl+A and Enter do not', group: 'Dialogs', inFields: false },
+  confirmDelete: { keys: ['D'], does: 'In a delete or deactivate question (Cancel has the focus): delete or deactivate it. Y, Ctrl+A and Enter do not', group: 'Dialogs', inFields: false },
   confirmNo: { keys: ['N', 'Esc'], does: 'In a confirmation: no, cancel', tally: 'No', group: 'Dialogs', inFields: false },
-  noteNewLine: { keys: ['Shift+Enter'], does: 'In a note: a new line (Enter confirms)', group: 'Dialogs', inFields: true },
+  noteNewLine: { keys: ['Shift+Enter'], does: 'In a note: a new line. Enter confirms a required reason; on an optional note or a final step it moves to Cancel instead', group: 'Dialogs', inFields: true },
   // The credit approval's dialog (modules/admin/ApproveCreditDialog.tsx): radio buttons, so the browser's own arrows. Listed, not bound
   approveChoice: {
     keys: ['Up', 'Down', 'Left', 'Right'],
-    does: 'Approving a credit hold: move between this bill only, an allowance for today and a standing allowance (the first has the focus); Tab to the amount and the last day; Enter approves; Esc cancels, asking first if you typed an amount or a day',
+    does: 'Approving a credit hold: move between this bill only, an allowance for today and a standing allowance (the first has the focus); Tab to the amount and the last day; Enter opens the review and F approves from there; Esc cancels, asking first if you typed an amount or a day',
     group: 'Dialogs',
     inFields: false,
     repeat: true,
@@ -86,7 +95,7 @@ export const KEYS = {
   menuClose: { keys: ['Esc'], does: 'Close the menu or the notifications panel and go back to its button', group: 'Menus', inFields: false },
 
   // Forms
-  save: { keys: ['Ctrl+A'], does: "Save, in these forms: change password, add or edit a person, a person's roles and books, a role you may edit, a vehicle, its papers, sending it to the workshop and back in service, an item, a customer, a customer's credit terms, a customer's minimum shelf life, a claim tag on a sale, a change to a credit allowance, an e-mail template's draft, its details, an e-mail layout, the e-mail settings and a post's draft (every other form: Tab to its save button and press Enter); in those fields select text with Shift+Home or Shift+End", tally: 'Accept', group: 'Forms', inFields: true },
+  save: { keys: ['Ctrl+A'], does: "Save, in these forms: change password, add or edit a person, a person's roles and books, a leaving, a rejoining, a joining date or an employment period, a role you may edit, a vehicle, its papers, sending it to the workshop and back in service, an item, a customer, a customer's credit terms, a customer's minimum shelf life, a claim tag on a sale, a change to a credit allowance, an e-mail template's draft, its details, an e-mail layout, the e-mail settings and a post's draft (every other form: Tab to its save button and press Enter); in those fields select text with Shift+Home or Shift+End", tally: 'Accept', group: 'Forms', inFields: true },
   nextField: { keys: ['Enter'], does: 'Next field: on a new order line (item, quantity, rate, then the next line), and in the sign-in, password and person forms, where Enter on the last field sends the form', tally: 'Next field; accept', group: 'Forms', inFields: true },
   oneLineSave: { keys: ['Enter'], does: "In a one-line form (a customer's e-mail address, a product code, a transfer line): add or save it", tally: 'Accept', group: 'Forms', inFields: true },
   clearField: { keys: ['Esc'], does: 'In a search box or a sign-in field: clear what you typed; in a type-ahead picker, close its list first (in an edit form, Esc asks before discarding)', tally: 'Remove what was typed', group: 'Forms', inFields: true },
@@ -95,7 +104,7 @@ export const KEYS = {
   filter: { keys: ['Ctrl+F'], does: "Go to this list's search box (a list without one leaves Ctrl+F to the browser's find)", tally: 'Filter', group: 'Lists', inFields: true },
   /** Web 0.1.0 (support-service contract section 15): a guide's own search, which also covers parts not loaded yet. Not Ctrl+F: that stays the browser's find on a guide. */
   findInGuide: { keys: ['/'], does: 'A post: go to "Search in this post" (Ctrl+F stays the find of the browser)', group: 'Screens', inFields: false },
-  create: { keys: ['Alt+C'], does: "Create a new one from this list (a person, a role, a vehicle, an item, a customer, an e-mail template, an e-mail layout, a post, a reader group, a tag; on a vehicle's page, a paper)", tally: 'Create a master', group: 'Lists', inFields: true },
+  create: { keys: ['Alt+C'], does: "Create a new one from this list (a person, a role, a designation, a leaving reason, a vehicle, an item, a customer, an e-mail template, an e-mail layout, a post, a staff group, a tag; on a vehicle's page, a paper)", tally: 'Create a master', group: 'Lists', inFields: true },
   searchToList: { keys: ['Down'], does: 'From the search box of the staff, roles, vehicles and items lists: into the list', group: 'Lists', inFields: true },
   rowMove: { keys: ['Down', 'Up', 'Home', 'End'], does: "Next, previous, first and last row, in the lists you Tab into as one table: staff, roles, vehicles, a vehicle's papers and workshop visits, items, signed-in devices", tally: 'Next and previous line', group: 'Lists', inFields: false, repeat: true },
   rowOpen: { keys: ['Enter', 'Space'], does: 'Open the row: in those lists the highlighted one; in any other table, Tab to the row first', tally: 'Drill down', group: 'Lists', inFields: false },
@@ -104,8 +113,8 @@ export const KEYS = {
   // On some screens: keys a screen answers itself (modules/billing/OrderEntry.tsx, modules/scan/ScanReview.tsx,
   // modules/management/charts.tsx)
   orderCustomer: { keys: ['F2', 'Ctrl+K'], does: 'New order: go to the customer search (Ctrl+K here, Go To elsewhere)', group: 'Screens', inFields: true },
-  orderSubmit: { keys: ['F4', 'Ctrl+Enter'], does: 'New order: submit it to inventory; while changing a submitted order, save the changes (F4 here; Contra elsewhere)', tally: 'Accept', group: 'Screens', inFields: true },
-  scanConfirm: { keys: ['F4', 'Ctrl+Enter'], does: 'Scanned document review: confirm it', tally: 'Accept', group: 'Screens', inFields: true },
+  orderSubmit: { keys: ['F4', 'Ctrl+Enter'], does: 'New order: check it and open the review before it goes to inventory (F to send it from there); while changing a submitted order, the same for saving the changes (F4 here; Contra elsewhere)', tally: 'Accept', group: 'Screens', inFields: true },
+  scanConfirm: { keys: ['F4', 'Ctrl+Enter'], does: 'Scanned document review: a supplier bill is checked and opens the review before it is entered (F enters it from there); an order becomes a draft in order entry, to review and submit there', tally: 'Accept', group: 'Screens', inFields: true },
   chartRead: { keys: ['Left', 'Right', 'Home', 'End'], does: 'MD dashboard chart (Tab to it): read each day', group: 'Screens', inFields: false, repeat: true },
   chartOpen: { keys: ['Enter'], does: 'MD dashboard chart: open the day you are on', group: 'Screens', inFields: false },
   chartHide: { keys: ['Esc'], does: "MD dashboard chart: hide the day's figures", group: 'Screens', inFields: false },
@@ -117,6 +126,15 @@ export const KEYS = {
 } as const satisfies Record<string, KeyDef>;
 
 export type KeyId = keyof typeof KEYS;
+
+/**
+ * Keys the browser keeps for itself on Windows (Chrome and Edge): the page never sees them, so no key here may need one.
+ * Alt+G is Chrome's Gemini panel (found 14 Dec 2026: the shown Go To key did nothing, Ctrl+G worked); the rest are the tab,
+ * window and full-screen keys. Ctrl+F, Ctrl+G, Ctrl+K, F1 and the F-keys do reach the page first, so the app may answer them.
+ */
+export const BROWSER_KEEPS: readonly string[] = [
+  'Alt+G', 'Ctrl+N', 'Ctrl+T', 'Ctrl+W', 'Ctrl+Shift+N', 'Ctrl+Shift+T', 'Ctrl+Shift+W', 'Ctrl+Tab', 'Ctrl+Shift+Tab', 'Alt+F4', 'F11',
+];
 
 export const GROUP_ORDER: readonly KeyGroup[] = ['Everywhere', 'Moving around', 'Dates', 'Vouchers', 'Lists', 'Forms', 'Dialogs', 'Menus', 'Screens', 'Messages'];
 

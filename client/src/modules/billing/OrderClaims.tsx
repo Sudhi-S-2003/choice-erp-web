@@ -33,7 +33,7 @@ interface ClaimTarget {
   line: OrderLineView | null;
 }
 
-const targetName = ({ order, line }: ClaimTarget) => (line ? `${line.item.name} on ${order.invoiceNo}` : `${order.invoiceNo} (whole sale)`);
+const targetName = ({ order, line }: ClaimTarget) => (line ? `${line.item.name} on ${order.invoiceNo ?? order.orderNo}` : `${order.invoiceNo ?? order.orderNo} (whole sale)`);
 
 /** The tag in a line: what is expected and from whom, who tagged it and when, and the note. */
 export function ClaimTagNote({ claim, className }: { claim: ClaimTagView; className?: string }) {

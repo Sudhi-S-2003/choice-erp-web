@@ -18,7 +18,6 @@ import {
   formatBusinessDate,
   formatExpiry,
   formatInstant,
-  formatPortalDateTime,
   isExpired,
   isRealDate,
   isTimeZone,
@@ -215,10 +214,7 @@ describe('showing an instant (formatInstant)', () => {
     expect(formatInstant('later')).toBe('—');
   });
 
-  it('the exact moment for a title, and the e-Way Bill portal’s form in the business zone', () => {
+  it('the exact moment for a title', () => {
     expect(utcText(at)).toBe('2026-11-22 10:05:00 UTC');
-    expect(formatPortalDateTime(at)).toBe('22/11/2026 15:35:00');
-    expect(formatPortalDateTime('2026-11-21T18:30:00.000Z')).toBe('22/11/2026 00:00:00');
-    expect(formatPortalDateTime(null)).toBe('');
   });
 });

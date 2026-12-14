@@ -266,7 +266,8 @@ function SettingsPanel({ s }: { s: ApiEmailSettings }) {
           </span>
         </Row>
         <Row title="Overdue reminders at" hint="Days past the due date, going up; each stage is sent once per bill. Leave a box empty for fewer stages." problem={show('overdueDays')}>
-          <span className="flex items-center gap-2">
+          {/* Wraps on a 320 px phone (13 Dec 2026, UI audit: three boxes and "days" ran past the card) */}
+          <span className="flex flex-wrap items-center gap-2">
             {f.overdueDays.map((d, i) => (
               <NumberInput
                 key={i}

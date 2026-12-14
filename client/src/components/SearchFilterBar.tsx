@@ -232,7 +232,7 @@ export function SearchFilterBar({ search, lead, filters = [], dates = [], chips,
   const countText = count ? resultCountText(count) : null;
 
   return (
-    <div className={cx('min-w-0 space-y-2', className)}>
+    <div data-filters="" className={cx('min-w-0 space-y-2', className)}>
       <div className="flex flex-wrap items-center gap-2">
         {lead}
         {/* The search box keeps room for a long placeholder ("e-Way Bill no, invoice, buyer or vehicle", 22rem): a line wraps

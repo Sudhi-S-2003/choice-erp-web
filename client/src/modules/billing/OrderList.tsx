@@ -1,57 +1,46 @@
 // Order List & Status Tracker (frontend-ui-spec.md §3 /billing/orders). Dashboard drill-downs add
 // ?from=&to= (invoice day), type, by (a billing agent), checkedBy (a godown checker), driver, deliveredFrom=&deliveredTo=
-// (delivery days), late=1 (with the delivery days), credit and issue filters.
+// (delivery days), late=1 or 0 (alone or with the status, the driver or the search; with any other filter only inside placed or
+// delivery days, order-sales order-list-plan.ts since 0.2.0 step 5-15), credit and issue filters.
 // The register pages on the server with the service's own filters: the status, the search, the invoice days (invoiceFrom /
 // invoiceTo) and, since the 19 Nov 2026 update (B2), who checked the pick (checkedBy), the driver (driverId), the delivery days and
 // late delivery. A service older than that refuses those: the drill-down then says it comes with the update instead of
-// showing a false "no orders". Customer type, credit and a godown's issue are on the rows only, so those drill-downs filter
-// the newest 500 orders of the period and say so. A billing agent (`by`) has no filter on the service: that drill-down says
-// it is not available. The drill-downs show as pills in the filter bar (29 Nov 2026; a row of badges with its own Clear
+// showing a false "no orders". The drill-downs show as pills in the filter bar (29 Nov 2026; a row of badges with its own Clear
 // before), each removable, all cleared by the bar's one "Clear filters".
+// 0.2.0 step 2a-2: every drill-down is a filter of the service (B4: customer type, credit, issue and the billing agent who raised
+// the order), so no window of the newest orders is filtered here any more. The register pages by cursor (useServerList: the
+// cursor, sort and size in the address with the filters), newest first; the order number sorts with the search alone
+// (order-sales order-list-plan.ts). The people named in the pills are read by id, not from a staff directory.
 import { ClipboardList, Store, X } from 'lucide-react';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { countOf, shortName } from '../../lib/format';
+import { shortName } from '../../lib/format';
 import { CreditStatusBadge, EmptyState, ORDER_STATUS, PageHeader, PriorityBadge, ResultsRegion, StatusBadge, Table, TBody, TD, TH, THead, TR } from '../../components/ui';
 import { TableScroll } from '../../components/TableScroll';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
 import { Pagination } from '../../components/Pagination';
 import { LoadFailed, Notice } from '../../components/messages';
-import { useCounterPickups, useOverview, useUsers } from '../../hooks/useApi';
-import { ORDER_WINDOW, useOrderPage, useOrderWindow, useSettled } from '../../hooks/usePagedLists';
-import { usePageState, usePager } from '../../hooks/usePager';
+import { useCounterPickups, useOverview } from '../../hooks/useApi';
+import { lateNeedsDates, useOrderPage, useSettled, type OrderFilters, type OrderSort } from '../../hooks/usePagedLists';
+import { useServerList } from '../../hooks/useServerList';
+import { useNamesById } from '../../hooks/useNames';
 import { formatINR } from '../../lib/format';
 import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
-import type { DateRange } from '../../components/DateRangeField';
+import { isRangeSet } from '../../components/DateRangeField';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
-import { text, useListFilters } from '../../hooks/useListFilters';
-import { rangeParam, withRange } from '../../domain/listParams';
+import { id, oneOf, range, text } from '../../hooks/useListFilters';
 import { discrepancyLabel } from '../../domain/batchChoice';
-import type { OrderView } from '../../domain/views';
 import type { CreditStatus, CustomerType, DiscrepancyReason, OrderStatus } from '../../types';
 import { CUSTOMER_TYPE_LABEL } from './Customers';
 import { ORDER_COLUMNS } from './columns';
 import { OrderDetailModal } from './OrderDetail';
 import { TallyChip } from '../../components/TallyChip';
-
-const DRILL_KEYS = ['from', 'to', 'type', 'by', 'checkedBy', 'driver', 'deliveredFrom', 'deliveredTo', 'late', 'credit', 'issue'] as const;
-/** The drill-down keys that are days: shown in the range fields. */
-const DATE_KEYS: readonly string[] = ['from', 'to', 'deliveredFrom', 'deliveredTo'];
-/** Drill-downs on what only the rows carry: applied over the newest ORDER_WINDOW orders of the period. */
-const ROW_KEYS = ['type', 'credit', 'issue'] as const;
-/** Drill-downs the service cannot answer (no billing-agent filter on GET /orders). */
-const UNAVAILABLE_KEYS = ['by'] as const;
+import { TALLY_STANDINGS, tallyFacet } from '../../components/tallyFilter';
+import { DocNo } from '../../components/DocNo';
+import { isInvoiced } from '../../lib/docNo';
 
 /** "Billed by Anu" from "billed by Anu": a pill starts with a capital. */
 const upperFirst = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
-
-/** The row-only drill-downs (customer type, credit, issue) as one test. */
-function rowFilter(params: URLSearchParams) {
-  const type = params.get('type') as CustomerType | null;
-  const credit = params.get('credit') as CreditStatus | null;
-  const issue = params.get('issue') as DiscrepancyReason | null;
-  return (o: OrderView) => (!type || o.customer.customerType === type) && (!credit || o.creditStatus === credit) && (!issue || o.discrepancyReasons.includes(issue));
-}
 
 const FILTERS: (OrderStatus | 'ALL')[] = [
   'ALL',
@@ -71,96 +60,116 @@ const FILTERS: (OrderStatus | 'ALL')[] = [
   'COMPLETED_COUNTER',
   'CANCELLED',
 ];
+const STATUSES = FILTERS.filter((f): f is OrderStatus => f !== 'ALL');
+const CUSTOMER_TYPES = ['HORECA', 'RETAIL', 'SUPERMARKET', 'WALKIN'] as const satisfies readonly CustomerType[];
+const CREDIT_STATUSES = ['APPROVED', 'WARNED', 'BLOCKED', 'OVERRIDDEN'] as const satisfies readonly CreditStatus[];
+const ISSUES = ['DAMAGED', 'SHORTAGE', 'WRONG_BRAND', 'WRONG_BATCH', 'EXPIRED'] as const satisfies readonly DiscrepancyReason[];
+/** The register's sorts (order-sales ORDER_SORT_COLUMNS): the time made, and the order number with the search alone. */
+const ORDER_SORTS = ['createdAt', 'orderNo'] as const satisfies readonly OrderSort[];
+
+/** Every filter of the register in the address; the drill-downs keep the dashboard's keys. */
+const ORDER_FILTERS = {
+  status: oneOf(STATUSES),
+  q: text(),
+  placed: range('placedFrom', 'placedTo'),
+  invoiced: range('from', 'to'),
+  delivered: range('deliveredFrom', 'deliveredTo'),
+  type: oneOf(CUSTOMER_TYPES),
+  by: id(),
+  checkedBy: id(),
+  driver: id(),
+  late: oneOf(['1', '0'] as const),
+  credit: oneOf(CREDIT_STATUSES),
+  issue: oneOf(ISSUES),
+  tally: oneOf(TALLY_STANDINGS),
+};
+/** The drill-downs with no control of their own: the bar's pills (the days show in their own range fields). */
+const DRILL_KEYS = ['type', 'by', 'checkedBy', 'driver', 'late', 'credit', 'issue'] as const;
 
 export default function OrderList() {
-  const [params, setParams] = useSearchParams();
-  const filter = (params.get('status') as OrderStatus | null) ?? 'ALL';
+  const [params] = useSearchParams();
+  const list = useServerList({ filters: ORDER_FILTERS, sorts: ORDER_SORTS, sort: { by: 'createdAt', order: 'desc' } });
+  const v = list.values;
+  const filter: OrderStatus | 'ALL' = v.status || 'ALL';
   // The search lives in the address too (27 Nov 2026: it was lost on Back from an order), as the status and the days already did
-  const listFilters = useListFilters({ q: text() });
-  const q = listFilters.values.q;
-  const setQ = (v: string) => listFilters.set('q', v);
+  const q = v.q;
+  const setQ = (s: string) => list.set('q', s);
   // F: ?open=<order id> opens one order (links from scanned documents).
   const [openId, setOpenId] = useState<string | null>(params.get('open'));
-  const status = filter === 'ALL' ? undefined : filter;
-  // The invoice days go to the service; the row-only drill-downs read the period's newest orders and filter those here
-  const invoiceFrom = params.get('from') ?? undefined;
-  const invoiceTo = params.get('to') ?? undefined;
-  // The 19 Nov 2026 update's filters on who checked or delivered an order and on late delivery, sent to the service
-  const people = {
-    checkedBy: params.get('checkedBy') ?? undefined,
-    driverId: params.get('driver') ?? undefined,
-    deliveredFrom: params.get('deliveredFrom') ?? undefined,
-    deliveredTo: params.get('deliveredTo') ?? undefined,
-    late: params.get('late') === '1' ? true : params.get('late') === '0' ? false : undefined,
+  const status = v.status || undefined;
+  const placed = v.placed;
+  const dated = isRangeSet(v.placed) || isRangeSet(v.invoiced) || isRangeSet(v.delivered);
+  const drilled = DRILL_KEYS.some((k) => !!v[k]);
+  const needle = q.trim();
+  const settled = useSettled(needle);
+  // The order number sorts with the search alone (any other filter is 400 SORT_NOT_SUPPORTED); otherwise newest first
+  const orderNoServed = !status && !dated && !drilled && !v.tally;
+  const sortBy: OrderSort = orderNoServed ? list.sort.by : 'createdAt';
+  const sortOrder = orderNoServed || list.sort.by === 'createdAt' ? list.sort.order : 'desc';
+  // Every filter of the register as the service takes it. Late or on time with a filter that only the order of creation serves and no
+  // days is not sent (400 SORT_NOT_SUPPORTED since 0.2.0 step 5-15): the screen asks for the days instead (lateNeedsDates)
+  const filters: OrderFilters = {
+    status,
+    search: settled,
+    invoiceFrom: v.invoiced.from || undefined,
+    invoiceTo: v.invoiced.to || undefined,
+    placedFrom: placed.from || undefined,
+    placedTo: placed.to || undefined,
+    checkedBy: v.checkedBy || undefined,
+    driverId: v.driver || undefined,
+    deliveredFrom: v.delivered.from || undefined,
+    deliveredTo: v.delivered.to || undefined,
+    late: v.late === '1' ? true : v.late === '0' ? false : undefined,
+    customerType: v.type || undefined,
+    creditStatus: v.credit || undefined,
+    issue: v.issue || undefined,
+    billingAgentId: v.by || undefined,
+    tally: v.tally || undefined,
   };
-  // Placed (created) days, ?placedFrom=&placedTo=, the service's from/to; invoice and delivery days as above
-  const placed = rangeParam(params, 'placedFrom', 'placedTo');
-  const setRange = (r: DateRange, fromKey: string, toKey: string) => setParams((p) => withRange(p, r, fromKey, toKey), { replace: true });
-  const unavailable = UNAVAILABLE_KEYS.some((k) => params.get(k));
-  const rowDrill = !unavailable && ROW_KEYS.some((k) => params.get(k));
-  const dated = !!(invoiceFrom || invoiceTo || people.deliveredFrom || people.deliveredTo || placed.from || placed.to);
-  const needle = q.trim().toLowerCase();
-  const settled = useSettled(q.trim());
-  const server = usePageState(`${filter}|${settled}|${params.toString()}`);
-  const paged = useOrderPage({ page: server.page, limit: server.pageSize, status, search: settled, invoiceFrom, invoiceTo, ...people, placedFrom: placed.from, placedTo: placed.to, enabled: !rowDrill && !unavailable });
+  const lateBlocked = lateNeedsDates(filters);
+  const paged = useOrderPage({ ...list.query, sortBy, sortOrder, ...filters, enabled: !lateBlocked });
   const { data: overview } = useOverview();
-  const windowed = useOrderWindow({ status, invoiceFrom, invoiceTo, ...people, placedFrom: placed.from, placedTo: placed.to, enabled: rowDrill });
   // An older order service does not know the people and late filters yet
-  const unsupported = !rowDrill && paged.data?.unsupported === true;
+  const unsupported = paged.data?.unsupported === true;
   const { data: pickups = [] } = useCounterPickups();
-  const { data: users = [] } = useUsers();
-  const windowRows = rowDrill ? (windowed.data?.rows ?? []).filter(rowFilter(params)).filter((o) => !needle || `${o.orderNo} ${o.invoiceNo ?? ''} ${o.customer.name}`.toLowerCase().includes(needle)) : [];
-  const local = usePager(windowRows, `${filter}|${needle}|${params.toString()}`);
-  const orders = rowDrill ? local.rows : (paged.data?.rows ?? []);
-  const active = rowDrill ? windowed : paged;
-  const loading = !unavailable && active.isLoading;
-  const failed = !unavailable && !active.data && active.error ? active.error : null;
-  const refreshing = !rowDrill && paged.isFetching && !paged.isLoading;
+  // The people the pills name, read by id (no staff directory)
+  const people = useNamesById('users', [v.by, v.checkedBy, v.driver].filter((x): x is string => !!x));
+  const orders = paged.data?.rows ?? [];
+  const loading = paged.isLoading;
+  const failed = !paged.data && paged.error ? paged.error : null;
+  const refreshing = paged.isFetching && !paged.isLoading;
+  const counted = list.count(paged.data);
   // The chips count the whole register (the overview's figures); within a drill-down only the status shown has a count
   const byStatus: Partial<Record<OrderStatus, number>> = overview?.byStatus ?? {};
-  const shownTotal = rowDrill ? windowRows.length : paged.data?.total;
-  const count = (s: OrderStatus): number | undefined => (rowDrill || dated ? (s === filter ? shownTotal : undefined) : (byStatus[s] ?? 0));
-  const allCount = rowDrill || dated ? (filter === 'ALL' ? shownTotal : undefined) : Object.values(byStatus).reduce((s: number, n) => s + (n ?? 0), 0);
-  const bar = rowDrill
-    ? local.bar
-    : { page: server.page, pageSize: server.pageSize, total: paged.data?.total ?? 0, more: paged.data?.capped, onPageChange: server.setPage, onPageSizeChange: server.setPageSize };
-  const drilled = DRILL_KEYS.some((k) => params.get(k));
+  const narrowedBeyondStatus = drilled || dated || !!needle || !!v.tally;
+  const count = (s: OrderStatus): number | undefined => (narrowedBeyondStatus ? (s === filter ? (counted.total ?? undefined) : undefined) : (byStatus[s] ?? 0));
+  const allCount = narrowedBeyondStatus ? (filter === 'ALL' ? (counted.total ?? undefined) : undefined) : Object.values(byStatus).reduce((s: number, n) => s + (n ?? 0), 0);
   // Anything the person chose that narrows the list (the status, a day, the search): the empty list then offers Clear filters
-  const narrowed = filter !== 'ALL' || dated || !!needle;
-  // A person's name: the staff list, else the name the rows carry
-  const personName = (id: string, fromRows: (o: OrderView) => string | undefined) =>
-    shortName(users.find((u) => u.id === id)?.fullName ?? orders.map(fromRows).find((n) => n && n !== id) ?? id);
-  const setFilter = (f: OrderStatus | 'ALL') =>
-    setParams((p) => {
-      const next = new URLSearchParams(p);
-      if (f === 'ALL') next.delete('status');
-      else next.set('status', f);
-      return next;
-    });
-  // The drill-downs with no control of their own, as the bar's pills (the days show in their own range fields): each one's
-  // remove button takes its key out of the address, "Clear filters" takes them all
-  const pills = DRILL_KEYS.filter((k) => params.get(k) && !DATE_KEYS.includes(k)).map((k) => ({
+  const narrowed = filter !== 'ALL' || dated || !!needle || !!v.tally;
+  const personName = (personId: string) => shortName(people.get(personId)?.fullName ?? personId);
+  const setFilter = (f: OrderStatus | 'ALL') => list.set('status', f === 'ALL' ? '' : f);
+  const clearDrill = () => {
+    for (const k of DRILL_KEYS) list.set(k, '');
+    list.set('placed', { from: '', to: '' });
+    list.set('invoiced', { from: '', to: '' });
+    list.set('delivered', { from: '', to: '' });
+  };
+  // The drill-downs with no control of their own, as the bar's pills: each one's remove button takes its key out of the
+  // address, "Clear filters" takes them all
+  const pills = DRILL_KEYS.filter((k) => !!v[k]).map((k) => ({
     id: k,
-    text: upperFirst(drillWords(k, params.get(k)!)),
-    onRemove: () =>
-      setParams(
-        (p) => {
-          const next = new URLSearchParams(p);
-          next.delete(k);
-          return next;
-        },
-        { replace: true },
-      ),
+    text: upperFirst(drillWords(k, v[k])),
+    onRemove: () => list.set(k, ''),
   }));
-  function drillWords(k: (typeof DRILL_KEYS)[number], v: string): string {
-    if (k === 'type') return CUSTOMER_TYPE_LABEL[v as CustomerType] ?? v;
-    if (k === 'by') return `billed by ${shortName(users.find((u) => u.id === v)?.fullName ?? v)}`;
-    if (k === 'checkedBy') return `checked by ${personName(v, (o) => (o.inventoryChecker?.id === v ? o.inventoryChecker.fullName : undefined))}`;
-    if (k === 'driver') return `driver ${personName(v, (o) => (o.deliveredBy?.id === v ? o.deliveredBy.fullName : undefined))}`;
-    if (k === 'credit') return v === 'OVERRIDDEN' ? 'credit override approved' : `credit ${v.toLowerCase()}`;
-    if (k === 'late') return v === '0' ? 'delivered on time' : 'delivered after wanted-by';
+  function drillWords(k: (typeof DRILL_KEYS)[number], value: string): string {
+    if (k === 'type') return CUSTOMER_TYPE_LABEL[value as CustomerType] ?? value;
+    if (k === 'by') return `billed by ${personName(value)}`;
+    if (k === 'checkedBy') return `checked by ${personName(value)}`;
+    if (k === 'driver') return `driver ${personName(value)}`;
+    if (k === 'credit') return value === 'OVERRIDDEN' ? 'credit override approved' : `credit ${value.toLowerCase()}`;
+    if (k === 'late') return value === '0' ? 'delivered on time' : 'delivered after wanted-by';
     // The godown's words for the issue (0.1.0, A7: WRONG_BRAND and WRONG_BATCH included); an unknown one as its own words
-    return discrepancyLabel(v);
+    return discrepancyLabel(value);
   }
 
   return (
@@ -174,10 +183,11 @@ export default function OrderList() {
         className="mb-4"
         search={{ value: q, onChange: setQ, placeholder: 'Order, invoice or customer…', label: 'Search orders' }}
         dates={[
-          { id: 'placed', label: 'Placed', placeholder: 'Placed any day', value: placed, onChange: (r) => setRange(r, 'placedFrom', 'placedTo'), max: businessToday() },
-          { id: 'invoiced', label: 'Invoiced', placeholder: 'Invoiced any day', value: { from: invoiceFrom ?? '', to: invoiceTo ?? '' }, onChange: (r) => setRange(r, 'from', 'to'), max: businessToday() },
-          { id: 'delivered', label: 'Delivered', placeholder: 'Delivered any day', value: { from: people.deliveredFrom ?? '', to: people.deliveredTo ?? '' }, onChange: (r) => setRange(r, 'deliveredFrom', 'deliveredTo'), max: businessToday() },
+          { id: 'placed', label: 'Placed', placeholder: 'Placed any day', value: placed, onChange: (r) => list.set('placed', r), max: businessToday() },
+          { id: 'invoiced', label: 'Invoiced', placeholder: 'Invoiced any day', value: v.invoiced, onChange: (r) => list.set('invoiced', r), max: businessToday() },
+          { id: 'delivered', label: 'Delivered', placeholder: 'Delivered any day', value: v.delivered, onChange: (r) => list.set('delivered', r), max: businessToday() },
         ]}
+        filters={[tallyFacet(v.tally, (t) => list.set('tally', t))]}
         chips={{
           id: 'status',
           label: 'Status',
@@ -187,9 +197,9 @@ export default function OrderList() {
           onChange: (v) => setFilter(v as typeof filter),
           options: FILTERS.filter((f) => f !== 'ALL').map((f) => ({ value: f, label: ORDER_STATUS[f].label, count: count(f) ?? null })),
         }}
-        count={{ total: loading ? null : shownTotal, capped: !rowDrill && !!paged.data?.capped, noun: ['order', 'orders'] }}
+        count={{ total: loading ? null : counted.total, capped: counted.capped, noun: ['order', 'orders'] }}
         pills={pills}
-        onClear={() => setParams({}, { replace: true })}
+        onClear={list.clear}
         keysName="Orders"
       />
 
@@ -210,19 +220,26 @@ export default function OrderList() {
 
       {/* The results keep their place under the search and the status chips, whatever a filter brings */}
       <ResultsRegion aria-busy={refreshing || undefined}>
-      {unavailable || unsupported ? (
+      {lateBlocked ? (
         <div className="space-y-3">
           <Notice>
-            {unavailable
-              ? 'This drill-down is not available yet: the order list cannot pick out orders by the billing agent who raised them. Clear it to see the orders.'
-              : 'This drill-down comes with the next update of the order service: until then the order list cannot pick out orders by who checked or delivered them, or by late delivery. Clear it to see the orders.'}
+            {`Orders ${v.late === '0' ? 'delivered on time' : 'delivered after wanted-by'} can be listed with the status, the driver or the search. With the other filters chosen here, choose the delivered or placed days too, or remove those filters.`}
           </Notice>
-          <button type="button" onClick={() => setParams(filter === 'ALL' ? {} : { status: filter })} className="inline-flex items-center gap-1 text-sm font-semibold text-brand-700">
+          <button type="button" onClick={() => list.set('late', '')} className="inline-flex min-h-[44px] items-center gap-1 text-sm font-semibold text-brand-700">
+            <X className="h-4 w-4" /> Remove the late filter
+          </button>
+        </div>
+      ) : unsupported ? (
+        <div className="space-y-3">
+          <Notice>
+            This drill-down comes with the next update of the order service: until then the order list cannot pick out orders by who checked or delivered them, or by late delivery. Clear it to see the orders.
+          </Notice>
+          <button type="button" onClick={clearDrill} className="inline-flex items-center gap-1 text-sm font-semibold text-brand-700">
             <X className="h-4 w-4" /> Clear the drill-down
           </button>
         </div>
       ) : failed ? (
-        <LoadFailed error={failed} onRetry={active.refetch} what="the orders" />
+        <LoadFailed error={failed} onRetry={paged.refetch} what="the orders" />
       ) : loading ? (
         <SkeletonTable columns={8} rows={10} widths={[1.6, 2, 1.3, 1.1, 1.1, 1, 1, 1.2]} label="Loading orders…" />
       ) : orders.length === 0 ? (
@@ -233,21 +250,16 @@ export default function OrderList() {
             needle
               ? 'Search looks at the order number, the invoice number and the customer name. Check the spelling, or clear the filters.'
               : drilled
-                ? `Nothing on the dashboard figure you opened (on that day, or for that person, customer type, credit or issue)${rowDrill && windowed.data?.more ? ` among the newest ${countOf(ORDER_WINDOW, 'order')} of the period` : ''}. Clear the drill-down to see every order.`
+                ? `Nothing on the dashboard figure you opened (on that day, or for that person, customer type, credit or issue). Clear the drill-down to see every order.`
                 : narrowed
                   ? 'Try another status or day, or clear the filters to see every order.'
                   : 'Orders created at the billing desk appear here with their live status.'
           }
-          {...(drilled && !needle ? { actionLabel: 'Clear the drill-down', onAction: () => setParams(filter === 'ALL' ? {} : { status: filter }) } : narrowed ? { actionLabel: 'Clear filters', onAction: () => setParams({}, { replace: true }) } : {})}
+          {...(drilled && !needle ? { actionLabel: 'Clear the drill-down', onAction: clearDrill } : narrowed ? { actionLabel: 'Clear filters', onAction: list.clear } : {})}
         />
       ) : (
         <div className="relative">
         <PageLoadingIndicator active={refreshing} />
-        {rowDrill && windowed.data?.more && (
-          <p className="mb-2 text-xs text-slate-500">
-            Matches among the newest {countOf(ORDER_WINDOW, 'order')}{dated ? ' invoiced in the period' : ''}: older ones are not shown. Choose a shorter period on the dashboard to see them all.
-          </p>
-        )}
         <>
         {/* Below 768 px: one card per order, nothing to scroll sideways */}
         <ul className="space-y-2 md:hidden" aria-label="Orders">
@@ -282,7 +294,9 @@ export default function OrderList() {
               The columns keep their widths whatever the search or the status brings; the customer takes the rest. */}
           <Table className={ORDER_COLUMNS.min}>
             <THead tint="order">
-              <TH width={ORDER_COLUMNS.widths.order}>Order</TH>
+              <TH width={ORDER_COLUMNS.widths.order} sort={orderNoServed ? list.sortOf('orderNo') : undefined} onSort={orderNoServed ? () => list.onSort('orderNo') : undefined}>
+                Order
+              </TH>
               <TH>Customer</TH>
               {/* The total right after the customer (27 Nov 2026): at a laptop's width the table scrolls, and the figure people
                   look for first was the sixth column, off the screen */}
@@ -304,7 +318,8 @@ export default function OrderList() {
                       <span className="whitespace-nowrap font-mono font-semibold text-slate-900">{o.orderNo}</span>
                       <PriorityBadge priority={o.priority} />
                     </div>
-                    <div className="whitespace-nowrap font-mono text-xs text-slate-400">{o.invoiceNo ?? '—'}</div>
+                    {/* An invoiced sale whose number Tally has not given yet shows the chip (0.2.0 step 4-5) */}
+                    <div className="whitespace-nowrap text-xs text-slate-400">{isInvoiced(o) ? <DocNo no={o.invoiceNo} short /> : '—'}</div>
                     <TallyChip kind="SALES" docId={o.id} className="mt-0.5" />
                   </TD>
                   <TD>
@@ -346,7 +361,7 @@ export default function OrderList() {
           </Table>
         </TableScroll>
         </>
-        <Pagination {...bar} noun="orders" loading={refreshing} />
+        <Pagination {...list.bar(paged.data, refreshing)} noun="orders" />
         </div>
       )}
       </ResultsRegion>

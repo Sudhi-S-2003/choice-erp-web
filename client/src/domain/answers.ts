@@ -122,7 +122,7 @@ export interface PurchaseActions {
   enterBill: (body: unknown, actorId: string) => Promise<BillView>;
   acceptBill: (id: string, note: string, actorId: string) => Promise<BillView>;
   cancelBill: (id: string, note: string, actorId: string) => Promise<BillView>;
-  paySupplier: (body: unknown, actorId: string) => Promise<SupplierPayment>;
+  paySupplier: (body: unknown, actorId: string, requestKey: string) => Promise<SupplierPayment>;
 }
 
 // The single answers have a name in their area file: OrderView / TripView (views), PriceCheck (pricing), the credit

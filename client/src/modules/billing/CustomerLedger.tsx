@@ -1,5 +1,6 @@
 // Customer ledger & collections (blueprint Module H; Tally "Bill-wise Details"): open bills with
 // ageing, the running Dr/Cr ledger, and payments against old bills through the split-payment dialog.
+import { useRequestKey } from '../../hooks/useRequestKey';
 import { ArrowLeft, FileMinus2, HandCoins, Mail, Pencil, Truck, UserCheck, UserX } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -12,6 +13,8 @@ import { useAction } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useCustomerMasterActions } from '../../hooks/useCustomerMaster';
 import { askNote } from '../../store/noteDialog';
+import { confirmFinal } from '../../store/confirm';
+import { collectionReview, setOffReview } from './finalReviews';
 import { termsOf } from '../../domain/creditTerms';
 import { LEDGER_PERIOD_PAGES, useCustomerLedgerPeriod, useCustomerReceipt, type LedgerPeriod } from '../../hooks/usePagedLists';
 import { usePager } from '../../hooks/usePager';
@@ -31,10 +34,16 @@ import { CreditTermsBlock } from './CreditTerms';
 import { ShelfLifeBlock } from './ShelfLife';
 import { CustomerForm } from './CustomerMaster';
 import { CustomerEmailButton } from '../email/CustomerEmail';
+import { DocumentButton } from '../../components/DocumentButton';
+import { statementDoc } from '../../lib/documentRefs';
 import { OrderDetailModal } from './OrderDetail';
 import { CollectionReceiptModal, CreditPanel, PaymentModal, type CounterPayment } from './shared';
 import { LEDGER_COLUMNS } from './columns';
 import { TallyFreshness } from '../../components/TallyFreshness';
+import { setOffOutcomeWords, tallyRequestRefusal } from '../../domain/tallyRequest';
+import { DocNo } from '../../components/DocNo';
+import { billRefText, docNoText, namedDoc } from '../../lib/docNo';
+import { HistoryPanel } from '../../components/HistoryPanel';
 
 /** The statement's quick periods: whole months and financial years, which is how a customer asks for one. */
 const LEDGER_PRESETS = [DATE_PRESET.thisMonth, DATE_PRESET.lastMonth, DATE_PRESET.last30, DATE_PRESET.thisFinancialYear, DATE_PRESET.lastFinancialYear];
@@ -67,7 +76,9 @@ export default function CustomerLedger() {
   const billing = useBillingActions();
   const navigate = useNavigate();
   const canSetOff = actor.can(DESK_ACCESS.creditNoteSetOff);
-  const setOff = useAction((noteId: string) => billing.setOffCredit(noteId, {}, actor.id));
+  const setOffKey = useRequestKey('so');
+  // 0.2.0 piece 13a: a set-off of a note in Tally waits for it (an ALTER request); its refusals in words
+  const setOff = useAction((noteId: string) => setOffKey.run({ noteId }, (key) => billing.setOffCredit(noteId, {}, actor.id, key)), tallyRequestRefusal);
   const [mode, setMode] = useState<Mode>('OLDEST_FIRST');
   const [amount, setAmount] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
@@ -96,9 +107,12 @@ export default function CustomerLedger() {
     }
   }, [data, payAmount, mode, selected]);
 
-  const collect = useAction((p: CounterPayment) =>
-    billing.recordCollection({ customerId: id, allocation: mode, billIds: mode === 'SELECTED' ? selected : [], components: p.components, cashTendered: p.cashTendered }, actor.id),
-  );
+  // One key per payment (0.2.0 F7): a second click after a lost reply answers the receipt already made
+  const collectKey = useRequestKey('rct');
+  const collect = useAction((p: CounterPayment) => {
+    const body = { customerId: id, allocation: mode, billIds: mode === 'SELECTED' ? selected : [], components: p.components, cashTendered: p.cashTendered };
+    return collectKey.run(body, (key) => billing.recordCollection(body, actor.id, key));
+  });
 
   const statement = usePager(data?.entries ?? NO_ENTRIES, `${id ?? ''}|${period.from}|${period.to}`, 25);
   const bills = usePager(data?.openBills ?? NO_BILLS, `${id}|${mode}`);
@@ -130,19 +144,30 @@ export default function CustomerLedger() {
   const broughtForward = end < data.entries.length ? data.entries[end].balance : data.openingBalance;
   const before = c.standing.stage;
 
+  // D2-50: the payment checked by the dialog, then the review (each bill settled and its balance after); only its Confirm
+  // records it, with the form's kept key, so a retry after a lost reply answers the receipt already made
   const confirm = (p: CounterPayment) =>
-    collect.mutate(p, {
-      onSuccess: (r) => {
-        setPaying(false);
-        setAmount('');
-        setSelected([]);
-        toast.success(
-          `${r.receipt.receiptNo}: ${formatINR(r.receipt.total)} received against ${r.receipt.allocations.map((a) => a.ref).join(', ')}.${
-            r.standing.stage !== before ? ` Credit standing ${STAGE_LABEL[before]} → ${STAGE_LABEL[r.standing.stage]}.` : ''
-          }`,
-        );
-        setReceipt(r.receipt);
-      },
+    void confirmFinal({
+      ...collectionReview({
+        customer: c.name,
+        payment: p,
+        total: payAmount,
+        bills: preview.allocations.map((a) => ({ ref: a.ref, amount: a.amount, pending: data.openBills.find((b) => b.id === a.billId)?.pending ?? a.amount })),
+      }),
+      send: () =>
+        collect.mutateAsync(p, {
+          onSuccess: (r) => {
+            setPaying(false);
+            setAmount('');
+            setSelected([]);
+            toast.success(
+              `${r.receipt.receiptNo ?? namedDoc('Receipt', null)}: ${formatINR(r.receipt.total)} received against ${r.receipt.allocations.map((a) => billRefText(a.ref)).join(', ')}.${
+                r.standing.stage !== before ? ` Credit standing ${STAGE_LABEL[before]} → ${STAGE_LABEL[r.standing.stage]}.` : ''
+              }`,
+            );
+            setReceipt(r.receipt);
+          },
+        }),
     });
 
   // The reason through the shared note dialog (Enter confirms, Esc cancels); the service asks at least 3 characters
@@ -257,13 +282,13 @@ export default function CustomerLedger() {
       {/* A4: credit on account (New Ref) until it is set against bills. */}
       {data.credits.length > 0 && (
         <section className="card tint-cash p-5">
-          <SectionTitle action={<span className="text-xs text-slate-500">Outstanding is already net of this credit.</span>}>Credit on account · {formatINR(data.creditOnAccount)}</SectionTitle>
+          <SectionTitle action={<span className="block text-xs text-slate-500">Outstanding is already net of this credit.</span>}>Credit on account · {formatINR(data.creditOnAccount)}</SectionTitle>
           <ul className="divide-y divide-slate-100 text-sm tabular-nums">
             {data.credits.map((n) => (
               <li key={n.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <span>
                   <button type="button" className="font-mono text-xs font-semibold text-brand-700 hover:underline" onClick={() => navigate(`/billing/credit-notes?note=${n.id}`)}>
-                    {n.cnNo}
+                    <DocNo no={n.cnNo} plain short />
                   </button>
                   <span className="ml-2 text-xs text-slate-500">{formatInstant(n.issuedAt)} · {formatINR(n.total)} issued</span>
                 </span>
@@ -277,7 +302,12 @@ export default function CustomerLedger() {
                       busy={setOff.isPending && setOff.variables === n.id}
                       busyLabel="Setting off…"
                       tooltip={data.openBills.length === 0 ? 'No open bills to set it against' : undefined}
-                      onClick={() => setOff.mutate(n.id, { onSuccess: (r) => toast.success(`${r.cnNo}: set against open bills; ${formatINR(r.onAccount)} left on account.`) })}
+                      onClick={() =>
+                        void confirmFinal({
+                          ...setOffReview({ cnNo: n.cnNo, customer: c.name, onAccount: n.onAccount }),
+                          send: () => setOff.mutateAsync(n.id, { onSuccess: (r) => toast.success(setOffOutcomeWords(r.cnNo ?? n.cnNo ?? namedDoc('Credit note', null), r, formatINR(r.onAccount))) }),
+                        })
+                      }
                     >
                       Set against bills
                     </Button>
@@ -291,7 +321,17 @@ export default function CustomerLedger() {
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)] [&>*]:min-w-0">
         <section className="card p-5">
-          <SectionTitle action={<span className="text-xs text-slate-500">{mode === 'SELECTED' ? 'Tick the bills being paid' : 'Payment goes to the oldest bill first'}</span>}>Open bills</SectionTitle>
+          <SectionTitle
+            action={
+              <span className="flex flex-wrap items-center justify-end gap-2">
+                <span className="text-xs text-slate-500">{mode === 'SELECTED' ? 'Tick the bills being paid' : 'Payment goes to the oldest bill first'}</span>
+                {/* The statement of open bills as of today (receivables' PDF) */}
+                {data.openBills.length > 0 && <DocumentButton label="Open bills PDF" title={`Statement of open bills, ${c.name}`} doc={statementDoc(c.id, { kind: 'OPEN_BILLS' })} access={DESK_ACCESS.customerStatementPdf} />}
+              </span>
+            }
+          >
+            Open bills
+          </SectionTitle>
           {data.openBills.length === 0 ? (
             <p className="text-sm text-slate-500">No open bills — the account is clear.</p>
           ) : (
@@ -318,14 +358,14 @@ export default function CustomerLedger() {
                             <input
                               type="checkbox"
                               className="rounded border-slate-300 text-brand-600"
-                              aria-label={`Select ${b.ref}`}
+                              aria-label={`Select ${billRefText(b.ref)}`}
                               checked={selected.includes(b.id)}
                               onChange={(e) => setSelected((s) => (e.target.checked ? [...s, b.id] : s.filter((x) => x !== b.id)))}
                             />
                           </TD>
                         )}
                         <TD nowrap className="font-mono text-xs">
-                          {b.ref}
+                          <DocNo no={b.ref} short />
                         </TD>
                         <TD nowrap className="text-xs">
                           {formatBusinessDate(b.billDate)}
@@ -401,7 +441,7 @@ export default function CustomerLedger() {
             <ul className="space-y-1 rounded-xl bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
               {preview.allocations.map((a) => (
                 <li key={a.billId} className="flex justify-between tabular-nums">
-                  <span className="font-mono">{a.ref}</span>
+                  <span className="font-mono">{billRefText(a.ref)}</span>
                   <span className="font-semibold">{formatINR(a.amount)}</span>
                 </li>
               ))}
@@ -417,7 +457,7 @@ export default function CustomerLedger() {
 
       <section className="card relative p-5">
         <PageLoadingIndicator active={isFetching} />
-        <SectionTitle action={<span className="text-xs text-slate-500">Newest first; each line shows the balance after it</span>}>Ledger</SectionTitle>
+        <SectionTitle action={<span className="block text-xs text-slate-500">Newest first; each line shows the balance after it</span>}>Ledger</SectionTitle>
         <div className="mb-3 flex flex-wrap items-end gap-3 text-sm">
           {/* Named by label-for; the statement needs both days, so it cannot be cleared and a side left empty keeps its day */}
           <div>
@@ -437,6 +477,8 @@ export default function CustomerLedger() {
           <span className="pb-2 text-xs text-slate-500">
             {formatBusinessDate(period.from)} to {formatBusinessDate(period.to)} · {countOf(data.entries.length, 'line')}
           </span>
+          {/* The statement of account for this period, receivables' one PDF (0.2.0 D2-48), the same that is e-mailed */}
+          <DocumentButton className="mb-0.5 sm:ml-auto" label="Statement PDF" title={`Statement of account, ${c.name}, ${formatBusinessDate(period.from)} to ${formatBusinessDate(period.to)}`} doc={statementDoc(c.id, { kind: 'ACCOUNT', from: period.from, to: period.to })} access={DESK_ACCESS.customerStatementPdf} />
         </div>
         {/* The lines keep their place under the period: a shorter period never pulls the page up */}
         <ResultsRegion aria-busy={isFetching || undefined}>
@@ -474,7 +516,7 @@ export default function CustomerLedger() {
                       {e.kind === 'OPENING_BILL' ? formatBusinessDate(e.date) : formatInstant(e.date)}
                     </TD>
                     <TD className="break-words">
-                      <span className="whitespace-nowrap font-mono text-xs font-semibold">{e.ref}</span>
+                      <span className="whitespace-nowrap text-xs font-semibold"><DocNo no={e.ref} short /></span>
                       <span className="ml-2 text-xs text-slate-500">{e.detail}</span>
                     </TD>
                     <TD numeric>{e.debit ? formatINR(e.debit) : ''}</TD>
@@ -502,10 +544,13 @@ export default function CustomerLedger() {
         </ResultsRegion>
         {data.awaitingCollection.length > 0 && (
           <p className="mt-3 text-xs text-slate-500">
-            Not in the ledger yet: {data.awaitingCollection.map((a) => `${a.invoiceNo} (${formatINR(a.amount)})`).join(', ')} — cash on delivery, posted when the driver collects.
+            Not in the ledger yet: {data.awaitingCollection.map((a) => `${docNoText(a.invoiceNo)} (${formatINR(a.amount)})`).join(', ')} — cash on delivery, posted when the driver collects.
           </p>
         )}
       </section>
+
+      {/* 0.2.0 part 5-20b: the customer's trail (master, prices, credit terms, groups, collections, notes), with the ledger's or the manager's permission */}
+      <HistoryPanel of={{ kind: 'customer', id: c.id }} />
 
       <PaymentModal
         open={paying}
@@ -524,7 +569,7 @@ export default function CustomerLedger() {
         onConfirm={confirm}
       >
         <div className="mb-3 rounded-xl bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-          Settles {preview.allocations.map((a) => `${a.ref} (${formatINR(a.amount)})`).join(', ')}
+          Settles {preview.allocations.map((a) => `${billRefText(a.ref)} (${formatINR(a.amount)})`).join(', ')}
         </div>
       </PaymentModal>
       <OrderDetailModal orderId={orderId} onClose={() => setOrderId(null)} />

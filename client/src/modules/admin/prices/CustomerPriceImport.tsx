@@ -7,6 +7,7 @@ import { useAppMutation } from '../../../hooks/useAppMutation';
 import { useCustomerPriceActions } from '../../../hooks/useCustomerPrices';
 import { countOf } from '../../../lib/format';
 import { formatBusinessDate } from '../../../lib/time';
+import { confirmFinal, type FinalRequest } from '../../../store/confirm';
 import { toast } from '../../../store/toast';
 
 const KIND: Record<string, string> = { FIXED: 'typed', PERCENT: 'percentage', RULE: 'by a rule' };
@@ -55,7 +56,7 @@ export function CustomerPriceImport({ customerId, name, onClose }: { customerId:
           <Button variant="secondary" disabled={post.isPending} onClick={onClose}>
             Cancel
           </Button>
-          <Button offline="pause" disabled={!preview || preview.invalid > 0 || changes === 0 || reason.trim().length < 3} busy={post.isPending} busyLabel="Importing…" onClick={() => post.mutate()}>
+          <Button offline="pause" disabled={!preview || preview.invalid > 0 || changes === 0 || reason.trim().length < 3} busy={post.isPending} busyLabel="Importing…" onClick={() => void confirmFinal({ ...customerPriceImportReview(name, file, preview!, reason), send: () => post.mutateAsync() })}>
             Confirm import
           </Button>
         </>
@@ -149,4 +150,23 @@ export function CustomerPriceImport({ customerId, name, onClose }: { customerId:
       </div>
     </Dialog>
   );
+}
+
+/** The review before a customer's price file is saved (D2-50): the customer, the file, the prices set and taken off. */
+export function customerPriceImportReview(customer: string, file: string, p: Pick<ApiPriceFilePreview, 'valid' | 'set' | 'removed' | 'unchanged'>, reason: string): FinalRequest {
+  return {
+    title: `Import ${customer}’s prices?`,
+    document: `Customer prices from ${file}`,
+    party: customer,
+    figures: [
+      { label: 'Rows read', value: p.valid.toLocaleString('en-IN') },
+      { label: 'Prices set', value: p.set.toLocaleString('en-IN') },
+      { label: 'Taken off', value: p.removed.toLocaleString('en-IN') },
+      { label: 'Unchanged', value: p.unchanged.toLocaleString('en-IN') },
+      { label: 'Reason', value: reason.trim() },
+    ],
+    // Customer prices are the ERP's own; Tally keeps none
+    tally: false,
+    confirmLabel: 'Confirm import',
+  };
 }

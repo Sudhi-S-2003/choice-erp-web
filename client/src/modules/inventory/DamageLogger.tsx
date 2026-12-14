@@ -1,5 +1,6 @@
 // Screen I.3: Standalone Ad-Hoc Damaged & Expiry Logger (prd-requirements.md §3, frontend-ui-spec.md §4.5)
 // Godown alerts open it pre-filled: ?batch=<id>&item=<id>&godown=<id>&category=EXPIRED[&qty=<available>].
+// 0.2.0 step 2a-2: the recent log pages by cursor (useServerList: the logged days, cursor and size in the address).
 import { BellRing, Bug, Clock, Droplets, PackageX, ShieldOff, Box } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -8,7 +9,7 @@ import { SyncChip } from '../../components/Offline';
 import { Button, NumberInput, Pagination, TextArea, cx } from '../../components/ui';
 import { PageLoadingIndicator } from '../../components/LoadingStates';
 import { DESK_ACCESS } from '../../auth/deskAccess';
-import { usePageState } from '../../hooks/usePager';
+import { useServerList } from '../../hooks/useServerList';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { useActor } from '../../hooks/useActor';
 import { useGodowns, useItemViews } from '../../hooks/useApi';
@@ -19,10 +20,12 @@ import { formatQty, countText } from '../../lib/format';
 import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 import { DateRangeField, isRangeSet } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
-import { range, useListFilters } from '../../hooks/useListFilters';
+import { range } from '../../hooks/useListFilters';
 import { mainGodownOf, shortGodown, usableGodowns } from '../../lib/godown';
 import type { ItemView } from '../../domain/views';
+import { confirmFinal } from '../../store/confirm';
 import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
+import { damageReview } from './finalReviewsStock';
 import { toast } from '../../store/toast';
 import type { DamageCategory, ItemBatch } from '../../types';
 import { ExpiryBadge } from './PickVerify';
@@ -47,10 +50,11 @@ export default function DamageLogger() {
   const { data: godowns = [] } = useGodowns();
   // The log, newest first, a page at a time from the server (10 a page), with the server's count of every entry
   // Logged between two business days, asked of the server; in the address (27 Nov 2026: lost on refresh and Back before)
-  const f = useListFilters({ logged: range('loggedFrom', 'loggedTo') });
+  // The log a page at a time by cursor, newest first (the route's one sort); the days, cursor and size live in the address
+  const f = useServerList({ filters: { logged: range('loggedFrom', 'loggedTo') }, sorts: ['loggedAt'] as const, sort: { by: 'loggedAt', order: 'desc' }, defaultSize: 10 });
   const logged = f.values.logged;
-  const logPage = usePageState(`${logged.from}~${logged.to}`, 10);
-  const logQ = useDamagePage({ page: logPage.page, limit: logPage.pageSize, from: logged.from, to: logged.to });
+  const logQ = useDamagePage({ ...f.query, from: logged.from, to: logged.to });
+  const logCount = f.count(logQ.data);
   const logs = logQ.data?.rows ?? [];
   const logProblem = readProblem(logQ);
   // The book's main godown until the person picks another (the godowns load from the API)
@@ -133,7 +137,13 @@ export default function DamageLogger() {
     setPrefill(null);
   };
 
-  const submit = () =>
+  // D2-50: the same checks as the button, then the review (no voucher: Tally has no quarantine). An outbox write: the
+  // screen's own button shows it sending
+  const submit = async () => {
+    if (!q || qtyError || !category || !item || !batch) return;
+    const unit = (n: number) => `${formatQty(n, item.uomPrecision)} ${item.primaryUom}`;
+    const review = damageReview({ godown: godowns.find((g) => g.id === godownId)?.name ?? '', item: item.name, batch: batchLabel(batch), qty: unit(q), category: categoryLabel(category), availableAfter: unit(round3(available - q)) });
+    if (!(await confirmFinal(review))) return;
     log.mutate(undefined, {
       onQueued: clear,
       onSuccess: () => {
@@ -143,6 +153,7 @@ export default function DamageLogger() {
         clear();
       },
     });
+  };
 
   return (
     <>
@@ -281,7 +292,7 @@ export default function DamageLogger() {
               <span className="label">Remarks</span>
               <TextArea large minRows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Carton crushed during pallet restack. 2 packets ruptured." />
             </label>
-            <Button size="xl" variant="danger" className="w-full" disabled={!q || !!qtyError || !category} busy={log.isPending} busyLabel="Quarantining…" onClick={submit}>
+            <Button size="xl" variant="danger" className="w-full" disabled={!q || !!qtyError || !category} busy={log.isPending} busyLabel="Quarantining…" onClick={() => void submit()}>
               <PackageX className="h-5 w-5" /> Log Damaged Stock & Quarantine
             </Button>
           </>
@@ -291,7 +302,7 @@ export default function DamageLogger() {
 
       <section>
         <h2 className="mb-2 px-1 text-sm font-semibold text-slate-900">
-          Recent damage log{logQ.data && logQ.data.total > 0 && <span className="font-normal text-slate-600"> · {countText(logQ.data.total, logQ.data.capped)}</span>}
+          Recent damage log{!!logCount.total && <span className="font-normal text-slate-600"> · {countText(logCount.total, logCount.capped)}</span>}
         </h2>
         <DateRangeField label="Logged" placeholder="Logged any day" value={logged} onChange={(r) => f.set('logged', r)} max={businessToday()} large className="mb-3" />
         {logProblem === 'loading' ? (
@@ -325,15 +336,7 @@ export default function DamageLogger() {
               </li>
             ))}
           </ul>
-          <Pagination
-            page={logPage.page}
-            pageSize={logPage.pageSize}
-            total={logQ.data?.total ?? 0} more={logQ.data?.capped}
-            onPageChange={logPage.setPage}
-            onPageSizeChange={logPage.setPageSize}
-            loading={logQ.isFetching && !logQ.isLoading}
-            noun="damage entries"
-          />
+          <Pagination {...f.bar(logQ.data, logQ.isFetching && !logQ.isLoading)} noun="damage entries" />
           </div>
         )}
       </section>

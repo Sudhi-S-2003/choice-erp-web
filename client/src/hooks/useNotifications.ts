@@ -12,6 +12,7 @@ import {
   markNotificationRead,
   setNotificationPreferences,
   type ApiInboxPage,
+  type ApiSentPage,
   type BroadcastInput,
   type InboxQuery,
   type NotificationPreferences,
@@ -23,14 +24,13 @@ import { DESK_ACCESS } from '../auth/deskAccess';
 import { useSession } from '../auth/session';
 import { toast } from '../store/toast';
 import { nowIso } from '../lib/time';
+import { pollWhile, retryRead } from './readPolicy';
+import { useReadMeta } from './readScope';
 
 /** How often an open screen asks for the badge. The server keeps it in a short cache, so this is cheap. */
 export const UNREAD_POLL_MS = 45_000;
 
 const ROOT = 'staff-notifications';
-
-/** Retry only when the server could not be reached; a refusal is an answer. */
-const retry = (failures: number, error: Error) => failures < 2 && (error as { isUnreachable?: boolean }).isUnreachable === true;
 
 /** The book and the person every key carries, and whether the real app is signed in with a book open. */
 export function useNotificationScope() {
@@ -51,15 +51,17 @@ export function useNotificationScope() {
 /** GET /notifications/me/unread-count: the bell's number, asked every 45 s while the tab is visible and on focus. */
 export function useUnreadCount() {
   const { ready, root } = useNotificationScope();
+  const meta = useReadMeta();
   return useQuery({
     queryKey: [...root, 'unread'],
     queryFn: ({ signal }) => getUnreadCount(signal),
+    meta,
     enabled: ready,
     staleTime: 15_000,
     refetchInterval: UNREAD_POLL_MS,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
-    retry,
+    retry: retryRead,
     networkMode: 'online',
   });
 }
@@ -73,7 +75,7 @@ export function useMyNotifications(query: InboxQuery, enabled = true) {
     enabled: ready && enabled,
     staleTime: 15_000,
     placeholderData: keepPreviousData,
-    retry,
+    retry: retryRead,
     networkMode: 'online',
   });
 }
@@ -81,19 +83,22 @@ export function useMyNotifications(query: InboxQuery, enabled = true) {
 /** GET /notifications/me/preferences. */
 export function useNotificationPreferences() {
   const { ready, root } = useNotificationScope();
-  return useQuery({ queryKey: [...root, 'preferences'], queryFn: ({ signal }) => getNotificationPreferences(signal), enabled: ready, retry, networkMode: 'online' });
+  return useQuery({ queryKey: [...root, 'preferences'], queryFn: ({ signal }) => getNotificationPreferences(signal), enabled: ready, retry: retryRead, networkMode: 'online' });
 }
 
-/** GET /notifications (notification:view_all): announcements and alerts with their delivery counts; asked again while one goes out. */
+/**
+ * GET /notifications (notification:view_all): announcements and alerts with their delivery counts, one page by cursor (0.2.0 step
+ * 2a-2: page 1 neither a page nor a cursor, a later page its cursor only); asked again while one goes out.
+ */
 export function useSentNotifications(q: SentQuery) {
   const { root, canAudit } = useNotificationScope();
   return useQuery({
-    queryKey: [...root, 'sent', q.page ?? 1, q.limit ?? 25, q.search?.trim() ?? '', q.category ?? '', q.status ?? '', q.from ?? '', q.to ?? ''],
+    queryKey: [...root, 'sent', q.search?.trim() ?? '', q.category ?? '', q.status ?? '', q.from ?? '', q.to ?? '', q.sortOrder ?? 'desc', q.cursor ?? '', q.limit ?? 25],
     queryFn: ({ signal }) => listSentNotifications(q, signal),
     enabled: canAudit,
     placeholderData: keepPreviousData,
-    refetchInterval: (query) => (query.state.data?.items.some((n) => n.status === 'PENDING' || n.status === 'DELIVERING') ? 3000 : false),
-    retry,
+    refetchInterval: pollWhile<ApiSentPage>({ ms: 3000, while: (p) => p.items.some((n) => n.status === 'PENDING' || n.status === 'DELIVERING') }),
+    retry: retryRead,
     networkMode: 'online',
   });
 }

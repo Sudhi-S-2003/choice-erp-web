@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { setConfigForTests } from '../config';
-import { configureClient, request } from './client';
+import { configureClient, download, request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
 import { ApiError } from './errors';
 
@@ -49,6 +49,15 @@ describe('request', () => {
     expect(init.credentials).toBe('include');
     expect(headersOf(0)['X-Company-Id']).toBe('FS');
     expect(headersOf(0).Authorization).toBeUndefined();
+  });
+
+  // 15 Dec 2026: no-store on the call made Chromium ask (OPTIONS) before every call to the API's host, polls included
+  it('leaves the browser cache to the answer, except for a file', async () => {
+    fetchMock.mockResolvedValueOnce(ok([]));
+    await request(ENDPOINTS.customers.list);
+    fetchMock.mockResolvedValueOnce(new Response('a,b'));
+    await download(ENDPOINTS.customers.list);
+    expect(fetchMock.mock.calls.map(([, init]) => (init as RequestInit).cache)).toEqual([undefined, 'no-store']);
   });
 
   it('sends no book on the public auth routes', async () => {
@@ -115,5 +124,84 @@ describe('request', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     fetchMock.mockResolvedValueOnce(ok({ expiresIn: 'soon' }));
     await expect(request(ENDPOINTS.auth.refresh, { body: {}, schema: z.object({ expiresIn: z.number() }) })).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
+  });
+});
+
+// O32 (13 Dec 2026): a read cancelled after its headers came (the screen was left while the body was on its way) was handed
+// on as a null answer, logged as "Expected object, received null" and thrown as BAD_RESPONSE; a call with no schema got null.
+describe('reading the answer', () => {
+  /** A successful answer whose body fails part-way with `reason`: what fetch gives when the read is cut short. */
+  const cutShort = (reason: unknown, status = 200) =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode('{"success":true,"data":{"ite'));
+          c.error(reason);
+        },
+      }),
+      { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } },
+    );
+  const Page = z.object({ items: z.array(z.unknown()), pagination: z.object({ totalItems: z.number() }) });
+  const quietConsole = () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    logged.mockClear();
+    return logged;
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it('a read cancelled while its answer is read is ABORTED, never a wrong shape, and logs nothing', async () => {
+    const logged = quietConsole();
+    fetchMock.mockResolvedValueOnce(cutShort(new DOMException('This operation was aborted', 'AbortError')));
+    const error = await request(ENDPOINTS.inventory.batches, { query: { estimated: true, limit: 1 }, schema: Page }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 0, code: 'ABORTED' });
+    // Not an outage: never retried, no "can't reach the server"
+    expect((error as ApiError).isUnreachable).toBe(false);
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('a read with no schema is ABORTED too, never resolved as null', async () => {
+    fetchMock.mockResolvedValueOnce(cutShort(new DOMException('This operation was aborted', 'AbortError')));
+    await expect(request(ENDPOINTS.inventory.batches, { query: { estimated: true, limit: 1 } })).rejects.toMatchObject({ status: 0, code: 'ABORTED' });
+  });
+
+  it('a read cancelled with a reason of its own (the signal says so) is ABORTED', async () => {
+    const logged = quietConsole();
+    const ac = new AbortController();
+    const reason = new Error('left the screen');
+    fetchMock.mockImplementationOnce(async () => {
+      ac.abort(reason);
+      return cutShort(reason);
+    });
+    await expect(request(ENDPOINTS.inventory.batches, { query: { estimated: true, limit: 1 }, signal: ac.signal, schema: Page })).rejects.toMatchObject({ status: 0, code: 'ABORTED' });
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('a successful answer cut off by the connection is NETWORK (retried as an outage), never a wrong shape', async () => {
+    const logged = quietConsole();
+    fetchMock.mockResolvedValueOnce(cutShort(new TypeError('network error')));
+    const error = await request(ENDPOINTS.inventory.batches, { query: { estimated: true, limit: 1 }, schema: Page }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ status: 0, code: 'NETWORK' });
+    expect((error as ApiError).isUnreachable).toBe(true);
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('a refusal whose body cannot be read keeps its own status', async () => {
+    fetchMock.mockResolvedValueOnce(cutShort(new TypeError('network error'), 503));
+    await expect(request(ENDPOINTS.inventory.batches, { query: { limit: 1 } })).rejects.toMatchObject({ status: 503, code: 'HTTP_503' });
+    fetchMock.mockResolvedValueOnce(cutShort(new TypeError('network error'), 404));
+    await expect(request(ENDPOINTS.inventory.batches, { query: { limit: 1 } })).rejects.toMatchObject({ status: 404, code: 'HTTP_404' });
+  });
+
+  it('a successful answer that is not JSON stays BAD_RESPONSE', async () => {
+    const logged = quietConsole();
+    fetchMock.mockResolvedValueOnce(new Response('{"success":tru', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await expect(request(ENDPOINTS.inventory.batches, { query: { limit: 1 }, schema: Page })).rejects.toMatchObject({ status: 200, code: 'BAD_RESPONSE' });
+    expect(logged).toHaveBeenCalledTimes(1);
+  });
+
+  it('a well-formed empty page (what staging answers for both books) passes', async () => {
+    fetchMock.mockResolvedValueOnce(ok({ items: [], pagination: { totalItems: 0, totalPages: 1, currentPage: 1, limit: 1, hasNextPage: false, hasPrevPage: false, totalCapped: false }, nextCursor: null }));
+    await expect(request(ENDPOINTS.inventory.batches, { query: { estimated: true, limit: 1 }, schema: Page })).resolves.toEqual({ items: [], pagination: { totalItems: 0 } });
   });
 });

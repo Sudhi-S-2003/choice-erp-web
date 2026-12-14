@@ -1,6 +1,8 @@
 // The names in Tally as a form (release 0.1.0, P6b; tally-sync-service's MappingEditDto): what is typed, what is wrong with it in
 // plain words, and the fields that changed alone (the service takes a partial body).
-import type { ApiTallyMapping, MappingEdit } from '../api/tallyAdmin';
+import { TALLY_OPTIONAL_LEDGER_KEYS, type ApiTallyMapping, type MappingEdit } from '../api/tallyAdmin';
+
+const optionalLedger = (k: string) => (TALLY_OPTIONAL_LEDGER_KEYS as readonly string[]).includes(k);
 
 export interface UnitRow {
   name: string;
@@ -51,7 +53,8 @@ export function mappingProblem(f: MappingForm): string | null {
   const blank = (v: string, max = 100) => !v.trim() || v.trim().length > max;
   if (blank(f.tallyCompany, 200)) return 'Give the company’s name in Tally.';
   if (Object.values(f.voucherTypes).some((v) => blank(v))) return 'Give every voucher type’s name, at most 100 characters.';
-  if (Object.values(f.ledgers).some((v) => blank(v))) return 'Give every ledger’s name, at most 100 characters.';
+  // An optional ledger (the credit note without reference's, D2-52) may stay empty; any name given is checked like the rest
+  if (Object.entries(f.ledgers).some(([k, v]) => (optionalLedger(k) ? v.trim().length > 100 : blank(v)))) return 'Give every ledger’s name, at most 100 characters.';
   for (const [v, what, max] of [
     [f.batch, 'the batch name', 100],
     [f.godown, 'the godown', 100],
@@ -74,7 +77,8 @@ export function mappingProblem(f: MappingForm): string | null {
 
 const changedNames = (now: Record<string, string>, was: Record<string, string>) => {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(now)) if (v.trim() !== (was[k] ?? '')) out[k] = v.trim();
+  // A blank name is never sent (the service refuses one): an optional ledger left empty stays as it is
+  for (const [k, v] of Object.entries(now)) if (v.trim() && v.trim() !== (was[k] ?? '')) out[k] = v.trim();
   return Object.keys(out).length ? out : undefined;
 };
 

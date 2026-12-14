@@ -7,10 +7,11 @@ import { badLinkTargets, inlineText } from '../lib/articleInline';
 
 export const SLUG_RULE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 /**
- * Addresses a guide may not take: the service's own paths under /blogs. The contract names `manage` and `public`; `groups`,
- * `images` and `tags` are added here because GET /blogs/groups (section 9), /blogs/images/:id (11) and /blogs/tags (12) would hide a guide of that name.
+ * Addresses a guide may not take: the service's own paths under /blogs. The contract names `manage` and `public`; `images`
+ * and `tags` are added here because /blogs/images/:id (section 11) and /blogs/tags (12) would hide a guide of that name, as
+ * support-service's RESERVED_SLUGS. (`groups` is free since 0.2.0: the blog's own groups are gone.)
  */
-export const RESERVED_SLUGS: readonly string[] = ['manage', 'public', 'groups', 'images', 'tags'];
+export const RESERVED_SLUGS: readonly string[] = ['manage', 'public', 'images', 'tags'];
 
 export const GUIDE_LIMITS = {
   slug: { min: 3, max: 80 },
@@ -141,8 +142,19 @@ export function bodyProblems(blocks: readonly ArticleBlock[]): BodyProblem[] {
   return out;
 }
 
-/** The id of a heading's anchor from its words: "Rotate a key" → "rotate-a-key". */
-export const anchorOf = (text: string) => slugFromTitle(inlineText(text)).slice(0, 60) || 'section';
+/** Every character an anchor drops: all but letters, their marks (the vowel signs and viramas of Hindi and Malayalam) and digits,
+ * and the zero-width joiners those scripts use. */
+const ANCHOR_DROP = /[^\p{L}\p{M}\p{N}‌‍]+/gu;
+
+/**
+ * The id of a heading's anchor from its words, in any script (0.2.0 part 5-8e, as support's article-body.ts anchorOf): "Rotate a
+ * key" → "rotate-a-key", "खाता कैसे बनाएँ" → "खाता-कैसे-बनाएँ". At most 60 characters; a heading with no letter or digit is "section".
+ */
+export const anchorOf = (text: string) =>
+  Array.from(inlineText(text).normalize('NFC').toLowerCase().replace(ANCHOR_DROP, '-').replace(/^-+|-+$/g, ''))
+    .slice(0, 60)
+    .join('')
+    .replace(/-+$/, '') || 'section';
 
 /** Each block's anchor (headings only; null for the rest), unique in the guide: a second "Steps" is "steps-2". */
 export function headingAnchors(blocks: readonly ArticleBlock[], prefix = ''): (string | null)[] {
@@ -188,9 +200,6 @@ export function wordCount(blocks: readonly ArticleBlock[]): number {
   }, 0);
 }
 
-/** Reading time at 200 words a minute, at least 1 minute (section 11 D). */
-export const readingMinutes = (blocks: readonly ArticleBlock[]) => Math.max(1, Math.round(wordCount(blocks) / 200));
-
 /** A published guide not republished for this many days is marked for review (section 11 E). */
 export const REVIEW_DAYS = 180;
 
@@ -202,19 +211,37 @@ export function needsReview(status: string | null | undefined, lastPublishedAt: 
 }
 
 /**
- * A search result's snippet in parts, the words searched for marked (section 11 B): every word of 3 letters or more in `query`,
- * matched without case. Plain text in, parts out; the screen draws the marked parts in bold as elements (never HTML).
+ * The words of a search to mark in a snippet (0.2.0 part 5-20b): each word of 3 letters or more as typed, its quotes taken off;
+ * a word left out with a minus (`-draft`) and the word `or` are not marked. Longest first, so a longer word wins over a part of it.
+ */
+export function markedWords(query: string): string[] {
+  const words = new Set<string>();
+  for (const raw of query.toLowerCase().split(/\s+/)) {
+    if (raw.startsWith('-')) continue;
+    const w = raw.replace(/^"+|"+$/g, '');
+    if (w.length >= 3 && w !== 'or') words.add(w);
+  }
+  return [...words].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * A search result's snippet in parts, the words searched for marked (section 11 B): the exact words only (0.2.0 part 5-20b),
+ * matched without case and never inside a longer word ("key" marks "key" and "Key", not "keys" or "monkey"), in any script.
+ * The service also finds a word's other forms (5-17 stems); those are left unmarked rather than guessed. Plain text in, parts
+ * out; the screen draws the marked parts in bold as elements (never HTML).
  */
 export function highlightParts(snippet: string, query: string): { text: string; match: boolean }[] {
-  const words = [...new Set(query.toLowerCase().split(/\s+/).filter((w) => w.length >= 3))];
+  const words = markedWords(query);
   if (!snippet) return [];
   if (!words.length) return [{ text: snippet, match: false }];
-  const escaped = words.sort((a, b) => b.length - a.length).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const re = new RegExp(`(${escaped.join('|')})`, 'gi');
+  const escaped = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  // A letter or digit of any script on either side means the match is part of a longer word
+  const re = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${escaped.join('|')})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
+  // split with one capturing group: the odd places are the matches
   return snippet
     .split(re)
-    .filter((t) => t !== '')
-    .map((text) => ({ text, match: words.includes(text.toLowerCase()) }));
+    .map((text, i) => ({ text, match: i % 2 === 1 }))
+    .filter((p) => p.text !== '');
 }
 
 /** A row of the readers' list: a guide, or the small heading before the first guide found only in the text. */

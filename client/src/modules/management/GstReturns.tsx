@@ -3,16 +3,20 @@
 // purchase bills. Read-only: the figures are the service's; what it does not cover, it says.
 // Web 0.1.0 (26 Nov 2026): the GSTR-3B summary, the CSV downloads and the GSTR-2B import (GstExtras.tsx), and the match's
 // status filter (on the server).
-import { AlertTriangle, CheckCircle2, FileUp } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FileUp, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import type { ApiGstr1, ApiGstr2b } from '../../api/compliance';
 import { Badge, Button, MappedBadge, MonthField, Select, Pagination, ResultsRegion, SkeletonMetricGrid, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
 import { usePageState } from '../../hooks/usePager';
 import { useSession } from '../../auth/session';
-import { LIVE } from '../../hooks/useApi';
+import { LIVE, useAction } from '../../hooks/useApi';
+import { invalidateLive } from '../../hooks/liveCache';
+import { isApiError } from '../../api/errors';
+import { toast } from '../../store/toast';
+import { numberPendingLeftOutText } from '../../lib/docNo';
 import { countOf, formatINR } from '../../lib/format';
-import { useQuery } from '@tanstack/react-query';
-import { businessToday, monthOf } from '../../lib/time';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { businessToday, formatInstant, monthOf } from '../../lib/time';
 import { useRouteCan } from '../documents/StatutoryDialogs';
 import { GstDownloads, Gstr2bImportDialog, Gstr3bSection, monthWords } from './GstExtras';
 
@@ -53,7 +57,8 @@ export function GstReturns() {
     retry: false,
     placeholderData: (p) => p,
   });
-  // The match pages on the server (page and limit, no cursor); its summary badges cover every row. Web 0.1.0: filtered by
+  // The match pages on the server (page and limit; past 1,000 lines by cursor, api/paging.ts); its summary badges cover every row.
+  // Web 0.1.0: filtered by
   // status there too, and a month's 2B imported from here
   const [matchStatus, setMatchStatus] = useState('');
   const [importing, setImporting] = useState(false);
@@ -66,6 +71,18 @@ export function GstReturns() {
     retry: false,
     placeholderData: (p) => p,
   });
+  // Match again (0.2.0 step 5-15): the stored match worked out anew against the purchase bills as they are now; the 2B rows stay.
+  // A month with no import, or one imported again meanwhile, is said in plain words; either way the match is read again
+  const qc = useQueryClient();
+  const rematch = useAction(
+    async (p: string) => (await loadLive()).rematchGstr2b(p),
+    (e) => (isApiError(e) && e.code === 'GSTR2B_NOT_IMPORTED' ? `No GSTR-2B is imported for ${monthWords(period)}, so there is nothing to match again. Import it first.` : isApiError(e) && e.code === 'GSTR2B_IMPORT_REPLACED' ? `GSTR-2B for ${monthWords(period)} was imported again meanwhile, so its match is new already. The match on screen is read again.` : null),
+  );
+  const matchAgain = () =>
+    rematch.mutate(period, {
+      onSuccess: (r) => toast.success(`GSTR-2B for ${monthWords(r.period)} matched again at ${formatInstant(r.matchedAt)}.`),
+      onSettled: () => void invalidateLive(qc, 'gstReturns'),
+    });
   if (!company) return <p className="card p-6 text-center text-sm text-slate-600">The GST returns come from the live books.</p>;
   const g = gstr1.data;
   const m = gstr2b.data;
@@ -126,10 +143,38 @@ export function GstReturns() {
                 {g.checks.linesWithoutHsn > 0 && <Badge tone="rose">{countOf(g.checks.linesWithoutHsn, 'line')} without an HSN code</Badge>}
                 {!!g.checks.unitsReportedAsOther?.length && <Badge tone="amber">Reported as OTH (others): {g.checks.unitsReportedAsOther.join(', ')}</Badge>}
                 {g.checks.cancelledInvoicesExcluded > 0 && <Badge>{countOf(g.checks.cancelledInvoicesExcluded, 'cancelled invoice')} left out</Badge>}
+                {numberPendingLeftOutText(g.checks.numberPendingExcluded) && <Badge tone="amber">{numberPendingLeftOutText(g.checks.numberPendingExcluded)}</Badge>}
                 {g.creditNotes.irnPending > 0 && <Badge tone="amber">{countOf(g.creditNotes.irnPending, 'credit note')} waiting for an IRN</Badge>}
                 {g.creditNotes.irnRefused > 0 && <Badge tone="rose">{countOf(g.creditNotes.irnRefused, 'credit note')} refused an IRN</Badge>}
                 <Badge tone="indigo">Total {formatINR(g.totals.invoiceValue)} on {countOf(g.totals.invoiceCount, 'invoice')}</Badge>
               </div>
+              {g.nilRated && g.nilRated.total > 0 && (
+                // Table 8 (D2-52, piece 9e): nil-rated values; a bill of supply is reported here only, not in B2B or B2C
+                <div className="card p-4 text-sm">
+                  <div className="text-xs font-medium text-slate-600">
+                    Nil-rated supplies (Table 8){g.nilRated.billsOfSupply > 0 ? ` · ${countOf(g.nilRated.billsOfSupply, 'bill of supply', 'bills of supply')}` : ''}
+                  </div>
+                  <dl className="mt-2 grid gap-x-6 gap-y-1 tabular-nums sm:grid-cols-2">
+                    {(
+                      [
+                        ['Inter-state, registered buyers', g.nilRated.interRegistered],
+                        ['Intra-state, registered buyers', g.nilRated.intraRegistered],
+                        ['Inter-state, unregistered buyers', g.nilRated.interUnregistered],
+                        ['Intra-state, unregistered buyers', g.nilRated.intraUnregistered],
+                      ] as const
+                    ).map(([label, value]) => (
+                      <div key={label} className="flex items-baseline justify-between gap-3">
+                        <dt className="min-w-0 text-slate-600">{label}</dt>
+                        <dd className="shrink-0 text-slate-900">{formatINR(value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <div className="mt-2 flex justify-between gap-3 border-t border-slate-200 pt-2 font-semibold tabular-nums">
+                    <span>Total</span>
+                    <span>{formatINR(g.nilRated.total)}</span>
+                  </div>
+                </div>
+              )}
               {g.hsn.length > 0 && (
                 // The page scrolls (no box of its own) and the header floats under the top bar; the widths hold the columns
                 // whatever month is shown
@@ -201,6 +246,16 @@ export function GstReturns() {
             </div>
           ) : (
             <div className={cx('space-y-3', gstr2b.isFetching && 'opacity-60')}>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600">
+                <p>
+                  {m.matchedAt ? `Matched at ${formatInstant(m.matchedAt)}` : 'Matched when it was imported'}. A purchase bill entered or corrected since is not in it until it is matched again.
+                </p>
+                {can('POST /compliance/gst/gstr-2b/rematch') && (
+                  <Button size="sm" variant="secondary" offline="pause" busy={rematch.isPending} busyLabel="Matching…" onClick={matchAgain}>
+                    <RefreshCw className="h-4 w-4" /> Match again
+                  </Button>
+                )}
+              </div>
               <div className="flex flex-wrap gap-2">
                 {Object.entries(m.summary).map(([k, s]) => (
                   <Badge key={k} tone={MATCH[k]?.tone ?? 'slate'}>
@@ -221,7 +276,7 @@ export function GstReturns() {
                     </THead>
                     <TBody>
                       {m.items.map((r) => (
-                        <TR key={`${r.supplierGstin}-${r.invoiceNo}`} className="align-top">
+                        <TR key={r.id ?? `${r.supplierGstin}-${r.invoiceNo}`} className="align-top">
                           <TD>
                             <MappedBadge map={MATCH} value={r.status} />
                           </TD>

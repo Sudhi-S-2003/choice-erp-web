@@ -18,6 +18,7 @@ import { Badge, Button, Menu, Modal, SkeletonMetricGrid, Table, TableScroll, TBo
 import { GSTR2B_MAX_ROWS, readGstr2bFile, skippedWords, type Gstr2bFile } from '../../domain/statutory';
 import { LIVE, useAction } from '../../hooks/useApi';
 import { invalidateLive } from '../../hooks/liveCache';
+import { numberPendingLeftOutText } from '../../lib/docNo';
 import { countOf, formatINR } from '../../lib/format';
 import { MONTH_NAMES, formatInstant } from '../../lib/time';
 import { toast } from '../../store/toast';
@@ -118,6 +119,7 @@ export function Gstr3bSection({ period, valid }: { period: string; valid: boolea
             <Heads title="Indicative cash" igst={g.indicativeCash.igst} cgst={g.indicativeCash.cgst} sgst={g.indicativeCash.sgst} tone="amber" note="Output tax less book ITC per head, no cross-use: not the amount payable." />
           </div>
           {g.checks.cancelledInvoicesExcluded > 0 && <Badge>{countOf(g.checks.cancelledInvoicesExcluded, 'cancelled invoice')} left out</Badge>}
+          {numberPendingLeftOutText(g.checks.numberPendingExcluded) && <Badge tone="amber">{numberPendingLeftOutText(g.checks.numberPendingExcluded)}</Badge>}
           {g.interStateToUnregistered.length > 0 && (
             <TableScroll label="Inter-state supplies to unregistered buyers (3.2)" className="card">
               <Table className="min-w-[520px] tabular-nums">

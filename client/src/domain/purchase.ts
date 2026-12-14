@@ -79,6 +79,12 @@ export interface PoView extends Omit<PurchaseOrder, 'lines'> {
   pendingQty: number;
 }
 
+/** A purchase order as a list row (A7, 0.2.0 step 2a-2): the header with how many lines and receiving notes it has, never them. */
+export interface PoRowView extends Omit<PoView, 'lines' | 'grns'> {
+  lineCount: number;
+  grnCount: number;
+}
+
 /** A receiving-note line with its item, what the PO ordered at what rate, and the batches already in that godown. */
 export interface GrnLineView extends GrnLine {
   item: StockItem;

@@ -1,7 +1,8 @@
 // Targeted reports (blueprint Module K): pick a report and a business-day range, read it on screen, download the same
 // figures as CSV. Live, the list is the reports analytics-reporting-service lets this person run (GET /reports), each
-// report answers one numbered page (50 rows by default, at most 100) with totals, cards and the reconciliation over every
-// row, and the CSV is the service's own file (every row). Another report, range or filter opens on page 1.
+// report answers a page at a time (50 rows by default, at most 100; by cursor since 0.2.0 step 2a-2, with the column sorts of its
+// catalogue entry) with totals, cards and the reconciliation over every row on page 1 (kept for the later pages),
+// and the CSV is the service's own file (every row). Another report, range or filter opens on page 1.
 // URL: /reports?report=SALES&from=YYYY-MM-DD&to=YYYY-MM-DD (/purchase/reports for purchase).
 // A2: the collections register and the receivables ageing take &owner=<id>|UNASSIGNED and show totals by owner.
 // A3: the margin report (&by=ITEM|BRAND|CUSTOMER) is for the supervisor, the MD and purchase; the service refuses anyone else.
@@ -11,15 +12,18 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { ReportColumnView, ReportView } from '../../api/analyticsViews';
 import { PageLoadingIndicator, SkeletonMetricGrid, SkeletonTable } from '../../components/LoadingStates';
 import { Pagination } from '../../components/Pagination';
-import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
+import { moreMatches, SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { Badge, Button, EmptyState, PageHeader, ResultsRegion, Segmented, cx, Table, TableScroll, TBody, TD, TFoot, TH, THead, TR } from '../../components/ui';
 import { VirtualList, tableSpacer } from '../../components/VirtualList';
 import { useAnalyticsActions } from '../../hooks/useAnalyticsActions';
-import { useAction, useOwners, useReportCatalog } from '../../hooks/useApi';
-import { useReportPage } from '../../hooks/usePagedLists';
+import { useAction, useReportCatalog } from '../../hooks/useApi';
+import { useOwnerById, useOwnerSearch } from '../../hooks/useOwners';
+import { useFirstPageOf, useReportPage } from '../../hooks/usePagedLists';
+import { useServerList } from '../../hooks/useServerList';
+import { id as idFilter, oneOf, range } from '../../hooks/useListFilters';
+import type { SortDirection } from '../../components/Table';
 import { useReceiptOpener } from '../../hooks/usePurchaseLists';
 import { LoadFailed } from '../../components/messages';
-import { usePageState } from '../../hooks/usePager';
 import { countOf, formatINR, formatQty, countText } from '../../lib/format';
 import { businessToday, formatBusinessDate, formatInstant, nowIso } from '../../lib/time';
 import { periodStart } from '../../domain/dashboard';
@@ -38,7 +42,6 @@ import ClaimsReport from './ClaimsReport';
 /** Possible claims (0.1.0, A10): listed by GET /reports for reports:claims_view, read from its own route. */
 const CLAIMS_REPORT_ID = 'CLAIMS';
 import { isNumericKind, reportCellLayout, reportColumnWidth } from './reportColumns';
-import { stepsOnly } from '../../api/paging';
 import { formatRateBare } from '../../lib/rate';
 
 // The report picker's groups (27 Nov 2026, owner's review: 21 report buttons filled half of the first screen). One picker with
@@ -126,6 +129,12 @@ const EXPIRY_TONE = { Expired: 'rose', 'Near expiry': 'amber', OK: 'emerald' } a
 const expiryTone = (v: unknown) => (v === 'Expired' || v === 'Near expiry' || v === 'OK' ? EXPIRY_TONE[v] : 'slate');
 
 const PAGE_SIZES = [25, 50, 100] as const;
+const NO_FIGURES: ReportView['summary'] = [];
+const NO_NOTES: string[] = [];
+const NO_TOTALS: ReportView['totals'] = {};
+const NO_SORTS: string[] = [];
+/** The report's own filters in the address (the report itself is `?report=`): a change starts it again on page 1. */
+const REPORT_FILTERS = { dates: range('from', 'to'), owner: idFilter('owner'), by: oneOf(['ITEM', 'BRAND', 'CUSTOMER'] as const, 'by') };
 /** Figures shown before "Show all": six fit one row at a laptop's width. */
 const FIGURES_SHOWN = 6;
 /** …and on a phone, where two fit a row. */
@@ -154,20 +163,27 @@ export default function Reports() {
   const meta = available.find((r) => r.id === asked) ?? available[0];
   const showGst = gstAllowed && (asked === 'GST' || (!meta && !listLoading && !listError));
   const id = showGst ? '' : (meta?.id ?? '');
-  const from = params.get('from') ?? periodStart('MTD');
-  const to = params.get('to') ?? today;
+  // The range, the owner and the grouping are the list's filters: a change starts the report again on page 1
+  const reportSorts = useMemo(() => ['', ...(meta?.sortBy ?? [])], [meta]);
+  // 0.2.0 step 2a-2: a page at a time by cursor (useServerList: the cursor, sort and size in the address, under the report's own
+  // keys so another report starts on its page 1); the column sorts are the catalogue's `sortBy`, '' the report's own order
+  const list = useServerList({ filters: REPORT_FILTERS, sorts: reportSorts, sort: { by: '', order: 'desc' }, prefix: id || undefined, pageSizes: PAGE_SIZES, defaultSize: 50 });
+  const from = list.values.dates.from || periodStart('MTD');
+  const to = list.values.dates.to || today;
   const byOwnerReport = id === 'AGEING' || id === 'COLLECTIONS';
-  const owner = byOwnerReport ? (params.get('owner') ?? '') : '';
-  // History: deactivated owners too, marked
-  const { data: ownerData } = useOwners(true);
-  const owners = ownerData?.owners ?? [];
-  // "All collection owners" first, each owner, then "Unassigned" last, as before
+  const owner = byOwnerReport ? list.values.owner : '';
+  // History: deactivated owners too, marked. 0.2.0 9d: searched on the server (the first 50 matching what is typed), never every
+  // owner into the browser; the chosen one is named from its own read (GET /owners?id=)
+  const [ownerText, setOwnerText] = useState('');
+  const ownerSearch = useOwnerSearch(ownerText, byOwnerReport, 'all');
+  const chosenOwner = useOwnerById(owner || null).owner;
+  // "All collection owners" first, each owner of the answer, then "Unassigned" last, as before
   const ownerOptions = useMemo<SelectOption[]>(
-    () => [{ value: '', label: 'All collection owners' }, ...(ownerData?.owners ?? []).map((o) => ({ value: o.id, label: ownerHistoryLabel(o) })), { value: UNASSIGNED, label: 'Unassigned' }],
-    [ownerData],
+    () => [{ value: '', label: 'All collection owners' }, ...(ownerSearch.data?.rows ?? []).map((o) => ({ value: o.id, label: ownerHistoryLabel(o) })), { value: UNASSIGNED, label: 'Unassigned' }],
+    [ownerSearch.data],
   );
-  const asBy = params.get('by');
-  const marginBy: MarginBy = asBy === 'BRAND' || asBy === 'CUSTOMER' ? asBy : 'ITEM';
+  const ownerName = owner === UNASSIGNED ? 'Unassigned' : chosenOwner ? ownerHistoryLabel(chosenOwner) : undefined;
+  const marginBy: MarginBy = list.values.by || 'ITEM';
   // 0.1.0 (A10): Possible claims is its own route and screen (ClaimsReport), so the registry's page is not asked for it
   const claims = id === CLAIMS_REPORT_ID;
   const query = useMemo(
@@ -176,10 +192,18 @@ export default function Reports() {
   );
   // Another report, range, owner or grouping: back to page 1
   const queryKey = JSON.stringify(query);
-  const pager = usePageState(queryKey, 50);
-  const { data: loaded, error, isFetching, isPlaceholderData } = useReportPage(query, pager.page, pager.pageSize);
+  const { data: loaded, error, isFetching, isPlaceholderData } = useReportPage(query, list.query);
   // A report from another choice lingers on screen while the new one loads: only this one's rows are shown
   const report = loaded?.id === id ? loaded : undefined;
+  // Page 1's totals, cards, notes, owners and reconciliation cover every row; a page read by cursor carries none, so page 1's are kept
+  const kept = useFirstPageOf(report?.headIncluded && !isPlaceholderData ? report : undefined, `${queryKey}|${list.resetKey}`);
+  const head = report?.headIncluded ? report : kept;
+  const summary = head?.summary ?? NO_FIGURES;
+  const reconciliation = head?.reconciliation ?? null;
+  const byOwner = head?.byOwner ?? null;
+  const notes = head?.notes ?? NO_NOTES;
+  // Page 1's count, said by page 1 or kept from it (a page read by cursor counts nothing)
+  const totalRows = head?.totalRows ?? null;
   const refreshing = !!report && isFetching;
   // The cards and totals belong to the range and filters they were read for: while another range loads they dim (a page
   // turn keeps them, they cover every row)
@@ -213,6 +237,8 @@ export default function Reports() {
     setParams(
       (p) => {
         const q = new URLSearchParams(p);
+        // Another report: the one left keeps no page, sort or size in the address (its own keys, `<report>.cursor` …)
+        if (next.report !== undefined && next.report !== id) for (const k of [...q.keys()]) if (id && k.startsWith(`${id}.`)) q.delete(k);
         Object.entries(next).forEach(([k, v]) => q.set(k, v));
         return q;
       },
@@ -273,29 +299,25 @@ export default function Reports() {
   return (
     <div className="space-y-5">
       <ReportHeader picker={picker} description={meta.description}>
-        {byOwnerReport && owners.length > 0 && (
+        {byOwnerReport && (
           <SearchSelect
             ariaLabel="Collection owner"
             className="h-10 w-auto min-w-[12rem] max-w-[18rem] py-0 text-sm"
             value={owner}
             options={ownerOptions}
-            onChange={(v) => {
-              setParams(
-                (p) => {
-                  const q = new URLSearchParams(p);
-                  if (v) q.set('owner', v);
-                  else q.delete('owner');
-                  return q;
-                },
-                { replace: true },
-              );
-            }}
+            search
+            searchPlaceholder="Owner name or Tally group"
+            onSearch={setOwnerText}
+            loading={ownerSearch.isFetching}
+            more={moreMatches(ownerOptions.length - 2, ownerSearch.data?.total, ownerSearch.data?.capped)}
+            selectedLabel={ownerName}
+            onChange={(v) => list.set('owner', v)}
           />
         )}
         {id === 'MARGIN' && (
           <Segmented<MarginBy>
             value={marginBy}
-            onChange={(v) => set({ by: v })}
+            onChange={(v) => list.set('by', v)}
             options={[
               { value: 'ITEM', label: 'By item' },
               { value: 'BRAND', label: 'By brand' },
@@ -322,7 +344,7 @@ export default function Reports() {
               presets={REPORT_PRESETS}
               clearable={false}
               className="h-10 w-full text-sm sm:w-[15.5rem]"
-              onChange={(r) => set({ from: r.from || from, to: r.to || to })}
+              onChange={(r) => list.set('dates', { from: r.from || from, to: r.to || to })}
             />
           </div>
         )}
@@ -342,7 +364,7 @@ export default function Reports() {
             {/* The figures in one row where they fit (four to six at a laptop's width), two a row on a phone: the table starts on
                 the first screen */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]">
-              {(allFigures ? report.summary : report.summary.slice(0, FIGURES_SHOWN)).map((s, n) => (
+              {(allFigures ? summary : summary.slice(0, FIGURES_SHOWN)).map((s, n) => (
                 // On a phone the first two only until "Show all" (29 Nov 2026: six tiles in three rows put the rows below the fold)
                 <div key={s.label} className={cx('card px-4 py-3', !allFigures && n >= FIGURES_PHONE && 'max-sm:hidden')}>
                   <div className="text-xs font-medium text-slate-600">{s.label}</div>
@@ -357,81 +379,80 @@ export default function Reports() {
               ))}
             </div>
             {/* "Show all": on a phone past two figures, from 640 px past six */}
-            {report.summary.length > FIGURES_PHONE && (
+            {summary.length > FIGURES_PHONE && (
               <button
                 type="button"
                 onClick={() => setAllFigures((v) => !v)}
                 aria-expanded={allFigures}
                 className={cx(
                   '-mt-1 inline-flex min-h-[36px] items-center px-1 text-sm font-semibold text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px]',
-                  !allFigures && report.summary.length <= FIGURES_SHOWN && 'sm:hidden',
+                  !allFigures && summary.length <= FIGURES_SHOWN && 'sm:hidden',
                 )}
               >
-                {allFigures ? 'Show fewer figures' : `Show all ${report.summary.length} figures`}
+                {allFigures ? 'Show fewer figures' : `Show all ${summary.length} figures`}
               </button>
             )}
-            {report.reconciliation && (
-              <p className={cx('flex items-center gap-1.5 text-xs', report.reconciliation.ok ? 'text-emerald-700' : 'font-semibold text-rose-700')}>
-                {report.reconciliation.ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <AlertTriangle className="h-3.5 w-3.5" />}
-                {report.reconciliation.label}: {report.reconciliation.ok ? 'adds up' : `off by ${formatINR(report.reconciliation.difference)}`}
+            {reconciliation && (
+              <p className={cx('flex items-center gap-1.5 text-xs', reconciliation.ok ? 'text-emerald-700' : 'font-semibold text-rose-700')}>
+                {reconciliation.ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <AlertTriangle className="h-3.5 w-3.5" />}
+                {reconciliation.label}: {reconciliation.ok ? 'adds up' : `off by ${formatINR(reconciliation.difference)}`}
               </p>
             )}
             <div className="relative">
               <PageLoadingIndicator active={refreshing} />
-              {report.totalRows > pager.pageSize && (
+              {totalRows !== null && totalRows > list.pageSize && (
                 <p className="mb-2 px-1 text-xs text-slate-600">
-                  {countText(report.totalRows, report.capped)} rows, a page at a time; the cards, the totals row and the CSV cover all of them.
+                  {countText(totalRows, head?.capped)} rows, a page at a time; the cards, the totals row and the CSV cover all of them.
                 </p>
               )}
-              <ReportTable report={report} page={pager.page} snapshot={!!meta.snapshot} />
-              <Pagination
-                page={pager.page}
-                pageSize={pager.pageSize}
-                total={report.totalRows}
-                more={report.capped}
-                stepOnly={stepsOnly(report.totalRows)}
-                onPageChange={pager.setPage}
-                onPageSizeChange={pager.setPageSize}
-                pageSizeOptions={PAGE_SIZES}
-                noun="rows"
-                loading={refreshing}
+              <ReportTable
+                report={report}
+                page={list.page}
+                snapshot={!!meta.snapshot}
+                totals={head?.totals ?? NO_TOTALS}
+                totalRows={totalRows}
+                empty={list.page === 1 && report.rows.length === 0}
+                sorts={meta.sortBy ?? NO_SORTS}
+                sortOf={list.sortOf}
+                onSort={list.onSort}
               />
+              <Pagination {...list.bar({ rows: report.rows, total: report.totalRows, capped: report.capped, nextCursor: report.nextCursor }, refreshing)} noun="rows" />
             </div>
-            {report.byOwner?.capped && <p className="px-1 text-xs text-slate-600">More collection owners than these: their totals are not listed.</p>}
-            {report.byOwner && (
+            {byOwner?.capped && <p className="px-1 text-xs text-slate-600">More collection owners than these: their totals are not listed.</p>}
+            {byOwner && (
               <TableScroll label="Report rows" className="card">
                 <Table className="min-w-[600px]">
                   <THead>
                     <TH>Totals by collection owner</TH>
-                    <TH align="right" width="7rem">{report.byOwner.labels[0]}</TH>
-                    <TH align="right" width="9.5rem">{report.byOwner.labels[1]}</TH>
-                    {report.byOwner.labels[2] && (
+                    <TH align="right" width="7rem">{byOwner.labels[0]}</TH>
+                    <TH align="right" width="9.5rem">{byOwner.labels[1]}</TH>
+                    {byOwner.labels[2] && (
                       <TH align="right" width="9.5rem">
-                        {report.byOwner.labels[2]}
+                        {byOwner.labels[2]}
                       </TH>
                     )}
                   </THead>
                   <TBody className="tabular-nums">
-                    {report.byOwner.rows.map((o) => (
+                    {byOwner.rows.map((o) => (
                       <TR key={o.owner}>
                         <TD className="break-words font-medium text-slate-900">{o.owner}</TD>
                         <TD numeric>{o.count}</TD>
                         <TD numeric className="font-semibold">{formatINR(o.amount)}</TD>
-                        {report.byOwner!.labels[2] && <TD numeric className={cx((o.overdue ?? 0) > 0 && 'text-rose-700')}>{formatINR(o.overdue ?? 0)}</TD>}
+                        {byOwner!.labels[2] && <TD numeric className={cx((o.overdue ?? 0) > 0 && 'text-rose-700')}>{formatINR(o.overdue ?? 0)}</TD>}
                       </TR>
                     ))}
                   </TBody>
                 </Table>
               </TableScroll>
             )}
-            {report.notes.length > 0 && (
+            {notes.length > 0 && (
               <ul className="space-y-1 px-1 text-xs text-slate-600">
-                {report.notes.map((n) => (
+                {notes.map((n) => (
                   <li key={n}>· {n}</li>
                 ))}
                 <li>
                   · The CSV also carries {report.columns.filter((c) => c.csvOnly).map((c) => c.label.toLowerCase()).join(', ') || 'the same columns'}, and a totals row
-                  {report.byOwner ? ', then the totals by collection owner' : ''}.
+                  {byOwner ? ', then the totals by collection owner' : ''}.
                 </li>
               </ul>
             )}
@@ -444,7 +465,30 @@ export default function Reports() {
   );
 }
 
-function ReportTable({ report, page, snapshot }: { report: ReportView; page: number; snapshot: boolean }) {
+function ReportTable({
+  report,
+  page,
+  snapshot,
+  totals,
+  totalRows,
+  empty,
+  sorts,
+  sortOf,
+  onSort,
+}: {
+  report: ReportView;
+  page: number;
+  snapshot: boolean;
+  /** Page 1's totals over every row (kept on the pages read by cursor). */
+  totals: ReportView['totals'];
+  totalRows: number | null;
+  /** Page 1 with no row. */
+  empty: boolean;
+  /** The column keys the report sorts by. */
+  sorts: readonly string[];
+  sortOf: (key: string) => SortDirection;
+  onSort: (key: string) => void;
+}) {
   const navigate = useNavigate();
   const actor = useActor();
   const [orderId, setOrderId] = useState<string | null>(null);
@@ -477,7 +521,7 @@ function ReportTable({ report, page, snapshot }: { report: ReportView; page: num
       case 'COLLECTIONS':
         if (key === 'receiptNo') {
           if (r.orderId) return order;
-          return r.receiptId && may(DESK_ACCESS.receiptsView) ? () => receipts.open({ id: String(r.receiptId), customerId: r.customerId ? String(r.customerId) : null, at: r.date ? String(r.date) : null }) : null;
+          return r.receiptId && may(DESK_ACCESS.receiptsView) ? () => receipts.open({ id: String(r.receiptId) }) : null;
         }
         if (key === 'customer') return customer;
         return key === 'against' ? order : null;
@@ -503,7 +547,7 @@ function ReportTable({ report, page, snapshot }: { report: ReportView; page: num
     }
   };
 
-  if (report.totalRows === 0) {
+  if (empty) {
     return (
       <EmptyState
         icon={FileSpreadsheet}
@@ -526,7 +570,7 @@ function ReportTable({ report, page, snapshot }: { report: ReportView; page: num
         <Table className="min-w-[960px]" widths={columns.map(reportColumnWidth)}>
           <THead>
             {columns.map((c) => (
-              <TH key={c.key} align={numeric(c.kind) ? 'right' : undefined}>
+              <TH key={c.key} align={numeric(c.kind) ? 'right' : undefined} {...(sorts.includes(c.key) && { sort: sortOf(c.key), onSort: () => onSort(c.key) })}>
                 {c.label}
               </TH>
             ))}
@@ -555,11 +599,11 @@ function ReportTable({ report, page, snapshot }: { report: ReportView; page: num
               )}
             </VirtualList>
           </TBody>
-          {Object.keys(report.totals).length > 0 && (
+          {Object.keys(totals).length > 0 && (
             <TFoot className="tabular-nums">
               {columns.map((c, i) => (
                 <TD key={c.key} numeric={numeric(c.kind)}>
-                  {i === 0 ? `Total · ${countOf(report.totalRows, 'row')}` : c.total ? cell(c.kind, report.totals[c.key] ?? 0, {}) : ''}
+                  {i === 0 ? (totalRows === null ? 'Total' : `Total · ${countOf(totalRows, 'row')}`) : c.total ? cell(c.kind, totals[c.key] ?? 0, {}) : ''}
                 </TD>
               ))}
             </TFoot>

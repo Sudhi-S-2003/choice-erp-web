@@ -8,22 +8,24 @@ import { allows, heldByName } from '../auth/can';
 import { useSession } from '../auth/session';
 import { Menu, type MenuItem } from '../components/Menu';
 import { NotificationBell } from '../components/NotificationBell';
+import { RefreshButton } from '../components/RefreshButton';
 import { Tooltip } from '../components/Tooltip';
 import { Avatar, cx } from '../components/ui';
+import { FrameReads } from '../hooks/readScope';
+import { useScreenRefresh, type ScreenRefresh } from '../hooks/useScreenRefresh';
 import { okToDiscardChanges } from '../hooks/useUnsavedGuard';
 import { okToSignOutWithUnsynced } from '../store/outbox';
 import { activeKeysSnapshot, type Binding } from '../keyboard/engine';
-import { KEYS, type KeyId } from '../keyboard/keys';
+import { KEYS, keyHint, type KeyId } from '../keyboard/keys';
 import { useKeys } from '../keyboard/useKeys';
 import { toast } from '../store/toast';
 import { companyName } from './companies';
 import { HelpOverlay } from './HelpOverlay';
 import { PickerDialog, type PickItem } from './PickerDialog';
 import { allowedDesk, desksFor, VOUCHER_SCREENS } from '../auth/desks';
-import { mayOpen, screensFor } from './screens';
-import { deskNav, homeEntry, NO_COUNTS, PHONE_NAV, useDeskEntry, type PhoneDesk } from '../layouts/deskNav';
-import type { Permission } from '../auth/permissions.generated';
-import { ROUTES, type RouteKey } from '../auth/routes.generated';
+import { mayOpen } from './screens';
+import { homeEntry, useDeskEntry } from '../layouts/deskNav';
+import { pickItemsOf, screenCatalogue, searchScreens } from './screenSearch';
 
 const VOUCHER_KEYS = (Object.keys(KEYS) as KeyId[]).filter((id) => KEYS[id].group === 'Vouchers' && id !== 'allVouchers');
 
@@ -31,6 +33,8 @@ export interface ShellCommands {
   openPicker: (kind: 'goTo' | 'switchTo' | 'book') => void;
   switchRole: (code: string, name: string) => Promise<void>;
   signOutSafely: () => Promise<void>;
+  /** Refresh this screen: the top bar's button, its key, and a command in Go To. */
+  screen: ScreenRefresh;
   /** Go To, the book list and the key help: render once, anywhere in the frame. */
   dialogs: ReactNode;
 }
@@ -43,20 +47,15 @@ export function useShellCommands(): ShellCommands {
   const setActingRole = useSession((s) => s.setActingRole);
   const signOut = useSession((s) => s.signOut);
   const navigate = useNavigate();
+  const screen = useScreenRefresh();
+  const { offered: refreshOffered, refresh: refreshNow } = screen;
 
-  const screens = useMemo(() => screensFor(permissions), [permissions]);
   const desks = useMemo(() => desksFor(permissions), [permissions]);
   const entryOf = useDeskEntry();
-  // Every page inside the desks the person may open, from the desks' own menus (layouts/deskNav.tsx), so Go To and F10
-  // reach "Cash & stock approvals" or "Write-offs" as they reach the main screens. Each page once, under its desk.
-  const deskPages = useMemo(() => {
-    const checks = { allows: (rule: readonly Permission[]) => allows(permissions, rule), byName: (rule: readonly Permission[]) => rule.some((p) => heldByName(permissions, p)), reads: (route: RouteKey) => allows(permissions, ROUTES[route].anyOf) };
-    const pages = deskNav('billing', checks, NO_COUNTS).flatMap((g) => g.items.map((i) => ({ to: i.to, label: i.label, group: g.title })));
-    for (const d of desks)
-      if (d.phone && d.key in PHONE_NAV)
-        pages.push(...PHONE_NAV[d.key as PhoneDesk].filter((p) => p.reads.some((r) => checks.reads(r))).map((p) => ({ to: p.to, label: p.label, group: d.label })));
-    return pages;
-  }, [permissions, desks]);
+  // Every screen the person may open, from the one catalogue the phone's More screens searches too (./screenSearch.ts): the
+  // main screens, every page of the desks' menus ("Cash & stock approvals", "Write-offs") and, once something is typed, their
+  // parts (Rules & settings › Godowns, Tally sync › Night check). Each address once.
+  const catalogue = useMemo(() => screenCatalogue(permissions), [permissions]);
   const [picker, setPicker] = useState<null | 'goTo' | 'switchTo' | 'book'>(null);
   const [helpIds, setHelpIds] = useState<readonly KeyId[] | null>(null);
 
@@ -117,6 +116,8 @@ export function useShellCommands(): ShellCommands {
           else toast.info(`You work in one book: ${activeCompany ? companyName(activeCompany) : ''}.`, { key: 'book' });
         },
       },
+      // Only where the button is, so F1 does not list it on a page that makes a new record
+      ...(refreshOffered ? [{ id: 'refresh' as const, run: () => void refreshNow() }] : []),
       { id: 'help', run: () => setHelpIds(activeKeysSnapshot().map((k) => k.id)) },
       {
         id: 'back',
@@ -129,28 +130,27 @@ export function useShellCommands(): ShellCommands {
       { id: 'closeScreen', run: () => navigate(homeEntry(permissions)) },
       ...VOUCHER_KEYS.map(voucher),
     ];
-  }, [me, activeCompany, permissions, navigate]);
+  }, [me, activeCompany, permissions, navigate, refreshOffered, refreshNow]);
   // At the bottom of the key stack: a screen's own use of a key (F4 submit, Ctrl+K customer) always wins, on a reload too
   useKeys('Everywhere', bindings, true, true);
 
   const pickItems = useMemo<PickItem[]>(() => {
     if (picker === 'book') return (me?.companies ?? []).map((code) => ({ key: code, label: companyName(code), hint: code, current: code === activeCompany, onSelect: () => void switchBook(code) }));
     const replace = picker === 'switchTo';
-    const items: PickItem[] = screens.map((s) => ({ key: s.key, label: s.label, group: s.group, keywords: s.keywords, onSelect: () => navigate(s.route, { replace }) }));
+    // The main screens first, then the desks, then the desks' pages and (typed) their parts, as before
+    const open = (to: string) => navigate(to, { replace });
+    const items: PickItem[] = pickItemsOf(catalogue.filter((e) => e.kind === 'screen'), open);
     for (const d of desks) items.push({ key: `desk-${d.key}`, label: d.label, group: 'Desk', keywords: 'desk', onSelect: () => navigate(entryOf(d), { replace, state: { desk: d.key } }) });
-    const listed = new Set(screens.map((s) => s.route));
-    for (const p of deskPages) {
-      if (listed.has(p.to)) continue;
-      listed.add(p.to);
-      items.push({ key: `page-${p.to}`, label: p.label, group: p.group, onSelect: () => navigate(p.to, { replace }) });
-    }
+    // Before the desks' pages, so "refresh" and Enter does it (a part of Price lists answers to the word too)
+    if (refreshOffered) items.push({ key: 'cmd-refresh', label: 'Refresh this screen', hint: keyHint('refresh'), group: 'Command', keywords: 'reload update read again latest', onSelect: () => void refreshNow() });
+    items.push(...pickItemsOf(catalogue.filter((e) => e.kind !== 'screen'), open));
     if ((me?.companies.length ?? 0) > 1) items.push({ key: 'cmd-book', label: 'Switch book', group: 'Command', keywords: 'company ctl fs f3', onSelect: () => setPicker('book') });
     for (const r of me?.roles ?? []) {
       if (r.code !== me?.actingRole) items.push({ key: `cmd-role-${r.code}`, label: `Act as ${r.name}`, group: 'Command', keywords: 'role switch acting', onSelect: () => void switchRole(r.code, r.name) });
     }
     items.push({ key: 'cmd-out', label: 'Sign out', group: 'Command', keywords: 'log out logout exit', onSelect: () => void signOutSafely() });
     return items;
-  }, [picker, me, activeCompany, screens, desks, deskPages, navigate, switchBook, switchRole, signOutSafely, entryOf]);
+  }, [picker, me, activeCompany, catalogue, desks, navigate, switchBook, switchRole, signOutSafely, entryOf, refreshOffered, refreshNow]);
 
   const closePicker = useCallback(() => setPicker(null), []);
   const closeHelp = useCallback(() => setHelpIds(null), []);
@@ -165,15 +165,16 @@ export function useShellCommands(): ShellCommands {
         items={pickItems}
         onClose={closePicker}
         footnote={picker === 'book' ? undefined : 'Enter opens it. Esc closes.'}
+        search={picker === 'book' ? undefined : searchScreens}
       />
       <HelpOverlay open={helpIds !== null} ids={helpIds ?? []} onClose={closeHelp} />
     </>
   );
 
-  return { openPicker: setPicker, switchRole, signOutSafely, dialogs };
+  return { openPicker: setPicker, switchRole, signOutSafely, screen, dialogs };
 }
 
-/** The right of the top bar: the book (F3), the acting role, the account menu. `compact` for the desks' 48 px bar. */
+/** The right of the top bar: Refresh, the bell, the book (F3), the acting role, the account menu. `compact` for the desks' 48 px bar. */
 export function TopBarControls({ shell, compact = false }: { shell: ShellCommands; compact?: boolean }) {
   const me = useSession((s) => s.me);
   const activeCompany = useSession((s) => s.activeCompany);
@@ -200,11 +201,16 @@ export function TopBarControls({ shell, compact = false }: { shell: ShellCommand
     { key: 'guides', label: 'Blog', text: 'Blog', hint: 'Posts from the office: how-tos, news and updates', icon: <BookOpen className="h-4 w-4" />, onSelect: () => navigate('/blogs') },
     { key: 'sep', kind: 'separator', label: '' },
     { key: 'out', label: 'Sign out', text: 'Sign out', icon: <LogOut className="h-4 w-4" />, onSelect: () => void shell.signOutSafely() },
+    // The version left this menu on 13 Dec 2026 (owner: a menu holds actions): the copyright and version are the quiet
+    // about line in the sidebars' foot and at the foot of My account (components/AboutLine.tsx)
   ];
 
   return (
     <div className="flex items-center gap-1 sm:gap-2">
-      <NotificationBell compact={compact} />
+      <RefreshButton screen={shell.screen} compact={compact} />
+      <FrameReads>
+        <NotificationBell compact={compact} />
+      </FrameReads>
       <Tooltip content={me.companies.length > 1 ? `Switch book (F3). Now: ${activeCompany ? companyName(activeCompany) : ''}` : activeCompany ? companyName(activeCompany) : null} side="bottom">
         <button
           type="button"

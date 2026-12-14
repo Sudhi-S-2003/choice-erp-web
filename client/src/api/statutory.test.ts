@@ -5,6 +5,7 @@ import { setConfigForTests } from '../config';
 import { configureClient } from './client';
 import { BOM } from '../lib/csv';
 import { forgetPages } from './paging';
+import { LIST_WORDS } from './errors';
 import {
   cancelEInvoice,
   cancelEwayBill,
@@ -14,9 +15,11 @@ import {
   getGstr2bMatch,
   getGstr3bSummary,
   importGstr2b,
+  rematchGstr2b,
   listEInvoiceQueue,
   listEInvoices,
   listEwayBills,
+  listEwayQueue,
   updateEwayVehicle,
 } from './compliance';
 
@@ -74,6 +77,19 @@ describe('the registers', () => {
     expect(r.items[0].attempts).toBe(6);
   });
 
+
+  it('never sends a sort on the registers or the queues; a refused pair reads in plain words (0.2.0 step 5-15)', async () => {
+    answer(page([]));
+    await listEInvoiceQueue({ search: 'CTL', status: 'FAILED', from: '2026-11-01', to: '2026-11-26' }, { page: 1, limit: 25 });
+    answer(page([]));
+    await listEwayQueue({ search: 'KL07', from: '2026-11-01' }, { page: 1, limit: 25 });
+    expect([0, 1].map((c) => [urlOf(c).searchParams.has('sortBy'), urlOf(c).searchParams.has('sortOrder')])).toEqual([
+      [false, false],
+      [false, false],
+    ]);
+    refuse(400, 'SORT_NOT_SUPPORTED', 'Sort docNo is not supported with these filters');
+    await expect(listEwayQueue({ status: 'FAILED' }, { page: 1, limit: 25 })).rejects.toThrow(LIST_WORDS.SORT_NOT_SUPPORTED);
+  });
   it('sends the validity dates of the e-Way Bill register', async () => {
     answer(page([eway]));
     await listEwayBills({ validFrom: '2026-11-26', validTo: '2026-11-27' }, { page: 1, limit: 25 });
@@ -147,6 +163,24 @@ describe('GST', () => {
     expect(urlOf().searchParams.get('status')).toBe('VALUE_MISMATCH');
   });
 
+
+  it('reads the match line ids, matchedAt and the cursor (0.2.0 step 5-15)', async () => {
+    const line = { id: 'l1', status: 'MATCHED', supplierGstin: '32ABCDE1234F1Z5', supplierName: 'S', invoiceNo: 'S1', invoiceDate: '2026-11-02', billRef: 'PB/1', portal: { taxable: 100, tax: 18 }, books: { taxable: 100, tax: 18 }, difference: { taxable: 0, tax: 0 } };
+    answer({ items: [line], pagination: page([line]).pagination, nextCursor: 'c1', period: '2026-11', imported: true, importedAt: '2026-11-26T05:00:00.000Z', matchedAt: '2026-11-27T05:00:00.000Z', summary: {}, notCovered: [] });
+    const m = await getGstr2bMatch('2026-11', undefined, { page: 1, limit: 25 });
+    expect([m.items[0].id, m.matchedAt, m.nextCursor]).toEqual(['l1', '2026-11-27T05:00:00.000Z', 'c1']);
+  });
+
+  it('matches a month again, and says plainly when it has no import or was imported again', async () => {
+    answer({ companyId: 'CTL', period: '2026-11', matchedAt: '2026-11-28T05:00:00.000Z', summary: { MATCHED: { count: 1, taxable: 100, tax: 18 } } });
+    const r = await rematchGstr2b('2026-11');
+    expect([urlOf().pathname, init().method, sent()]).toEqual(['/api/compliance/gst/gstr-2b/rematch', 'POST', { period: '2026-11' }]);
+    expect(r.matchedAt).toBe('2026-11-28T05:00:00.000Z');
+    refuse(404, 'GSTR2B_NOT_IMPORTED', 'No GSTR-2B is imported for 2026-10');
+    await expect(rematchGstr2b('2026-10')).rejects.toMatchObject({ code: 'GSTR2B_NOT_IMPORTED', status: 404 });
+    refuse(409, 'GSTR2B_IMPORT_REPLACED', 'GSTR-2B for 2026-11 was imported again meanwhile');
+    await expect(rematchGstr2b('2026-11')).rejects.toMatchObject({ code: 'GSTR2B_IMPORT_REPLACED', status: 409 });
+  });
   it('downloads a GSTR-1 section and imports the 2B rows', async () => {
     fetchMock.mockResolvedValueOnce(new Response(`${BOM}a,b\n`, { status: 200, headers: { 'Content-Type': 'text/csv', 'Content-Disposition': 'attachment; filename="GSTR1-B2B-CTL-2026-11.csv"' } }));
     const file = await downloadGstr1Csv('2026-11', 'B2B');

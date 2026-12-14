@@ -7,11 +7,12 @@ import type { ApiSupervisorCount, listSchedulePage } from '../api/approvals';
 import type { ApiCountSheet, CountSheetFilter } from '../api/inventory';
 import type { ApiCreditAllowancePage, CreditAllowanceView } from '../api/creditAllowances';
 import type { AllowanceFilters } from '../domain/creditAllowance';
-import type { ApiStockDoc } from '../api/inventory';
+import type { ApiStockDocPage } from '../api/inventory';
 import { toStockDoc } from '../api/inventoryViews';
-import type { ApiBill } from '../api/procurement';
+import type { ApiBillPage, BillSort } from '../api/procurement';
+import { cursorPageOf, type CursorPageOf, type ServerListQuery } from './useServerList';
 import { toBillView } from '../api/procurementViews';
-import type { ApiPriceListPage, ApiWmLinkPage, WmShow } from '../api/settings';
+import type { ApiPriceListPage, ApiWmLinkPage, PriceListSort, WmShow, WmSort } from '../api/settings';
 import type { BillList, StockDocList } from '../domain/answers';
 import type { PriceListQuery } from '../domain/pricing';
 import type { CountView } from '../domain/stocktake';
@@ -28,40 +29,49 @@ const limitOf = (n: number) => Math.min(Math.max(1, n), 100);
  * GET /stock-docs (stock_doc:view), one page of one status, newest first. The value at
  * cost comes back only with pricing:cost_view; a role switch empties the cache, so no role is needed in the key.
  */
-export const useStockDocPage = (q: { page: number; limit: number; status: 'AWAITING_APPROVAL'; actorId: string }) =>
-  useSourced<PageOf<StockDocList[number]>, { items: ApiStockDoc[]; total: number; capped?: boolean }>({
+export const useStockDocPage = (q: ServerListQuery<'createdAt'> & { status: 'AWAITING_APPROVAL'; actorId: string }) =>
+  useSourced<CursorPageOf<StockDocList[number]>, ApiStockDocPage>({
     route: 'GET /stock-docs',
-    key: ['stock-docs-page', q.status, q.page, q.limit, q.actorId],
-    live: async (b, signal) => {
-      const r = await b.listStockDocs({ page: q.page, limit: limitOf(q.limit), status: q.status, sortBy: 'createdAt', sortOrder: 'desc' }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
-    adapt: (r) => ({ rows: r.items.map(toStockDoc), total: r.total, capped: r.capped }),
+    key: ['stock-docs-page', q.status, q.sortOrder, q.cursor ?? '', q.limit, q.actorId],
+    live: (b, signal) => b.listStockDocs({ cursor: q.cursor || undefined, limit: limitOf(q.limit), status: q.status, sortBy: 'createdAt', sortOrder: q.sortOrder }, signal),
+    adapt: (r) => cursorPageOf(r, toStockDoc),
     keepPrevious: true,
   });
 
-/** GET /payables/bills, one page of one status (AWAITING_ACCEPTANCE: a difference waiting for the supervisor). */
-export const useSupplierBillPage = (q: { page: number; limit: number; status: 'AWAITING_ACCEPTANCE' }) =>
-  useSourced<PageOf<BillList[number]>, { items: ApiBill[]; total: number; capped?: boolean }>({
+/**
+ * GET /payables/bills, one page of one status by cursor (AWAITING_ACCEPTANCE: a difference waiting for the supervisor), in the
+ * sort asked for (createdAt, billDate or dueDate: no dates, so each is served).
+ */
+export const useSupplierBillPage = (q: ServerListQuery<BillSort> & { status: 'AWAITING_ACCEPTANCE' }) =>
+  useSourced<CursorPageOf<BillList[number]>, ApiBillPage>({
     route: 'GET /payables/bills',
-    key: ['supplier-bills-page', q.status, q.page, q.limit],
-    live: async (b, signal) => {
-      const r = await b.listBillPage({ page: q.page, limit: limitOf(q.limit), status: q.status }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
+    key: ['supplier-bills-page', q.status, q.sortBy, q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listBillPage({ cursor: q.cursor, limit: limitOf(q.limit), sortBy: q.sortBy, sortOrder: q.sortOrder, status: q.status }, signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: r.items.map((x) => toBillView(x, lookups)), total: r.total, capped: r.capped }),
+    adapt: (r, lookups) => cursorPageOf(r, (x) => toBillView(x, lookups)),
     keepPrevious: true,
   });
 
-/** The price lists, one page: the tiles' figures are the whole book's; `matching` counts the items the filters hold. */
-export type PriceListPageView = PriceListsView & { matching: number };
+/**
+ * The price lists, one page by cursor (0.2.0 step 2a-2): `total` is page 1's count of the items the filters hold (null by
+ * cursor: useServerList's `count` remembers it); `tiles` are page 1's figures of the whole book, null on a later page (the
+ * screen reads them from page 1's answer, usePriceListPage with no cursor).
+ */
+export interface PriceListPageView extends CursorPageOf<PriceListsView['rows'][number]> {
+  date: string;
+  levels: PriceListsView['levels'];
+  /** Every item, and per list the items with no price in force (the tiles and the "No price on" choices). */
+  tiles: { items: number; blank: NonNullable<PriceListsView['blank']> } | null;
+}
 
-/** GET /inventory/price-lists (pricing:view), one page by name with the search and filters sent to the service. */
-export const usePriceListPage = (q: PriceListQuery, page: number, limit: number) =>
+/**
+ * GET /inventory/price-lists (pricing:view), one page by cursor in a served order (name or SKU), with the search and filters
+ * sent to the service. With no cursor it is page 1, the same cached answer whichever screen part asks (`enabled` false: not asked).
+ */
+export const usePriceListPage = (q: PriceListQuery & ServerListQuery<PriceListSort>, enabled = true) =>
   useSourced<PriceListPageView, ApiPriceListPage>({
     route: 'GET /inventory/price-lists',
-    key: ['price-lists', 'page', q, page, limit],
+    key: ['price-lists', 'page', q.search?.trim() ?? '', q.brandId ?? '', q.categoryId ?? '', q.blankOn ?? '', q.sortBy, q.sortOrder, q.cursor ?? '', limitOf(q.limit)],
     live: (b, signal) =>
       b.listPriceListPage(
         {
@@ -69,26 +79,50 @@ export const usePriceListPage = (q: PriceListQuery, page: number, limit: number)
           brandId: q.brandId || undefined,
           categoryId: q.categoryId || undefined,
           blankOn: q.blankOn,
-          page,
-          limit: limitOf(limit),
+          cursor: q.cursor || undefined,
+          limit: limitOf(q.limit),
+          sortBy: q.sortBy,
+          sortOrder: q.sortOrder,
         },
         signal,
       ),
-    adapt: (p) => ({ ...toPriceLists(p), matching: p.totalItems }),
+    adapt: (p) => {
+      const v = toPriceLists(p);
+      return {
+        ...cursorPageOf({ items: v.rows, pagination: p.pagination, nextCursor: p.nextCursor }, (r) => r),
+        date: v.date,
+        levels: v.levels,
+        tiles: v.total !== null && v.blank !== null ? { items: v.total, blank: v.blank } : null,
+      };
+    },
+    enabled,
     keepPrevious: true,
   });
 
-/** The World Market links, one page; `counts` are the whole book's, `matching` the links the filters hold. */
-export type WmLinkPageView = WmLinksView & { matching: number };
+/**
+ * The World Market links, one page by cursor (0.2.0 step 2a-2): `total` is page 1's count of the links the filters hold;
+ * `counts`, the whole book's per link, are page 1's (null on a later page: the screen reads page 1's answer).
+ */
+export interface WmLinkPageView extends CursorPageOf<WmLinksView['rows'][number]> {
+  applies: boolean;
+  counts: WmLinksView['counts'];
+}
 
-/** GET /inventory/items/world-market, one page: the service's search, link and check filters, flagged links first. */
-export const useWorldMarketPage = (q: { page: number; limit: number; search: string; show: WmShow }) =>
+/**
+ * GET /inventory/items/world-market, one page by cursor: the service's search, link and check filters, in the desk's order
+ * (flagged links first) or by name or SKU. With no cursor it is page 1 (`enabled` false: not asked).
+ */
+export const useWorldMarketPage = (q: ServerListQuery<WmSort> & { search: string; show: WmShow }, enabled = true) =>
   useSourced<WmLinkPageView, ApiWmLinkPage>({
     route: 'GET /inventory/items/world-market',
-    key: ['world-market-links', 'page', q.show, q.search.trim(), q.page, q.limit],
-    live: (b, signal) => b.listWorldMarketPage({ page: q.page, limit: limitOf(q.limit), search: q.search, show: q.show }, signal),
+    key: ['world-market-links', 'page', q.show, q.search.trim(), q.sortBy, q.sortOrder, q.cursor ?? '', limitOf(q.limit)],
+    live: (b, signal) => b.listWorldMarketPage({ cursor: q.cursor || undefined, limit: limitOf(q.limit), search: q.search, show: q.show, sortBy: q.sortBy, sortOrder: q.sortOrder }, signal),
     lookups: true,
-    adapt: (p, lookups) => ({ ...toWmLinks(p, lookups), matching: p.totalItems }),
+    adapt: (p, lookups) => {
+      const v = toWmLinks(p, lookups);
+      return { ...cursorPageOf({ items: v.rows, pagination: p.pagination, nextCursor: p.nextCursor }, (r) => r), applies: v.applies, counts: v.counts };
+    },
+    enabled,
     keepPrevious: true,
   });
 

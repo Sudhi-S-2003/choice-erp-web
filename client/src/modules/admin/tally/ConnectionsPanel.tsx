@@ -1,72 +1,118 @@
-// Tally sync → Connections: this book's pairing with its Tally, with the agent's own words of a Tally that does not answer; resuming
-// after Tally stopped twice, releasing after a backup was restored, disabling, the mode, and pairing anew. Each needs a note.
-import { Link2, Play, Power, RotateCcw } from 'lucide-react';
+// Tally sync → Connections: the guided setup of the Tally PC (SetupPanel.tsx, 0.2.0 step 3-4: app, enrolment, pairing, first hello,
+// checks), the connector's version and its history (ConnectorVersionPanel.tsx, part 5-8c), then this book's pairings with the
+// connector's own words of a Tally that does not answer and whether it needs an update; resuming after Tally stopped twice, releasing after a backup was restored, disabling and the mode. Each needs a note.
+// 14 Dec 2026 (live pairing): the active pairing first as its card, with Pause and Resume as on the Overview (./PauseButton.tsx); the
+// disabled ones after it, folded under "Earlier pairings (N)", one short row each (ten simulated test pairings were ten full cards).
+import { ChevronRight, Link2, Play, Power, RotateCcw } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import type { ApiTallyConnection } from '../../../api/tallyAdmin';
-import { DESK_ACCESS } from '../../../auth/deskAccess';
 import { LoadFailed } from '../../../components/messages';
-import { Badge, Button, DateField, Dialog, EmptyState, ErrorBox, ResultsRegion, Segmented, Select, SkeletonTable } from '../../../components/ui';
-import { useActor } from '../../../hooks/useActor';
+import { Badge, Button, DateField, Dialog, EmptyState, ErrorBox, ResultsRegion, SkeletonTable } from '../../../components/ui';
 import { useAction } from '../../../hooks/useApi';
 import { useAppMutation } from '../../../hooks/useAppMutation';
-import { useExternalAppPage } from '../../../hooks/useExternalApps';
 import { useKeysetPages } from '../../../hooks/useKeysetPages';
 import { useTallyConnections } from '../../../hooks/useTally';
 import { useTallyActions } from '../../../hooks/useTallyActions';
 import { businessDateOf, businessToday, formatBusinessDate, formatInstant } from '../../../lib/time';
 import { askNote } from '../../../store/noteDialog';
 import { toast } from '../../../store/toast';
+import { ConnectorVersionPanel } from './ConnectorVersionPanel';
 import { CursorBar, Dot, pageOf, Panel, useCursorList } from './parts';
+import { PauseButton, type QueueFigures } from './PauseButton';
+import { refusal, SetupPanel, syncStartLine } from './SetupPanel';
 
-/** The service's words where they name a field of the request. */
-function refusal(e: Error): Error {
-  const code = (e as { code?: string }).code;
-  if (code === 'INVALID_CLIENT_ID') return new Error('The connector’s id starts with ext_ and has letters and digits only. It is on the External apps screen.');
-  if (code === 'CLIENT_REQUIRED') return new Error('A real Tally needs the id of the connector on the Tally PC.');
-  return e;
+/** A page of this book's pairings split: the active one (the service lists it first) and the disabled ones, newest first as listed. */
+export function splitPairings<T extends Pick<ApiTallyConnection, 'status'>>(rows: readonly T[]): { active: T[]; earlier: T[] } {
+  return { active: rows.filter((c) => c.status === 'ACTIVE'), earlier: rows.filter((c) => c.status !== 'ACTIVE') };
 }
 
-export function ConnectionsPanel() {
+export function ConnectionsPanel({ queue, canRun = true }: { queue?: QueueFigures; canRun?: boolean }) {
   const pages = useKeysetPages('connections', 10);
   const list = useCursorList(pages, useTallyConnections(pageOf(pages)));
-  const [pairing, setPairing] = useState(false);
-  const active = list.rows.some((c) => c.status === 'ACTIVE');
+  const { active, earlier } = splitPairings(list.rows);
+  // Past the first page the list holds earlier pairings only: open the fold there, so the page bar is in reach
+  const [shown, setShown] = useState(pages.page > 1);
+  const open = shown || pages.page > 1;
+  const more = !!list.nextCursor || pages.page > 1;
+  // The guided setup of the Tally PC first (0.2.0 step 3-4): the app, its enrolment, the pairing, the first hello and the checks
   return (
-    <Panel
-      title="Connections"
-      action={
-        list.data &&
-        !active &&
-        pages.page === 1 && (
-          <Button size="sm" offline="pause" onClick={() => setPairing(true)}>
-            <Link2 className="h-4 w-4" /> Pair with Tally
-          </Button>
-        )
-      }
-    >
-      <ResultsRegion aria-busy={list.isFetching || undefined}>
-        {list.error && !list.data ? (
-          <LoadFailed error={list.error} onRetry={list.refetch} what="the connections" />
-        ) : list.isLoading ? (
-          <SkeletonTable columns={3} rows={3} tableOnly label="Loading the connections…" />
-        ) : list.rows.length === 0 ? (
-          <EmptyState compact icon={Link2} title="Not paired with Tally" hint="Pair this company with its company in Tally to begin." />
-        ) : (
-          <ul className="space-y-3">
-            {list.rows.map((c) => (
-              <ConnectionCard key={c.id} c={c} />
-            ))}
-          </ul>
-        )}
-        <CursorBar pages={pages} rows={list.rows.length} nextCursor={list.nextCursor} noun="connections" loading={list.isFetching} />
-      </ResultsRegion>
-      {pairing && <PairDialog onClose={() => setPairing(false)} />}
-    </Panel>
+    <div className="space-y-4">
+      <SetupPanel />
+      {/* 0.2.0 part 5-8c: your connector, the latest, the required version, and the version history */}
+      <ConnectorVersionPanel />
+      <Panel title="Connections">
+        <ResultsRegion aria-busy={list.isFetching || undefined}>
+          {list.error && !list.data ? (
+            <LoadFailed error={list.error} onRetry={list.refetch} what="the connections" />
+          ) : list.isLoading ? (
+            <SkeletonTable columns={3} rows={3} tableOnly label="Loading the connections…" />
+          ) : list.rows.length === 0 ? (
+            <EmptyState compact icon={Link2} title="Not paired with Tally" hint="Follow the setup above to pair this company with its company in Tally." />
+          ) : (
+            <div className="space-y-3">
+              {active.length > 0 ? (
+                <ul className="space-y-3" aria-label="The active pairing">
+                  {active.map((c) => (
+                    <ConnectionCard key={c.id} c={c} queue={queue} canRun={canRun} />
+                  ))}
+                </ul>
+              ) : (
+                pages.page === 1 && <EmptyState compact icon={Link2} title="Not paired with Tally now" hint="Every pairing below is disabled. Follow the setup above to pair this company again." />
+              )}
+              {earlier.length > 0 && (
+                <section className="rounded-xl border border-slate-200">
+                  <button
+                    type="button"
+                    className="flex min-h-[44px] w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-xl [@media(pointer:coarse)]:min-h-[48px] px-3 py-2 text-left text-sm font-semibold text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                    aria-expanded={open}
+                    onClick={() => setShown(!open)}
+                  >
+                    <ChevronRight className={`h-4 w-4 shrink-0 text-slate-500 transition-transform ${open ? 'rotate-90' : ''}`} aria-hidden />
+                    Earlier pairings ({earlier.length}
+                    {more ? ' on this page' : ''})<span className="font-normal text-slate-500">· disabled, kept for the record</span>
+                  </button>
+                  {open && (
+                    <div className="border-t border-slate-100 px-3 pb-2">
+                      <ul className="divide-y divide-slate-100">
+                        {earlier.map((c) => (
+                          <EarlierRow key={c.id} c={c} />
+                        ))}
+                      </ul>
+                      <CursorBar pages={pages} rows={list.rows.length} nextCursor={list.nextCursor} noun="pairings" loading={list.isFetching} />
+                    </div>
+                  )}
+                </section>
+              )}
+            </div>
+          )}
+          {/* The page bar sits in the fold with the earlier pairings; out here only while no row of this page is one */}
+          {earlier.length === 0 && <CursorBar pages={pages} rows={list.rows.length} nextCursor={list.nextCursor} noun="pairings" loading={list.isFetching} />}
+        </ResultsRegion>
+      </Panel>
+    </div>
   );
 }
 
-function ConnectionCard({ c }: { c: ApiTallyConnection }) {
+/** A disabled pairing, one short row: the company in Tally, the mode, when it was paired and disabled, and its connector's id. */
+function EarlierRow({ c }: { c: ApiTallyConnection }) {
+  return (
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
+      <span className="min-w-0 break-words font-medium text-slate-900">{c.tallyCompanyName}</span>
+      <Badge tone={c.mode === 'REAL' ? 'emerald' : 'amber'}>{c.mode === 'REAL' ? 'Real Tally' : 'Simulated'}</Badge>
+      <span className="text-xs text-slate-600">
+        Paired {formatInstant(c.createdAt)}
+        {c.disabledAt ? `, disabled ${formatInstant(c.disabledAt)}` : ', disabled'}
+      </span>
+      {c.clientId && (
+        <span className="min-w-0 break-all font-mono text-xs text-slate-500" title="The connector’s id">
+          {c.clientId}
+        </span>
+      )}
+    </li>
+  );
+}
+
+function ConnectionCard({ c, queue, canRun }: { c: ApiTallyConnection; queue?: QueueFigures; canRun: boolean }) {
   const tally = useTallyActions();
   const [modeOpen, setModeOpen] = useState(false);
   const run = useAction(({ what, note }: { what: 'resume' | 'release' | 'disable'; note: string }) =>
@@ -87,18 +133,29 @@ function ConnectionCard({ c }: { c: ApiTallyConnection }) {
         {c.breakerAt && <Badge tone="rose">Stopped</Badge>}
         {c.heldCode && <Badge tone="rose">Held after a restore</Badge>}
         {c.paused && !off && <Badge tone="amber">Paused</Badge>}
+        {!off && c.connectorUpdate?.state === 'REQUIRED' && <Badge tone="rose">Update required</Badge>}
+        {!off && c.connectorUpdate?.state === 'AVAILABLE' && <Badge tone="blue">Update available</Badge>}
       </div>
       {!off && (
         <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1">
-          <Dot ok={c.tallyReachable} label={c.tallyReachable ? `Tally answers${c.tallyVersion ? ` (${c.tallyVersion})` : ''}` : 'Tally does not answer'} />
+          {/* The connector's words for a trouble when it names one (slow, say), else Tally's version (0.2.0 3-2) */}
+          <Dot
+            ok={c.tallyReachable && !c.tallyTrouble}
+            warn={c.tallyReachable && !!c.tallyTrouble}
+            label={c.tallyReachable ? `Tally answers${c.tallyTroubleText ? `: ${c.tallyTroubleText}` : c.tallyVersion ? ` (${c.tallyVersion})` : ''}` : 'Tally does not answer'}
+          />
           <Dot ok={c.companyOpen} label={c.companyOpen ? 'Company open' : 'Company not open'} />
           {c.backup && <Dot ok={false} warn label="Backup running" />}
         </div>
       )}
       {/* While Tally does not answer, the connector says why here: an error window to look for, for example */}
-      {!off && !c.tallyReachable && c.tallyVersion && <p className="mt-2 rounded-lg bg-slate-50 p-2 text-sm text-slate-700">The connector says: {c.tallyVersion}</p>}
+      {!off && !c.tallyReachable && c.tallyTroubleText && <p className="mt-2 rounded-lg bg-slate-50 p-2 text-sm text-slate-700">The connector says: {c.tallyTroubleText}</p>}
+      {/* The connector's version against this release's minimum and latest (0.2.0 step 3-4) */}
+      {!off && c.connectorUpdate && c.connectorUpdate.state !== 'CURRENT' && <p className={`mt-2 rounded-lg p-2 text-sm ${c.connectorUpdate.state === 'REQUIRED' ? 'bg-rose-50 text-rose-800' : 'bg-slate-50 text-slate-700'}`}>{c.connectorUpdate.text}</p>}
+      {/* A result Tally gave that the connector could not report: Tally may already hold it (0.2.0 3-2) */}
+      {!off && c.resultNotReported && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-sm text-amber-900">{c.resultNotReported.text}</p>}
       <dl className="mt-2 grid grid-cols-1 gap-x-6 gap-y-1 text-xs text-slate-600 sm:grid-cols-2">
-        <Fact label="Connector">{c.agentProduct || c.agentVersion ? [c.agentProduct, c.agentVersion].filter(Boolean).join(' ') : 'None yet'}</Fact>
+        <Fact label="Connector">{c.connectorProduct || c.connectorVersion ? [c.connectorProduct, c.connectorVersion].filter(Boolean).join(' ') : 'None yet'}</Fact>
         <Fact label="Connector last heard">{c.lastHelloAt ? formatInstant(c.lastHelloAt) : 'Never'}</Fact>
         <Fact label="Tally’s counters read">{c.countersAt ? formatInstant(c.countersAt) : 'Not yet'}</Fact>
         <Fact label="Sync start">{c.syncStart ? formatBusinessDate(businessDateOf(c.syncStart)) : 'Not set'}</Fact>
@@ -117,6 +174,18 @@ function ConnectionCard({ c }: { c: ApiTallyConnection }) {
           {c.heldAt ? ` (${formatInstant(c.heldAt)})` : ''} Nothing is sent until someone releases it.
         </p>
       )}
+      {/* 0.2.0 piece 12: the company pairing guard and the one-connector rule, said to a person */}
+      {c.guidRefused && (
+        <p className="mt-2 rounded-lg bg-rose-50 p-2 text-sm text-rose-800">
+          {c.guidRefused.text}
+          {c.guidRefused.since ? ` (since ${formatInstant(c.guidRefused.since)})` : ''}
+        </p>
+      )}
+      {!off && c.secondCopy?.at && (
+        <p className="mt-2 rounded-lg bg-amber-50 p-2 text-sm text-amber-900">
+          A second copy of the connector{c.secondCopy.machine ? ` on ${c.secondCopy.machine}` : ''} was refused {formatInstant(c.secondCopy.at)}: only the copy{c.connectorMachine ? ` on ${c.connectorMachine}` : ''} that was heard first gets work. Run one connector per Tally PC.
+        </p>
+      )}
       {c.restoreToCompare && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-sm text-amber-900">What was sent before the restore is not compared with whole lists of Tally yet. It is released after that.</p>}
       {c.historyCheckSince && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-sm text-amber-900">Tally stopped, restarted or fell silent ({formatInstant(c.historyCheckSince)}): what it holds is checked before anything is sent.</p>}
       {c.notShown && (
@@ -127,6 +196,8 @@ function ConnectionCard({ c }: { c: ApiTallyConnection }) {
       )}
       {!off && (
         <div className="mt-3 flex flex-wrap gap-2">
+          {/* The same Pause and Resume as the Overview's queue: one note dialog, one call, both places change at once */}
+          {canRun && queue && <PauseButton paused={c.paused} queue={queue} />}
           {c.breakerAt && (
             <Button
               size="sm"
@@ -161,7 +232,13 @@ function ConnectionCard({ c }: { c: ApiTallyConnection }) {
             className="text-rose-700"
             busy={busy === 'disable'}
             busyLabel="Disabling…"
-            onClick={() => void act('disable', { title: `Disable the connection to ${c.tallyCompanyName}?`, message: 'Nothing goes to Tally or is read from it until this company is paired again.', confirmLabel: 'Disable', tone: 'danger' }, 'Connection disabled.')}
+            onClick={() =>
+              void act(
+                'disable',
+                { title: `Disable the connection to ${c.tallyCompanyName}?`, message: 'Nothing goes to Tally or is read from it until this company is paired again. The setup above starts afresh, and this pairing moves to Earlier pairings.', confirmLabel: 'Disable', tone: 'danger' },
+                'Connection disabled. Pair again from the setup above when you are ready.',
+              )
+            }
           >
             <Power className="h-4 w-4" /> Disable
           </Button>
@@ -208,100 +285,7 @@ function ModeDialog({ c, onClose }: { c: ApiTallyConnection; onClose: () => void
         New sync start, today or later
       </label>
       <DateField id={id} value={start} onChange={setStart} />
-    </Dialog>
-  );
-}
-
-function PairDialog({ onClose }: { onClose: () => void }) {
-  const { can } = useActor();
-  const mayApps = can(DESK_ACCESS.externalApps);
-  const apps = useExternalAppPage({ page: 1, limit: 100 }, mayApps);
-  const tally = useTallyActions();
-  const [mode, setMode] = useState<'SIMULATED' | 'REAL'>('SIMULATED');
-  const [client, setClient] = useState('');
-  const [company, setCompany] = useState('');
-  const [guid, setGuid] = useState('');
-  const [start, setStart] = useState(businessToday());
-  const save = useAppMutation(tally.createConnection, { quietError: true });
-  const id = useId();
-  const ready = !!start && (mode === 'SIMULATED' || !!client.trim());
-  const submit = () =>
-    ready &&
-    save.mutate(
-      { mode, clientId: client.trim() || null, tallyCompanyName: company.trim() || undefined, tallyCompanyGuid: guid.trim() || null, syncStart: start },
-      { onSuccess: (c) => (toast.success(`Paired with ${c.tallyCompanyName}.`), onClose()) },
-    );
-  return (
-    <Dialog
-      open
-      title="Pair with Tally"
-      onClose={onClose}
-      dirty={!!client || !!company || !!guid}
-      dismissible={!save.isPending}
-      footer={
-        <>
-          <Button variant="secondary" offline="ok" disabled={save.isPending} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button offline="pause" disabled={!ready} busy={save.isPending} busyLabel="Pairing…" onClick={submit}>
-            Pair
-          </Button>
-        </>
-      }
-    >
-      <form
-        className="space-y-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit();
-        }}
-      >
-        <ErrorBox error={save.error ? refusal(save.error) : null} />
-        <Segmented<'SIMULATED' | 'REAL'>
-          ariaLabel="Mode"
-          value={mode}
-          onChange={setMode}
-          options={[
-            { value: 'SIMULATED', label: 'Simulated' },
-            { value: 'REAL', label: 'Real Tally' },
-          ]}
-        />
-        <div>
-          <label className="label" htmlFor={`${id}-client`}>
-            Connector on the Tally PC {mode === 'SIMULATED' && <span className="font-normal text-slate-500">(not needed for simulated)</span>}
-          </label>
-          {mayApps ? (
-            <Select id={`${id}-client`} value={client} onChange={setClient} options={[{ value: '', label: 'None' }, ...(apps.data?.rows ?? []).filter((a) => a.status !== 'DISABLED').map((a) => ({ value: a.clientId, label: `${a.name} (${a.companies.join(', ')})` }))]} />
-          ) : (
-            <input id={`${id}-client`} className="input" maxLength={100} placeholder="ext_" value={client} onChange={(e) => setClient(e.target.value)} />
-          )}
-          {mayApps && apps.data && apps.data.rows.length === 0 && (
-            <p className="mt-1 text-xs text-slate-600">
-              None yet: make one under <Link className="font-semibold text-brand-700 hover:underline" to="/admin/settings/external-apps">External apps</Link>.
-            </p>
-          )}
-        </div>
-        <div>
-          <label className="label" htmlFor={`${id}-company`}>
-            Company in Tally <span className="font-normal text-slate-500">(empty: as under Names)</span>
-          </label>
-          <input id={`${id}-company`} className="input" maxLength={200} value={company} onChange={(e) => setCompany(e.target.value)} />
-        </div>
-        <div>
-          <label className="label" htmlFor={`${id}-guid`}>
-            Tally’s id of that company <span className="font-normal text-slate-500">(optional)</span>
-          </label>
-          <input id={`${id}-guid`} className="input font-mono" maxLength={100} value={guid} onChange={(e) => setGuid(e.target.value)} />
-        </div>
-        <div>
-          <label className="label" htmlFor={`${id}-start`}>
-            Sync start
-          </label>
-          <DateField id={`${id}-start`} value={start} onChange={setStart} />
-          <p className="mt-1 text-xs text-slate-600">Only documents made on or after this date go to Tally.</p>
-        </div>
-        <button type="submit" hidden />
-      </form>
+      <p className="mt-1 text-xs text-slate-600">{syncStartLine(start, to === 'REAL' ? 'the real Tally' : 'the simulated Tally')}</p>
     </Dialog>
   );
 }

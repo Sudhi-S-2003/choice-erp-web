@@ -57,8 +57,8 @@ export function PaperDue({ paper, empty = 'No papers on record' }: { paper: Pape
 }
 
 const rowKey = (v: VehicleRow) => v.id;
-/** The table's least width (KeyTable takes no class for its table): the fixed columns plus room for the papers. */
-const VEHICLES_TABLE_MIN = '[&_table]:min-w-[69rem]';
+/** The table's least width (KeyTable's `minWidth`): the fixed columns plus room for the papers. */
+const VEHICLES_TABLE_MIN = '69rem';
 const FUEL_OPTIONS = [{ value: '', label: 'Not recorded' }, ...FUEL_TYPES.map((f) => ({ value: f, label: FUEL_LABEL[f] }))];
 
 export default function Vehicles() {
@@ -149,9 +149,11 @@ export default function Vehicles() {
       {/* Everything the list shows takes this place, so a shorter answer never pulls the search up while someone types */}
       <ResultsRegion className="space-y-5" aria-busy={paged.isFetching || undefined}>
         {paged.error && <ErrorBox error={paged.error} />}
-        <div ref={tableWrap} className={VEHICLES_TABLE_MIN}>
+        <div ref={tableWrap}>
           <KeyTable
             label="Vehicles"
+            minWidth={VEHICLES_TABLE_MIN}
+            stickyFirst
             rows={paged.data?.rows}
             columns={columns}
             rowKey={rowKey}

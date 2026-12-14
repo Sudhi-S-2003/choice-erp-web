@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
 import { configureClient } from './client';
 import { ApiError } from './errors';
-import { addToAudience, batchesOf, guideChanged, guideQuery, listAudience, removeFromAudience, guideRefusal, importSections, listGuides, listMembers, listPublicGuides, listReaderGroups, listSections, listTags, refusedIdsOf, imageSizeProblem, IMAGE_MIN_SIDE } from './blogs';
+import { publishGuide, addToAudience, getRelatedGuides, guideChanged, guideQuery, listAudience, removeFromAudience, guideRefusal, importSections, listGuides, listPublicGuides, listSections, listTags, imageSizeProblem, IMAGE_MIN_SIDE } from './blogs';
 
 const ok = (data: unknown) => new Response(JSON.stringify({ success: true, data }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 const page = { items: [], nextCursor: null };
@@ -27,23 +27,30 @@ describe('limits and one request', () => {
     expect(urlOf().searchParams.get('limit')).toBe('50');
     expect(urlOf().searchParams.get('q')).toBeNull();
     expect(urlOf().searchParams.get('tag')).toBe('a,b,c,d,e');
-    await listMembers('g1', {}, 'cur', 1000);
+    fetchMock.mockImplementationOnce(async () => ok({ groups: [], people: page }));
+    await listAudience('g1', 'cur');
     expect(urlOf(1).searchParams.get('limit')).toBe('100');
     expect(urlOf(1).searchParams.get('cursor')).toBe('cur');
-    await listReaderGroups({ q: 'ops', active: true }, undefined, 999);
-    expect(urlOf(2).searchParams.get('limit')).toBe('50');
     await listTags({ q: 'ta' }, true, undefined, 99);
-    expect(urlOf(3).searchParams.get('limit')).toBe('50');
+    expect(urlOf(2).searchParams.get('limit')).toBe('50');
     await listSections('guide', true, { limit: 99 });
-    expect(urlOf(4).searchParams.get('limit')).toBe('20');
-    expect(urlOf(4).searchParams.get('from')).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(urlOf(3).searchParams.get('limit')).toBe('20');
+    expect(urlOf(3).searchParams.get('from')).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it('asks the public routes with no book', async () => {
     await listPublicGuides({}, undefined, 10);
     expect(urlOf().pathname).toBe('/api/blogs/public');
     expect(headersOf()['X-Company-Id']).toBeUndefined();
+  });
+
+  it("asks for related posts on the guide's own route, signed in or public (5-8e)", async () => {
+    await getRelatedGuides('rotate-a-key', true);
+    expect(urlOf().pathname).toBe('/api/blogs/rotate-a-key/related');
+    await getRelatedGuides('rotate-a-key', false);
+    expect(urlOf(1).pathname).toBe('/api/blogs/public/rotate-a-key/related');
+    expect(headersOf(1)['X-Company-Id']).toBeUndefined();
   });
 
   it('reads one part of a guide audience (100 people) per call, and changes it in steps', async () => {
@@ -70,6 +77,9 @@ describe('limits and one request', () => {
     await removeFromAudience('g1', { groupIds: ['gr1'] });
     expect(urlOf(2).pathname).toBe('/api/blogs/manage/g1/audience/remove');
     expect(() => addToAudience('g1', { userIds: Array.from({ length: 201 }, (_, i) => String(i)) })).toThrow(/200/);
+    // 0.2.0: a staff group auth could not name just now comes with a null name, and the editor still opens
+    fetchMock.mockImplementationOnce(async () => ok({ groups: [{ id: 'gr2', name: null, active: null, memberCount: null }], people: page }));
+    expect((await listAudience('g1', undefined)).groups[0]).toMatchObject({ id: 'gr2', name: null });
   });
 
   it('knows a guide republished under the reader', () => {
@@ -83,16 +93,17 @@ describe('limits and one request', () => {
 });
 
 describe('batches and refusals', () => {
-  it('cuts people into 200 and refuses an import over 50', () => {
-    expect(batchesOf(Array.from({ length: 450 }, (_, i) => i)).map((b) => b.length)).toEqual([200, 200, 50]);
+  it('refuses an import over 50', () => {
     expect(() => importSections('g', Array.from({ length: 51 }, () => ({ title: 't', blocks: [] })))).toThrow(/50/);
-    expect(refusedIdsOf({ added: 3, notAdded: [{ userId: 'u9' }], inactive: ['u8'] })).toEqual(['u9', 'u8']);
   });
 
   it('says the refusals in words', () => {
     expect(guideRefusal(new ApiError({ status: 413, code: 'HTTP_413', message: '' }))).toMatch(/too big/);
     expect(guideRefusal(new ApiError({ status: 409, code: 'SECTION_CHANGED', message: '' }))).toMatch(/section/);
     expect(guideRefusal(new ApiError({ status: 404, code: 'HTTP_404', message: '' }))).toMatch(/not available yet/);
+    expect(guideRefusal(new ApiError({ status: 422, code: 'PUBLIC_HAS_NO_BOOK', message: '' }))).toMatch(/public post is for every book/);
+    expect(guideRefusal(new ApiError({ status: 409, code: 'SLUG_TAKEN', message: '' }))).toMatch(/old address/);
+    expect(guideRefusal(new ApiError({ status: 409, code: 'TOO_MANY_OLD_SLUGS', message: '' }))).toMatch(/20 old addresses/);
     expect(guideRefusal(new ApiError({ status: 400, code: 'INVALID_BODY', message: 'x', details: { index: 2, reason: 'unknown mark' } }))).toBe('Block 3: unknown mark');
   });
 });
@@ -104,5 +115,20 @@ describe('picture size (owner review, 27 Nov 2026)', () => {
     expect(imageSizeProblem(500, IMAGE_MIN_SIDE - 1)).not.toBeNull();
     expect(imageSizeProblem(IMAGE_MIN_SIDE, IMAGE_MIN_SIDE)).toBeNull();
     expect(imageSizeProblem(1366, 768)).toBeNull();
+  });
+});
+
+describe('tell readers on publish (0.2.0 part 5-10)', () => {
+  const managed = { id: 'g1', slug: 'a-post', title: 'A post', status: 'PUBLISHED', version: 3, readersTold: true };
+  it('sends tellReaders only when chosen, and reads whether readers were told', async () => {
+    fetchMock.mockImplementation(async () => ok(managed));
+    const told = await publishGuide('g1', 2, 5, true);
+    expect(urlOf().pathname).toBe('/api/blogs/manage/g1/publish');
+    expect(JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body))).toEqual({ version: 2, draftVersion: 5, tellReaders: true });
+    expect(told.readersTold).toBe(true);
+    await publishGuide('g1', 3, 5, false);
+    expect(JSON.parse(String((fetchMock.mock.calls[1][1] as RequestInit).body))).toEqual({ version: 3, draftVersion: 5, tellReaders: false });
+    await publishGuide('g1', 3, 5);
+    expect(JSON.parse(String((fetchMock.mock.calls[2][1] as RequestInit).body))).toEqual({ version: 3, draftVersion: 5 });
   });
 });

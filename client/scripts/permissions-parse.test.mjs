@@ -4,17 +4,17 @@ import { parseNoRolePermissions, parseSystemPermissions, renderPermissionsModule
 describe('parseNoRolePermissions', () => {
   const source = `
 export const PERMISSIONS = {
-  TALLY_AGENT_JOBS: 'tally_agent:jobs',
+  TALLY_CONNECTOR_JOBS: 'tally_connector:jobs',
   MAIL: 'notification:staff_security_mail',
 } as const;
-export const EXTERNAL_ONLY_PERMISSIONS: readonly string[] = [PERMISSIONS.TALLY_AGENT_JOBS];
+export const EXTERNAL_ONLY_PERMISSIONS: readonly string[] = [PERMISSIONS.TALLY_CONNECTOR_JOBS];
 export const SERVICE_ONLY_PERMISSIONS: readonly string[] = ['customer:tally_group_sync', PERMISSIONS.MAIL];
 `;
-  const catalogue = ['tally_agent:jobs', 'notification:staff_security_mail', 'customer:tally_group_sync'].map((code) => ({ code }));
+  const catalogue = ['tally_connector:jobs', 'notification:staff_security_mail', 'customer:tally_group_sync'].map((code) => ({ code }));
 
   it('resolves PERMISSIONS.KEY references and string literals', () => {
     expect(parseNoRolePermissions(source, catalogue)).toEqual({
-      externalOnly: ['tally_agent:jobs'],
+      externalOnly: ['tally_connector:jobs'],
       serviceOnly: ['customer:tally_group_sync', 'notification:staff_security_mail'],
     });
   });
@@ -24,8 +24,8 @@ export const SERVICE_ONLY_PERMISSIONS: readonly string[] = ['customer:tally_grou
   });
 
   it('renders the lists into the module', () => {
-    const out = renderPermissionsModule([{ code: 'tally_agent:jobs', module: 'Tally', name: 'Jobs', action: 'READ', description: 'x' }], 'test', { externalOnly: ['tally_agent:jobs'], serviceOnly: [] });
-    expect(out).toContain('export const EXTERNAL_ONLY_PERMISSIONS: readonly Permission[] = ["tally_agent:jobs"];');
+    const out = renderPermissionsModule([{ code: 'tally_connector:jobs', module: 'Tally', name: 'Jobs', action: 'READ', description: 'x' }], 'test', { externalOnly: ['tally_connector:jobs'], serviceOnly: [] });
+    expect(out).toContain('export const EXTERNAL_ONLY_PERMISSIONS: readonly Permission[] = ["tally_connector:jobs"];');
     expect(out).toContain('export const PERMISSION_MODULES = ["Tally"] as const;');
   });
 });

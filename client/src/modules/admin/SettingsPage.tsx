@@ -1,13 +1,15 @@
 // Blueprint Module M: configurable credit / compliance rules, editable by the supervisor.
-import { Building2, Hash, Landmark, PlugZap, RefreshCw, Save, Settings2, SlidersHorizontal, Store, Tags, Upload, UsersRound, Warehouse } from 'lucide-react';
+import { Save, Settings2 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Navigate } from 'react-router-dom';
 import { SectionNav } from '../../components/SectionNav';
 import type { Permission } from '../../auth/permissions.generated';
 import { Button, NumberInput, PageHeader } from '../../components/ui';
 import { SkeletonForm } from '../../components/LoadingStates';
+import { HistoryPanel } from '../../components/HistoryPanel';
 import { ErrorBox, LoadFailed, Notice } from '../../components/messages';
 import { DESK_ACCESS } from '../../auth/deskAccess';
+import { SETTINGS_SECTIONS } from './settingsSections';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useSettings } from '../../hooks/useApi';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
@@ -38,30 +40,13 @@ const FIELDS = [
 
 type Key = (typeof FIELDS)[number]['key'];
 
-// Each tab shows for the permissions it needs (auth/deskAccess.ts). The supervisor edits; the MD views some.
-const TABS = [
-  { to: '/admin/settings', label: 'Credit & compliance', icon: SlidersHorizontal, need: DESK_ACCESS.rulesSettings },
-  { to: '/admin/settings/company', label: 'Company master', icon: Building2, need: DESK_ACCESS.settingsView },
-  { to: '/admin/settings/godowns', label: 'Godowns', icon: Warehouse, need: DESK_ACCESS.settingsView },
-  { to: '/admin/settings/numbering', label: 'Document numbering', icon: Hash, need: DESK_ACCESS.numbering },
-  { to: '/admin/settings/opening', label: 'Opening balances', icon: Upload, need: DESK_ACCESS.openingBalances },
-  // A2: WM- links (CTL; the tab says when a company has no World Market) and collection owners.
-  { to: '/admin/settings/world-market', label: 'World Market items', icon: Store, need: DESK_ACCESS.worldMarketView },
-  { to: '/admin/settings/owners', label: 'Collection owners', icon: UsersRound, need: DESK_ACCESS.settingsView },
-  // A3: price lists per level and customer prices (purchase edits them from its own desk).
-  { to: '/admin/settings/prices', label: 'Price lists', icon: Tags, need: DESK_ACCESS.settingsView },
-  // A4: per-company banks (Contra) and expense heads (petty cash).
-  { to: '/admin/settings/cash', label: 'Banks & expense heads', icon: Landmark, need: DESK_ACCESS.settingsView },
-  // A5: the Tally sync (the supervisor runs it, the MD views it).
-  { to: '/admin/settings/tally', label: 'Tally sync', icon: RefreshCw, need: DESK_ACCESS.tallyView },
-  // 0.1.0 (P6b): the connector of each Tally PC
-  { to: '/admin/settings/external-apps', label: 'External apps', icon: PlugZap, need: DESK_ACCESS.externalApps },
-] as const;
+// Each tab shows for the permissions it needs (auth/deskAccess.ts): the supervisor edits, the MD views some. The list is
+// ./settingsSections.ts, which the screen search reads too (a section added there is found by search).
 
 /** Page frame shared by the Rules & settings screens; the MD only sees the company master. */
 export function SettingsShell({ subtitle, children, wide, title = 'Rules & settings' }: { subtitle: ReactNode; children: ReactNode; wide?: boolean; title?: string }) {
   const { can } = useActor();
-  const tabs = TABS.filter((t) => can(t.need));
+  const tabs = SETTINGS_SECTIONS.filter((t) => can(t.need));
   // The header and the section tabs take the page's full width on every section, so the row is the same everywhere (29 Nov
   // 2026: inside the narrow sections' 3xl box it wrapped onto three rows, on the wide ones onto two); a form section's
   // content stays narrow below them
@@ -182,6 +167,8 @@ function RulesForm() {
           </Button>
         </div>
       </section>
+      {/* 0.2.0 part 5-20b: the book's statutory trail (settings, GST returns, e-Invoices and e-Way Bills), with admin:settings:view */}
+      <HistoryPanel of={{ kind: 'statutoryBook' }} title="Statutory history" className="card mt-4 p-5" />
     </SettingsShell>
   );
 }

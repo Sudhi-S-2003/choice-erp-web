@@ -10,7 +10,8 @@ import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { Badge, Button, ErrorBox, Modal, cx } from '../../components/ui';
 import { isApiError } from '../../api/errors';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useFleet, useHandovers, useSourced, useUsers } from '../../hooks/useApi';
+import { useAction, useFleet, useHandovers, useSourced } from '../../hooks/useApi';
+import { useNamesById } from '../../hooks/useNames';
 import { useCrewActions } from '../../hooks/useCrewActions';
 import { shortName } from '../../lib/format';
 import { toast } from '../../store/toast';
@@ -213,9 +214,10 @@ export function HandoverButton({ kind, orderId, tripId, doc, holderId, size = 's
 export function ClaimBar({ kind, id, doc, holderId, className }: { kind: 'PICK' | 'LOAD_CHECK'; id: string; doc: string; holderId: string | null; className?: string }) {
   const actor = useActor();
   const crew = useCrewActions();
-  const { data: users = [] } = useUsers();
+  // The holder read by id (0.2.0 B2: no staff directory)
+  const holders = useNamesById('users', holderId ? [holderId] : []);
   const claim = useAction(() => crew.claim(kind, id));
-  const holder = users.find((u) => u.id === holderId);
+  const holder = holderId ? holders.get(holderId) : undefined;
   const mine = holderId === actor.id;
   const what = kind === 'PICK' ? 'pick' : 'load check';
   // The claim route's permission, and the duty's own permission on the acting role itself

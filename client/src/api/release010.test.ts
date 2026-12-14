@@ -9,7 +9,7 @@ import { ApiError, isMissingRoute, refusesParam } from './errors';
 import { alertsQuery, getAlertsPageCompat, listPicked, type ApiPickedTask } from './inventory';
 import { lowStockItemView, toPickedRow } from './inventoryViews';
 import { toWmLinks } from './adminViews';
-import { billFilterQuery, findBillsFor, findPayment, listSupplierPageFor, supplierFilterQuery } from './procurement';
+import { BillSchema, billFilterQuery, findBillsFor, findPayment, listSupplierPageFor, supplierFilterQuery } from './procurement';
 import { toBillView } from './procurementViews';
 import { toTripView, tripDocumentCounts } from './logisticsViews';
 import type { ApiTripDetail } from './logistics';
@@ -49,7 +49,7 @@ describe('an older service, told apart from a real refusal', () => {
     expect(refusesParam(e, 'toPay')).toBe(true);
     expect(refusesParam(e, 'dueBefore', 'toPay')).toBe(true);
     expect(refusesParam(e, 'flag')).toBe(false);
-    expect(refusesParam(new ApiError({ status: 400, code: 'DELIVERED_DATES_REQUIRED', message: 'Choose the delivery dates' }), 'late')).toBe(false);
+    expect(refusesParam(new ApiError({ status: 400, code: 'SORT_NOT_SUPPORTED', message: 'Orders cannot be sorted by deliveredAt with late' }), 'late')).toBe(false);
     expect(refusesParam(new Error('property toPay should not exist'), 'toPay')).toBe(false);
   });
 
@@ -71,11 +71,11 @@ describe('inventory-godown', () => {
     ],
   };
 
-  it('GET /inventory/picked sends its filters and pages; each row is the order with who picked it and when', async () => {
+  it('GET /inventory/picked sends its filters, page 1 counted and a later page by its cursor alone; each row is the order with who picked it and when', async () => {
     answer({ items: [picked], pagination: meta(31, 2, 10) });
-    const r = await listPicked({ page: 2, limit: 500, search: ' ABC ', godownId: 'gdn-chk', deliveryRequired: false, from: '2026-11-01', to: '' });
+    const r = await listPicked({ limit: 500, search: ' ABC ', godownId: 'gdn-chk', deliveryRequired: false, from: '2026-11-01', to: '' });
     expect(urlOf().pathname).toBe('/api/inventory/picked');
-    expect(queryOf()).toEqual({ page: '2', limit: '100', search: 'ABC', godownId: 'gdn-chk', deliveryRequired: 'false', from: '2026-11-01' });
+    expect(queryOf()).toEqual({ limit: '100', search: 'ABC', godownId: 'gdn-chk', deliveryRequired: 'false', from: '2026-11-01' });
     expect(r.pagination.totalItems).toBe(31);
     const row = toPickedRow(r.items[0]);
     expect(row.order).toMatchObject({ id: 'ord-1', orderNo: 'ORD-2026-0090', status: 'VERIFIED', deliveryRequired: false });
@@ -84,11 +84,16 @@ describe('inventory-godown', () => {
     // No name in the answer: the loaded staff record's, else none
     expect(toPickedRow({ ...picked, verifiedByName: null }, { users: new Map([['usr-manoj', { id: 'usr-manoj', username: 'manoj', fullName: 'Manoj Kumar', roles: [], phone: '' }]]) }).verifiedByName).toBe('Manoj Kumar');
     expect(toPickedRow({ ...picked, verifiedByName: null }).verifiedByName).toBeNull();
+    // A later page: its cursor alone (never a page number), and no count
+    answer({ items: [], pagination: { limit: 10, totalItems: null }, nextCursor: null });
+    const next = await listPicked({ cursor: 'c2', limit: 10 });
+    expect(queryOf(1)).toEqual({ cursor: 'c2', limit: '10' });
+    expect(next.pagination.totalItems).toBeNull();
   });
 
   it('an older godown service has no picked route: the 404 is told apart', async () => {
     noRoute('/inventory/picked');
-    const e = await listPicked({ page: 1, limit: 10 }).catch((x: unknown) => x);
+    const e = await listPicked({ limit: 10 }).catch((x: unknown) => x);
     expect(isMissingRoute(e)).toBe(true);
   });
 
@@ -170,15 +175,27 @@ describe('procurement-payables', () => {
     answer({ items: [bill], pagination: meta(1) });
     const r = await findBillsFor({ page: 1, limit: 25, filter: 'OVERDUE', today: '2026-11-19', search: 'KF' });
     expect(queryOf()).toEqual({ page: '1', limit: '25', search: 'KF', toPay: 'true', dueBefore: '2026-11-19' });
-    expect(r).toMatchObject({ total: 1, unsupported: false });
+    expect(r).toMatchObject({ pagination: { totalItems: 1 }, unsupported: false });
     const view = toBillView(r.items[0]);
     expect(view.lines[0]).toMatchObject({ qty: 10, rate: null, lineTotal: null, expectedRate: null, taxableAmount: null });
     expect(view.flags[0]).toEqual({ kind: 'RATE', itemId: 'i1', expected: null, billed: null, amount: null });
   });
 
+  it('a bill brought in from Tally has no order: its line has no PO line, and the list still loads (M-10, 18 Dec 2026)', async () => {
+    const tally = { ...bill, id: 'b2', billRef: '1316', origin: 'TALLY', grnIds: [], grns: [], status: 'NOTED', payable: false, pending: 0, lines: [{ ...bill.lines[0], poLineId: null }] };
+    answer({ items: [tally, bill], pagination: meta(2) });
+    const r = await findBillsFor({ page: 1, limit: 25, filter: 'ALL', today: '2026-11-19' });
+    expect(r.items.map((b) => b.billRef)).toEqual(['1316', 'PB-00002/26-27']);
+    expect(toBillView(r.items[0]).lines[0]).toMatchObject({ poLineId: null, qty: 10 });
+    // An app bill without its PO line is still refused: the null is allowed only on a bill from Tally
+    expect(BillSchema.safeParse(tally).success).toBe(true);
+    expect(BillSchema.safeParse({ ...tally, origin: 'CHOICE_ERP' }).success).toBe(false);
+    expect(BillSchema.safeParse({ ...bill, origin: 'CHOICE_ERP' }).success).toBe(true);
+  });
+
   it('an older service refuses toPay: the filter says unsupported instead of an empty list', async () => {
     unknownParam('toPay');
-    expect(await findBillsFor({ page: 1, limit: 25, filter: 'TO_PAY', today: '2026-11-19' })).toEqual({ items: [], total: 0, unsupported: true });
+    expect(await findBillsFor({ page: 1, limit: 25, filter: 'TO_PAY', today: '2026-11-19' })).toEqual({ items: [], pagination: { limit: 25, totalItems: null }, nextCursor: null, unsupported: true });
   });
 
   const payment = {
@@ -195,11 +212,10 @@ describe('procurement-payables', () => {
     expect(await findPayment('p9')).toBeNull();
   });
 
-  it('an older service has no read by id: the payment is found in the register', async () => {
+  it('a failed read by id is an error, never a search through the register (lists rule)', async () => {
     noRoute('/payables/payments/p1');
-    answer({ items: [payment], pagination: { ...meta(1), limit: 100 } });
-    expect((await findPayment('p1'))?.id).toBe('p1');
-    expect(urlOf(1).pathname).toBe('/api/payables/payments');
+    await expect(findPayment('p1')).rejects.toMatchObject({ status: 404 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('the suppliers’ payables filters run on the server, and an older service says unsupported', async () => {
@@ -230,7 +246,7 @@ describe('logistics-dispatch: each stop’s documents on the board', () => {
 
   it('toTripView keeps each stop’s invoice, IRN and e-Way Bill, and counts only what is present', () => {
     const view = toTripView(trip([stop('o1', { invoiceNo: 'CW-1', irn: 'IRN-ABCDEF123456', ewbNo: '3210' }), stop('o2', { invoiceNo: 'CW-2' })]));
-    expect(view.stopDocuments.o1).toEqual({ invoiceNo: 'CW-1', irn: 'IRN-ABCDEF123456', ewbNo: '3210', ewayBillNeeded: null, ewayStatus: null });
+    expect(view.stopDocuments.o1).toEqual({ invoiceNo: 'CW-1', invoicedAt: null, irn: 'IRN-ABCDEF123456', ewbNo: '3210', ewayBillNeeded: null, ewayStatus: null, ewayBillId: null, ewayValidUpto: null, ewayExtendableUntil: null, ewayExpired: null, invoicedByEarlierAttempt: false });
     // An older service says nothing about need: no "still needed" is invented
     expect(tripDocumentCounts(view)).toEqual({ stops: 2, invoiced: 2, einvoices: 1, ewayBills: 1, ewayNeeded: null, ewayMissing: 0 });
   });
@@ -240,5 +256,11 @@ describe('logistics-dispatch: each stop’s documents on the board', () => {
       trip([stop('o1', { invoiceNo: 'CW-1', ewbNo: '3210', ewayBillNeeded: true, ewayStatus: 'GENERATED' }), stop('o2', { invoiceNo: 'CW-2', ewayBillNeeded: true }), stop('o3', { invoiceNo: 'CW-3', ewayBillNeeded: false })]),
     );
     expect(tripDocumentCounts(view)).toMatchObject({ invoiced: 3, ewayBills: 1, ewayNeeded: 2, ewayMissing: 1 });
+  });
+
+  it('a stop invoiced with its number still to come from Tally counts as invoiced (0.2.0 step 4-5: invoicedAt, not the number)', () => {
+    const view = toTripView(trip([stop('o1', { invoiceNo: null, invoicedAt: '2026-12-08T05:00:00Z' }), stop('o2', { invoiceNo: 'CW-2' }), stop('o3', {})]));
+    expect(view.stopDocuments.o1).toMatchObject({ invoiceNo: null, invoicedAt: '2026-12-08T05:00:00Z' });
+    expect(tripDocumentCounts(view)).toMatchObject({ stops: 3, invoiced: 2 });
   });
 });

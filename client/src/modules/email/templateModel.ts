@@ -168,8 +168,6 @@ export const insertItem = <T>(items: readonly T[], index: number, item: T): T[] 
   return [...items.slice(0, at), item, ...items.slice(at)];
 };
 
-export const replaceById = <T extends { id: string }>(items: readonly T[], id: string, patch: (item: T) => T): T[] => items.map((x) => (x.id === id ? patch(x) : x));
-
 // ---------------------------------------------------------------- variables
 
 export interface ItemFieldForm {

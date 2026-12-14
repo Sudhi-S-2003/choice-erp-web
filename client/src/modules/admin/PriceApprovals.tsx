@@ -14,7 +14,7 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { grossMargin } from '../../api/adminViews';
 import { useAction, useOrder, usePriceReview, useSettings } from '../../hooks/useApi';
-import { useOrderPage, useSettled } from '../../hooks/usePagedLists';
+import { useOrderQueuePage, useSettled } from '../../hooks/usePagedLists';
 import { text, useListFilters } from '../../hooks/useListFilters';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
@@ -26,8 +26,10 @@ import { useAdminActions } from '../../hooks/useAdminActions';
 import { DISCOUNT_REASON_LABEL, RATE_REASON_LABEL, limitText } from '../../domain/pricing';
 import { dayWords, shortShelfFromCheck, shortShelfFromOrder, shortShelfHold, type ShortShelfLine } from '../../domain/batchChoice';
 import type { OrderView } from '../../domain/views';
+import { confirmFinal } from '../../store/confirm';
 import { toast } from '../../store/toast';
 import { CARD_PAGE_SIZES, DecisionGridSkeleton } from './CreditOverrides';
+import { holdDecisionReview } from './ApproveCreditDialog';
 import { useLevelName } from '../../hooks/usePriceLevels';
 
 const NO_ORDERS: OrderView[] = [];
@@ -39,7 +41,7 @@ export default function PriceApprovals() {
   const f = useListFilters({ q: text() });
   const search = useSettled(f.values.q.trim());
   const pages = usePageState(search, CARD_PAGE_SIZES[0]);
-  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderPage({ page: pages.page, limit: pages.pageSize, status: 'PRICE_HOLD', search });
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderQueuePage({ page: pages.page, limit: pages.pageSize, status: 'PRICE_HOLD', search });
   const holds = data?.rows ?? NO_ORDERS;
   const total = data?.total ?? 0;
   useStayOnLastPage(pages, total, !!data && !isPlaceholderData && holds.length === 0);
@@ -246,7 +248,12 @@ function PriceHoldCard({ order }: { order: OrderView }) {
                 disabled={!note.trim() || approve.isPending}
                 busy={reject.isPending}
                 busyLabel="Rejecting…"
-                onClick={() => reject.mutate(undefined, { onSuccess: () => toast.info(`${order.orderNo} returned to billing as a draft; stock released.`) })}
+                onClick={() =>
+                  void confirmFinal({
+                    ...holdDecisionReview({ hold: 'price', decision: 'reject', orderNo: order.orderNo, customer: order.customer.name, amount: order.grandTotal, note }),
+                    send: () => reject.mutateAsync(undefined, { onSuccess: () => toast.info(`${order.orderNo} returned to billing as a draft; stock released.`) }),
+                  })
+                }
               >
                 <Undo2 className="h-4 w-4" /> Reject to draft<span className="sr-only"> {order.orderNo}</span>
               </Button>
@@ -255,7 +262,12 @@ function PriceHoldCard({ order }: { order: OrderView }) {
                 disabled={!note.trim() || reject.isPending}
                 busy={approve.isPending}
                 busyLabel="Approving…"
-                onClick={() => approve.mutate(undefined, { onSuccess: (o) => toast.success(`${order.orderNo} prices approved${o.status === 'CREDIT_HOLD' ? '; now on credit hold' : ''}.`) })}
+                onClick={() =>
+                  void confirmFinal({
+                    ...holdDecisionReview({ hold: 'price', decision: 'approve', orderNo: order.orderNo, customer: order.customer.name, amount: order.grandTotal, note }),
+                    send: () => approve.mutateAsync(undefined, { onSuccess: (o) => toast.success(`${order.orderNo} prices approved${o.status === 'CREDIT_HOLD' ? '; now on credit hold' : ''}.`) }),
+                  })
+                }
               >
                 <ShieldCheck className="h-4 w-4" /> Approve prices<span className="sr-only"> of {order.orderNo}</span>
               </Button>

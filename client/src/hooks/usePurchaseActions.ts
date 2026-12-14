@@ -1,16 +1,17 @@
 // The purchase desk's writes, on the live API (Stage 4). A screen calls `purchase.savePo(body, actorId)` and reads the
 // answer in a shape it already knows (PurchaseActions, domain/answers.ts). A body keeps only the fields the service takes
-// (it refuses any other), the answer is adapted (api/procurementViews.ts) and every live query is refreshed after the
+// (it refuses any other), the answer is adapted (api/procurementViews.ts) and the live queries of what it changed are refreshed after the
 // write. The godown's inspection is not here: it waits in the phone outbox (store/outbox.ts, api/inventoryLive.ts).
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type { ArrivalBody, BillBody, CostRule, PaymentBody, SavePoBody, SupplierBody } from '../api/procurement';
-import { toBillView, toGrnView, toPaymentView, toPoView, toSupplierView, type PurchaseLookups } from '../api/procurementViews';
+import { toBillView, toGrnView, toPaymentView, toPoView, toSupplierView } from '../api/procurementViews';
 import type { PurchaseActions } from '../domain/answers';
 import type { ReceiveIncomingForm } from '../domain/intercompany';
 import type { OpeningNow } from '../domain/purchase';
 import type { GrnArrivalInput, PoInput, PurchaseBillInput, SupplierInput, SupplierPaymentInput } from '../domain/schemas';
-import { LIVE, useLookupsLoader } from './useApi';
+import { liveRefresh, type LiveRefresh, type LiveScope } from './liveCache';
+import { useLookupsLoader, type NamedLoader } from './useApi';
 
 export type { PurchaseActions };
 
@@ -97,44 +98,51 @@ export const paymentBody = (f: SupplierPaymentInput): PaymentBody => ({
   ...(opt(f.note) ? { note: opt(f.note) } : {}),
 });
 
-function liveActions(getLookups: () => Promise<PurchaseLookups>, refresh: () => void): PurchaseActions {
-  /** Runs a live write, then refreshes every live query. */
-  const write = async <T>(run: (b: Live) => Promise<T>): Promise<T> => {
+// What each purchase write changes (liveCache.ts, 0.2.0 step 5-20a C3); never every live query, and the supplier directory only
+// when a supplier itself is saved
+const SUPPLIER: readonly LiveScope[] = ['suppliers'];
+const PURCHASE: readonly LiveScope[] = ['purchases'];
+const BILL: readonly LiveScope[] = ['supplierBills', 'purchases'];
+const PAYMENT: readonly LiveScope[] = ['supplierPayments'];
+
+function liveActions(named: NamedLoader, refresh: LiveRefresh): PurchaseActions {
+  /** Runs a live write, then refreshes the live queries of the scopes it changed. */
+  const write = async <T>(scopes: readonly LiveScope[], run: (b: Live) => Promise<T>): Promise<T> => {
     const result = await run(await loadLive());
-    refresh();
+    refresh(scopes);
     return result;
   };
   return {
-    createSupplier: (body: unknown, _actorId: string) => write(async (b) => toSupplierView(await b.createSupplier(supplierBody(body as SupplierInput)))),
+    createSupplier: (body: unknown, _actorId: string) => write(SUPPLIER, async (b) => toSupplierView(await b.createSupplier(supplierBody(body as SupplierInput)))),
     updateSupplier: (id: string, body: unknown, _actorId: string, previous?: OpeningNow) =>
-      write(async (b) => toSupplierView(await b.updateSupplier(id, supplierBody(body as SupplierInput, previous)))),
-    savePo: (body: unknown, _actorId: string) => write(async (b) => toPoView(await b.savePo(poBody(body as PoInput)), await getLookups())),
-    submitPo: (id: string, _actorId: string) => write(async (b) => toPoView(await b.submitPo(id), await getLookups())),
-    approvePo: (id: string, note: string, _actorId: string) => write(async (b) => toPoView(await b.approvePo(id, note), await getLookups())),
-    rejectPo: (id: string, note: string, _actorId: string) => write(async (b) => toPoView(await b.rejectPo(id, note), await getLookups())),
-    sendPo: (id: string, _actorId: string) => write(async (b) => toPoView(await b.sendPo(id), await getLookups())),
-    cancelPo: (id: string, note: string, _actorId: string) => write(async (b) => toPoView(await b.cancelPo(id, note), await getLookups())),
-    shortClosePo: (id: string, note: string, _actorId: string) => write(async (b) => toPoView(await b.shortClosePo(id, note), await getLookups())),
-    recordArrival: (body: unknown, _actorId: string) => write(async (b) => toGrnView(await b.recordArrival(arrivalBody(body as GrnArrivalInput)), await getLookups())),
-    reassignGrn: (id: string, assignedTo: string, _actorId: string) => write(async (b) => toGrnView(await b.reassignGrn(id, assignedTo), await getLookups())),
+      write(SUPPLIER, async (b) => toSupplierView(await b.updateSupplier(id, supplierBody(body as SupplierInput, previous)))),
+    savePo: (body: unknown, _actorId: string) => write(PURCHASE, async (b) => named(await b.savePo(poBody(body as PoInput)), toPoView)),
+    submitPo: (id: string, _actorId: string) => write(PURCHASE, async (b) => named(await b.submitPo(id), toPoView)),
+    approvePo: (id: string, note: string, _actorId: string) => write(PURCHASE, async (b) => named(await b.approvePo(id, note), toPoView)),
+    rejectPo: (id: string, note: string, _actorId: string) => write(PURCHASE, async (b) => named(await b.rejectPo(id, note), toPoView)),
+    sendPo: (id: string, _actorId: string) => write(PURCHASE, async (b) => named(await b.sendPo(id), toPoView)),
+    cancelPo: (id: string, note: string, _actorId: string) => write(PURCHASE, async (b) => named(await b.cancelPo(id, note), toPoView)),
+    shortClosePo: (id: string, note: string, _actorId: string) => write(PURCHASE, async (b) => named(await b.shortClosePo(id, note), toPoView)),
+    recordArrival: (body: unknown, _actorId: string) => write(PURCHASE, async (b) => named(await b.recordArrival(arrivalBody(body as GrnArrivalInput)), toGrnView)),
+    reassignGrn: (id: string, assignedTo: string, _actorId: string) => write(PURCHASE, async (b) => named(await b.reassignGrn(id, assignedTo), toGrnView)),
     receiveIncoming: (id: string, input: ReceiveIncomingForm, _actorId: string) =>
-      write(async (b) => {
+      write(PURCHASE, async (b) => {
         const items = input.items.flatMap((i) => (i.lineId ? [{ lineId: i.lineId, itemId: i.itemId }] : []));
         const r = await b.receiveIncoming(id, { godownId: input.godownId, assignedTo: input.assignedTo, ...(items.length ? { items } : {}) });
         return { poId: r.createdPoId, grnId: r.createdGrnId ?? '', grnNo: r.grnNo ?? '' };
       }),
-    billIncoming: (id: string, note: string | undefined, _actorId: string) => write(async (b) => toBillView(await b.billIncoming(id, note), await getLookups())),
-    enterBill: (body: unknown, _actorId: string) => write(async (b) => toBillView(await b.createBill(billBody(body as BillInput)), await getLookups())),
-    acceptBill: (id: string, note: string, _actorId: string) => write(async (b) => toBillView(await b.acceptBillDifference(id, note), await getLookups())),
-    cancelBill: (id: string, note: string, _actorId: string) => write(async (b) => toBillView(await b.cancelBill(id, note), await getLookups())),
-    paySupplier: (body: unknown, _actorId: string) => write(async (b) => toPaymentView(await b.recordPayment(paymentBody(body as SupplierPaymentInput)), await getLookups())),
+    billIncoming: (id: string, note: string | undefined, _actorId: string) => write(BILL, async (b) => named(await b.billIncoming(id, note), toBillView)),
+    enterBill: (body: unknown, _actorId: string) => write(BILL, async (b) => named(await b.createBill(billBody(body as BillInput)), toBillView)),
+    acceptBill: (id: string, note: string, _actorId: string) => write(BILL, async (b) => named(await b.acceptBillDifference(id, note), toBillView)),
+    cancelBill: (id: string, note: string, _actorId: string) => write(BILL, async (b) => named(await b.cancelBill(id, note), toBillView)),
+    paySupplier: (body: unknown, _actorId: string, requestKey: string) => write(PAYMENT, async (b) => named(await b.recordPayment(paymentBody(body as SupplierPaymentInput), requestKey), toPaymentView)),
   };
 }
 
 /** The purchase desk's writes for the desk on screen (the supervisor's approvals use the same). */
 export function usePurchaseActions(): PurchaseActions {
-  // The directories are read when a write answers (useLookupsLoader), not when the screen opens
-  const getLookups = useLookupsLoader();
+  // The names are read when a write answers, by id for what it names (useLookupsLoader), not when the screen opens
+  const named = useLookupsLoader();
   const qc = useQueryClient();
-  return useMemo(() => liveActions(getLookups, () => void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE })), [getLookups, qc]);
+  return useMemo(() => liveActions(named, liveRefresh(qc)), [named, qc]);
 }

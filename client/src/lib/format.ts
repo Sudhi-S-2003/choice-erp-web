@@ -56,3 +56,6 @@ export const LIST_COUNT_CAP = 1_000;
 
 /** A count read from a list's page 1 alone (chips, badges), or a sum of such counts: "1,000+" from the cap on. */
 export const listCount = (n: number) => countText(n, n >= LIST_COUNT_CAP);
+
+/** An e-Way Bill number as the portal prints it: "321000000012" → "3210 0000 0012". */
+export const groupEwb = (n: string) => n.replace(/(\d{4})(?=\d)/g, '$1 ');

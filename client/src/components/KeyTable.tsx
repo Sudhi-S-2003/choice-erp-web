@@ -63,9 +63,14 @@ interface Props<T> {
    * without one takes the rest, and below this the box scrolls sideways instead of squeezing that column to nothing.
    */
   minWidth?: string;
+  /**
+   * The first column (the registration, the document number) stays in view while the rest scrolls sideways (TableScroll's
+   * `stickyFirst`). 13 Dec 2026, the owner's screenshot of Vehicles: scrolled to the papers, the registration was gone.
+   */
+  stickyFirst?: boolean;
 }
 
-function KeyTableInner<T>({ label, rows, columns, rowKey, onOpen, loading, empty, muted, renderCard, footer, region = false, minWidth }: Props<T>) {
+function KeyTableInner<T>({ label, rows, columns, rowKey, onOpen, loading, empty, muted, renderCard, footer, region = false, minWidth, stickyFirst = false }: Props<T>) {
   const id = useId();
   const [active, setActive] = useState(0);
   const body = useRef<HTMLTableSectionElement>(null);
@@ -173,7 +178,7 @@ function KeyTableInner<T>({ label, rows, columns, rowKey, onOpen, loading, empty
               </dl>
             </div>
           )}
-          <TableScroll label={label} className="card hidden md:block" focusable={false} floatingHeader>
+          <TableScroll label={label} className="card hidden md:block" focusable={false} floatingHeader stickyFirst={stickyFirst}>
             <Table
               tabIndex={0}
               aria-label={label}

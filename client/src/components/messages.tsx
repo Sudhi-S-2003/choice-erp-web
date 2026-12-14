@@ -8,11 +8,14 @@ const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).jo
 
 /** Any error: an ApiError also shows its Ref (the request id in the services' logs). */
 export function ErrorBox({ error, children }: { error?: Error | null; children?: ReactNode }) {
-  if (!error && !children) return null;
+  // `{!error && 'Not found.'}` as children is `false` when there is an error: that is no words, so the error's own sentence
+  // shows (13 Dec 2026: the staff and vehicle pages showed only "Ref …" in an empty box)
+  const own = children === false || children === null || children === undefined || children === '' ? null : children;
+  if (!error && !own) return null;
   const ref = isApiError(error) ? error.requestId : null;
   return (
     <div role="alert" className="rounded-xl bg-rose-50 px-3.5 py-3 text-sm text-rose-800 ring-1 ring-inset ring-rose-200">
-      {children ?? error?.message}
+      {own ?? error?.message}
       {ref && <span className="mt-1 block font-mono text-[11px] text-rose-700/70">Ref {ref}</span>}
     </div>
   );

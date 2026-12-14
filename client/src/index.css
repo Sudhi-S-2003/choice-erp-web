@@ -326,6 +326,20 @@
   table[data-layout='fixed'] th {
     overflow-wrap: anywhere;
   }
+  /* A badge (components/ui.tsx Badge) is one line from 640 px, but its pill is never wider than its cell: in a fixed
+     column narrower than its words it wraps inside the pill (13 Dec 2026, the owner's screenshot of Vehicles: "Pollution
+     (PUC) ran out 01 Dec 2026" ran out of its pill and past the table's edge, and the box scrolled on into blank space) */
+  table[data-layout='fixed'] td [data-badge] {
+    white-space: normal;
+  }
+  /* In a fixed-layout table the <colgroup> decides every column's width and the table's own minimum (KeyTable `minWidth`,
+     a `min-w-[...]` on Table) gives the free column its room, so a minimum width inside a cell can only push its text past
+     the cell into the next column (13 Dec 2026, UI audit: Staff, Credit allowances and the e-Invoice and e-Way Bill registers
+     at 1280 px, the name 16 px over the next column). A cell's `md:min-w-[...]` still widens a column in an auto-layout
+     table, and the KeyTable phone cards never see it. */
+  table[data-layout='fixed'] td [class*='min-w-['] {
+    min-width: 0;
+  }
   /* A table whose header floats (TableScroll): a row brought into view by the keys stops below the floating header as
      well as below the app's top bar (scroll-padding-top on <html>) */
   .table-floating tbody tr {
@@ -468,12 +482,14 @@
    half-drawn; exits are always instant.
    - A dialog (components/Dialog.tsx `.dialog-motion`, the browser's <dialog> opened with showModal()) rises a little as a
      sheet on a phone and settles from 97 % on a wide screen, while its backdrop fades. @starting-style: the <dialog> is
-     not drawn until it opens, so the browser starts it from these values.
+     not drawn until it opens, so the browser starts it from these values. The sheet itself is opaque from its first frame:
+     only it moves, only the backdrop fades (14 Dec 2026: a fade of the sheet let the page show through its text while
+     the Disable and Pause dialogs opened).
    - A pop-up list in the top layer (Menu, SearchSelect: `.popover-motion`) fades in 4 px from its control's side
      (popoverPlace.ts sets `data-side`). An animation, not a starting style: SearchSelect's list can be laid out a moment
      before it is shown, and a starting style would then not apply. */
 .dialog-motion[open] {
-  transition-property: opacity, transform;
+  transition-property: transform;
   transition-duration: theme('transitionDuration.slow');
   transition-timing-function: theme('transitionTimingFunction.emphasized');
 }
@@ -482,7 +498,6 @@
 }
 @starting-style {
   .dialog-motion[open] {
-    opacity: 0;
     transform: translateY(1.5rem);
   }
   .dialog-motion[open]::backdrop {
@@ -517,16 +532,8 @@
   body * {
     visibility: hidden;
   }
-  .print-area,
-  .print-area * {
-    visibility: visible;
-  }
-  .print-area {
-    position: absolute;
-    inset: 0;
-  }
-  /* A whole screen that prints as it stands, page after page in its own flow (the keyboard shortcuts). Unlike a
-     .print-area sheet it is not lifted out of the page, so it can run over several pages; the app's sidebar and top bar
+  /* A whole screen that prints as it stands, page after page in its own flow (the keyboard shortcuts, a guide). Printed
+     documents are the server's PDFs (0.2.0 D2-48), printed through their own frame; the app's sidebar and top bar
      are .no-print, so it starts at the top of the first page. */
   .print-page,
   .print-page * {

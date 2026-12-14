@@ -1,5 +1,6 @@
 // Tally sync → Reading: where each read of Tally stands (GET /tally/pull) and the resume of one that stopped; the documents of the
-// app that could not be read for Tally; the voucher types Tally holds.
+// app that could not be read for Tally; the voucher types Tally holds; each kind of read with its cost, and turning a suspect one
+// back on (0.2.0 step 5-4, ReadTemplatesPanel).
 import { RotateCcw } from 'lucide-react';
 import { LoadFailed } from '../../../components/messages';
 import { Badge, Button, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../../components/ui';
@@ -9,10 +10,23 @@ import { useTallyFreshness, useTallyPull, useTallyVoucherTypes } from '../../../
 import { useTallyActions } from '../../../hooks/useTallyActions';
 import { countOf } from '../../../lib/format';
 import { formatInstant } from '../../../lib/time';
+import { askNote } from '../../../store/noteDialog';
 import { toast } from '../../../store/toast';
 import { CursorBar, pageOf, Panel, useCursorList } from './parts';
+import { ReadTemplatesPanel } from './ReadTemplatesPanel';
 
-const STREAM: Record<string, string> = { CHANGES: 'Changes made in Tally', NIGHT_LIST: 'Night check', MASTERS: 'Names of ledgers and items', TYPES: 'Voucher types' };
+/** Every read tally-sync keeps a place for (its TallyPullStream enum), in words. 18 Dec 2026: MASTER_CHANGES and BALANCES had none,
+ * so the screen showed the raw code. */
+export const READ_STREAMS = {
+  CHANGES: 'Changes made in Tally',
+  NIGHT_LIST: 'Night check',
+  MASTERS: 'Names of ledgers and items',
+  TYPES: 'Voucher types',
+  MASTER_CHANGES: 'Ledgers, groups, items and units changed in Tally',
+  BALANCES: 'Weekly check of customer and supplier balances',
+} as const;
+/** A read's words; one the web does not know yet is still said in words, never as its code. */
+export const streamWords = (stream: string): string => (READ_STREAMS as Record<string, string>)[stream] ?? 'Another read of Tally';
 const STATE: Record<string, string> = {
   IDLE: 'Nothing asked',
   WAITING: 'Asked, waiting for Tally',
@@ -30,7 +44,12 @@ export function ReadingPanel({ canRun }: { canRun: boolean }) {
   const list = useCursorList(pages, useTallyPull(pageOf(pages)));
   const typePages = useKeysetPages('types');
   const types = useCursorList(typePages, useTallyVoucherTypes(pageOf(typePages)));
-  const resume = useAction((id: string) => tally.resumePull(id));
+  const resume = useAction(({ id, note }: { id: string; note: string }) => tally.resumePull(id, note));
+  // Why it goes on now, kept in the audit (0.2.0 step 3-5)
+  const onResume = async (id: string, what: string) => {
+    const note = await askNote({ title: `Resume ${what}?`, message: 'It goes on from where it stood.', label: 'Why does it go on now?', placeholder: 'Tally is back', confirmLabel: 'Resume' });
+    if (note) resume.mutate({ id, note }, { onSuccess: () => toast.success(`${what}: goes on from where it stood.`) });
+  };
   return (
     <>
       <Panel title="Read from Tally">
@@ -58,18 +77,20 @@ export function ReadingPanel({ canRun }: { canRun: boolean }) {
             <TableScroll label="Reads of Tally">
               <Table className="min-w-[44rem]">
                 <THead>
+                  {/* 18 Dec 2026: only the last column had a width, so each of the other five took the 12rem minimum and the
+                      table scrolled sideways at 1280 px; each column now has its own width, the first takes the rest */}
                   <TH>What</TH>
-                  <TH>Where it stands</TH>
-                  <TH numeric>Rows</TH>
-                  <TH numeric>Not read</TH>
-                  <TH>Last read</TH>
+                  <TH width="13rem">Where it stands</TH>
+                  <TH numeric width="6rem">Rows</TH>
+                  <TH numeric width="6.5rem">Not read</TH>
+                  <TH width="9.5rem">Last read</TH>
                   {canRun && <TH width="8rem" />}
                 </THead>
                 <TBody>
                   {list.rows.map((r) => (
                     <TR key={r.id} hover={false}>
                       <TD>
-                        {STREAM[r.stream] ?? r.stream}
+                        {streamWords(r.stream)}
                         {r.tile && <span className="block text-xs text-slate-600">{r.tile}</span>}
                       </TD>
                       <TD>
@@ -95,9 +116,9 @@ export function ReadingPanel({ canRun }: { canRun: boolean }) {
                               size="sm"
                               variant="secondary"
                               offline="pause"
-                              busy={resume.isPending && resume.variables === r.id}
+                              busy={resume.isPending && resume.variables?.id === r.id}
                               busyLabel="Resuming…"
-                              onClick={() => resume.mutate(r.id, { onSuccess: () => toast.success(`${STREAM[r.stream] ?? 'The read'}: goes on from where it stood.`) })}
+                              onClick={() => void onResume(r.id, streamWords(r.stream))}
                             >
                               <RotateCcw className="h-3.5 w-3.5" /> Resume
                             </Button>
@@ -148,6 +169,7 @@ export function ReadingPanel({ canRun }: { canRun: boolean }) {
           <CursorBar pages={typePages} rows={types.rows.length} nextCursor={types.nextCursor} noun="voucher types" loading={types.isFetching} keyboard={false} />
         </ResultsRegion>
       </Panel>
+      <ReadTemplatesPanel canRun={canRun} />
     </>
   );
 }

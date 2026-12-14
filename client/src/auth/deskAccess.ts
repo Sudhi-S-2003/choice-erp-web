@@ -26,7 +26,7 @@ export const DESK_ACCESS = {
   billingDesk: route('POST /orders', 'GET /customers', 'GET /reports/CLAIMS'),
   /** Purchase desk: GET /purchase/suppliers (not GET /purchase/orders, which the godown also holds). */
   purchaseDesk: route('GET /purchase/suppliers'),
-  /** Godown app: GET /inventory/queue; the MD views (not GET /inventory/stock, which billing also holds). */
+  /** Godown app: GET /inventory/queue; the MD views (not a stock read, which billing also holds). */
   inventoryDesk: route('GET /inventory/queue', 'GET /analytics/dashboard'),
   /** Security app: GET /security/loading-trips; the MD views. */
   securityDesk: route('GET /security/loading-trips', 'GET /analytics/dashboard'),
@@ -37,9 +37,10 @@ export const DESK_ACCESS = {
    * /orders/credit-allowances, so a role holding only order:credit_allowance_view reaches Credit allowances. 0.1.0 (step 3):
    * also GET /inventory/jobs (admin:settings:manage or admin:settings:view, the same as the analytics and notification job
    * routes), so a role holding only one of those reaches Jobs; the menu then shows Jobs alone. Web 0.1.0 (support-service): also GET
-   * /blogs/manage (blog:post_manage), so a role given only the guides reaches the guides' manage pages under /admin.
+   * /blogs/manage (blog:post_manage), so a role given only the guides reaches the guides' manage pages under /admin. 16 Dec
+   * 2026: also GET /tally/console, so the Accountant reaches Tally sync.
    */
-  supervisorDesk: route('GET /orders/credit-overrides', 'GET /analytics/dashboard', 'GET /orders/credit-allowances', 'GET /inventory/jobs', 'GET /blogs/manage'),
+  supervisorDesk: route('GET /orders/credit-overrides', 'GET /analytics/dashboard', 'GET /orders/credit-allowances', 'GET /inventory/jobs', 'GET /blogs/manage', 'GET /tally/console'),
   /** MD dashboard: GET /analytics/dashboard. The desks also let the MD in through it, to view them (each page then checks its own reads). */
   managementDesk: route('GET /analytics/dashboard'),
   /** The supervisor's own menu (approvals, settings, Tally, e-mail; Staff & roles follows ACCESS.staffScreen) and the MD's menu after it: PUT /orders/price-settings. */
@@ -147,6 +148,19 @@ export const DESK_ACCESS = {
   customerStatus: route('POST /customers/:id/deactivate', 'POST /customers/:id/reactivate'),
   /** Read customers, for a customer picker (the price lists' Customer prices tab): GET /customers. */
   customerRead: route('GET /customers'),
+  /**
+   * 0.2.0 step 5-11: customer groups. The list and one group (GET /customers/groups, /:id) are open to customer:read too, for a
+   * notice's group picker and the screen's read-only view; the members (GET /customers/groups/:id/members) and every write are
+   * customer:group_manage.
+   */
+  customerGroupsView: route('GET /customers/groups'),
+  customerGroupMembers: route('GET /customers/groups/:id/members'),
+  customerGroupsManage: route(
+    'POST /customers/groups', 'PATCH /customers/groups/:id', 'POST /customers/groups/:id/deactivate', 'POST /customers/groups/:id/reactivate',
+    'POST /customers/groups/:id/members', 'POST /customers/groups/:id/members/remove', 'POST /customers/groups/:id/members/from-filters',
+  ),
+  /** A customer group's statements of a finished month: POST /notices/statements (email:notice_send). */
+  statementsSend: route('POST /notices/statements'),
   /** Record cash to the MD: POST /office-cash/cash-to-md. */
   cashToMd: route('POST /office-cash/cash-to-md'),
   /** Close the cash counter: POST /counter/close (its guard). The service also asks cash_desk:reconcile BY NAME (DESK_BY_NAME.cashDesk). */
@@ -159,6 +173,8 @@ export const DESK_ACCESS = {
   // --- Customer and staff e-mail (P8, the template engine; modules/email)
   /** E-mail settings: the sender, the reply-to, the link allow-list, the reminders, pause and resume (email:settings_manage). */
   emailSettings: route('GET /email/settings', 'PUT /email/settings', 'POST /email/settings/pause', 'POST /email/settings/resume'),
+  /** 0.2.0 step 5-12: CC and BCC copies per message type, every route behind email:settings_manage. */
+  emailCopies: route('GET /email/copies', 'GET /email/copies/:id', 'POST /email/copies', 'PUT /email/copies/:id', 'DELETE /email/copies/:id'),
   /** Templates and layouts: list, drafts, previews, versions, restore, test sends, details (email:template_manage). */
   emailTemplates: route('GET /email/templates', 'PUT /email/templates/:key/draft', 'PATCH /email/templates/:key', 'GET /email/layouts', 'PATCH /email/layouts/:key'),
   /** Publish a draft as the live version, and archive or delete a custom template: the checker's permission (email:template_publish). */
@@ -179,8 +195,8 @@ export const DESK_ACCESS = {
   // --- Prices and cost
   /** Edit price lists: PUT /inventory/price-lists/:itemId, POST /inventory/price-lists/import, DELETE .../scheduled. */
   priceListEdit: route('PUT /inventory/price-lists/:itemId', 'POST /inventory/price-lists/import', 'DELETE /inventory/price-lists/:itemId/scheduled'),
-  /** Customer prices: PUT and DELETE /customers/:id/prices/:itemId. */
-  customerPrices: route('PUT /customers/:id/prices/:itemId', 'DELETE /customers/:id/prices/:itemId'),
+  /** Customer prices: PUT /customers/:id/prices, one or many rows set or taken off (the one-item routes went in 0.2.0 step 5-13). */
+  customerPrices: route('PUT /customers/:id/prices'),
   /** Price levels (0.1.0, P6e): POST and PUT /inventory/price-levels, deactivate and reactivate. */
   priceLevelManage: route('POST /inventory/price-levels', 'PUT /inventory/price-levels/:id'),
   /** Resume a stopped price update (0.1.0, P6e): POST /customer-price-jobs/refreshes/:id/resume. */
@@ -208,6 +224,8 @@ export const DESK_ACCESS = {
   supplierPay: route('POST /payables/payments'),
   /** Approve or reject a new product: POST /products/requests/:id/approve, /reject. */
   productDecide: route('POST /products/requests/:id/approve', 'POST /products/requests/:id/reject'),
+  /** The requester corrects or withdraws their own waiting request (0.2.0 piece 9d): PUT /products/requests/:id, .../withdraw. */
+  productRequestOwn: route('PUT /products/requests/:id', 'POST /products/requests/:id/withdraw'),
 
   // --- Scan desks. Each kind's whole desk (scan, convert, discard, ask for products) follows its conversion route; the
   // upload, discard and product-request routes ask other permissions (the Stage 2 plan lists them).
@@ -350,6 +368,21 @@ export const DESK_ACCESS = {
   ewayView: route('GET /compliance/eway-bills'),
   /** The server's e-Way Bill PDF: GET /compliance/eway-bills/:id/pdf. */
   ewayPdf: route('GET /compliance/eway-bills/:id/pdf'),
+  // 0.2.0 9c (D2-48): each printed document is its owner's one PDF; a button shows only to those its route lets through
+  /** A receipt (counter, delivery or collection): GET /receivables/receipts/:id/pdf. */
+  receiptPdf: route('GET /receivables/receipts/:id/pdf'),
+  /** A customer's statement, of account for a period or of open bills: GET /customers/:id/statement/pdf. */
+  customerStatementPdf: route('GET /customers/:id/statement/pdf'),
+  /** An office cash voucher (petty cash, cash to MD, Contra, cash refund): GET /office-cash/vouchers/:kind/:id/pdf. */
+  officeCashVoucherPdf: route('GET /office-cash/vouchers/:kind/:id/pdf'),
+  /** A purchase order: GET /purchase/orders/:id/pdf; it also needs `purchaseOrderCost`. */
+  purchaseOrderPdf: route('GET /purchase/orders/:id/pdf'),
+  /** The PO's prices are cost: the route refuses its PDF without pricing:cost_view (procurement's canSeeCost). */
+  purchaseOrderCost: ['pricing:cost_view'],
+  /** A supplier payment voucher: GET /payables/payments/:id/pdf. */
+  supplierPaymentPdf: route('GET /payables/payments/:id/pdf'),
+  /** A stock transfer's delivery challan: GET /inventory/transfers/:id/challan/pdf. */
+  transferChallanPdf: route('GET /inventory/transfers/:id/challan/pdf'),
   /** A customer's own prices (order entry prices the lines with them): GET /customers/:id/prices. */
   customerPricesView: route('GET /customers/:id/prices'),
   /** Send a staff notification: POST /notifications. */
@@ -376,6 +409,23 @@ export const DESK_ACCESS = {
   jobsView: route('GET /inventory/jobs', 'GET /analytics/jobs', 'GET /notifications/jobs', 'GET /customer-price-jobs'),
   /** Resume a parked cursor or chunk (admin:settings:manage): inventory's and analytics' routes, notification's licence cursor and the price jobs' cursor. */
   jobsResume: route('POST /inventory/jobs/:runId/cursors/:partition/resume', 'POST /inventory/jobs/:runId/chunks/:startKey/resume', 'POST /analytics/jobs/:runId/cursors/:partition/resume', 'POST /analytics/jobs/:runId/chunks/:startKey/resume', 'POST /notifications/jobs/:runId/cursors/:partition/resume', 'POST /customer-price-jobs/:runId/cursors/:partition/resume'),
+  /**
+   * Supervisor > Parked messages (0.2.0 piece 9d, M1): each Kafka-consuming service's list and message, GET /<prefix>/failed-events
+   * and /:id (admin:settings:view or :manage; the same in all 11, as the screen's test checks).
+   */
+  parkedMessagesView: route(
+    'GET /analytics/failed-events', 'GET /auth/failed-events', 'GET /compliance/failed-events', 'GET /documents/failed-events', 'GET /inventory/failed-events', 'GET /logistics/failed-events',
+    'GET /notifications/failed-events', 'GET /orders/failed-events', 'GET /payables/failed-events', 'GET /receivables/failed-events', 'GET /tally/failed-events',
+  ),
+  /** Replay or dismiss a parked message: POST /<prefix>/failed-events/:id/replay and /dismiss (admin:settings:manage, in all 11). */
+  parkedMessagesManage: route(
+    'POST /analytics/failed-events/:id/replay', 'POST /auth/failed-events/:id/replay', 'POST /compliance/failed-events/:id/replay', 'POST /documents/failed-events/:id/replay',
+    'POST /inventory/failed-events/:id/replay', 'POST /logistics/failed-events/:id/replay', 'POST /notifications/failed-events/:id/replay', 'POST /orders/failed-events/:id/replay',
+    'POST /payables/failed-events/:id/replay', 'POST /receivables/failed-events/:id/replay', 'POST /tally/failed-events/:id/replay',
+    'POST /analytics/failed-events/:id/dismiss', 'POST /auth/failed-events/:id/dismiss', 'POST /compliance/failed-events/:id/dismiss', 'POST /documents/failed-events/:id/dismiss',
+    'POST /inventory/failed-events/:id/dismiss', 'POST /logistics/failed-events/:id/dismiss', 'POST /notifications/failed-events/:id/dismiss', 'POST /orders/failed-events/:id/dismiss',
+    'POST /payables/failed-events/:id/dismiss', 'POST /receivables/failed-events/:id/dismiss', 'POST /tally/failed-events/:id/dismiss',
+  ),
   /** Resume a parked broadcast: POST /notifications/:id/resume (notification:broadcast). */
   broadcastResume: route('POST /notifications/:id/resume'),
   /** Resume a parked customer notice: POST /notices/:id/resume (email:notice_send). */
@@ -392,6 +442,22 @@ export const DESK_ACCESS = {
   snapshotCost: ['pricing:cost_view', 'reports:margin_view'],
   /** Reverse an office cash voucher with a reason: POST /office-cash/:id/reverse (office_cash:reverse). */
   officeCashReverse: route('POST /office-cash/:id/reverse'),
+  // 0.2.0 piece 13a (D2-49 amended): the receipt and supplier payment undo, and each withdraw of a request that waits for Tally
+  // (each behind its action's own permission, as the route asks)
+  /** Reverse a collection receipt with a reason: POST /receivables/receipts/:id/reverse (receivables:receipt_reverse). */
+  receiptReverse: route('POST /receivables/receipts/:id/reverse'),
+  /** Withdraw a receipt's reversal not yet handed to Tally: POST /receivables/receipts/:id/tally-request/withdraw. */
+  receiptRequestWithdraw: route('POST /receivables/receipts/:id/tally-request/withdraw'),
+  /** Reverse a supplier payment with a reason: POST /payables/payments/:id/reverse (purchase:voucher_reverse). */
+  supplierPaymentReverse: route('POST /payables/payments/:id/reverse'),
+  /** Withdraw a payment's reversal not yet handed to Tally: POST /payables/payments/:id/tally-request/withdraw. */
+  supplierPaymentRequestWithdraw: route('POST /payables/payments/:id/tally-request/withdraw'),
+  /** Withdraw a bill's cancel not yet handed to Tally: POST /payables/bills/:id/tally-request/withdraw (the cancel's permission). */
+  billRequestWithdraw: route('POST /payables/bills/:id/tally-request/withdraw'),
+  /** Withdraw a voucher's reversal not yet handed to Tally: POST /office-cash/:id/tally-request/withdraw (office_cash:reverse). */
+  officeCashRequestWithdraw: route('POST /office-cash/:id/tally-request/withdraw'),
+  /** A credit note's reversal (customer:credit_note_reverse); its button stays hidden until the Credit Note is proven in T0. */
+  creditNoteReverse: route('POST /receivables/credit-notes/:id/reverse'),
   /** Scan review: approve what was read and link it to an entry made already (document:ocr_approve). */
   scanVerifyLink: route('POST /documents/:id/verify', 'POST /documents/:id/link'),
   /** The pick discrepancy log: GET /inventory/discrepancies (inventory:pick_view or inventory:discrepancy_flag). */
@@ -410,8 +476,8 @@ export const DESK_ACCESS = {
   emailResolveValues: route('POST /email/variables/resolve'),
 
   // --- Web 0.1.0 (support-service, 26 Nov 2026): the guides. Reading needs no permission (GET /blogs is anyone signed in).
-  /** Write, publish and unpublish guides, their chosen readers and the reader groups: every /blogs/manage and /blogs/groups route (blog:post_manage). */
-  guidesManage: route('GET /blogs/manage', 'POST /blogs/manage', 'PATCH /blogs/manage/:id', 'POST /blogs/manage/:id/publish', 'POST /blogs/manage/:id/unpublish', 'GET /blogs/groups', 'POST /blogs/groups'),
+  /** Write, publish and unpublish guides, their books and chosen readers: every /blogs/manage route (blog:post_manage). */
+  guidesManage: route('GET /blogs/manage', 'POST /blogs/manage', 'PATCH /blogs/manage/:id', 'POST /blogs/manage/:id/publish', 'POST /blogs/manage/:id/unpublish'),
 } as const satisfies Record<string, readonly Permission[]>;
 
 /**
@@ -420,6 +486,9 @@ export const DESK_ACCESS = {
  * of that work. A check passes when a role lists any one of the set (hooks/useActor.ts `canByName`).
  */
 export const DESK_BY_NAME = {
+  /** Drives trips: offered and named as a trip's driver, keeps a driving licence (0.2.0 D2-31b). auth licence.ts (DRIVER_PERMISSION,
+   *  isDriver), logistics dispatch.service.ts (isDriver). The staff dialogs show the licence fields for roles holding it. */
+  drives: ['trip:drive'],
   /** Billing's counter: open it, take a trip's cash, receive from a collector, close it. counter.service.ts:707-711 (assertBilling). */
   cashDesk: ['cash_desk:reconcile'],
   /** Raise a credit note. credit-notes.service.ts:223-227. */
@@ -429,6 +498,8 @@ export const DESK_BY_NAME = {
   /** Billing's work: its Reports link, the billing staff table, a billing duty's receiver. duty.constants.ts:4-9 (ORDER_BILLING),
    *  analytics business.constants.ts:51-55 (CREW_PERMISSION.BILLING). */
   billingWork: ['order:create'],
+  /** The accountant's work: the Reports link on the sales desk's menu. No by-name check in the backend: the Tally console's actions' permission. */
+  accountsWork: ['tally:manage'],
   /** Purchase's own menu, its Reports link and its PO-approval count. No by-name check in the backend: POST /purchase/orders' permission. */
   purchaseWork: ['purchase:po_create'],
   /** Inspect returned goods. returns.service.ts:117-120. */

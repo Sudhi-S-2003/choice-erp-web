@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Badge, Button, NumberInput, Pagination, TextArea, cx, type Tone } from '../../components/ui';
 import { PageLoadingIndicator } from '../../components/LoadingStates';
 import { DESK_BY_NAME } from '../../auth/deskAccess';
-import { usePageState } from '../../hooks/usePager';
+import { useServerList } from '../../hooks/useServerList';
 import { useActor } from '../../hooks/useActor';
 import { useGodowns } from '../../hooks/useApi';
 import { useGodownStockDocPage, useItemBatchesEverywhere } from '../../hooks/useGodownPages';
@@ -16,18 +16,24 @@ import { formatQty, countText } from '../../lib/format';
 import { businessToday, formatExpiry, formatInstant } from '../../lib/time';
 import { DateRangeField } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
-import { range, useListFilters } from '../../hooks/useListFilters';
+import { oneOf, range } from '../../hooks/useListFilters';
 import { shortGodown } from '../../lib/godown';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { REASONS_FOR, STOCK_DOC_REASON_LABEL } from '../../domain/stockDocs';
 import type { ItemView } from '../../domain/views';
+import { confirmFinal } from '../../store/confirm';
 import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
+import { stockDocReview } from './finalReviewsStock';
 import { toast } from '../../store/toast';
 import type { ItemBatch, StockDocKind, StockDocReason, StockDocStatus } from '../../types';
 import { SyncChip } from '../../components/Offline';
+import { Select } from '../../components/Select';
 import { TallyChip } from '../../components/TallyChip';
+import { ANY_IN_TALLY, TALLY_OPTIONS, TALLY_STANDINGS, type TallyStanding } from '../../components/tallyFilter';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 import { batchLabel } from '../../domain/inventory';
+import { DocNo } from '../../components/DocNo';
+import { numberOr } from '../../lib/docNo';
 
 const NO_BATCHES: ItemBatch[] = [];
 const STATUS_TONE: Record<StockDocStatus, Tone> = { AWAITING_APPROVAL: 'amber', POSTED: 'emerald', REJECTED: 'rose' };
@@ -45,10 +51,11 @@ export default function StockDocs() {
   // The documents, newest first, a page at a time from the server (10 a page), with the server's count of every one
   // Made between two business days, asked of the server
   // In the address (27 Nov 2026: lost on refresh and Back before)
-  const f = useListFilters({ made: range('madeFrom', 'madeTo') });
+  // 0.2.0 step 2a-2: by cursor (useServerList), the cursor and size in the address with the days
+  const f = useServerList({ filters: { made: range('madeFrom', 'madeTo'), tally: oneOf(TALLY_STANDINGS) }, sorts: ['createdAt'] as const, sort: { by: 'createdAt', order: 'desc' }, defaultSize: 10 });
   const made = f.values.made;
-  const docPage = usePageState(`${made.from}~${made.to}`, 10);
-  const docsQ = useGodownStockDocPage({ page: docPage.page, limit: docPage.pageSize, actorId: actor.id, from: made.from, to: made.to });
+  const docsQ = useGodownStockDocPage({ ...f.query, actorId: actor.id, tally: f.values.tally, from: made.from, to: made.to });
+  const docsCount = f.count(docsQ.data);
   const docs = docsQ.data?.rows ?? [];
   const docsProblem = readProblem(docsQ);
   const [kind, setKind] = useState<StockDocKind>('WRITE_OFF');
@@ -99,6 +106,27 @@ export default function StockDocs() {
     ),
   );
   const ready = !!batch && q > 0 && !qtyError && !!reason && (reason !== 'OTHER' || !!note.trim());
+  // D2-50: checked first, then the review; it waits for the supervisor, so nothing goes to Tally yet. An outbox write: the
+  // screen's own button shows it sending
+  const send = async () => {
+    if (!ready || !batch || !item || !reason) return;
+    const review = stockDocReview({
+      kind,
+      godown: godowns.find((g) => g.id === batch.godownId)?.name ?? '',
+      item: item.name,
+      batch: batchLabel(batch),
+      qty: `${kind === 'ADJUSTMENT' ? (direction > 0 ? '+' : '-') : ''}${formatQty(q, item.uomPrecision)} ${item.primaryUom}`,
+      reason: STOCK_DOC_REASON_LABEL[reason],
+    });
+    if (!(await confirmFinal(review))) return;
+    raise.mutate(undefined, {
+      onQueued: reset,
+      onSuccess: (d) => {
+        toast.success(`${numberOr(d.docNo, d.kindLabel ?? 'The stock document')} sent to the supervisor; stock moves once it is approved.`);
+        reset();
+      },
+    });
+  };
 
   return (
     <>
@@ -232,15 +260,7 @@ export default function StockDocs() {
                   disabled={!ready}
                   busy={raise.isPending}
                   busyLabel="Sending…"
-                  onClick={() =>
-                    raise.mutate(undefined, {
-                      onQueued: reset,
-                      onSuccess: (d) => {
-                        toast.success(`${d.docNo} sent to the supervisor; stock moves once it is approved.`);
-                        reset();
-                      },
-                    })
-                  }
+                  onClick={() => void send()}
                 >
                   <Send className="h-5 w-5" /> Send to the supervisor
                 </Button>
@@ -251,9 +271,10 @@ export default function StockDocs() {
 
           <section>
             <h2 className="mb-2 px-1 text-sm font-semibold text-slate-900">
-              Latest documents{docsQ.data && docsQ.data.total > 0 && <span className="font-normal text-slate-600"> · {countText(docsQ.data.total, docsQ.data.capped)}</span>}
+              Latest documents{!!docsCount.total && <span className="font-normal text-slate-600"> · {countText(docsCount.total, docsCount.capped)}</span>}
             </h2>
             <DateRangeField label="Made" placeholder="Made any day" value={made} onChange={(r) => f.set('made', r)} max={businessToday()} large className="mb-3" />
+            <Select large ariaLabel="Tally status" value={f.values.tally} onChange={(t) => f.set('tally', t as TallyStanding | '')} options={[{ value: '', label: ANY_IN_TALLY }, ...TALLY_OPTIONS]} className="mb-3" />
             {docsProblem === 'loading' ? (
               <PhoneCardsSkeleton cards={2} label="Loading stock documents…" />
             ) : docsProblem === 'offline' || docsProblem === 'failed' ? (
@@ -273,7 +294,7 @@ export default function StockDocs() {
                   <li key={d.id} className="card px-4 py-3 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold">
-                        {d.kind === 'WRITE_OFF' ? <Eraser className="h-3.5 w-3.5" /> : d.kind === 'RELEASE' ? <PackageCheck className="h-3.5 w-3.5" /> : <Scale className="h-3.5 w-3.5" />} {d.docNo}
+                        {d.kind === 'WRITE_OFF' ? <Eraser className="h-3.5 w-3.5" /> : d.kind === 'RELEASE' ? <PackageCheck className="h-3.5 w-3.5" /> : <Scale className="h-3.5 w-3.5" />} <DocNo no={d.docNo} origin={d.origin} short />
                         <TallyChip kind="STOCK_DOC" docId={d.id} />
                       </span>
                       <Badge tone={STATUS_TONE[d.status]}>{d.statusLabel}</Badge>
@@ -288,15 +309,7 @@ export default function StockDocs() {
                   </li>
                 ))}
               </ul>
-              <Pagination
-                page={docPage.page}
-                pageSize={docPage.pageSize}
-                total={docsQ.data?.total ?? 0} more={docsQ.data?.capped}
-                onPageChange={docPage.setPage}
-                onPageSizeChange={docPage.setPageSize}
-                loading={docsQ.isFetching && !docsQ.isLoading}
-                noun="stock documents"
-              />
+              <Pagination {...f.bar(docsQ.data, docsQ.isFetching && !docsQ.isLoading)} noun="stock documents" />
               </div>
             )}
           </section>

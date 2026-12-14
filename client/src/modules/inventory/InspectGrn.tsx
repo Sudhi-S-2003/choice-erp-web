@@ -14,9 +14,11 @@ import { countOf, formatQty } from '../../lib/format';
 import { daysUntil, formatExpiry, isExpired } from '../../lib/time';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { REJECT_REASON_LABEL, type GrnView } from '../../domain/purchase';
+import { confirmFinal } from '../../store/confirm';
 import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import type { GoodsCondition, RejectReason } from '../../types';
+import { grnInspectionReview } from './finalReviewsStock';
 import { PhoneReadProblem, PhoneSheetSkeleton, readProblem } from './PhoneSkeletons';
 
 type Reason = Exclude<RejectReason, 'EXCESS'>;
@@ -159,6 +161,24 @@ export default function InspectGrn() {
   const acceptedTotal = grn.lines.filter((_, i) => (evals[i]?.accepted ?? 0) > 0).length;
   const set = (lineId: string, patch: Partial<Check>) => setChecks((s) => ({ ...s, [lineId]: { ...s[lineId], ...patch } }));
   const near = rules?.nearExpiryDays ?? 30;
+  // D2-50: checked first (the button stays off until every line is), then the review. An outbox write: the screen's own
+  // button shows it sending, and a phone without a connection keeps it to sync
+  const complete = async () => {
+    if (!allOk || !mine) return;
+    const review = grnInspectionReview(
+      { grnNo: grn.grnNo, supplier: grn.supplier.name, godown: grn.godown.name },
+      grn.lines.map((l, i) => ({ name: l.item.name, precision: l.item.uomPrecision, uom: l.item.primaryUom, accepted: evals[i]?.accepted ?? 0, notAccepted: round3((evals[i]?.received ?? 0) - (evals[i]?.accepted ?? 0)) })),
+    );
+    if (!(await confirmFinal(review))) return;
+    inspect.mutate(undefined, {
+      // Kept on the phone: the outbox says it is saved and will sync; sent: the message below
+      onQueued: () => navigate('/inventory/receiving'),
+      onSuccess: () => {
+        toast.success(`${grn.grnNo} inspected: ${countOf(acceptedTotal, 'line')} into stock.`);
+        navigate('/inventory/receiving');
+      },
+    });
+  };
 
   return (
     <div className="pb-28">
@@ -329,16 +349,7 @@ export default function InspectGrn() {
             disabled={!allOk || !mine}
             busy={inspect.isPending}
             busyLabel="Completing…"
-            onClick={() =>
-              inspect.mutate(undefined, {
-                // Kept on the phone: the outbox says it is saved and will sync; sent: the message below
-                onQueued: () => navigate('/inventory/receiving'),
-                onSuccess: () => {
-                  toast.success(`${grn.grnNo} inspected: ${countOf(acceptedTotal, 'line')} into stock.`);
-                  navigate('/inventory/receiving');
-                },
-              })
-            }
+            onClick={() => void complete()}
           >
             <PackageCheck className="h-5 w-5" /> Complete inspection
           </Button>

@@ -3,7 +3,8 @@
 // needed. What the browser leaves to us is here: the first focus, focus back to the opener, Esc closing only this dialog
 // (and asking first when a form in it has changes), the page not scrolling behind it, and when a click outside closes it.
 // Motion (index.css `.dialog-motion`): it rises a little as a sheet on a phone and settles from 97 % on a wide screen while
-// the backdrop fades, all in CSS (@starting-style; a browser without it shows the dialog at once). It closes at once: no
+// the backdrop fades, all in CSS (@starting-style; a browser without it shows the dialog at once). The sheet never fades: it
+// is opaque from its first frame, so the page cannot show through its text (14 Dec 2026). It closes at once: no
 // exit animation, so the unsaved-changes check, the focus return and a dialog opened straight after never wait on one.
 // Only its body scrolls, and that scroll stays inside it (overscroll-contain).
 // Design: api-integration-doc/frontend-lead-integration-doc/reusable-notifications-and-confirm-dialogs.md

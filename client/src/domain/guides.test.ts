@@ -7,7 +7,8 @@ describe('address', () => {
   it('follows the rule and keeps the service paths', () => {
     expect(slugProblem('tally-external-apps')).toBeNull();
     expect(slugProblem('Tally Apps')).toMatch(/small letters/);
-    for (const r of ['manage', 'public', 'groups', 'images', 'tags']) expect(slugProblem(r)).toMatch(/kept/);
+    for (const r of ['manage', 'public', 'images', 'tags']) expect(slugProblem(r)).toMatch(/kept/);
+    expect(slugProblem('groups')).toBeNull(); // free since 0.2.0: the blog's own groups are gone
     expect(slugFromTitle('How the Tally connector signs in')).toBe('how-the-tally-connector-signs-in');
   });
 });
@@ -40,6 +41,16 @@ describe('the headings list', () => {
       { id: 'steps-2', text: 'Steps', level: 3 },
     ]);
   });
+
+  it('keeps Hindi and Malayalam words in the anchor, so headings in those scripts are not all "section" (5-8e)', () => {
+    const blocks: ArticleBlock[] = [
+      { type: 'heading', level: 3, text: 'खाता कैसे बनाएँ' },
+      { type: 'heading', level: 3, text: 'ലെഡ്ജർ ഉണ്ടാക്കുക' },
+      { type: 'heading', level: 2, text: 'खाता कैसे बनाएँ' },
+      { type: 'heading', level: 2, text: '!!!' },
+    ];
+    expect(headingAnchors(blocks)).toEqual(['खाता-कैसे-बनाएँ', 'ലെഡ്ജർ-ഉണ്ടാക്കുക', 'खाता-कैसे-बनाएँ-2', 'section']);
+  });
 });
 
 describe('search results', () => {
@@ -52,6 +63,8 @@ describe('search results', () => {
       { text: ' stays', match: false },
     ]);
     expect(highlightParts('a (b)', '(b)')).toEqual([{ text: 'a ', match: false }, { text: '(b)', match: true }]);
+    // 0.2.0 part 5-20b: exact words only, not a part of a longer word
+    expect(highlightParts('the keys stay', 'key')).toEqual([{ text: 'the keys stay', match: false }]);
   });
 
   it('puts "Mentioned in the text" before the first text match that follows title matches', () => {

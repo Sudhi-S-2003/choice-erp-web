@@ -20,8 +20,8 @@ import { isApiError } from './errors';
 import { growingSearch } from '../lib/search';
 
 /** The service's NotificationCategory. 0.1.0 (A8, A9): STOCK (batches near expiry, on their last day, expired) and PRICING (big rate
- * changes); SYSTEM also carries the job-parked alert. */
-export const NOTIFICATION_CATEGORIES = ['DISPATCH', 'CREDIT_ALERT', 'APPROVAL', 'SYSTEM', 'ANNOUNCEMENT', 'STOCK', 'PRICING'] as const;
+ * changes); SYSTEM also carries the job-parked alert. 0.2.0 part 5-10: BLOG (a post told to its readers, a guide past its review age). */
+export const NOTIFICATION_CATEGORIES = ['DISPATCH', 'CREDIT_ALERT', 'APPROVAL', 'SYSTEM', 'ANNOUNCEMENT', 'STOCK', 'PRICING', 'BLOG'] as const;
 export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];
 export const NOTIFICATION_CHANNELS = ['IN_APP', 'EMAIL'] as const;
 export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
@@ -178,17 +178,23 @@ const SentSchema = z.object({
 });
 export type ApiSentNotification = Omit<z.infer<typeof SentSchema>, 'category'> & { category: NotificationCategory };
 
-const SentPageSchema = z.object({ items: z.array(SentSchema), pagination: PageMetaSchema });
+/** Page 1 counts (capped at 1,000); a page read by cursor does not (`totalItems: null`, 0.2.0 step 2a-2). */
+const SentPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null(), totalCapped: z.boolean().optional() })]);
+const SentPageSchema = z.object({ items: z.array(SentSchema), pagination: SentPaginationSchema, nextCursor: z.string().nullish() });
 export interface ApiSentPage {
   items: ApiSentNotification[];
-  pagination: NotificationPageMeta;
+  pagination: z.infer<typeof SentPaginationSchema>;
+  nextCursor?: string | null;
 }
 
 /** GET /notifications (notification:view_all): every announcement and alert of this book, with its delivery counts. */
 // `from`, `to`: business days it was sent (createdAt, the one sort), both included
 export interface SentQuery {
-  page?: number;
+  /** The previous page's nextCursor (0.2.0 step 2a-2); none on page 1. Never a page number. */
+  cursor?: string;
   limit?: number;
+  /** By the time sent: newest first unless asked. */
+  sortOrder?: 'asc' | 'desc';
   /** Words of the title (the service's growing search: sent from 3 characters). */
   search?: string;
   category?: NotificationCategory;
@@ -199,7 +205,7 @@ export interface SentQuery {
 
 export async function listSentNotifications(q: SentQuery, signal?: AbortSignal): Promise<ApiSentPage> {
   const res = await request(ENDPOINTS.notifications.all, {
-    query: { page: q.page ?? 1, limit: Math.min(q.limit ?? 25, 100), sortOrder: 'desc', ...(growingSearch(q.search) && { search: growingSearch(q.search) }), ...(q.category && { category: q.category }), ...(q.status && { status: q.status }), ...(q.from && { from: q.from }), ...(q.to && { to: q.to }) },
+    query: { ...(q.cursor && { cursor: q.cursor }), limit: Math.min(q.limit ?? 25, 100), sortBy: 'createdAt', sortOrder: q.sortOrder ?? 'desc', ...(growingSearch(q.search) && { search: growingSearch(q.search) }), ...(q.category && { category: q.category }), ...(q.status && { status: q.status }), ...(q.from && { from: q.from }), ...(q.to && { to: q.to }) },
     signal,
     schema: SentPageSchema,
   });

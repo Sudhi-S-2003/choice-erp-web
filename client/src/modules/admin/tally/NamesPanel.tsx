@@ -1,22 +1,25 @@
 // Tally sync → Names: the names in Tally (the mapping) with its form, the bank of each way of being paid, the sync start, the name
 // fixes a person or the app made (changed or removed), and the next number expected of each series.
 import { Pencil, Trash2 } from 'lucide-react';
-import { useId, useMemo, useState } from 'react';
-import { NAME_FIX_KINDS, TALLY_LEDGER_KEYS, TALLY_VOUCHER_KEYS, type ApiTallySeries, type NameFixKind } from '../../../api/tallyAdmin';
+import { Fragment, useId, useMemo, useState, type ReactNode } from 'react';
+import { NAME_FIX_KINDS, TALLY_LEDGER_KEYS, TALLY_VOUCHER_KEYS, type ApiNameFix, type ApiTallySeries, type NameFixKind } from '../../../api/tallyAdmin';
 import type { TallyConsoleView } from '../../../api/tallyViews';
-import { LoadFailed } from '../../../components/messages';
+import { LoadFailed, Notice } from '../../../components/messages';
+import { isApiError } from '../../../api/errors';
 import { FilteredEmpty } from '../../../components/FilteredEmpty';
 import { SearchFilterBar } from '../../../components/SearchFilterBar';
 import { oneOf, text, useListFilters } from '../../../hooks/useListFilters';
 import { SearchSelect, type SelectOption } from '../../../components/SearchSelect';
-import { Badge, Button, DateField, Dialog, ErrorBox, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TextArea, TH, THead, TR, confirm } from '../../../components/ui';
+import { Badge, Button, DateField, Dialog, ErrorBox, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TextArea, TH, THead, TR } from '../../../components/ui';
 import { useAction } from '../../../hooks/useApi';
 import { useAppMutation } from '../../../hooks/useAppMutation';
 import { useDebouncedValue } from '../../../hooks/useDebounce';
 import { useKeysetPages } from '../../../hooks/useKeysetPages';
+import { useNamesById } from '../../../hooks/useNames';
 import { useNameFixes, useTallyMapping, useTallySeries } from '../../../hooks/useTally';
 import { useTallyActions } from '../../../hooks/useTallyActions';
 import { businessDateOf, formatBusinessDate, formatInstant } from '../../../lib/time';
+import { confirmDelete, confirmFinal, type FinalRequest } from '../../../store/confirm';
 import { askNote } from '../../../store/noteDialog';
 import { toast } from '../../../store/toast';
 import { LEDGER_LABEL, MappingDialog, VOUCHER_LABEL } from './MappingForm';
@@ -41,16 +44,31 @@ const MODE_WAY = { UPI: 'UPI payments', BANK: 'Bank transfers', CARD: 'Card paym
 /** The sync start as the business day it falls on in the business zone (YYYY-MM-DD), for the date field; '' when not set. */
 const startDay = (iso: string | null | undefined) => businessDateOf(iso);
 
-const Names = ({ rows }: { rows: [string, string | null | undefined][] }) => (
+// 18 Dec 2026: `break-all` cut Tally's names mid-word ("ledge r") and the units list mid-unit; a name now wraps at its spaces
+// (and breaks inside a word only when one word alone is wider than the column), and each unit stays whole
+const Names = ({ rows }: { rows: [string, ReactNode][] }) => (
   <dl className="space-y-1 text-sm">
     {rows.map(([k, v]) => (
       <div key={k} className="flex justify-between gap-3">
-        <dt className="text-slate-600">{k}</dt>
-        <dd className="break-all text-right font-mono text-xs text-slate-800">{v || '—'}</dd>
+        <dt className="shrink-0 text-slate-600">{k}</dt>
+        <dd className="min-w-0 break-words text-right font-mono text-xs text-slate-800">{v || '—'}</dd>
       </div>
     ))}
   </dl>
 );
+
+/** Tally's units, each kept whole on its line: "BAG (2), BOX (2), ..." wraps between units, never inside one. */
+const unitList = (units: { name: string; decimals: number; erp?: string | null }[]): ReactNode =>
+  units.length === 0
+    ? null
+    : units.map((u, i) => (
+        <Fragment key={u.name}>
+          <span className="whitespace-nowrap">
+            {u.name} ({u.decimals}
+            {u.erp ? `, ${u.erp} here` : ''}){i < units.length - 1 ? ',' : ''}
+          </span>{' '}
+        </Fragment>
+      ));
 
 export function NamesPanel({ data, canRun }: { data: TallyConsoleView; canRun: boolean }) {
   const tally = useTallyActions();
@@ -58,21 +76,27 @@ export function NamesPanel({ data, canRun }: { data: TallyConsoleView; canRun: b
   const [editing, setEditing] = useState(false);
   const [start, setStart] = useState('');
   const fieldId = useId();
-  const syncStart = useAction((date: string) => tally.setSyncStart(date));
+  const syncStart = useAction(({ date, note }: { date: string; note?: string }) => tally.setSyncStart(date, note));
   const tender = useAction(({ mode, bankId }: { mode: keyof typeof MODE_LABEL; bankId: string | null }) => tally.setTenderBank(mode, bankId));
-  // Moving the start earlier queues every document since the new date for Tally: said and confirmed first
+  const [counting, setCounting] = useState(false);
+  // Moving the start earlier queues every document since the new date for Tally: counted, said and confirmed first
   const saveStart = async (current: string) => {
     if (!start) return;
+    const done = { onSuccess: () => toast.success('Sync start date saved: documents from that day on are queued for Tally.') };
     if (current && start < current) {
-      const ok = await confirm({
-        title: `Move the sync start back to ${formatBusinessDate(start)}?`,
-        message: `Every document created from ${formatBusinessDate(start)} up to ${formatBusinessDate(current)} that is not in Tally yet is queued and sent to Tally. Moving the date forward again later does not take back what was sent.`,
-        confirmLabel: 'Move the start back',
-        tone: 'warning',
-      });
-      if (!ok) return;
+      // Moving it back (0.2.0 piece 12): what it sends is counted first, it never goes before the date the connection was paired with,
+      // and the reason is kept in the audit. The final review (D2-50) with the reason as its last step. Forward sends nothing
+      setCounting(true);
+      const preview = await tally.previewSyncStart(start).catch(() => null);
+      setCounting(false);
+      if (!preview) return void toast.error('What moving the start back would send could not be counted. Try again.');
+      if (!preview.allowed) return void toast.warning(`The sync start cannot go before ${formatBusinessDate(businessDateOf(preview.floor))}, the date this connection was paired with: documents before it were in Tally already.`);
+      const review = syncStartReview(start, current, data.company, preview.queued, preview.uncounted.length);
+      const note = await askNote({ title: review.title ?? 'Move the sync start back?', label: 'Why is it moved back? (kept in the audit)', confirmLabel: review.confirmLabel, review });
+      if (note) syncStart.mutate({ date: start, note }, done);
+      return;
     }
-    syncStart.mutate(start, { onSuccess: () => toast.success('Sync start date saved: documents from that day on are queued for Tally.') });
+    syncStart.mutate({ date: start }, done);
   };
   // The bank picker's list, shared by every way of being paid: "Not set" first, then the active banks
   const bankOptions = useMemo<SelectOption[]>(() => [{ value: '', label: 'Not set (waits for a person)' }, ...data.banks.filter((b) => b.active).map((b) => ({ value: b.id, label: b.name }))], [data]);
@@ -106,6 +130,8 @@ export function NamesPanel({ data, canRun }: { data: TallyConsoleView; canRun: b
                 rows={[
                   ...TALLY_LEDGER_KEYS.map((k): [string, string | null | undefined] => [LEDGER_LABEL[k], m.ledgers[k]]),
                   ['Discount', data.systemLedgers?.discount],
+                  // 0.2.0 D2-52: a credit note without reference, posted as a financial note; unset, the discount ledger
+                  ['Credit note without reference', m.ledgers.creditNoteWithoutRef || (data.systemLedgers?.discount ? `${data.systemLedgers.discount} (the discount ledger)` : null)],
                   ['Freight', data.systemLedgers?.freight],
                   ['Office cash', data.systemLedgers?.officeCash],
                   ['Cash to MD', data.systemLedgers?.mdCash],
@@ -131,7 +157,7 @@ export function NamesPanel({ data, canRun }: { data: TallyConsoleView; canRun: b
               <div className={HEAD}>Units, backup and rules</div>
               <Names
                 rows={[
-                  ['Units', m.units.map((u) => `${u.name} (${u.decimals}${u.erp ? `, ${u.erp} here` : ''})`).join(', ')],
+                  ['Units', unitList(m.units)],
                   ['Backup times', m.backupWindows.map((w) => `${w.from} to ${w.to}`).join(', ')],
                   ['Numbers that can change', m.typeCheck === 'OFF' ? 'Send anyway' : m.typeCheck === 'WARN' ? 'Send, with a warning' : 'Hold'],
                   ['Cancelled invoices', m.sendSalesCancel ? 'Sent to Tally' : 'Not sent'],
@@ -157,10 +183,23 @@ export function NamesPanel({ data, canRun }: { data: TallyConsoleView; canRun: b
                   options={bankOptions}
                   onChange={(v) => {
                     const bankId = v || null;
-                    tender.mutate(
-                      { mode, bankId },
-                      { onSuccess: () => toast.success(bankId ? `${MODE_WAY[mode]} now go to ${data.banks.find((b) => b.id === bankId)?.name ?? 'that bank'} in Tally.` : `${MODE_WAY[mode]} have no bank now; they wait for a person.`) },
-                    );
+                    const name = (id: string | null | undefined) => (id ? (data.banks.find((b) => b.id === id)?.name ?? 'that bank') : 'Not set');
+                    // Which bank Tally posts these payments to, from now on and for those waiting: the final review (D2-50)
+                    void confirmFinal({
+                      title: `Send ${MODE_WAY[mode].toLowerCase()} to ${name(bankId)} in Tally?`,
+                      document: `Bank for ${MODE_LABEL[mode]}`,
+                      party: data.company,
+                      figures: [
+                        { label: 'Bank now', value: name(data.mapping.tenderBanks[mode]) },
+                        { label: 'New bank', value: bankId ? name(bankId) : 'Not set (they wait for a person)' },
+                      ],
+                      confirmLabel: 'Save bank',
+                      send: () =>
+                        tender.mutateAsync(
+                          { mode, bankId },
+                          { onSuccess: () => toast.success(bankId ? `${MODE_WAY[mode]} now go to ${name(bankId)} in Tally.` : `${MODE_WAY[mode]} have no bank now; they wait for a person.`) },
+                        ),
+                    });
                   }}
                 />
               </div>
@@ -176,7 +215,7 @@ export function NamesPanel({ data, canRun }: { data: TallyConsoleView; canRun: b
                 </label>
                 <DateField id={`${fieldId}-start`} className="mt-1" value={start || startDay(data.syncStart)} onChange={setStart} />
               </div>
-              <Button size="sm" variant="secondary" offline="pause" disabled={!start || start === startDay(data.syncStart)} busy={syncStart.isPending} busyLabel="Saving…" onClick={() => void saveStart(startDay(data.syncStart))}>
+              <Button size="sm" variant="secondary" offline="pause" disabled={!start || start === startDay(data.syncStart)} busy={syncStart.isPending || counting} busyLabel={counting ? 'Counting…' : 'Saving…'} onClick={() => void saveStart(startDay(data.syncStart))}>
                 Save
               </Button>
             </>
@@ -196,6 +235,17 @@ export function NamesPanel({ data, canRun }: { data: TallyConsoleView; canRun: b
   );
 }
 
+/** The ids of one kind among a page of name fixes, for the by-id name read. */
+export function idsOfKind(rows: readonly Pick<ApiNameFix, 'subjectKind' | 'subjectId'>[], kind: NameFixKind): string[] {
+  return rows.filter((r) => r.subjectKind === kind).map((r) => r.subjectId);
+}
+
+/** The app's name of what a fix renames: a customer's or an item's, once read; null for other kinds or before it is read. */
+export function fixSubjectName(o: Pick<ApiNameFix, 'subjectKind' | 'subjectId'>, customers: ReadonlyMap<string, { name: string }>, items: ReadonlyMap<string, { name: string }>): string | null {
+  const m = o.subjectKind === 'CUSTOMER' ? customers : o.subjectKind === 'ITEM' ? items : null;
+  return m?.get(o.subjectId)?.name ?? null;
+}
+
 function NameFixes() {
   const tally = useTallyActions();
   // The kind, who made it and the search in the address (27 Nov 2026), in the bar
@@ -206,6 +256,10 @@ function NameFixes() {
   const list = useCursorList(pages, useNameFixes({ kind: kind || undefined, automatic: by ? by === 'app' : undefined, search }, pageOf(pages)));
   const change = useAction(({ id, name }: { id: string; name: string }) => tally.changeNameFix(id, name));
   const remove = useAction((id: string) => tally.removeNameFix(id));
+  // 14 Dec 2026 (live test): a customer or item showed as its id. Its name in the app, read by id for this page's rows only
+  // (hooks/useNames.ts: batched, cached per record); a supplier has no such read yet and keeps its id
+  const customers = useNamesById('customers', idsOfKind(list.rows, 'CUSTOMER'));
+  const items = useNamesById('items', idsOfKind(list.rows, 'ITEM'));
   return (
     <Panel title="Name fixes">
       <p className="mb-2 text-xs text-slate-600">Where Tally calls something by another name. The app adds one when it makes a ledger or an item; a person adds one by fixing a job.</p>
@@ -230,7 +284,10 @@ function NameFixes() {
         keysName="Name fixes"
       />
       <ResultsRegion aria-busy={list.isFetching || undefined}>
-        {list.error && !list.data ? (
+        {isApiError(list.error) && (list.error.code === 'SEARCH_TOO_BROAD' || list.error.code === 'SEARCH_NEEDS_DATES') ? (
+          // 0.2.0 step 5-17: a search too broad to look through is said plainly, with what to do, not as a failed load
+          <Notice>{list.error.message}</Notice>
+        ) : list.error && !list.data ? (
           <LoadFailed error={list.error} onRetry={list.refetch} what="the name fixes" />
         ) : list.isLoading ? (
           <SkeletonTable columns={4} rows={4} tableOnly label="Loading the name fixes…" />
@@ -248,13 +305,33 @@ function NameFixes() {
               <TBody>
                 {list.rows.map((o) => {
                   const bank = o.subjectKind === 'BANK';
+                  const appName = fixSubjectName(o, customers, items);
                   return (
                     <TR key={o.id} hover={false}>
                       <TD>
                         {FIX_KIND[o.subjectKind as NameFixKind] ?? o.subjectKind}
-                        {!bank && <span className="block break-all font-mono text-xs text-slate-600">{o.subjectId}</span>}
+                        {appName && <span className="block break-words font-medium text-slate-900">{appName}</span>}
+                        {!bank && <span className="block break-all font-mono text-xs text-slate-500">{o.subjectId}</span>}
                       </TD>
-                      <TD className="break-words font-medium text-slate-800">{o.tallyName}</TD>
+                      <TD className="break-words font-medium text-slate-800">
+                        {o.tallyName}
+                        {o.nowInTally && (
+                          <span className="mt-1 block text-sm font-normal text-amber-800">
+                            Renamed in Tally. Now: <span className="font-medium">{o.nowInTally}</span>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              offline="pause"
+                              className="mt-1"
+                              busy={change.isPending && change.variables?.id === o.id}
+                              busyLabel="Saving…"
+                              onClick={() => change.mutate({ id: o.id, name: o.nowInTally! }, { onSuccess: () => toast.success('The ERP now uses the name Tally holds.') })}
+                            >
+                              Use this name<span className="sr-only"> {o.nowInTally}</span>
+                            </Button>
+                          </span>
+                        )}
+                      </TD>
                       <TD>
                         <Badge tone={o.automatic ? 'slate' : 'blue'}>{o.automatic ? 'The app' : 'A person'}</Badge>
                         {o.createdAt && <span className="block text-xs text-slate-600">{formatInstant(o.createdAt)}</span>}
@@ -268,7 +345,7 @@ function NameFixes() {
                             busy={change.isPending && change.variables?.id === o.id}
                             busyLabel="Saving…"
                             onClick={async () => {
-                              const name = await askNote({ title: 'What does Tally call it?', message: 'Every document that names it goes with this name from now on.', label: 'Name in Tally', initial: bank ? '' : o.tallyName, confirmLabel: 'Save' });
+                              const name = await askNote({ title: 'What does Tally call it?', message: 'Every document that names it goes with this name from now on. Nothing is changed in Tally.', label: 'Name in Tally', initial: bank ? '' : o.nowInTally ?? o.tallyName, confirmLabel: 'Save' });
                               if (name) change.mutate({ id: o.id, name }, { onSuccess: () => toast.success('Name fix saved.') });
                             }}
                           >
@@ -282,7 +359,7 @@ function NameFixes() {
                             busy={remove.isPending && remove.variables === o.id}
                             busyLabel="Removing…"
                             onClick={async () => {
-                              const ok = await confirm({ title: `Remove the name fix "${o.tallyName}"?`, message: 'The app’s own name is used again. If Tally does not hold that name, the documents wait for a person.', confirmLabel: 'Remove', tone: 'warning' });
+                              const ok = await confirmDelete({ what: 'name fix', name: `"${o.tallyName}"`, referenced: false, effect: 'The app’s own name is used again. If Tally does not hold that name, the documents wait for a person.' });
                               if (ok) remove.mutate(o.id, { onSuccess: () => toast.success('Name fix removed.') });
                             }}
                           >
@@ -311,7 +388,10 @@ function SeriesPanel({ canRun }: { canRun: boolean }) {
     <Panel title="Number series">
       <p className="mb-2 text-xs text-slate-600">Documents go to Tally in the order of their numbers. A later number waits until every earlier one has gone, or is closed with a note.</p>
       <ResultsRegion aria-busy={list.isFetching || undefined}>
-        {list.error && !list.data ? (
+        {isApiError(list.error) && (list.error.code === 'SEARCH_TOO_BROAD' || list.error.code === 'SEARCH_NEEDS_DATES') ? (
+          // 0.2.0 step 5-17: a search too broad to look through is said plainly, with what to do, not as a failed load
+          <Notice>{list.error.message}</Notice>
+        ) : list.error && !list.data ? (
           <LoadFailed error={list.error} onRetry={list.refetch} what="the number series" />
         ) : list.isLoading ? (
           <SkeletonTable columns={4} rows={3} tableOnly label="Loading the number series…" />
@@ -408,4 +488,23 @@ function RaiseSeries({ series, onClose }: { series: ApiTallySeries; onClose: () 
       </form>
     </Dialog>
   );
+}
+
+/**
+ * The review before the sync start moves back (D2-50): the documents of the days between go to Tally, as many as the service counted
+ * (0.2.0 piece 12; `uncounted` views it could not read are said, never guessed), each looked up by its number in Tally first.
+ */
+export function syncStartReview(start: string, current: string, company: string, queued?: number, uncounted = 0): FinalRequest {
+  return {
+    title: `Move the sync start back to ${formatBusinessDate(start)}?`,
+    document: 'Documents not yet in Tally',
+    party: company,
+    figures: [
+      { label: 'Sync start now', value: formatBusinessDate(current) },
+      { label: 'New sync start', value: formatBusinessDate(start) },
+      { label: 'Sent to Tally', value: `Every document from ${formatBusinessDate(start)} up to ${formatBusinessDate(current)} not in Tally yet` },
+      ...(queued === undefined ? [] : [{ label: 'Documents counted', value: `${queued}${uncounted ? ` (${uncounted} ${uncounted === 1 ? 'list' : 'lists'} could not be counted)` : ''}, each looked up by its number in Tally first` }]),
+    ],
+    confirmLabel: 'Move the start back',
+  };
 }

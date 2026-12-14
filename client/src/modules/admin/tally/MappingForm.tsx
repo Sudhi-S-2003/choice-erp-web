@@ -3,7 +3,7 @@
 // to the company it names.
 import { Plus, Trash2 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
-import { TALLY_LEDGER_KEYS, TALLY_VOUCHER_KEYS, type ApiTallyMapping } from '../../../api/tallyAdmin';
+import { TALLY_LEDGER_KEYS, TALLY_OPTIONAL_LEDGER_KEYS, TALLY_VOUCHER_KEYS, type ApiTallyMapping } from '../../../api/tallyAdmin';
 import { Button, Dialog, ErrorBox, Select } from '../../../components/ui';
 import { mappingEdit, mappingForm, mappingProblem, type MappingForm as Form } from '../../../domain/tallyMapping';
 import { useAppMutation } from '../../../hooks/useAppMutation';
@@ -23,6 +23,7 @@ export const VOUCHER_LABEL: Record<(typeof TALLY_VOUCHER_KEYS)[number], string> 
   stockJournal: 'Stock journal',
 };
 export const LEDGER_LABEL: Record<(typeof TALLY_LEDGER_KEYS)[number], string> = { sales: 'Sales', purchaseLocal: 'Local purchase', purchaseInterstate: 'Interstate purchase', cgst: 'CGST', sgst: 'SGST', igst: 'IGST', roundOff: 'Round-off' };
+export const OPTIONAL_LEDGER_LABEL: Record<(typeof TALLY_OPTIONAL_LEDGER_KEYS)[number], string> = { creditNoteWithoutRef: 'Credit note without reference' };
 
 /** The service's words where they name a field of the request. */
 export function mappingRefusal(e: Error): Error {
@@ -109,6 +110,10 @@ export function MappingDialog({ mapping, onClose }: { mapping: ApiTallyMapping; 
         <Group title="Ledgers">
           {TALLY_LEDGER_KEYS.map((k) => (
             <Text key={k} label={LEDGER_LABEL[k]} value={f.ledgers[k] ?? ''} onChange={(v) => set('ledgers', { ...f.ledgers, [k]: v })} />
+          ))}
+          {/* 0.2.0 D2-52: may stay empty; the discount ledger then takes a credit note without reference (no GST, no stock) */}
+          {TALLY_OPTIONAL_LEDGER_KEYS.map((k) => (
+            <Text key={k} label={OPTIONAL_LEDGER_LABEL[k]} hint="empty: the discount ledger" value={f.ledgers[k] ?? ''} onChange={(v) => set('ledgers', { ...f.ledgers, [k]: v })} />
           ))}
         </Group>
         <Group title="World Market and customer prices">

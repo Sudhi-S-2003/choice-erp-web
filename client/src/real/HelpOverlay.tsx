@@ -15,12 +15,14 @@ export function KeyList({ ids }: { ids: readonly KeyId[] }) {
         const def: KeyDef = KEYS[id];
         return (
           <div key={id} className="flex items-start justify-between gap-4 py-2">
-            <dt className="text-sm text-slate-700">
+            <dt className="min-w-0 text-sm text-slate-700">
               {def.does}
               {/* slate-500: small text needs 4.5:1 on white (slate-400 was about 2.8:1) */}
               {def.tally ? <span className="block text-xs text-slate-500">In Tally: {def.tally}</span> : null}
             </dt>
-            <dd className="flex shrink-0 flex-wrap justify-end gap-1">
+            {/* 13 Dec 2026 (UI audit): at most 55 % of the row, so a long set of keys ("PgUp PgDn Shift+PgUp Shift+PgDn") wraps
+                onto a second line on a 320 px phone instead of running past the screen's edge */}
+            <dd className="flex max-w-[55%] shrink-0 flex-wrap justify-end gap-1">
               {def.keys.map((k) => (
                 <kbd key={k} className="kbd">
                   {k}

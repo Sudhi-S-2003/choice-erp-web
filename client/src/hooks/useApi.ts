@@ -1,6 +1,8 @@
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient, type QueryKey, type UseQueryResult } from '@tanstack/react-query';
 import { searchCustomers, searchItems } from '../api/masters';
 import { isApiError } from '../api/errors';
+import { pollWhile, retryRead, type Poll } from './readPolicy';
+import { useReadMeta } from './readScope';
 import { useCallback, useMemo, useRef } from 'react';
 import {
   toAuditEvent,
@@ -18,42 +20,38 @@ import {
 } from '../api/billingViews';
 import type { liveMasters, NumberingRow } from '../api/masterViews';
 import type { ApiAuditEntry, ApiOrderDetail, ApiOverview, ApiPriceCheck, PricePreviewBody } from '../api/orders';
-import type { ApiCounterDay, ApiCreditableInvoice, ApiCreditNote, ApiCreditNotePreview, ApiCustomerCreditCheck, ApiMyCash, ApiOfficeCash, CreditNoteBody } from '../api/receivables';
-import type { ApiAlerts, ApiCountSheet, ApiCountsDue, CountSheetFilter, ApiDamageRow, ApiPickTask, ApiReturnInspection, ApiTransferVehicle, ApiYard, PickingQueueQuery } from '../api/inventory';
-import { pickTaskToOrderView, toAlerts, toCountSheet, toDamageLog, toReturnView, toTransferVehicle, toYard, type TransferVehicle } from '../api/inventoryViews';
+import type { ApiCounterDay, ApiCreditableInvoice, ApiCreditableInvoiceRow, ApiCreditNote, ApiCreditNotePreview, ApiCustomerCreditCheck, ApiMyCash, ApiOfficeCash, CreditNoteBody } from '../api/receivables';
+import type { ApiCountSheet, ApiCountsDue, CountSheetFilter, ApiPickTask, ApiReturnInspection, ApiTransferVehicle, ApiYard, PickingQueueQuery } from '../api/inventory';
+import { pickTaskToOrderView, toCountSheet, toReturnView, toTransferVehicle, toYard, type TransferVehicle } from '../api/inventoryViews';
 import type { ApiBill, ApiBillCheck, ApiExpectedLine, ApiGrn, ApiPayment, ApiPo, ApiReorderRow, ApiRules, ApiSupplier, ApiUnbilledGrn, BillBody } from '../api/procurement';
 import { toBillCheck, toBillView, toExpectedLine, toGrnView, toPaymentView, toPoView, toReorderSuggestion, toRules, type CompanyRules } from '../api/procurementViews';
-import type { CrewBoardView, DutyHandover, HandoverQuery, MyHandover, StaffRow } from '../api/staff';
+import type { CrewBoardView, CrewOrderLines, DutyHandover, HandoverQuery, MyHandover } from '../api/staff';
 import type { ApiCreditOverride, ApiPriceReview, ApiStockTake, CreditOverridePageQuery } from '../api/approvals';
 import type { ApiAllowanceLeft } from '../api/creditAllowances';
-import type { AllSettings, ApiAdminGodown, ApiOwners, ApiPriceHistory } from '../api/settings';
-import { toCreditHoldRow, toManageGodowns, toOwners, toPriceHistory, toPriceReview, toSettings, toStockTake, type CreditHoldRow, type ManageGodownsView, type OwnersView, type PriceHistoryView, type PriceReviewView, type StockTakeView } from '../api/adminViews';
-import type { ApiBoardVehicle, ApiDispatchFleet, ApiFleetBoard, ApiLocationRow, ApiOverrideOptions, ApiStagingRow, ApiTripDetail, OverrideOptionsQuery } from '../api/logistics';
-import { stagingToOrderView, toBoardVehicle, toDispatchFleet, toFleetBoard, toLocationRow, toOverrideOptions, toTripView, type DispatchFleetView, type FleetBoardView, type OverrideOptionsView } from '../api/logisticsViews';
+import type { AllSettings, ApiAdminGodown, ApiPriceHistory } from '../api/settings';
+import { toCreditHoldRow, toManageGodowns, toPriceHistory, toPriceReview, toSettings, toStockTake, type CreditHoldRow, type ManageGodownsView, type PriceHistoryView, type PriceReviewView, type StockTakeView } from '../api/adminViews';
+import type { ApiBoardVehicle, ApiDispatchFleet, ApiFleetBoard, ApiLocationRow, ApiOverrideOptions, ApiStagingRow, ApiTripBoard, ApiTripDetail, OverrideOptionsQuery } from '../api/logistics';
+import { stagingToOrderView, toBoardVehicle, toDispatchFleet, toFleetBoard, toLocationRow, toOverrideOptions, toTripBoard, toTripView, type DispatchFleetView, type FleetBoardView, type OverrideOptionsView, type TripBoardList } from '../api/logisticsViews';
 import type { CreditAssessment } from '../domain/credit';
 import { allows } from '../auth/can';
 import { ROUTES, type RouteKey } from '../auth/routes.generated';
 import { useSession } from '../auth/session';
 import { companyName } from '../real/companies';
+import { NAME_ROUTE, namesFor, useNamesById } from './useNames';
 import type { DashboardPeriod } from '../domain/dashboard';
 import type { CustomerView, ItemView, OrderView, TripView } from '../domain/views';
 import type {
   CreditableInvoices,
-  CreditNoteList,
-  DamageLogList,
   DeskOverview,
   DispatchStaging,
   ExpectedLines,
-  GrnList,
   OrderAudit,
   PaymentList,
-  PoList,
   ReorderList,
   TripList,
   UnbilledGrns,
   YardList,
 } from '../domain/answers';
-import type { InventoryAlerts } from '../domain/alerts';
 import type { CounterDay, MyCash } from '../domain/counter';
 import type { CreditNotePreview, CreditNoteView, InvoiceForCredit, ReturnView } from '../domain/creditNotes';
 import type { OfficeCashOverview } from '../domain/officeCash';
@@ -73,13 +71,12 @@ import type { TallyChipView } from '../domain/tally';
 import type { AnalyseBody, ApiAnalysis, ApiDeskType, ApiDocument, ApiDocumentRow, ApiDocumentStatus, ScanDates } from '../api/scan';
 import { OPEN_STATUSES, toScanDetail, toScanRow, type ScanDetailView, type ScanRowView } from '../api/scanViews';
 import type { PriceCheckInput } from '../domain/pricing';
-import type { Company, CompanyCode, Godown, PoStatus, ScanKind, Settings, TallyJobKind, User, UserRole } from '../types';
-import type { Permission } from '../auth/permissions.generated';
-import { DESK_BY_NAME } from '../auth/deskAccess';
+import type { Company, CompanyCode, Godown, ScanKind, Settings, TallyJobKind, User } from '../types';
 // Stage 9: the supervisor's lists, World Market links, opening balances and item movements
 import type { ApiItemMovements } from '../api/inventory';
 import type { ApiOpeningStatus } from '../api/opening';
 import type { ApiCashLists } from '../api/settings';
+import { hasNumber, isInvoiced } from '../lib/docNo';
 
 // ---------------------------------------------------------------- master data
 // Each hook asks for the open book (the session's active company) only when the person holds the route's permission (an
@@ -87,15 +84,12 @@ import type { ApiCashLists } from '../api/settings';
 // GET /compliance/companies needs admin:settings:view), with a key of its own per book, and answers in the shapes the
 // screens read (api/masterViews.ts).
 
-/** The first part of every live query's key: every live write refreshes all of them. */
+/** The first part of every live query's key ([LIVE, book, name, ...]): a write refreshes the names of its scopes (hooks/liveCache.ts). */
 export const LIVE = 'live';
 type LiveMasters = typeof liveMasters;
 
 /** The master calls load the first time a desk reads one (a chunk of their own). */
 const loadLive = () => import('../api/masterViews').then((m) => m.liveMasters);
-
-/** Retry only when the server could not be reached; a refusal is an answer. */
-const liveRetry = (failures: number, error: Error) => failures < 2 && (error as { isUnreachable?: boolean }).isUnreachable === true;
 
 /** The open book and the acting role's permissions, from the signed-in session. */
 const useBook = () => ({ company: useSession((s) => s.activeCompany), held: useSession((s) => s.permissions) });
@@ -112,30 +106,23 @@ const masterQuery = <T>(read: MasterRead<T>, company: string | null) => ({
   queryKey: [LIVE, company, ...read.key] as QueryKey,
   queryFn: async ({ signal }: { signal: AbortSignal }) => read.live(await loadLive(), signal),
   staleTime: 30_000,
-  retry: liveRetry,
+  retry: retryRead,
   networkMode: 'online' as const,
 });
 
-/** `enabled` false: the hook only watches the cache and asks nothing (useBillingLookups for a read that needs no names). */
+/** `enabled` false: the hook only watches the cache and asks nothing. */
 function useMaster<T>(route: RouteKey, key: QueryKey, live: (m: LiveMasters, signal: AbortSignal) => Promise<T>, enabled = true) {
   const { company, held } = useBook();
-  return useQuery<T>({ ...masterQuery({ route, key, live }, company), enabled: enabled && !!company && allows(held, ROUTES[route].anyOf) });
+  const meta = useReadMeta();
+  return useQuery<T>({ ...masterQuery({ route, key, live }, company), meta, enabled: enabled && !!company && allows(held, ROUTES[route].anyOf) });
 }
 
-// The directories a read's answer is joined against (useBillingLookups), defined once for the hooks and the loader
-const customersRead = (search: string): MasterRead<CustomerView[]> => ({ route: 'GET /customers', key: ['customers', search], live: (m, signal) => m.customers(search, signal) });
-const itemsRead = (search: string, withBatches: boolean): MasterRead<ItemView[]> => ({ route: 'GET /inventory/items', key: ['items', search, withBatches], live: (m, signal) => m.items(search, signal, withBatches) });
+// The small book lists a read's answer is joined against (godowns, the company), defined once for the hooks and the loader.
+// Customers, items and people are never read whole to label rows: they are read by id (./useNames.ts, 0.2.0 step 2a-2).
 const GODOWNS_READ: MasterRead<Godown[]> = { route: 'GET /inventory/godowns', key: ['godowns'], live: (m, signal) => m.godowns(signal) };
 const COMPANIES_READ: MasterRead<Company[]> = { route: 'GET /compliance/companies', key: ['companies'], live: (m, signal) => m.companies(signal) };
-const USERS_READ: MasterRead<User[]> = {
-  route: 'GET /staff/users',
-  key: ['users'],
-  live: async (_m, signal) => (await (await loadBilling()).crewApi.everyone(signal)).map(staffAsUser),
-};
 const useRead = <T>(read: MasterRead<T>, enabled = true) => useMaster<T>(read.route, read.key, read.live, enabled);
 
-/** GET /customers (customer:read): the directory, or the customers matching `search`. */
-export const useCustomers = (search: string, enabled = true) => useRead(customersRead(search), enabled);
 /** GET /customers/:id (customer:read): one customer, for a screen that shows a few by id instead of the whole directory. */
 export function useCustomer(id: string | null | undefined) {
   const { company, held } = useBook();
@@ -144,18 +131,9 @@ export function useCustomer(id: string | null | undefined) {
     queryFn: async ({ signal }) => (await loadLive()).customer(id!, signal),
     enabled: !!id && !!company && allows(held, ROUTES['GET /customers/:id'].anyOf),
     staleTime: 30_000,
-    retry: liveRetry,
+    retry: retryRead,
     networkMode: 'online',
   });
-}
-/** GET /inventory/items (inventory:stock_read or order:create): the catalogue with this book's stock, dormant items too. */
-/**
- * GET /inventory/items, each item with its batches from GET /inventory/batches when the role may read them (that route's
- * own permission, not the item list's: Purchase reads items but not batches, U19).
- */
-export function useItems(search: string, enabled = true) {
-  const withBatches = allows(useSession((s) => s.permissions), ROUTES['GET /inventory/batches'].anyOf);
-  return useRead(itemsRead(search, withBatches), enabled);
 }
 
 // ---------------------------------------------------------------- searchable dropdowns that search the server
@@ -172,7 +150,7 @@ export function useCustomerSearch(text: string, enabled = true) {
     enabled: enabled && !!company && allows(held, ROUTES['GET /customers'].anyOf),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
-    retry: liveRetry,
+    retry: retryRead,
     networkMode: 'online',
   });
 }
@@ -186,7 +164,7 @@ export function useItemSearch(text: string, enabled = true) {
     enabled: enabled && !!company && allows(held, ROUTES['GET /inventory/items'].anyOf),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
-    retry: liveRetry,
+    retry: retryRead,
     networkMode: 'online',
   });
 }
@@ -204,7 +182,7 @@ export function useCustomerPicker(text: string, enabled = true) {
     enabled: enabled && !!company && allows(held, ROUTES['GET /customers'].anyOf),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
-    retry: liveRetry,
+    retry: retryRead,
     networkMode: 'online',
   });
 }
@@ -225,7 +203,7 @@ export function useItemPicker(text: string, filter: ItemPickerFilter = {}, enabl
     enabled: enabled && !!company && allows(held, ROUTES['GET /inventory/items'].anyOf),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
-    retry: liveRetry,
+    retry: retryRead,
     networkMode: 'online',
   });
 }
@@ -243,7 +221,7 @@ export function useItemViews(ids: readonly string[]) {
       queryFn: async ({ signal }: { signal: AbortSignal }) => (await loadLive()).item(id, signal),
       enabled: !!company && allows(held, ROUTES['GET /inventory/items/:id'].anyOf),
       staleTime: 30_000,
-      retry: liveRetry,
+      retry: retryRead,
       networkMode: 'online' as const,
     })),
   });
@@ -269,15 +247,17 @@ export const OPEN_BOOK_PROFILE = 'company-current';
 
 /**
  * GET /compliance/companies/current (anyone signed in): the open book's seller block, for the documents shown on screen.
- * null when the service answers 404 (a book with no profile, or the service not yet released with the route). Asked once
- * per book and session (the session clears the cache): no refetch on a new screen or after a desk write, and a failure is
- * not asked again on each screen. An admin write asks again (useAdminActions), as the company master may have changed.
+ * null when the service answers 404 (a book with no profile, or the service not yet released with the route). Kept for
+ * SELLER_BLOCK_FRESH_MS (0.2.0 C2; until then the whole session): no refetch on a new screen or after a desk write, and a
+ * failure is not asked again on each screen. An admin write asks again (useAdminActions); since 0.2.0 D2-48 no printed
+ * document reads it (the PDFs carry the seller block the owner service reads).
  */
+export const SELLER_BLOCK_FRESH_MS = 10 * 60_000;
 const currentCompanyQuery = (company: string | null) => ({
   queryKey: [OPEN_BOOK_PROFILE, company] as QueryKey,
   queryFn: async ({ signal }: { signal: AbortSignal }) => (await loadLive()).currentCompany(signal),
-  staleTime: Infinity,
-  retry: liveRetry,
+  staleTime: SELLER_BLOCK_FRESH_MS,
+  retry: retryRead,
   networkMode: 'online' as const,
 });
 export function useCurrentCompany(enabled = true) {
@@ -291,15 +271,10 @@ export function useCurrentCompany(enabled = true) {
 }
 /** GET /compliance/numbering (admin:numbering:manage): this book's series. Order entry shows its prefix only when it is there. */
 export const useNumbering = () => useMaster<NumberingRow[]>('GET /compliance/numbering', ['numbering'], (m, signal) => m.numbering(signal));
-/**
- * GET /staff/users (staff:crew_view, which every role holds, or admin:users:manage): everyone on the staff, those no
- * longer active too, for the names on screens. Roles come back as codes: a label only, never checked.
- */
-export const useUsers = (enabled = true) => useRead(USERS_READ, enabled);
 
 // ---------------------------------------------------------------- the billing desk (Stage 2)
-// Each hook reads the API's answer and turns it into the shape the screen reads (api/billingViews.ts), joining what the
-// desk already has loaded (customers, godowns, items, people). It asks only when the person holds the route's
+// Each hook reads the API's answer and turns it into the shape the screen reads (api/billingViews.ts), joining the
+// customers, items and people it names, read by id (./useNames.ts), and the book's godowns. It asks only when the person holds the route's
 // permission. Writes go through hooks/useBillingActions.ts.
 
 /** The desk calls load the first time a desk needs one (a chunk of their own). */
@@ -312,74 +287,119 @@ const byId = <T extends { id: string }>(rows: readonly T[] | undefined) => new M
 const NO_LOOKUPS: OrderLookups = Object.freeze({});
 
 /**
- * The lookups from the directories. The open book's seller block for the sheets on screen: the profile; without it
- * (loading, 404, failed) the settings list for those who may read it, else the book's name alone, and the sheet says the
- * PDF carries the rest.
+ * The open book's seller block for the sheets on screen: the profile; without it (loading, 404, failed) the settings list for
+ * those who may read it, else the book's name alone, and the sheet says the PDF carries the rest.
  */
-function buildLookups(
-  book: string | null,
-  rows: { customers?: CustomerView[]; godowns?: Godown[]; items?: ItemView[]; users?: User[]; profile?: Company | null; companies?: Company[] },
-): OrderLookups {
-  const company = (rows.profile?.code === book ? rows.profile : null) ?? rows.companies?.find((c) => c.code === book) ?? (book ? bookOnly(book) : null);
-  return { customers: byId(rows.customers), godowns: byId(rows.godowns), items: byId(rows.items), users: byId(rows.users), company };
-}
-
-/**
- * What the billing answers are joined against: the masters and people of the book (every customer, item with its
- * batches, godown and person, each list read whole, page after page). Read only where a screen needs the names:
- * `enabled` false watches the cache and asks nothing, and answers NO_LOOKUPS; a list of kinds (`['items']`) reads only
- * those. useSourced turns it on only for a read whose adapter takes the lookups (`lookups: true`, or the kinds it reads);
- * a write's answer reads them when it comes (useLookupsLoader). Until 20 Nov 2026 every read and every screen that could
- * write loaded all of them, the customer ledger included, and asked again on each new screen once they were 30 seconds
- * old.
- */
-export function useBillingLookups(enabled: boolean | readonly LookupKind[] = true): OrderLookups {
-  const wants = (kind: LookupKind) => enabled === true || (Array.isArray(enabled) && enabled.includes(kind));
-  const { data: customers } = useCustomers('', wants('customers'));
-  const { data: godowns } = useGodowns(wants('godowns'));
-  const { data: items } = useItems('', wants('items'));
-  const { data: users } = useUsers(wants('users'));
-  const book = useSession((s) => s.activeCompany);
-  const profileQuery = useCurrentCompany(wants('company'));
-  const profile = profileQuery.data;
-  // The settings list only stands in for a profile that did not come (it was asked even when the profile was there):
-  // asked once the profile's read has ended (answered, failed, or not asked at all), and only without a match
-  const profileSettled = profileQuery.status !== 'pending' || profileQuery.fetchStatus === 'idle';
-  const { data: companies } = useCompanies(wants('company') && profileSettled && profile?.code !== book);
-  const lookups = useMemo(() => buildLookups(book, { customers, godowns, items, users, profile, companies }), [book, customers, godowns, items, users, profile, companies]);
-  return enabled === false || (Array.isArray(enabled) && enabled.length === 0) ? NO_LOOKUPS : lookups;
-}
+const companyOf = (book: string | null, profile: Company | null | undefined, companies: Company[] | undefined): Company | null =>
+  (profile?.code === book ? profile : null) ?? companies?.find((c) => c.code === book) ?? (book ? bookOnly(book) : null);
 
 /** The directories a read can join against; `lookups: ['items']` reads that one alone. */
 export type LookupKind = 'customers' | 'godowns' | 'items' | 'users' | 'company';
+const wantsKind = (enabled: boolean | readonly LookupKind[], kind: LookupKind) => enabled === true || (Array.isArray(enabled) && enabled.includes(kind));
 
 /**
- * The same lookups for a write's answer, read when the answer comes instead of when the screen opens: from the cache
- * when the directories are there (a screen that shows names has them), else asked once. A screen that can write (the
- * customer ledger's payment) no longer loads every directory just by opening. A directory that fails leaves its names as
- * ids, as before; the write itself is never undone by it.
+ * The small lists a read joins against whole: the book's godowns (a handful, read once) and its seller block. Customers, items and
+ * people are never loaded whole (0.2.0 B2): they are read by id for the rows on screen (useLookupsFor, useSourced; hooks/useNames.ts).
  */
-export function useLookupsLoader(): () => Promise<OrderLookups> {
-  const qc = useQueryClient();
-  const { company, held } = useBook();
-  return useCallback(async () => {
-    if (!company) return NO_LOOKUPS;
-    const may = (route: RouteKey) => allows(held, ROUTES[route].anyOf);
-    const read = <T,>(r: MasterRead<T>): Promise<T | undefined> => (may(r.route) ? qc.ensureQueryData<T>(masterQuery(r, company)).catch(() => undefined) : Promise.resolve(undefined));
-    const withBatches = may('GET /inventory/batches');
-    const [customers, godowns, items, users, profile] = await Promise.all([
-      read(customersRead('')),
-      read(GODOWNS_READ),
-      read(itemsRead('', withBatches)),
-      read(USERS_READ),
-      may('GET /compliance/companies/current') ? qc.ensureQueryData<Company | null>(currentCompanyQuery(company)).catch(() => null) : Promise.resolve(null),
-    ]);
-    const companies = profile?.code === company ? undefined : await read(COMPANIES_READ);
-    return buildLookups(company, { customers, godowns, items, users, profile, companies });
-  }, [qc, company, held]);
+function useBookLookups(enabled: boolean | readonly LookupKind[]): Pick<OrderLookups, 'godowns' | 'company'> {
+  const { data: godowns } = useGodowns(wantsKind(enabled, 'godowns'));
+  const book = useSession((s) => s.activeCompany);
+  const profileQuery = useCurrentCompany(wantsKind(enabled, 'company'));
+  const profile = profileQuery.data;
+  // The settings list only stands in for a profile that did not come: asked once the profile's read has ended (answered,
+  // failed, or not asked at all), and only without a match
+  const profileSettled = profileQuery.status !== 'pending' || profileQuery.fetchStatus === 'idle';
+  const { data: companies } = useCompanies(wantsKind(enabled, 'company') && profileSettled && profile?.code !== book);
+  return useMemo(() => ({ godowns: byId(godowns), company: companyOf(book, profile, companies) }), [godowns, book, profile, companies]);
 }
 
-/** A book known by its code and name alone: the sheets leave out what is empty. */
+/** The ids of each kind a screen's rows name. */
+export interface NamedIds {
+  customers?: readonly string[];
+  items?: readonly string[];
+  users?: readonly string[];
+}
+const NO_IDS: Required<NamedIds> = Object.freeze({ customers: [], items: [], users: [] });
+
+/**
+ * What a screen's rows are joined against, read for those rows only: the customers, items and people they name, by id (batched,
+ * cached by record: hooks/useNames.ts), and the book's godowns and seller block. `kinds` false reads nothing (NO_LOOKUPS).
+ */
+export function useLookupsFor(ids: NamedIds, kinds: boolean | readonly LookupKind[] = true): OrderLookups {
+  const book = useBookLookups(kinds);
+  const customers = useNamesById('customers', ids.customers ?? NO_IDS.customers, wantsKind(kinds, 'customers'));
+  const items = useNamesById('items', ids.items ?? NO_IDS.items, wantsKind(kinds, 'items'));
+  const users = useNamesById('users', ids.users ?? NO_IDS.users, wantsKind(kinds, 'users'));
+  const lookups = useMemo(() => ({ ...book, customers, items, users }), [book, customers, items, users]);
+  return kinds === false || (Array.isArray(kinds) && kinds.length === 0) ? NO_LOOKUPS : lookups;
+}
+
+/** A Map that answers nothing and remembers every id it was asked for: the first pass of an adapter, to learn what it names. */
+class Asked<V> extends Map<string, V> {
+  constructor(private readonly seen: Set<string>) {
+    super();
+  }
+  override get(key: string): V | undefined {
+    this.seen.add(key);
+    return undefined;
+  }
+  override has(key: string): boolean {
+    this.seen.add(key);
+    return false;
+  }
+}
+
+/**
+ * The ids an adapter names, learnt by running it once over the answer with lookups that know nothing and note what is asked. An
+ * adapter written against the old directories reads them by id (`lookups.items?.get(l.itemId)`), so every name it would show
+ * is found without a list of ids kept by hand beside each of the reads. An adapter that throws on the empty pass names nothing.
+ */
+export function namedIdsOf<R>(raw: R, adapt: (raw: R, lookups: OrderLookups) => unknown, base: Pick<OrderLookups, 'godowns' | 'company'> = {}): Required<NamedIds> {
+  const customers = new Set<string>();
+  const items = new Set<string>();
+  const users = new Set<string>();
+  try {
+    adapt(raw, { ...base, customers: new Asked<CustomerView>(customers), items: new Asked<ItemView>(items), users: new Asked<User>(users) });
+  } catch {
+    // the real pass reports what is wrong with the answer
+  }
+  return { customers: [...customers], items: [...items], users: [...users] };
+}
+
+/**
+ * The same for a write's answer, outside render: learns the ids the adapter names, reads them by id (from the cache when fresh,
+ * else batched), and adapts with them. A screen that can write no longer loads a directory to name what the write answered. A
+ * kind that fails leaves its names as the answer gives them; the write itself is never undone by it.
+ */
+/** Adapts a write's answer with the names it shows, read by id (useLookupsLoader). */
+export type NamedLoader = <R, T>(raw: R, adapt: (raw: R, lookups: OrderLookups) => T) => Promise<T>;
+
+export function useLookupsLoader(): NamedLoader {
+  const qc = useQueryClient();
+  const { company, held } = useBook();
+  return useCallback(
+    async <R, T>(raw: R, adapt: (raw: R, lookups: OrderLookups) => T): Promise<T> => {
+      if (!company) return adapt(raw, NO_LOOKUPS);
+      const may = (route: RouteKey) => allows(held, ROUTES[route].anyOf);
+      const read = <V,>(r: MasterRead<V>): Promise<V | undefined> => (may(r.route) ? qc.ensureQueryData<V>(masterQuery(r, company)).catch(() => undefined) : Promise.resolve(undefined));
+      const [godowns, profile] = await Promise.all([
+        read(GODOWNS_READ),
+        may('GET /compliance/companies/current') ? qc.ensureQueryData<Company | null>(currentCompanyQuery(company)).catch(() => null) : Promise.resolve(null),
+      ]);
+      const companies = profile?.code === company ? undefined : await read(COMPANIES_READ);
+      const base = { godowns: byId(godowns), company: companyOf(company, profile, companies) };
+      const ids = namedIdsOf(raw, adapt, base);
+      const [customers, items, users] = await Promise.all([
+        namesFor(qc, 'customers', company, ids.customers, may(NAME_ROUTE.customers)),
+        namesFor(qc, 'items', company, ids.items, may(NAME_ROUTE.items)),
+        namesFor(qc, 'users', company, ids.users, may(NAME_ROUTE.users)),
+      ]);
+      return adapt(raw, { ...base, customers, items, users });
+    },
+    [qc, company, held],
+  );
+}
+
 const bookOnly = (code: string): Company => ({ id: code, code, name: companyName(code), gstin: '', pan: '', stateCode: '', address: '', city: '', phone: '', email: '', fssai: '', bankName: '', bankBranch: '', bankAccount: '', bankIfsc: '' });
 
 /**
@@ -402,8 +422,8 @@ interface SourcedRead<R> {
   keepPrevious?: boolean;
   /** No retry: an invalid input surfaces at once as `error`. */
   noRetry?: boolean;
-  /** Ask again every `ms` while the last answer says work is still moving on the server (mail queued, a scan being read). */
-  poll?: { ms: number; while: (raw: R) => boolean };
+  /** Ask again while the last answer says work is still moving on the server, slower the longer it takes (./readPolicy.ts). */
+  poll?: Poll<R>;
 }
 
 /** One read of the open book: asked only with a company and the route's permission, keyed `[LIVE, company, ...key]`. */
@@ -411,6 +431,7 @@ export function useSourced<T, R>(o: Sourced<T, R>): UseQueryResult<T, Error> {
   const { company, held } = useBook();
   const asked = (o.enabled ?? true) && !!company && allows(held, ROUTES[o.route].anyOf);
   const poll = o.poll;
+  const meta = useReadMeta();
   // The cache holds the raw answer (R); a generic R cannot be shown not to be a function, which placeholderData needs
   const query = useQuery<unknown, Error>({
     queryKey: [LIVE, company, ...o.key],
@@ -418,23 +439,32 @@ export function useSourced<T, R>(o: Sourced<T, R>): UseQueryResult<T, Error> {
     enabled: asked,
     ...(o.keepPrevious && { placeholderData: (prev: unknown) => prev }),
     staleTime: 30_000,
-    retry: o.noRetry ? false : liveRetry,
+    retry: o.noRetry ? false : retryRead,
     networkMode: 'online',
-    ...(poll && { refetchInterval: (q: { state: { data: unknown } }) => (q.state.data !== undefined && poll.while(q.state.data as R) ? poll.ms : false) }),
+    meta,
+    ...(poll && { refetchInterval: pollWhile(poll) }),
   });
   // Read through a ref: an adapter written inline is a new function each render, and must not make new data each render
-  // The directories only for an adapter that names things from them, while the read is asked or its answer is on
-  // screen; else a constant, so they never re-adapt the answer
-  const lookups = useBillingLookups(o.lookups && (asked || query.data !== undefined) ? o.lookups : false);
   const adaptRef = useRef(o.adapt as (raw: R, lookups: OrderLookups) => T);
   adaptRef.current = o.adapt as (raw: R, lookups: OrderLookups) => T;
   const raw = query.data;
+  // The names only for an adapter that shows them, while the read is asked or its answer is on screen; else a constant, so
+  // they never re-adapt the answer. Which customers, items and people: the ones this answer names (namedIdsOf), read by id
+  const kinds = o.lookups && (asked || raw !== undefined) ? o.lookups : false;
+  const kindsKey = Array.isArray(kinds) ? kinds.join(',') : String(kinds);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const ids = useMemo(() => (raw !== undefined && kinds !== false ? namedIdsOf(raw as R, adaptRef.current) : NO_IDS), [raw, kindsKey]);
+  const lookups = useLookupsFor(ids, kinds);
   const data = useMemo(() => (raw !== undefined ? adaptRef.current(raw as R, lookups) : undefined), [raw, lookups]);
   return { ...query, data } as UseQueryResult<T, Error>;
 }
 
-/** GET /orders/:id (order:read): the full order with its lines and receipts. */
-export const useOrder = (id: string | undefined) =>
+/**
+ * GET /orders/:id (order:read): the full order with its lines and receipts. `untilNumbered` (0.2.0 step 4-5, the counter
+ * sale's invoice): while the order is invoiced and Tally's number has not come, it is read again every 5 seconds (slower in a long wait), and no
+ * more once the number is there; the read stays the one cached `['order', id]` that the order's writes invalidate.
+ */
+export const useOrder = (id: string | undefined, opts: { untilNumbered?: boolean } = {}) =>
   useSourced<OrderView, ApiOrderDetail>({
     route: 'GET /orders/:id',
     key: ['order', id],
@@ -442,7 +472,10 @@ export const useOrder = (id: string | undefined) =>
     lookups: true,
     adapt: adaptOrder,
     enabled: !!id,
+    ...(opts.untilNumbered && { poll: { ms: 5000, while: waitsForNumber } }),
   });
+/** An invoiced order whose number is still to come from Tally, or a receipt on it whose number is. */
+const waitsForNumber = (o: ApiOrderDetail): boolean => (isInvoiced(o) && !hasNumber(o.invoiceNo)) || o.receipts.some((r) => !hasNumber(r.receiptNo));
 const adaptOrder = (o: ApiOrderDetail, lookups: OrderLookups) => toOrderView(o, lookups);
 
 /** GET /orders/:id/audit (order:read): the order's history, oldest first. */
@@ -456,13 +489,6 @@ export const useOrderAudit = (id: string | undefined) =>
     enabled: !!id,
   });
 const adaptAudit = (a: { orderId: string; items: ApiAuditEntry[] }, lookups: OrderLookups) => a.items.map((e) => toAuditEvent(e, a.orderId, lookups));
-/**
- * The stock ledger (the godown's stock tab, the supervisor's /admin/stock): every item with its batches. GET
- * /inventory/stock answers per-godown totals only (no batches, Tally names or World Market link), so this is the same
- * read as useItems(''): GET /inventory/items and GET /inventory/batches (inventory:stock_read).
- */
-export const useStock = () => useItems('');
-
 /** GET /orders/overview (order:read): the desk's pipeline and today's figures. */
 export const useOverview = () =>
   useSourced<DeskOverview, ApiOverview>({
@@ -523,6 +549,8 @@ export const pricePreviewBody = (input: PriceCheckInput): PricePreviewBody => ({
   discountAmount: input.discountAmount,
   discountReason: input.discountReason ?? null,
   discountNote: input.discountNote ?? null,
+  // The Ship to's state and the tick (0.2.0 D2-52), only when the form has a state: the tax splits as the order will
+  ...(input.shipToStateCode ? { shipToStateCode: input.shipToStateCode, thirdPartyDelivery: !!input.thirdPartyDelivery } : {}),
   items: input.items.map((l) => ({
     lineId: l.lineId,
     itemId: l.itemId,
@@ -552,17 +580,6 @@ export const usePricePreview = (input: PriceCheckInput | null, actorId: string) 
 const adaptPriceCheck = (c: ApiPriceCheck) => toPriceCheck(c);
 // A4: credit notes, returned goods, stock documents (cost only comes back for those who may see it), office cash.
 
-/** GET /receivables/credit-notes (customer:credit_note_view): newest 100. */
-/** The newest notes. Only the menu badge's fallback, for a receivables service without the `flag` filter. */
-export const useCreditNotes = (enabled = true) =>
-  useSourced<CreditNoteList, ApiCreditNote[]>({
-    route: 'GET /receivables/credit-notes',
-    key: ['credit-notes'],
-    live: async (b, signal) => (await b.listCreditNotes({}, signal)).items,
-    lookups: true,
-    adapt: (rows, lookups) => rows.map((n) => toCreditNoteView(n, lookups)),
-    enabled,
-  });
 export const useCreditNote = (id: string | undefined) =>
   useSourced<CreditNoteView, ApiCreditNote>({
     route: 'GET /receivables/credit-notes/:id',
@@ -574,7 +591,7 @@ export const useCreditNote = (id: string | undefined) =>
   });
 /** GET /receivables/credit-notes/invoices: delivered invoices and counter sales a note can go against. */
 export const useCreditableInvoices = (search: string) =>
-  useSourced<CreditableInvoices, ApiCreditableInvoice[]>({
+  useSourced<CreditableInvoices, ApiCreditableInvoiceRow[]>({
     route: 'GET /receivables/credit-notes/invoices',
     key: ['creditable-invoices', search],
     live: async (b, signal) => (await b.listCreditableInvoices(search, signal)).items,
@@ -582,15 +599,14 @@ export const useCreditableInvoices = (search: string) =>
     adapt: (rows, lookups) => rows.map((i) => toCreditableInvoice(i, lookups)),
     keepPrevious: true,
   });
-/** One invoice to raise a note against (from the creditable list, which carries what is left on each line); null when it is not there. */
-export const useInvoiceForCredit = (orderId: string | null, invoiceNo: string | null = null) =>
-  useSourced<InvoiceForCredit | null, ApiCreditableInvoice | null>({
-    route: 'GET /receivables/credit-notes/invoices',
-    key: ['invoice-for-credit', orderId, invoiceNo],
-    // Searched by its number when known: the list is one page of the latest, and an older invoice is not on it
-    live: async (b, signal) => (await b.listCreditableInvoices(invoiceNo ?? '', signal)).items.find((i) => i.id === orderId) ?? null,
+/** GET /receivables/credit-notes/invoices/:orderId (A8): one invoice to raise a note against, with what is left on each line. */
+export const useInvoiceForCredit = (orderId: string | null) =>
+  useSourced<InvoiceForCredit | null, ApiCreditableInvoice>({
+    route: 'GET /receivables/credit-notes/invoices/:orderId',
+    key: ['invoice-for-credit', orderId],
+    live: (b, signal) => b.getCreditableInvoice(orderId!, signal),
     lookups: true,
-    adapt: (i, lookups) => (i ? toCreditableInvoice(i, lookups) : null),
+    adapt: (i, lookups) => toCreditableInvoice(i, lookups),
     enabled: !!orderId,
   });
 /** POST /receivables/credit-notes/preview: the figures and whether it would wait for the supervisor. */
@@ -642,6 +658,16 @@ export const useDashboard = (period: DashboardPeriod) =>
 /** GET /staff/crew-board (staff:crew_view): today's orders and trips by stage, never money. */
 export const useCrewBoard = () =>
   useSourced<CrewBoardView, CrewBoardView>({ route: 'GET /staff/crew-board', key: ['crew-board'], live: (b, signal) => b.crewApi.crewBoard(signal), adapt: (board) => board });
+
+/** GET /staff/crew-board/orders/:id/lines (staff:crew_view): one order's lines, read only once the board opens that order (0.2.0 A5). */
+export const useCrewOrderLines = (orderId: string | null) =>
+  useSourced<CrewOrderLines, CrewOrderLines>({
+    route: 'GET /staff/crew-board/orders/:id/lines',
+    key: ['crew-board', 'lines', orderId],
+    live: (b, signal) => b.crewApi.crewBoardOrderLines(orderId!, signal),
+    adapt: (lines) => lines,
+    enabled: !!orderId,
+  });
 
 /**
  * GET /counter/my-cash (anyone signed in): drivers' cash this person collects and holds for billing. The trips take the
@@ -736,18 +762,22 @@ export const deskType = (kind: ScanKind): ApiDeskType => (kind === 'SUPPLIER_BIL
 const beingRead = (d: { status: string; readerName?: string | null; ocrAttempts: number }) => d.status === 'PROCESSING' || (d.status === 'UPLOADED' && !d.readerName && d.ocrAttempts === 0);
 interface ScanPage<R> {
   rows: R[];
-  total: number;
+  /** Page 1's count; null on a page read by cursor. */
+  total: number | null;
   capped: boolean;
-  more: boolean;
+  nextCursor: string | null;
 }
 
-/** GET /documents (document:scan_view): one page of the desk's documents under a filter, newest first (Stage 8). */
-export const useScans = (kind: ScanKind, filter: ScanFilter, page = 1, limit = 25, dates: ScanDates = {}) =>
+/**
+ * GET /documents (document:scan_view): one page of the desk's documents under a filter, newest first (Stage 8), by cursor
+ * (0.2.0 step 2a-2: page 1 sends neither a page nor a cursor, a later page its cursor only; the service picks the order).
+ */
+export const useScans = (kind: ScanKind, filter: ScanFilter, q: { cursor?: string; limit: number }, dates: ScanDates = {}) =>
   useSourced<ScanPage<ScanRowView>, ScanPage<ApiDocumentRow>>({
     route: 'GET /documents',
-    key: ['scans', kind, filter, page, limit, `${dates.from ?? ''}~${dates.to ?? ''}|${dates.invoiceFrom ?? ''}~${dates.invoiceTo ?? ''}`],
-    live: (b, signal) => b.listDocuments(deskType(kind), SCAN_FILTER_STATUSES[filter], page, limit, signal, dates),
-    adapt: (p) => ({ rows: p.rows.map(toScanRow), total: p.total, capped: p.capped, more: p.more }),
+    key: ['scans', kind, filter, q.cursor ?? '', q.limit, `${dates.from ?? ''}~${dates.to ?? ''}|${dates.invoiceFrom ?? ''}~${dates.invoiceTo ?? ''}`],
+    live: (b, signal) => b.listDocuments(deskType(kind), SCAN_FILTER_STATUSES[filter], { cursor: q.cursor, limit: q.limit }, signal, dates),
+    adapt: (p) => ({ rows: p.rows.map(toScanRow), total: p.total, capped: p.capped, nextCursor: p.nextCursor }),
     keepPrevious: true,
     poll: { ms: 4000, while: (p) => p.rows.some(beingRead) },
   });
@@ -791,7 +821,7 @@ export const useScan = (id: string | undefined, overrides: ScanOverrides = {}) =
 // Customer and staff e-mail (P8 phase 3): the reads are in hooks/useEmail.ts, the writes in hooks/useEmailActions.ts.
 
 // ---------------------------------------------------------------- the Tally sync (Stage 7)
-// Chips for everyone; the console for the supervisor and the MD (the service refuses anyone else). The agent on the
+// Chips for everyone; the console for the supervisor and the MD (the service refuses anyone else). The connector on the
 // Tally PC moves the queue by itself: the console is asked again while jobs are waiting or a nightly check is running.
 
 /** GET /tally/chips (anyone signed in): one document's chip, or none (a document from before the sync start has no job). */
@@ -842,12 +872,15 @@ export const useTallyJob = (id: string | null, actorId: string) =>
     adapt: toJobDetail,
     enabled: !!id && !!actorId,
   });
-/** Mutation with error toasts; success handling stays with the caller. */
-export function useAction<TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>, explain?: (e: Error) => string | null) {
+/**
+ * Mutation with error toasts; success handling stays with the caller. `toastKey` gives repeats of one write a single toast, the
+ * newest (0.2.0 step 5-11b: a release refused twice shows once).
+ */
+export function useAction<TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>, explain?: (e: Error) => string | null, toastKey?: (args: TArgs) => string) {
   return useMutation({
     mutationFn: fn,
     // The server's sentence with its Ref (store/toast.ts), for support; or the screen's own words for a refusal it explains
-    onError: (e: Error) => toast.error(explain?.(e) ?? e),
+    onError: (e: Error, args: TArgs) => toast.error(explain?.(e) ?? e, toastKey ? { key: toastKey(args) } : undefined),
   });
 }
 
@@ -883,22 +916,6 @@ export const usePickOrder = (orderId: string | undefined) =>
     enabled: !!orderId,
   });
 
-export const useDamageLogs = () =>
-  useSourced<DamageLogList, ApiDamageRow[]>({
-    route: 'GET /inventory/damage-log',
-    key: ['damage-logs'],
-    live: async (b, signal) => (await b.listDamage({}, signal)).items,
-    lookups: true,
-    adapt: (rows, lookups) => rows.map((d) => toDamageLog(d, lookups)),
-  });
-
-export const useInventoryAlerts = () =>
-  useSourced<InventoryAlerts, ApiAlerts>({
-    route: 'GET /inventory/alerts',
-    key: ['inventory-alerts'],
-    live: (b, signal) => b.getAlerts(signal),
-    adapt: toAlerts,
-  });
 export const useReturnInspection = (id: string | undefined) =>
   useSourced<ReturnView, ApiReturnInspection>({
     route: 'GET /inventory/returns/:id',
@@ -988,16 +1005,6 @@ export const useReorderFor = (itemIds: string[]) =>
     enabled: itemIds.length > 0,
   });
 
-
-export const usePurchaseOrders = (statuses?: PoStatus[]) =>
-  useSourced<PoList, ApiPo[]>({
-    route: 'GET /purchase/orders',
-    key: ['purchase-orders', statuses?.join(',') ?? 'all'],
-    live: (b, signal) => b.listPos(statuses, signal),
-    lookups: true,
-    adapt: (rows, lookups) => rows.map((p) => toPoView(p, lookups)),
-  });
-
 export const usePurchaseOrder = (id: string | undefined) =>
   useSourced<PoView, ApiPo>({
     route: 'GET /purchase/orders/:id',
@@ -1018,22 +1025,17 @@ export const useReceivingNote = (id: string | undefined) =>
     enabled: !!id,
   });
 
-/** Every note waiting for inspection in the book, oldest first (each person sees all, works only their own). */
-export const useInspectionQueue = () =>
-  useSourced<GrnList, ApiGrn[]>({
-    route: 'GET /purchase/receiving/inspection-queue',
-    key: ['inspection-queue'],
-    live: (b, signal) => b.getInspectionQueue(signal),
-    lookups: true,
-    adapt: (rows, lookups) => rows.map((g) => toGrnView(g, lookups)),
-  });
-/** How many receiving notes wait for this person's inspection, for the godown's tab badge: useInspectionQueue's read, no names. */
+/**
+ * How many receiving notes wait for this person's inspection, for the godown's tab badge: the service counts them
+ * (`assignedTo`, one row asked for, its total read); the queue itself pages by cursor (usePagedLists useInspectionQueuePage).
+ */
 export const useMyInspectionsCount = (userId: string) =>
-  useSourced<number, ApiGrn[]>({
+  useSourced<number, number>({
     route: 'GET /purchase/receiving/inspection-queue',
-    key: ['inspection-queue'],
-    live: (b, signal) => b.getInspectionQueue(signal),
-    adapt: (rows) => rows.filter((g) => g.assignedTo === userId).length,
+    key: ['inspection-queue', 'count', userId],
+    live: async (b, signal) => (await b.listInspectionQueuePage({ page: 1, limit: 1, assignedTo: userId }, signal)).pagination.totalItems ?? 0,
+    adapt: (n) => n,
+    enabled: !!userId,
   });
 
 /** One bill with the payments against it (the list leaves them out). */
@@ -1082,7 +1084,7 @@ export const useBillPreview = (body: BillBody | null) =>
 /**
  * GET /payables/payments/:id: one payment for a `?pay=` link, with the supplier's address for the voucher
  * (a payment names only the supplier, read by its id). null when this book has no such
- * payment. From an older service (no such route) the payment is found in the register (api/procurement.ts findPayment).
+ * payment (api/procurement.ts findPayment).
  */
 export const useSupplierPayment = (id: string | null | undefined) =>
   useSourced<PaymentList[number] | null, { payment: ApiPayment | null; supplier: ApiSupplier | null }>({
@@ -1097,51 +1099,6 @@ export const useSupplierPayment = (id: string | null | undefined) =>
     adapt: ({ payment, supplier }, lookups) => (payment ? toPaymentView(payment, { ...lookups, suppliers: new Map(supplier ? [[supplier.id, supplier] as const] : []) }) : null),
     enabled: !!id,
   });
-
-const staffAsUser = (r: StaffRow): User => ({ id: r.id, username: r.username, fullName: r.fullName, roles: r.roles as UserRole[], phone: r.phone ?? '' });
-
-/**
- * The active staff of this book, from the staff list (GET /staff/users: purchase and the supervisor may read it). None
- * until a book is open.
- */
-export function useStaffDirectory(enabled = true): User[] {
-  const { company, held } = useBook();
-  const { data: staff } = useQuery({
-    queryKey: [LIVE, company, 'staff-directory'],
-    queryFn: async ({ signal }) => (await loadBilling()).staffApi.list({ isActive: true, limit: 100, sortBy: 'name', sortOrder: 'asc' }, signal),
-    enabled: enabled && !!company && allows(held, ROUTES['GET /staff/users'].anyOf),
-    staleTime: 5 * 60_000,
-  });
-  return useMemo(() => (company ? (staff?.items ?? []).filter((r) => r.isActive && r.companies.includes(company)).map(staffAsUser) : []), [company, staff]);
-}
-
-/**
- * Who may be given work that needs one of `codes` by name (the wildcard does not count): GET /staff/users?holds=<code>
- *, the active people of this book whose roles grant the code itself, one read per code. A service older
- * than that does not know `holds` (400): then every active person of this book is offered, as before, and the service
- * refuses anyone else with its own sentence.
- */
-export function useStaffHolding(codes: readonly Permission[]): User[] {
-  const { company, held } = useBook();
-  const { data: holders } = useQuery({
-    queryKey: [LIVE, company, 'staff-directory', 'holds', codes.join(',')],
-    queryFn: async ({ signal }) => {
-      const b = await loadBilling();
-      return b.mergeHolders(await Promise.all(codes.map((c) => b.crewApi.holding(c, signal))));
-    },
-    enabled: codes.length > 0 && !!company && allows(held, ROUTES['GET /staff/users'].anyOf),
-    staleTime: 5 * 60_000,
-  });
-  // Only an older service (null) falls back to the whole directory
-  const everyone = useStaffDirectory(holders === null);
-  return useMemo(() => {
-    if (holders === null) return everyone;
-    return company ? (holders ?? []).filter((r) => r.isActive && r.companies.includes(company)).map(staffAsUser) : [];
-  }, [holders, everyone, company]);
-}
-
-/** The people an inspection may be given to (purchase:grn_inward by name, in this book; the service checks). */
-export const useInspectors = (): User[] => useStaffHolding(DESK_BY_NAME.goodsInspector);
 
 // ---------------------------------------------------------------- dispatch, the security gate, the driver and the fleet (Stage 5)
 // Each hook reads logistics-dispatch-service and answers in the screens' shape (api/logisticsViews.ts, typed against
@@ -1167,14 +1124,17 @@ export const useCounterPickups = () =>
     adapt: (rows, lookups) => rows.map((r) => stagingToOrderView(r, lookups)),
   });
 
-/** The trips on the board: every open one, and the last closed ones, each with its stops. */
-export const useTrips = () =>
-  useSourced<TripList, ApiTripDetail[]>({
-    route: 'GET /dispatch/trips',
-    key: ['trips'],
-    live: (b, signal) => b.getTrips(signal),
+/**
+ * The dispatch board (GET /dispatch/board, 0.2.0 A6): every open trip with its stops summarised and the last closed ones, in one
+ * read (it was one GET /dispatch/trips/:id a trip). A trip's lines, cash and documents are useTrip's, when one is opened.
+ */
+export const useTripBoard = () =>
+  useSourced<TripBoardList, ApiTripBoard>({
+    route: 'GET /dispatch/board',
+    key: ['trips', 'board'],
+    live: (b, signal) => b.getTripBoard(signal),
     lookups: true,
-    adapt: (rows, lookups) => rows.map((t) => toTripView(t, lookups)),
+    adapt: (board, lookups) => toTripBoard(board, lookups),
   });
 
 export const useTrip = (id: string | undefined) =>
@@ -1187,14 +1147,17 @@ export const useTrip = (id: string | undefined) =>
     enabled: !!id,
   });
 
-/** The gate's queue: trips loading or load-checked, each read whole for its checklist. */
-export const useLoadingTrips = () =>
-  useSourced<TripList, ApiTripDetail[]>({
-    route: 'GET /security/loading-trips',
-    key: ['loading-trips'],
-    live: (b, signal) => b.getLoadingTrips(signal),
+/**
+ * The gate's board (GET /security/loading-board, 0.2.0 A6): the trips loading or load-checked with their stops and load counts, in
+ * one read (it was one GET /dispatch/trips/:id a trip). A truck's checklist is useTrip's, when it is opened.
+ */
+export const useLoadingBoard = () =>
+  useSourced<TripBoardList, ApiTripBoard>({
+    route: 'GET /security/loading-board',
+    key: ['loading-trips', 'board'],
+    live: (b, signal) => b.getLoadingBoard(signal),
     lookups: true,
-    adapt: (rows, lookups) => rows.map((t) => toTripView(t, lookups)),
+    adapt: (board, lookups) => toTripBoard(board, lookups),
   });
 
 /** The signed-in driver's own trips: the open ones and the last closed one, as run sheets. */
@@ -1299,17 +1262,6 @@ export function useManageGodowns() {
     enabled: code !== null,
   });
 }
-
-/** Collection owners (the Tally groups that chase dues) with their totals, and the customers with none. */
-export const useOwners = (includeInactive = false) =>
-  useSourced<OwnersView, ApiOwners>({
-    route: 'GET /owners',
-    key: ['owners', includeInactive],
-    live: (b, signal) => b.listOwners(signal, includeInactive),
-    // No directories: the answer names each owner, and the screens show the name and id alone (owner filters, the
-    // customer's owner, reports, the owners screen); this read loaded every customer, item and person for them
-    adapt: (o) => toOwners(o),
-  });
 
 export const usePriceHistory = (itemId: string | null, range: { from: string; to: string } = { from: '', to: '' }) =>
   useSourced<PriceHistoryView, ApiPriceHistory>({

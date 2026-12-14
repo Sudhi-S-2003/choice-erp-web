@@ -5,6 +5,7 @@
 import type { ClaimTagBody } from '../api/orders';
 import { isApiError } from '../api/errors';
 import { formatINR } from '../lib/format';
+import { isInvoiced } from '../lib/docNo';
 import type { ClaimTag } from '../types';
 
 /** ClaimTagDto's limits: the note 500 characters, the amount from ₹0.01 with two decimals at most. */
@@ -13,9 +14,10 @@ export const CLAIM_LIMITS = { note: 500, amountMax: 9_999_999_999 } as const;
 /**
  * An order a claim tag can go on: an invoiced sale, not cancelled. The service also asks that it was released on a trip or
  * completed at the counter, which every invoiced order is (no invoice is minted before release); it refuses anything else
- * with 409 ORDER_NOT_INVOICED, which the dialog says in words.
+ * with 409 ORDER_NOT_INVOICED, which the dialog says in words. Invoiced is the moment (0.2.0): the number may still be
+ * pending from Tally.
  */
-export const claimable = (o: { invoiceNo: string | null; invoiceDate?: string | null; status: string }) => !!o.invoiceNo && !!o.invoiceDate && o.status !== 'CANCELLED';
+export const claimable = (o: { invoiceNo: string | null; invoicedAt?: string | null; invoiceDate?: string | null; status: string }) => isInvoiced(o) && !!o.invoiceDate && o.status !== 'CANCELLED';
 
 /** The tag in words: "₹1,200.00 expected from Fresh Farms / Amul". */
 export function claimWords(c: Pick<ClaimTag, 'expectedAmount' | 'supplierName' | 'brand'>): string {

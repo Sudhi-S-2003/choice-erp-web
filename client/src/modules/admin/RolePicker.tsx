@@ -57,16 +57,23 @@ export function roleChoices(found: readonly Role[], chosen: readonly string[], h
   return out;
 }
 
-/** The chosen roles by code, the first being the start, with each one's name kept from wherever it was chosen. */
+/**
+ * The chosen roles by code, the first being the start, with each one's name kept from wherever it was chosen, and the
+ * permissions of those chosen from a search (`holds`: whether a chosen role grants a permission by name, the wildcard not
+ * counting; 0.2.0 part 8: the licence fields show for a role holding trip:drive).
+ */
 export function useRoleChoice(start: readonly { code: string; name: string }[] = []) {
   const [chosen, setChosen] = useState<string[]>(() => start.map((r) => r.code));
   const [names, setNames] = useState<ReadonlyMap<string, string>>(() => new Map(start.map((r) => [r.code, r.name])));
-  const add = useCallback((r: { code: string; name: string }) => {
+  const [grants, setGrants] = useState<ReadonlyMap<string, readonly string[]>>(() => new Map());
+  const add = useCallback((r: { code: string; name: string; permissions?: readonly string[] }) => {
     setNames((m) => (m.get(r.code) === r.name ? m : new Map(m).set(r.code, r.name)));
+    if (r.permissions) setGrants((m) => new Map(m).set(r.code, r.permissions!));
     setChosen((list) => (list.includes(r.code) ? list : [...list, r.code]));
   }, []);
   const remove = useCallback((code: string) => setChosen((list) => list.filter((c) => c !== code)), []);
-  return { chosen, names, add, remove };
+  const holds = useCallback((permissions: readonly string[]) => chosen.some((c) => (grants.get(c) ?? []).some((p) => permissions.includes(p))), [chosen, grants]);
+  return { chosen, names, add, remove, holds };
 }
 
 interface RolesFieldProps {

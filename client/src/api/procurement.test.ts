@@ -5,8 +5,8 @@ import { setConfigForTests } from '../config';
 import { arrivalBody, billBody, paymentBody, poBody, supplierBody } from '../hooks/usePurchaseActions';
 import { configureClient } from './client';
 import { inspectBody, liveOutboxOps } from './inventoryLive';
-import { listPos, type ApiIncoming, type ApiPo, type ApiSupplierLedger } from './procurement';
-import { toIncomingView, toPoView, toSupplierLedger } from './procurementViews';
+import { listPoPage, type ApiIncoming, type ApiPo, type ApiSupplierLedger } from './procurement';
+import { toIncomingView, toPoRowView, toPoView, toSupplierLedger } from './procurementViews';
 
 let fetchMock: ReturnType<typeof vi.fn>;
 const JSON_TYPE = { 'Content-Type': 'application/json' };
@@ -152,13 +152,24 @@ const po: ApiPo = {
 };
 
 describe('the answers read as the screens views', () => {
-  it('lists purchase orders page after page, filtered by status', async () => {
-    answer(page([po], true));
-    answer(page([{ ...po, id: 'po-2' }], false, 2));
-    const rows = await listPos(['AWAITING_APPROVAL', 'SENT']);
-    expect(rows.map((r) => r.id)).toEqual(['po-1', 'po-2']);
-    expect(urlOf(0).searchParams.get('status')).toBe('AWAITING_APPROVAL,SENT');
-    expect(urlOf(1).searchParams.get('page')).toBe('2');
+  it('lists one page of purchase orders by cursor: rows carry line and note counts, never the lines (A7)', async () => {
+    const header = { ...po, lines: undefined, grns: undefined };
+    answer({ ...page([{ ...header, lineCount: 1, grnCount: 0 }], true), nextCursor: 'c2' });
+    answer({ items: [{ ...header, id: 'po-2', lineCount: 3, grnCount: 1 }], pagination: { limit: 25, totalItems: null }, nextCursor: null });
+    const first = await listPoPage({ limit: 25, sortBy: 'expectedDate', sortOrder: 'asc', status: 'AWAITING_APPROVAL,SENT' });
+    expect(first.items[0]).toMatchObject({ id: 'po-1', lineCount: 1, grnCount: 0 });
+    expect(first.items[0]).not.toHaveProperty('lines');
+    expect(first.nextCursor).toBe('c2');
+    const q0 = urlOf(0).searchParams;
+    expect(q0.get('status')).toBe('AWAITING_APPROVAL,SENT');
+    expect(q0.get('sortBy')).toBe('expectedDate');
+    expect(q0.get('sortOrder')).toBe('asc');
+    expect(q0.has('page') || q0.has('cursor')).toBe(false);
+    const next = await listPoPage({ cursor: 'c2', limit: 25, sortBy: 'expectedDate', sortOrder: 'asc' });
+    expect(next.pagination.totalItems).toBeNull();
+    expect(toPoRowView(next.items[0])).toMatchObject({ id: 'po-2', lineCount: 3, grnCount: 1 });
+    expect(urlOf(1).searchParams.get('cursor')).toBe('c2');
+    expect(urlOf(1).searchParams.has('page')).toBe(false);
   });
 
   it('a PO above the limit carries the approval figures; the godown (no cost) sees zeros, not gaps', () => {

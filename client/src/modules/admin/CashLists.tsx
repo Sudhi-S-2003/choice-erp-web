@@ -16,6 +16,7 @@ import { useAction, useCashLists } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
+import { confirmDelete, type DeleteRequest } from '../../store/confirm';
 import { toast } from '../../store/toast';
 import { SettingsShell } from './SettingsPage';
 
@@ -178,7 +179,11 @@ function ListCard({
                       type="button"
                       disabled={!!pending}
                       className="min-h-[32px] rounded px-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
-                      onClick={() => onSave({ id: r.id, name: r.name, active: !r.active })}
+                      onClick={async () => {
+                        // Retiring asks first (D2-50): a bank or head is never deleted, vouchers that used it keep it
+                        if (r.active && !(await confirmDelete(cashEntryDeleteWords(noun, r.name)))) return;
+                        onSave({ id: r.id, name: r.name, active: !r.active });
+                      }}
                     >
                       {r.active ? 'Retire' : 'Use again'}
                     </button>
@@ -221,3 +226,11 @@ export default function CashLists() {
     </SettingsShell>
   );
 }
+
+/** The retire question for a bank or an expense head (D2-50): referenced by vouchers, so Deactivate. */
+export const cashEntryDeleteWords = (noun: 'bank' | 'head' | string, name: string): DeleteRequest => ({
+  what: noun === 'head' ? 'expense head' : noun,
+  name,
+  referenced: true,
+  effect: noun === 'head' ? 'It leaves the petty cash form. Vouchers that used it keep it, and it can be used again.' : 'It leaves the Contra form. Vouchers that used it keep it, and it can be used again.',
+});

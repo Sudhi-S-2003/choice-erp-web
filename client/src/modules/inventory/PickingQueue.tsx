@@ -22,6 +22,7 @@ import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time
 import { DateRangeField, isRangeSet } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { oneOf, range, text as textFilter, useListFilters } from '../../hooks/useListFilters';
+import { useServerList } from '../../hooks/useServerList';
 import { ToggleChip } from '../../components/ToggleChip';
 import { unitsSummary } from '../../lib/units';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
@@ -51,7 +52,8 @@ function PickedOrderList() {
   const actor = useActor();
   const canRecheck = actor.can(DESK_ACCESS.orderRecheck);
   // The search and the days in the address (27 Nov 2026: lost on refresh and Back before); the godown's own large fields stay
-  const f = useListFilters({ q: textFilter('pickedQ'), picked: range('pickedFrom', 'pickedTo') });
+  // 0.2.0 step 2a-2: by cursor with its own keys (?picked.cursor=, ?picked.size=); the route has one order (verified, newest first)
+  const f = useServerList({ filters: { q: textFilter('pickedQ'), picked: range('pickedFrom', 'pickedTo') }, sorts: ['verifiedAt'] as const, sort: { by: 'verifiedAt', order: 'desc' }, prefix: 'picked', defaultSize: 10 });
   const text = f.values.q;
   // Opened again after a refresh when it was filtered
   const [open, setOpen] = useState(() => f.active > 0);
@@ -59,10 +61,11 @@ function PickedOrderList() {
   // Ten to a page; the main queue's bar keeps the [ ] keys
   // The day each was verified (picked), asked of the server with the search
   const picked = f.values.picked;
-  const paging = usePageState(`${search}|${picked.from}~${picked.to}`, 10);
-  const pickedQ = usePickedPage({ page: paging.page, limit: paging.pageSize, search, from: picked.from, to: picked.to });
+  const pickedQ = usePickedPage({ cursor: f.query.cursor, limit: f.query.limit, search, from: picked.from, to: picked.to });
   const rows = pickedQ.data?.rows ?? [];
-  const total = pickedQ.data?.total ?? 0;
+  const counted = f.count(pickedQ.data);
+  const total = counted.total ?? rows.length;
+  const none = rows.length === 0 && !f.cursor;
   const problem = readProblem(pickedQ);
   // The order whose recheck is on its way: its button turns, the others only wait
   const [asking, setAsking] = useState<string | null>(null);
@@ -95,7 +98,7 @@ function PickedOrderList() {
         className="flex min-h-[48px] w-full items-center justify-between rounded-2xl bg-white px-4 text-sm font-semibold text-slate-700 shadow-card"
       >
         <span>
-          Picked, not yet released ({countText(total, pickedQ.data?.capped)}
+          Picked, not yet released ({countText(total, counted.capped)}
           {searching ? ' found' : ''})
         </span>
         <ChevronDown className={cx('h-5 w-5 text-slate-600 transition-transform', open && 'rotate-180')} />
@@ -117,12 +120,12 @@ function PickedOrderList() {
       {/* The results keep their place while the search changes: the search box never moves */}
       {open && (
         <ResultsRegion>
-          {total === 0 && (
+          {none && (
             <div className="card mt-2">
               <FilteredEmpty compact filtered={searching} noun="picked orders" onClear={f.clear} empty={{ title: 'No picked order is waiting for release.' }} />
             </div>
           )}
-          {total > 0 && (
+          {!none && (
             <div className="relative">
               <ul className="mt-2 space-y-2">
                 {rows.map(({ order: o, verifiedAt, verifiedByName }) => (
@@ -155,17 +158,7 @@ function PickedOrderList() {
                   </li>
                 ))}
               </ul>
-              <Pagination
-                page={paging.page}
-                pageSize={paging.pageSize}
-                total={total}
-                more={pickedQ.data?.capped}
-                onPageChange={paging.setPage}
-                onPageSizeChange={paging.setPageSize}
-                loading={pickedQ.isFetching}
-                noun="orders"
-                keyboard={false}
-              />
+              <Pagination {...f.bar(pickedQ.data, pickedQ.isFetching)} noun="orders" keyboard={false} />
             </div>
           )}
         </ResultsRegion>

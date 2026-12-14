@@ -75,6 +75,9 @@ export interface PriceCheckInput {
   discountAmount?: number;
   discountReason?: DiscountReason | null;
   discountNote?: string | null;
+  /** 0.2.0 D2-52 (D8): the Ship to's state and "third party delivery", so the preview splits the tax as the order will */
+  shipToStateCode?: string | null;
+  thirdPartyDelivery?: boolean;
 }
 
 export interface LineCheck {

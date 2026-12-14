@@ -27,10 +27,16 @@ interface ComboboxProps<T> {
   autoFocus?: boolean;
   /** Server search: called with the typed text whenever it changes ('' once a choice is made or the list closes). */
   onQueryChange?: (query: string) => void;
+  /** Server search: the read behind the options, so an empty list says it is still loading, or could not load, and not "No matches". */
+  source?: { isLoading: boolean; isError: boolean };
 }
 
+/** What an empty list says. */
+export const emptyListText = (source?: ComboboxProps<unknown>['source']) =>
+  source?.isError ? 'Could not load the list. Type again to retry; if it keeps happening, tell support.' : source?.isLoading ? 'Loading…' : 'No matches';
+
 function ComboboxInner<T>(
-  { options, value, getKey, getLabel, renderOption, filter, search, onSelect, placeholder, ariaLabel, className, inputClassName, onEnterClosed, autoFocus, onQueryChange }: ComboboxProps<T>,
+  { options, value, getKey, getLabel, renderOption, filter, search, onSelect, placeholder, ariaLabel, className, inputClassName, onEnterClosed, autoFocus, onQueryChange, source }: ComboboxProps<T>,
   ref: React.ForwardedRef<HTMLInputElement>,
 ) {
   const [query, setQuery] = useState('');
@@ -169,7 +175,7 @@ function ComboboxInner<T>(
             role="listbox"
             id={listId}
           >
-            {results.length === 0 && <li className="px-3 py-2 text-sm text-slate-500">No matches</li>}
+            {results.length === 0 && <li className="px-3 py-2 text-sm text-slate-500">{emptyListText(source)}</li>}
             {results.map((o, i) => (
               <li
                 key={getKey(o)}

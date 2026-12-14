@@ -12,6 +12,7 @@
 // | GET /email/messages, GET /email/messages/:id, GET /email/customers-without-email | email:outbox_view |
 // | POST /email/messages/:id/resend, /:id/cancel, /requeue, /run-scheduled | email:outbox_manage |
 // | GET, PUT /email/settings; POST /email/settings/pause, /resume | email:settings_manage |
+// | GET, POST /email/copies; GET, PUT, DELETE /email/copies/:id (0.2.0 step 5-12) | email:settings_manage |
 // | /email/templates…, /email/layouts…, GET /email/variables | email:template_manage |
 // | POST /email/templates/:key/publish, DELETE /email/templates/:key | email:template_publish |
 // | GET /email/suppressions | email:outbox_view or email:outbox_manage; DELETE needs email:outbox_manage |
@@ -38,6 +39,21 @@ const pageOf = <T extends z.ZodTypeAny>(item: T) => z.object({ items: z.array(it
 
 /** The page and size a list sends: page 1 or more, 1 to 100 rows (the platform's cap). */
 export const pageQuery = (page: number, limit: number) => ({ page: Math.max(1, Math.floor(page)), limit: Math.min(Math.max(1, Math.floor(limit)), 100) });
+
+/** How one page of a growing list is asked for (0.2.0 step 2a-2): no cursor on page 1 (it counts), the previous page's cursor after it. */
+export interface EmailListAsk {
+  cursor?: string;
+  limit: number;
+  /** By the time made (the outbox): newest first unless asked. */
+  sortOrder?: 'asc' | 'desc';
+}
+
+/** The paging part of a cursor read: the cursor only when there is one, never a page number; 1 to 100 rows. */
+export const askQuery = (p: EmailListAsk) => ({ ...(p.cursor && { cursor: p.cursor }), limit: Math.min(Math.max(1, Math.floor(p.limit)), 100) });
+
+/** A page read by cursor: page 1 counts (`totalItems`, capped at 1,000), a later page does not (null). */
+const cursorPage = <T extends z.ZodTypeAny>(item: T) =>
+  z.object({ items: z.array(item), pagination: z.object({ totalItems: z.number().nullable(), limit: z.number(), totalCapped: z.boolean().optional() }), nextCursor: text });
 
 /** One rule a draft or a send breaks, at a JSON path of the version ("blocks[2].rows[1].value"). Never a value. */
 export const IssueSchema = z.object({ path: z.string(), rule: z.string(), message: z.string(), position: z.number().nullish() });
@@ -143,9 +159,9 @@ export interface MessageFilters {
   to?: string;
 }
 
-/** What one page of the outbox sends: only the filters given, newest first. */
-export const messagePageQuery = (f: MessageFilters, page: number, limit: number) => ({
-  ...pageQuery(page, limit),
+/** What one page of the outbox sends (0.2.0 step 2a-2): the cursor only after page 1, only the filters given, by the time made. */
+export const messagePageQuery = (f: MessageFilters, p: EmailListAsk) => ({
+  ...askQuery(p),
   search: growingSearch(f.search),
   status: f.statuses?.length ? [...new Set(f.statuses)].join(',') : undefined,
   template: f.template || undefined,
@@ -153,12 +169,12 @@ export const messagePageQuery = (f: MessageFilters, page: number, limit: number)
   from: f.from || undefined,
   to: f.to || undefined,
   sortBy: 'createdAt',
-  sortOrder: 'desc',
+  sortOrder: p.sortOrder ?? 'desc',
 });
 
-/** GET /email/messages: one page, newest first, with the filtered total; page 1 also carries the book's counts. */
-export const listMessages = (f: MessageFilters, page: number, limit: number, signal?: AbortSignal) =>
-  request(ENDPOINTS.email.messages, { query: messagePageQuery(f, page, limit), signal, schema: MessagePageSchema });
+/** GET /email/messages: one page by cursor, newest first unless asked; page 1 carries the filtered total and the book's counts. */
+export const listMessages = (f: MessageFilters, p: EmailListAsk, signal?: AbortSignal) =>
+  request(ENDPOINTS.email.messages, { query: messagePageQuery(f, p), signal, schema: MessagePageSchema });
 
 /** The values a message was rendered from: the caller's data and the system values, a secret masked as ********. */
 const ValuesSchema = z.object({
@@ -175,6 +191,9 @@ const HistorySchema = z.object({ at: z.string(), status: z.string(), note: text 
  * null and there is no frame; the row stays.
  */
 export const MessageSchema = MessageRowSchema.extend({
+  /** The copies it was frozen with (0.2.0 step 5-12, the copies settings of its type); never on a security e-mail. */
+  cc: z.array(z.string()).default([]),
+  bcc: z.array(z.string()).default([]),
   templateId: z.string(),
   templateVersionId: z.string(),
   layoutId: z.string(),
@@ -203,9 +222,13 @@ export const getMessage = (id: string, signal?: AbortSignal) => request(pathOf(E
 
 const QueuedSchema = z.object({ id: z.string(), messageNo: z.string(), status: z.string() });
 
-/** POST /email/messages/:id/resend: the stored copy again as a new message with its own number (only one that went out). */
-export const resendMessage = (id: string) =>
-  request(pathOf(ENDPOINTS.email.messageResend, { id }), { method: 'POST', schema: QueuedSchema.extend({ resentFrom: z.string() }) });
+/**
+ * POST /email/messages/:id/resend: the stored copy again as a new message with its own number (only one that went out). With the
+ * `Idempotency-Key` header (0.2.0 part 5-20b, N4): the same key again (a retry after a lost answer) answers the first copy
+ * (`duplicate`, `resentFrom` then may be null) instead of a second message.
+ */
+export const resendMessage = (id: string, idempotencyKey?: string) =>
+  request(pathOf(ENDPOINTS.email.messageResend, { id }), { method: 'POST', idempotencyKey, schema: QueuedSchema.extend({ resentFrom: text, duplicate: z.boolean().nullish() }) });
 
 /** POST /email/messages/:id/cancel: a message still queued is stopped; it can be queued again later. */
 export const cancelMessage = (id: string, reason: string) =>
@@ -237,12 +260,12 @@ const WithoutEmailSchema = z.object({
   skippedCapped: z.boolean().optional(),
 });
 export type ApiCustomerWithoutEmail = z.infer<typeof WithoutEmailSchema>;
-const WithoutEmailPageSchema = pageOf(WithoutEmailSchema);
+const WithoutEmailPageSchema = cursorPage(WithoutEmailSchema);
 export type ApiWithoutEmailPage = z.infer<typeof WithoutEmailPageSchema>;
 
 /** GET /email/customers-without-email: one page of the book's customers with no address. */
-export const listCustomersWithoutEmail = (page: number, limit: number, signal?: AbortSignal) =>
-  request(ENDPOINTS.email.withoutEmail, { query: pageQuery(page, limit), signal, schema: WithoutEmailPageSchema });
+export const listCustomersWithoutEmail = (p: EmailListAsk, signal?: AbortSignal) =>
+  request(ENDPOINTS.email.withoutEmail, { query: askQuery(p), signal, schema: WithoutEmailPageSchema });
 
 /** PUT /customers/:id/email (customer:manage, customer-receivables-service): the customer's address; blank clears it. */
 export async function updateCustomerEmail(customerId: string, email: string): Promise<{ email: string | null }> {
@@ -316,6 +339,49 @@ export const pauseSending = (reason: string) => request(ENDPOINTS.email.settings
 
 /** POST /email/settings/resume: queued e-mails go out. */
 export const resumeSending = () => request(ENDPOINTS.email.settingsResume, { method: 'POST', schema: SettingsSchema });
+
+// ---------------------------------------------------------------- copies (0.2.0 step 5-12)
+
+/** CC and BCC for one message type of the book: a template key, or system.alert for the system alerts' e-mail. */
+const CopiesSchema = z.object({
+  id: z.string(),
+  messageType: z.string(),
+  cc: z.array(z.string()),
+  bcc: z.array(z.string()),
+  version: z.number(),
+  createdByName: z.string(),
+  updatedByName: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ApiCopies = z.infer<typeof CopiesSchema>;
+const CopiesPageSchema = cursorPage(CopiesSchema).extend({ maxEach: z.number() });
+export type ApiCopiesPage = z.infer<typeof CopiesPageSchema>;
+
+/** The message type of the system alerts' list e-mail (EMAIL_SYSTEM_ALERTS_TO), apart from a staff alert to one person. */
+export const SYSTEM_ALERT_TYPE = 'system.alert';
+/** At most this many addresses in CC, and as many in BCC (the service's COPIES.MAX_EACH; a 6th is refused 400). */
+export const COPIES_MAX_EACH = 5;
+
+/** GET /email/copies: the book's copies by message type, a page at a time by cursor. */
+export const listCopies = (p: EmailListAsk, signal?: AbortSignal) => request(ENDPOINTS.email.copies, { query: askQuery(p), signal, schema: CopiesPageSchema });
+
+/** GET /email/copies/:id. */
+export const getCopies = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.email.copy, { id }), { signal, schema: CopiesSchema });
+
+const addressList = (list: readonly string[]) => list.map((a) => a.trim()).filter(Boolean);
+
+/** POST /email/copies: audited and told to every holder of email:settings_manage. */
+export const createCopies = (messageType: string, cc: readonly string[], bcc: readonly string[]) =>
+  request(ENDPOINTS.email.copies, { body: { messageType: messageType.trim(), cc: addressList(cc), bcc: addressList(bcc) }, schema: CopiesSchema });
+
+/** PUT /email/copies/:id with the version shown: a change made meanwhile is 409 COPIES_VERSION_CONFLICT. */
+export const updateCopies = (id: string, version: number, cc: readonly string[], bcc: readonly string[]) =>
+  request(pathOf(ENDPOINTS.email.copy, { id }), { method: 'PUT', body: { cc: addressList(cc), bcc: addressList(bcc), version }, schema: CopiesSchema });
+
+/** DELETE /email/copies/:id?version=: e-mails already queued keep the copies they were made with. */
+export const deleteCopies = (id: string, version: number) =>
+  request(pathOf(ENDPOINTS.email.copy, { id }), { method: 'DELETE', query: { version }, schema: z.object({ id: z.string(), deleted: z.boolean() }) });
 
 // ---------------------------------------------------------------- templates
 
@@ -657,7 +723,7 @@ const SuppressionSchema = z.object({
   at: z.string(),
 });
 export type ApiSuppression = z.infer<typeof SuppressionSchema>;
-const SuppressionPageSchema = pageOf(SuppressionSchema);
+const SuppressionPageSchema = cursorPage(SuppressionSchema);
 export type ApiSuppressionPage = z.infer<typeof SuppressionPageSchema>;
 
 export interface SuppressionFilters {
@@ -669,9 +735,9 @@ export interface SuppressionFilters {
 }
 
 /** GET /email/suppressions: newest first. */
-export const listSuppressions = (f: SuppressionFilters, page: number, limit: number, signal?: AbortSignal) =>
+export const listSuppressions = (f: SuppressionFilters, p: EmailListAsk, signal?: AbortSignal) =>
   request(ENDPOINTS.email.suppressions, {
-    query: { ...pageQuery(page, limit), reason: f.reason || undefined, search: growingSearch(f.search), from: f.from || undefined, to: f.to || undefined },
+    query: { ...askQuery(p), reason: f.reason || undefined, search: growingSearch(f.search), from: f.from || undefined, to: f.to || undefined },
     signal,
     schema: SuppressionPageSchema,
   });
@@ -693,13 +759,13 @@ const OptOutSchema = z.object({
   customerName: text,
 });
 export type ApiOptOut = z.infer<typeof OptOutSchema>;
-const OptOutPageSchema = pageOf(OptOutSchema);
+const OptOutPageSchema = cursorPage(OptOutSchema);
 export type ApiOptOutPage = z.infer<typeof OptOutPageSchema>;
 
 /** GET /email/opt-outs: the customers whose notice choice was ever changed, newest change first; `optedOut` narrows it. */
 // `changed`: business days of the change (changedAt), both included
-export const listOptOuts = (optedOut: boolean | undefined, page: number, limit: number, signal?: AbortSignal, changed: { from?: string; to?: string } = {}) =>
-  request(ENDPOINTS.email.optOuts, { query: { ...pageQuery(page, limit), optedOut, from: changed.from || undefined, to: changed.to || undefined }, signal, schema: OptOutPageSchema });
+export const listOptOuts = (optedOut: boolean | undefined, p: EmailListAsk, signal?: AbortSignal, changed: { from?: string; to?: string } = {}) =>
+  request(ENDPOINTS.email.optOuts, { query: { ...askQuery(p), optedOut, from: changed.from || undefined, to: changed.to || undefined }, signal, schema: OptOutPageSchema });
 
 /** PUT /email/opt-outs/:customerId: stop or restart a customer's notices, with the reason. Invoices and receipts still go. */
 export const setOptOut = (customerId: string, noticesOptOut: boolean, reason: string) =>
@@ -707,10 +773,13 @@ export const setOptOut = (customerId: string, noticesOptOut: boolean, reason: st
 
 // ---------------------------------------------------------------- notices
 
+// 0.2.0 step 5-11: a customer group (GROUP), stored with the group's name as it was when sent
 const AudienceSchema = z.object({
-  kind: z.enum(['ALL', 'TYPES', 'CUSTOMERS']),
+  kind: z.enum(['ALL', 'TYPES', 'CUSTOMERS', 'GROUP']),
   types: z.array(z.string()).nullish(),
   customerIds: z.array(z.string()).nullish(),
+  groupId: text,
+  groupName: text,
 });
 
 export const NOTICE_STATUSES = ['PENDING', 'DELIVERING', 'COMPLETED', 'FAILED'] as const;
@@ -720,7 +789,11 @@ const NoticeSchema = z.object({
   id: z.string(),
   noticeNo: z.string(),
   title: z.string(),
-  body: z.string(),
+  /** A statement run (0.2.0 step 5-11) has no body of its own. */
+  body: text,
+  /** NOTICE, or STATEMENT: a customer group's statements of a month (`month`, YYYY-MM; null for a notice). */
+  kind: z.enum(['NOTICE', 'STATEMENT']).nullish(),
+  month: text,
   audience: AudienceSchema,
   status: z.enum(NOTICE_STATUSES),
   recipients: z.number(),
@@ -742,7 +815,7 @@ export type ApiNoticePage = z.infer<typeof NoticePageSchema>;
 export const listNotices = (page: number, limit: number, signal?: AbortSignal, sent: { from?: string; to?: string } = {}) =>
   request(ENDPOINTS.email.notices, { query: { ...pageQuery(page, limit), sortBy: 'createdAt', sortOrder: 'desc', from: sent.from || undefined, to: sent.to || undefined }, signal, schema: NoticePageSchema });
 
-export type NoticeAudienceBody = { kind: 'ALL' } | { kind: 'TYPES'; types: string[] } | { kind: 'CUSTOMERS'; customerIds: string[] };
+export type NoticeAudienceBody = { kind: 'ALL' } | { kind: 'TYPES'; types: string[] } | { kind: 'CUSTOMERS'; customerIds: string[] } | { kind: 'GROUP'; groupId: string };
 export interface NoticeBody {
   title: string;
   body: string;
@@ -752,7 +825,14 @@ export interface NoticeBody {
 /** The body the service takes: an empty list is a 400 even for another kind, so only the kind's own list goes. */
 export function noticeBody(input: NoticeBody): NoticeBody {
   const a = input.audience;
-  const audience: NoticeAudienceBody = a.kind === 'ALL' ? { kind: 'ALL' } : a.kind === 'TYPES' ? { kind: 'TYPES', types: [...new Set(a.types)] } : { kind: 'CUSTOMERS', customerIds: [...new Set(a.customerIds)] };
+  const audience: NoticeAudienceBody =
+    a.kind === 'ALL'
+      ? { kind: 'ALL' }
+      : a.kind === 'TYPES'
+        ? { kind: 'TYPES', types: [...new Set(a.types)] }
+        : a.kind === 'GROUP'
+          ? { kind: 'GROUP', groupId: a.groupId }
+          : { kind: 'CUSTOMERS', customerIds: [...new Set(a.customerIds)] };
   return { title: input.title.trim(), body: input.body.trim(), audience };
 }
 
@@ -767,6 +847,13 @@ const NoticePreviewSchema = z.object({
   frameUrl: FrameUrlSchema,
   /** At most 20 of the customers, with no code or address: only whether they have one. */
   sample: z.array(z.object({ customerId: z.string(), name: z.string(), hasEmail: z.boolean() })),
+  /** A customer group's audience (0.2.0 step 5-11): the group as it is now. */
+  group: z.object({ id: z.string(), name: z.string(), memberCount: z.number() }).nullish(),
+  /** 0.2.0 part 5-20b (4a gap 2): a count that stopped at the service's cap reads "at least" ("10,000 or more"). */
+  matchingCustomerCountCapped: z.boolean().nullish(),
+  withEmailCountCapped: z.boolean().nullish(),
+  /** False when the unsubscribe link is not set up: the send is refused (409 UNSUBSCRIBE_NOT_CONFIGURED), so Send is held. */
+  sendable: z.boolean().nullish(),
 });
 export type ApiNoticePreview = z.infer<typeof NoticePreviewSchema>;
 
@@ -782,16 +869,76 @@ const SentNoticeSchema = z.object({
   skipped: z.number(),
   /** Customers of the audience who stopped notices. */
   unsubscribed: z.number(),
+  /** 0.2.0 part 5-20b: a count went past the service's cap (the numbers are "at least"). */
+  countsCapped: z.boolean().nullish(),
+  /** The same clientRequestId sent again (0.2.0 N3): the first notice as it stands, not a second one. */
+  duplicate: z.boolean().nullish(),
 });
+export interface SentNotice {
+  noticeNo: string;
+  queued: number;
+  skipped: number;
+  unsubscribed: number;
+  countsCapped: boolean;
+  duplicate: boolean;
+}
 
-/** POST /notices: the notice is saved and its e-mails written in the background. Each call is a new notice. */
-export async function sendNotice(input: NoticeBody): Promise<{ noticeNo: string; queued: number; skipped: number; unsubscribed: number }> {
-  const res = await request(ENDPOINTS.email.notices, { body: noticeBody(input), schema: SentNoticeSchema });
-  return { noticeNo: res.noticeNo, queued: res.queued, skipped: res.skipped, unsubscribed: res.unsubscribed };
+/**
+ * POST /notices: the notice is saved and its e-mails written in the background. Each new `clientRequestId` is a new notice; the
+ * same one again (0.2.0 part 5-20b: a retry after a lost answer or a second press, hooks/useRequestKey.ts) answers the first.
+ */
+export async function sendNotice(input: NoticeBody, clientRequestId?: string): Promise<SentNotice> {
+  const res = await request(ENDPOINTS.email.notices, { body: { ...noticeBody(input), ...(clientRequestId ? { clientRequestId } : {}) }, schema: SentNoticeSchema });
+  return { noticeNo: res.noticeNo, queued: res.queued, skipped: res.skipped, unsubscribed: res.unsubscribed, countsCapped: res.countsCapped === true, duplicate: res.duplicate === true };
 }
 
 /** POST /notices/:id/resume: a parked notice back to work from where it stopped, after the fix. */
 export const resumeNotice = (id: string) => request(pathOf(ENDPOINTS.email.noticeResume, { id }), { method: 'POST', schema: z.object({ id: z.string(), status: z.string() }) });
+
+/**
+ * POST /notices/statements (0.2.0 step 5-11, email:notice_send): each active customer of a customer group gets its statement of
+ * a finished month (last month when none is given; the month still running is 400 INVALID_MONTH), with the PDF, written out in
+ * the background and listed with the notices. The same clientRequestId again answers the first run (`duplicate`).
+ */
+const StatementRunSchema = z.object({
+  id: z.string(),
+  noticeNo: z.string(),
+  kind: z.string().nullish(),
+  month: z.string(),
+  title: z.string(),
+  status: z.string(),
+  matchingCustomerCount: z.number(),
+  recipients: z.number(),
+  queued: z.number(),
+  skipped: z.number(),
+  unsubscribed: z.number().nullish(),
+  countsCapped: z.boolean().nullish(),
+  duplicate: z.boolean().nullish(),
+  createdAt: z.string(),
+});
+export type ApiStatementRun = z.infer<typeof StatementRunSchema>;
+export interface StatementsBody {
+  groupId: string;
+  month?: string;
+  clientRequestId?: string;
+}
+export const sendStatements = (b: StatementsBody) =>
+  request(ENDPOINTS.email.noticeStatements, { body: { groupId: b.groupId, ...(b.month ? { month: b.month } : {}), ...(b.clientRequestId ? { clientRequestId: b.clientRequestId } : {}) }, schema: StatementRunSchema });
+
+/** A refusal of a notice to a group, or of a group's statements, in words; null keeps the service's sentence. */
+export function noticeGroupRefusal(e: unknown): string | null {
+  if (!isApiError(e)) return null;
+  switch (e.code) {
+    case 'CUSTOMER_GROUP_INACTIVE':
+      return 'That customer group is deactivated: bring it back on Customer groups, or choose another.';
+    case 'CUSTOMER_GROUP_NOT_FOUND':
+      return 'That customer group is not there any more. Choose another.';
+    case 'INVALID_MONTH':
+      return 'A statement is for a finished month: choose last month or one before it.';
+    default:
+      return null;
+  }
+}
 
 // ---------------------------------------------------------------- refusals in plain words
 
@@ -822,6 +969,15 @@ export function emailRefusal(e: unknown): string | null {
       return 'Your staff record has no e-mail address, so a test cannot be sent to you. Ask for your address to be added.';
     case 'LAYOUT_IS_DEFAULT':
       return 'The default layout cannot be archived or deleted. Make another layout the default first.';
+    // 0.2.0 step 5-12: the copies settings. The 400s that name an address position keep the service's own words (e.message)
+    case 'COPIES_VERSION_CONFLICT':
+      return 'Someone changed these copies after you opened them. Close and open them again to see the change.';
+    case 'COPIES_TYPE_TAKEN':
+      return 'That e-mail already has its copies: change them in its row.';
+    case 'COPIES_NOT_FOR_SECURITY':
+      return 'Security e-mails (sign-in and reset codes, account notices) never get copies.';
+    case 'COPIES_NOT_FOUND':
+      return 'These copies were removed meanwhile.';
     default:
       return null;
   }

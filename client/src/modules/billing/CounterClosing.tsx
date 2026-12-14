@@ -6,7 +6,7 @@
 //   Counted  = Σ(count × denomination) of everything except the float;  Variance = Counted − Expected
 //   Handed to MD = counted cash; the float stays in the drawer at the same amount every day.
 import { Banknote, CheckCircle2, Coins, HandCoins, Lock, Truck, Vault } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { countOf, shortName } from '../../lib/format';
 import { Badge, Button, NumberInput, PageHeader, SectionTitle, Table, TableScroll, TBody, TD, TextArea, TH, THead, Tooltip, TR, cx } from '../../components/ui';
@@ -14,7 +14,8 @@ import { SkeletonForm, SkeletonMetricGrid } from '../../components/LoadingStates
 import { LoadFailed } from '../../components/messages';
 import { useActor } from '../../hooks/useActor';
 import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
-import { useAction, useCounterDay, useUsers } from '../../hooks/useApi';
+import { useAction, useCounterDay } from '../../hooks/useApi';
+import { useNamesById } from '../../hooks/useNames';
 import { useBillingActions } from '../../hooks/useBillingActions';
 import { round2 } from '../../lib/calc';
 import { formatINR } from '../../lib/format';
@@ -22,7 +23,10 @@ import { formatBusinessDate, formatInstant } from '../../lib/time';
 import { DENOMINATIONS, countCash, denominationText, floatBreakdown } from '../../lib/denominations';
 import { expectedCash, type CounterTrip } from '../../domain/counter';
 import { toast } from '../../store/toast';
+import { confirmFinal } from '../../store/confirm';
 import type { CounterClosing as Closing } from '../../types';
+import { counterCloseReview, counterOpenReview, handoverReview } from './cashReviews';
+import { docNoText, namedDoc } from '../../lib/docNo';
 
 export function VarianceBadge({ variance }: { variance: number }) {
   if (variance === 0) return <Badge tone="emerald">Balanced</Badge>;
@@ -67,7 +71,14 @@ export function HandoverRow({ trip, step = 'DRIVER', canReceive = true }: { trip
             disabled={amount === '' || (diff !== 0 && !note.trim())}
             busy={receive.isPending}
             busyLabel="Receiving…"
-            onClick={() => receive.mutate(undefined, { onSuccess: () => toast.success(`${formatINR(Number(amount))} received from ${from} for ${trip.tripNumber}.`) })}
+            onClick={() => {
+              if (amount === '' || (diff !== 0 && !note.trim())) return;
+              // D2-50: the cash it takes, reviewed first (the service takes no request key here: a repeat is refused by the trip's state)
+              void confirmFinal({
+                ...handoverReview({ tripNumber: trip.tripNumber, from, expected, amount: Number(amount), cheques: trip.cheques.length, chequeTotal: trip.chequeTotal, note }),
+                send: () => receive.mutateAsync(undefined, { onSuccess: () => toast.success(`${formatINR(Number(amount))} received from ${from} for ${trip.tripNumber}.`) }),
+              });
+            }}
           >
             <Banknote className="h-3.5 w-3.5" /> {step === 'COLLECTOR' ? `Receive from ${from.split(' ')[0]}` : trip.cheques.length ? 'Receive cash & cheques' : 'Receive cash'}
           </Button>
@@ -88,7 +99,7 @@ export function HandoverRow({ trip, step = 'DRIVER', canReceive = true }: { trip
               </Tooltip>
               <span className="min-w-0 flex-1">
                 <b className="font-mono">{c.number}</b> · {c.bankName} · dated {formatBusinessDate(c.chequeDate)}
-                <span className="block text-slate-500">Receipt {c.receiptNo}</span>
+                <span className="block text-slate-500">{namedDoc('Receipt', c.receiptNo)}</span>
               </span>
               <b className="tabular-nums">{formatINR(c.amount)}</b>
             </div>
@@ -179,7 +190,11 @@ function ClosingSummary({ closing, closedBy }: { closing: Closing; closedBy: str
 
 export default function CounterClosing() {
   const { data: day, error: dayError, refetch } = useCounterDay();
-  const { data: users = [] } = useUsers();
+  // The people the day names (who opened, closed and received), read by id (0.2.0 B2: no staff directory)
+  const people = useNamesById(
+    'users',
+    useMemo(() => (day ? [day.opening?.openedBy, day.closing?.closedBy, ...day.handovers.map((h) => h.billingReceivedBy ?? h.receivedBy), ...day.history.map((c) => c.closedBy)].map((id) => id ?? '') : []), [day]),
+  );
   const actor = useActor();
   const billing = useBillingActions();
   // Separation of duties: opening and closing the counter is billing's own work, held BY NAME (the supervisor's `*` does
@@ -210,7 +225,7 @@ export default function CounterClosing() {
       </div>
     );
 
-  const name = (id: string) => shortName(users.find((u) => u.id === id)?.fullName ?? id);
+  const name = (id: string) => shortName(people.get(id)?.fullName ?? id);
   const expenseTotal = day.supplierCash;
   const expected = expectedCash(day, expenseTotal);
   const counted = countCash(toCounts(counts));
@@ -249,7 +264,7 @@ export default function CounterClosing() {
       {day.closing && <ClosingSummary closing={day.closing} closedBy={name(day.closing.closedBy)} />}
 
       <section id="float" className="card p-5">
-        <SectionTitle action={<span className="text-xs text-slate-500">Kept in the drawer, outside the books and reports.</span>}>
+        <SectionTitle action={<span className="block text-xs text-slate-500">Kept in the drawer, outside the books and reports.</span>}>
           <span className="flex items-center gap-2">
             <Coins className="h-4 w-4 text-slate-400" /> Change float {formatINR(day.changeFloat)}
           </span>
@@ -275,7 +290,13 @@ export default function CounterClosing() {
                 disabled={countCash(toCounts(openCounts)) !== day.changeFloat}
                 busy={open.isPending}
                 busyLabel="Opening…"
-                onClick={() => open.mutate(undefined, { onSuccess: () => toast.success(`Counter open: ${formatINR(day.changeFloat)} float counted.`) })}
+                onClick={() => {
+                  if (countCash(toCounts(openCounts)) !== day.changeFloat) return;
+                  void confirmFinal({
+                    ...counterOpenReview({ counterId: day.counterId, float: day.changeFloat }),
+                    send: () => open.mutateAsync(undefined, { onSuccess: () => toast.success(`Counter open: ${formatINR(day.changeFloat)} float counted.`) }),
+                  });
+                }}
               >
                 <Vault className="h-4 w-4" /> Open counter
               </Button>
@@ -285,7 +306,7 @@ export default function CounterClosing() {
       </section>
 
       <section id="handover" className="card p-5">
-        <SectionTitle action={<span className="text-xs text-slate-500">Driver cash reaches billing after the trip closes — directly, or through the trip's collector.</span>}>Driver cash handover</SectionTitle>
+        <SectionTitle action={<span className="block text-xs text-slate-500">Driver cash reaches billing after the trip closes — directly, or through the trip's collector.</span>}>Driver cash handover</SectionTitle>
         {noDriverCash && <p className="text-sm text-slate-500">No driver cash today.</p>}
         {(day.pendingHandovers.length > 0 || day.fromCollectors.length > 0) && (
           <ul className="space-y-2">
@@ -364,7 +385,7 @@ export default function CounterClosing() {
             <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">The {formatINR(day.changeFloat)} change float is not part of this figure: set it aside first, then count the rest.</p>
             <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
               Expenses are petty cash vouchers paid from <Link to="/billing/office-cash" className="font-semibold text-brand-700 hover:underline">office cash</Link>, not from this drawer, so they are not in this figure
-              {day.pettyToday.length > 0 ? ` (today: ${day.pettyToday.map((p) => `${p.ref} ${formatINR(p.amount)}`).join(', ')})` : ''}. Office cash holds {formatINR(day.officeCash)}.
+              {day.pettyToday.length > 0 ? ` (today: ${day.pettyToday.map((p) => `${docNoText(p.ref)} ${formatINR(p.amount)}`).join(', ')})` : ''}. Office cash holds {formatINR(day.officeCash)}.
             </p>
             {(day.pendingHandovers.length > 0 || day.fromCollectors.length > 0) && (
               <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">Receive the pending driver and collector cash above before counting, or it will not be in today's expected figure.</p>
@@ -396,14 +417,19 @@ export default function CounterClosing() {
               disabled={!canClose}
               busy={close.isPending}
               busyLabel="Closing the counter…"
-              onClick={() =>
-                close.mutate(undefined, {
-                  onSuccess: (c) =>
-                    toast[c.variance === 0 ? 'success' : 'warning'](
-                      `Counter closed; ${formatINR(c.cashToOffice)} moved to office cash. ${c.variance === 0 ? 'Cash balanced.' : `${c.variance < 0 ? 'Shortage' : 'Excess'} of ${formatINR(Math.abs(c.variance))} logged for management.`}`,
-                    ),
-                })
-              }
+              onClick={() => {
+                if (!canClose) return;
+                void confirmFinal({
+                  ...counterCloseReview({ counterId: day.counterId, float: floatSet, expected, counted, variance, notes }),
+                  send: () =>
+                    close.mutateAsync(undefined, {
+                      onSuccess: (c) =>
+                        toast[c.variance === 0 ? 'success' : 'warning'](
+                          `Counter closed; ${formatINR(c.cashToOffice)} moved to office cash. ${c.variance === 0 ? 'Cash balanced.' : `${c.variance < 0 ? 'Shortage' : 'Excess'} of ${formatINR(Math.abs(c.variance))} logged for management.`}`,
+                        ),
+                    }),
+                });
+              }}
             >
               <Vault className="h-4 w-4" /> Close counter for today
             </Button>

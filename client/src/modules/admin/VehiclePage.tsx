@@ -12,7 +12,8 @@ import { Menu, MENU_BUTTON, type MenuItem } from '../../components/Menu';
 import { Pagination } from '../../components/Pagination';
 import { Badge, Button, ButtonKey, DetailRow, Field, DateField, Dialog, EmptyState, ErrorBox, NumberInput, PageHeader, Select, SkeletonRows } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useStaffDirectory } from '../../hooks/useApi';
+import { useAction } from '../../hooks/useApi';
+import { useNamesById } from '../../hooks/useNames';
 import { isRangeSet, type DateRange } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
@@ -23,12 +24,13 @@ import { useVehicle, useVehicleActions, useVehicleHistory, useVehicleMaintenance
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
 import { countText, formatINR, formatKm, shortName } from '../../lib/format';
-import { askNote } from '../../store/noteDialog';
+import { askNote, askReason } from '../../store/noteDialog';
+import { stayProblems, stayState } from '../../domain/workshop';
 import { toast } from '../../store/toast';
 import { PaperDue, VehicleForm, VehicleStateBadge } from './Vehicles';
 import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 
-type Open = null | 'edit' | 'workshop-in' | 'workshop-out' | { paper: VehiclePaper | 'new' };
+type Open = null | 'edit' | 'workshop-in' | 'workshop-out' | 'workshop-correct' | { paper: VehiclePaper | 'new' };
 const PAPER_OPTIONS = PAPER_KINDS.map((k) => ({ value: k, label: PAPER_LABEL[k] }));
 
 export default function VehiclePage() {
@@ -40,6 +42,7 @@ export default function VehiclePage() {
   const [open, setOpen] = useState<Open>(null);
   const retire = useAction((reason: string) => actions.retire(id, reason));
   const reinstate = useAction((reason: string) => actions.reinstate(id, reason));
+  const cancelStay = useAction(({ stayId, reason }: { stayId: string; reason: string }) => actions.cancelMaintenance(id, stayId, reason));
   const v = vehicle.data;
   useKeys('Vehicle', canManage && v?.active ? [{ id: 'create', run: () => setOpen({ paper: 'new' }) }] : []);
 
@@ -57,7 +60,7 @@ export default function VehiclePage() {
       </>
     );
 
-  const busy = retire.isPending || reinstate.isPending;
+  const busy = retire.isPending || reinstate.isPending || cancelStay.isPending;
   const inWorkshop = v.status === 'MAINTENANCE';
   const onTrip = v.status === 'ON_TRIP';
 
@@ -80,6 +83,23 @@ export default function VehiclePage() {
       confirmLabel: 'Bring back',
     });
     if (reason) reinstate.mutate(reason.slice(0, 200), { onSuccess: (r) => toast.success(`${r.regNumber} is back in service.`) });
+  };
+  // A stay entered by mistake: closed as cancelled, no reading or cost, and the vehicle is offered again at once
+  const askCancelStay = async () => {
+    const stay = v.maintenance;
+    if (!stay) return;
+    const reason = await askReason(
+      {
+        title: `Cancel ${v.regNumber}'s workshop stay?`,
+        message: `It went in ${formatInstant(stay.startedAt)} for "${stay.reason}". It is closed as cancelled, with no reading or cost, and the vehicle is offered for trips and transfers again.`,
+        label: 'Reason, for the record',
+        placeholder: 'Sent to the workshop by mistake',
+        confirmLabel: 'Cancel stay',
+        tone: 'danger',
+      },
+      200,
+    );
+    if (reason) cancelStay.mutate({ stayId: stay.id, reason }, { onSuccess: (r) => toast.success(`${r.regNumber}'s workshop stay is cancelled: it is available again.`) });
   };
 
   const notWhile = onTrip ? 'It is on a trip now' : inWorkshop ? 'It is in the workshop: bring it back first' : undefined;
@@ -156,6 +176,16 @@ export default function VehiclePage() {
                 {[v.maintenance.workshop, v.maintenance.expectedBackOn && `expected back ${formatBusinessDate(v.maintenance.expectedBackOn)}`].filter(Boolean).join(', ')}
               </span>
             )}
+            {canManage && v.active && (
+              <span className="mt-2 flex flex-wrap gap-2">
+                <Button size="sm" variant="secondary" onClick={() => setOpen('workshop-correct')} disabled={busy} offline="pause">
+                  Correct stay
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => void askCancelStay()} disabled={busy} busy={cancelStay.isPending} busyLabel="Cancelling…" offline="pause">
+                  Cancel stay
+                </Button>
+              </span>
+            )}
           </DetailRow>
         )}
         {!v.active && (
@@ -173,6 +203,7 @@ export default function VehiclePage() {
       {open === 'edit' && <VehicleForm vehicle={v} onClose={() => setOpen(null)} />}
       {open === 'workshop-in' && <WorkshopIn vehicle={v} onClose={() => setOpen(null)} />}
       {open === 'workshop-out' && <WorkshopOut vehicle={v} onClose={() => setOpen(null)} />}
+      {open === 'workshop-correct' && v.maintenance && <WorkshopCorrect vehicle={v} stay={v.maintenance} onClose={() => setOpen(null)} />}
       {open && typeof open === 'object' && <PaperForm vehicle={v} paper={open.paper === 'new' ? undefined : open.paper} onClose={() => setOpen(null)} />}
     </div>
   );
@@ -486,6 +517,70 @@ function WorkshopOut({ vehicle, onClose }: { vehicle: VehicleDetail; onClose: ()
   );
 }
 
+/** Corrects the open stay: the work, the workshop and the expected return. When it went in stays as recorded. */
+function WorkshopCorrect({ vehicle, stay, onClose }: { vehicle: VehicleDetail; stay: NonNullable<VehicleDetail['maintenance']>; onClose: () => void }) {
+  const actions = useVehicleActions();
+  const was = stay.expectedBackOn?.slice(0, 10) ?? '';
+  const [reason, setReason] = useState(stay.reason);
+  const [workshop, setWorkshop] = useState(stay.workshop ?? '');
+  const [backOn, setBackOn] = useState(was);
+  const [tried, setTried] = useState(false);
+  const fieldId = useId();
+  const today = businessToday();
+  const problems = stayProblems({ reason, backOn }, was, today);
+  const show = (k: string) => (tried ? problems[k] : undefined);
+  const dirty = reason !== stay.reason || workshop !== (stay.workshop ?? '') || backOn !== was;
+  const save = useAction(() =>
+    actions.correctMaintenance(vehicle.id, stay.id, { reason: reason.trim(), ...(workshop.trim() ? { workshop: workshop.trim() } : {}), ...(backOn ? { expectedBackOn: backOn } : {}) }),
+  );
+  const submit = (e?: FormEvent) => {
+    e?.preventDefault();
+    setTried(true);
+    if (Object.keys(problems).length || save.isPending) return;
+    if (!dirty) return onClose();
+    save.mutate(undefined, {
+      onSuccess: (v) => {
+        toast.success(`${v.regNumber}'s workshop stay is corrected.`);
+        onClose();
+      },
+    });
+  };
+  useKeys('Workshop', [{ id: 'save', run: () => submit() }]);
+  return (
+    <Dialog
+      open
+      size="md"
+      title={`Correct ${vehicle.regNumber}'s workshop stay`}
+      subtitle={`In since ${formatInstant(stay.startedAt)}. When it went in stays as recorded.`}
+      dirty={dirty}
+      dismissible={!save.isPending}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={save.isPending} offline="ok">
+            Cancel
+          </Button>
+          <Button type="submit" form="workshop-correct-form" busy={save.isPending} busyLabel="Saving…" data-primary>
+            Save correction <ButtonKey>{keyHint('save')}</ButtonKey>
+          </Button>
+        </>
+      }
+    >
+      <form id="workshop-correct-form" noValidate onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+        <Field label="Work to be done" problem={show('reason')} wide>
+          <input className="input" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} data-autofocus />
+        </Field>
+        <Field label="Workshop">
+          <input className="input" value={workshop} maxLength={80} onChange={(e) => setWorkshop(e.target.value)} />
+        </Field>
+        <Field label="Expected back on" problem={show('backOn')} htmlFor={`${fieldId}-back`} hint="Leave empty if not known.">
+          <DateField id={`${fieldId}-back`} value={backOn} min={today} onChange={setBackOn} />
+        </Field>
+      </form>
+    </Dialog>
+  );
+}
+
 const stayKey = (s: MaintenanceStay) => s.id;
 
 function WorkshopHistory({ id }: { id: string }) {
@@ -505,11 +600,28 @@ function WorkshopHistory({ id }: { id: string }) {
           <span className="block break-words md:min-w-[12rem]">
             {s.reason}
             {s.note && <span className="block text-xs text-slate-500">{s.note}</span>}
+            {s.cancelReason && <span className="block text-xs text-slate-500">Cancelled: {s.cancelReason}</span>}
           </span>
         ),
       },
       { key: 'workshop', header: 'Workshop', cell: (s) => s.workshop ?? '—' },
-      { key: 'out', header: 'Back', className: 'whitespace-nowrap', cell: (s) => (s.endedAt ? formatInstant(s.endedAt) : <Badge tone="amber">Still in</Badge>) },
+      {
+        key: 'out',
+        header: 'Back',
+        className: 'whitespace-nowrap',
+        cell: (s) => {
+          const state = stayState(s);
+          if (state === 'in') return <Badge tone="amber">Still in</Badge>;
+          if (state === 'cancelled')
+            return (
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                <Badge tone="slate">Cancelled</Badge>
+                <span className="text-xs text-slate-500">{formatInstant(s.cancelledAt)}</span>
+              </span>
+            );
+          return formatInstant(s.endedAt);
+        },
+      },
       { key: 'km', header: 'Km in the workshop', numeric: true, className: 'whitespace-nowrap', cell: (s) => (s.endOdometer != null ? formatKm(Math.max(0, s.endOdometer - s.startOdometer)) : '—') },
       { key: 'cost', header: 'Cost', numeric: true, className: 'whitespace-nowrap', cell: (s) => (s.cost != null ? formatINR(s.cost) : '—') },
       { key: 'by', header: 'By', cell: (s) => <span className="block break-words text-xs text-slate-600">{[s.startedBy, s.endedBy && s.endedBy !== s.startedBy ? s.endedBy : null].filter(Boolean).join(', then ')}</span> },
@@ -540,7 +652,7 @@ function WorkshopHistory({ id }: { id: string }) {
 // ---------------------------------------------------------------- web 0.1.0: the vehicle's history
 // GET /fleet/vehicles/:id/history: trips, yard moves, transfers, the workshop and changes to the record, newest first. The
 // kind and the dates go to the service and live in the address (?event=&from=&to=), so a view of one vehicle can be linked.
-// The person is named from the book's staff directory (the entry carries an id). Rows are memoized: a filter change redraws
+// The person is read by id for the entries on the page (0.2.0 B2; the entry carries an id). Rows are memoized: a filter change redraws
 // the section and the new page's rows only.
 
 /** The events; the bar puts "Everything" first. */
@@ -556,8 +668,8 @@ function VehicleHistory({ id }: { id: string }) {
   const filters = useMemo(() => ({ eventType, from, to }), [eventType, from, to]);
   const pages = usePageState(`${id}|${JSON.stringify(filters)}`, 10);
   const history = useVehicleHistory(id, filters, pages.page, pages.pageSize);
-  const staff = useStaffDirectory();
-  const names = useMemo(() => new Map(staff.map((u) => [u.id, shortName(u.fullName)])), [staff]);
+  const staff = useNamesById('users', useMemo(() => (history.data?.rows ?? []).map((e) => e.byUserId ?? ''), [history.data]));
+  const names = useMemo(() => new Map([...staff.values()].map((u) => [u.id, shortName(u.fullName)])), [staff]);
   const setEvent = useCallback((v: string) => setParams((p) => withParam(p, 'event', v), { replace: true }), [setParams]);
   const setRange = useCallback((r: DateRange) => setParams((p) => withRange(p, r), { replace: true }), [setParams]);
   const rangeValue = useMemo(() => ({ from, to }), [from, to]);

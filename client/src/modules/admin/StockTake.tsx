@@ -14,20 +14,24 @@ import type { ScheduleView } from '../../api/adminViews';
 import { COUNTS_DONE, COUNTS_WAITING, countApprovedMessage } from '../../api/approvals';
 import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useGodowns, useItemSearch, useStaffHolding, useStockTake } from '../../hooks/useApi';
+import { useAction, useGodowns, useItemSearch, useStockTake } from '../../hooks/useApi';
+import { StaffPicker } from '../../components/StaffPicker';
 import { useCountPage, useSchedulePage } from '../../hooks/useSupervisorPages';
 import { useTaxonOptions } from '../../hooks/useTaxa';
-import { countOf, countText, formatINR, shortName } from '../../lib/format';
+import { countOf, countText, formatINR } from '../../lib/format';
 import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 import { EMPTY_RANGE, isRangeSet, type DateRange } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { range, useListFilters } from '../../hooks/useListFilters';
 import { useAdminActions } from '../../hooks/useAdminActions';
-import { COUNT_STATUS_LABEL, FREQUENCY_LABEL, SCOPE_LABEL } from '../../domain/stocktake';
+import { COUNT_STATUS_LABEL, FREQUENCY_LABEL, SCOPE_LABEL, type CountView } from '../../domain/stocktake';
 import { toast } from '../../store/toast';
 import type { CountFrequency, CountScope, CountStatus } from '../../types';
 import { askNote } from '../../store/noteDialog';
+import { confirmDelete } from '../../store/confirm';
+import { batchLabel } from '../../domain/inventory';
+import { stockTakeReview } from '../inventory/finalReviewsStock';
 import { queueRead, useQueuePage } from './queue';
 import { CountDetail, CountLines, CountProgress } from './CountDetail';
 
@@ -65,7 +69,9 @@ export default function StockTake() {
   const [editing, setEditing] = useState<ScheduleView | null>(null);
   const approving = overview?.approving ?? [];
   const held = overview?.held ?? [];
-  const decide = async (c: { id: string; countNo: string }, again: boolean) => {
+  // D2-50: the adjustment documents go to Tally, so the note's last step shows the review (an optional note: Enter in it
+  // moves to Cancel, never approves)
+  const decide = async (c: CountView, again: boolean) => {
     const note = await askNote({
       title: again ? `Approve ${c.countNo} again?` : `Approve ${c.countNo}?`,
       message: again ? 'The batches held back are tried once more.' : 'Physical stock is adjusted to the count.',
@@ -73,6 +79,7 @@ export default function StockTake() {
       required: false,
       confirmLabel: again ? 'Approve again' : 'Approve adjustment',
       tone: 'success',
+      review: stockTakeReview({ ...c, lines: c.lines.map((l) => ({ itemName: l.itemName, batch: batchLabel(l), variance: l.variance, precision: l.precision, uom: l.uom })) }, again),
     });
     if (note !== null) approve.mutate({ id: c.id, note }, { onSuccess: (r) => toast.success(countApprovedMessage({ ...r, countNo: r.countNo || c.countNo })) });
   };
@@ -287,12 +294,14 @@ export default function StockTake() {
                           offline="pause"
                           busy={toggle.isPending && toggle.variables?.id === s.id}
                           busyLabel={s.active ? 'Pausing…' : 'Resuming…'}
-                          onClick={() =>
+                          onClick={async () => {
+                            // D2-50: pausing deactivates the schedule (its counts and history stay); resuming asks nothing
+                            if (s.active && !(await confirmDelete({ what: 'count schedule', name: s.name, referenced: true, effect: 'No count falls due until you resume it. Its counts and their history stay.' }))) return;
                             toggle.mutate(
                               { id: s.id, active: !s.active },
                               { onSuccess: () => toast.success(s.active ? `${s.name} paused; no count falls due until you resume it.` : `${s.name} resumed.`) },
-                            )
-                          }
+                            );
+                          }}
                         >
                           {s.active ? (
                             <>
@@ -413,8 +422,6 @@ function ScheduleForm({ schedule, onDone }: { schedule?: ScheduleView; onDone?: 
   // name here, so its chip stays when the next search finds other items
   const [itemText, setItemText] = useState('');
   const [itemNames, setItemNames] = useState<Record<string, string>>({});
-  // Whoever counts holds inventory:stocktake by name (live, from the staff list; the service checks again)
-  const counters = useStaffHolding(DESK_BY_NAME.stockCounter);
   // No one is chosen to count until the supervisor picks; the godown starts at the main one once the list is in
   const blank = { name: '', godownId: '', scope: 'GROUP' as CountScope, itemIds: [] as string[], groupId: '', frequency: 'WEEKLY' as CountFrequency, startDate: businessToday(), nextDue: '', assignedTo: '' };
   const [f, setF] = useState(() =>
@@ -429,7 +436,6 @@ function ScheduleForm({ schedule, onDone }: { schedule?: ScheduleView; onDone?: 
   const valid = f.name.trim() && godownId && f.assignedTo && (f.scope !== 'ITEMS' || f.itemIds.length > 0) && (f.scope !== 'GROUP' || f.groupId) && (!schedule || f.nextDue >= f.startDate);
   // The searchable pickers' lists (the username and the SKU are searched too)
   const fieldId = useId();
-  const counterOptions = useMemo<SelectOption[]>(() => counters.map((u) => ({ value: u.id, label: shortName(u.fullName), hint: u.username })), [counters]);
   const godownOptions = useMemo(() => godowns.map((g) => ({ value: g.id, label: g.name })), [godowns]);
   const itemSearch = useItemSearch(itemText, f.scope === 'ITEMS');
   const found = itemSearch.data?.rows;
@@ -463,12 +469,14 @@ function ScheduleForm({ schedule, onDone }: { schedule?: ScheduleView; onDone?: 
           <label htmlFor={`${fieldId}-counter`} className="label">
             Counted by
           </label>
-          <SearchSelect
+          {/* Whoever counts holds inventory:stocktake by name: searched on the server among those who do (the service checks again) */}
+          <StaffPicker
             id={`${fieldId}-counter`}
             value={f.assignedTo}
             onChange={(assignedTo) => setF({ ...f, assignedTo })}
-            options={counterOptions}
-            placeholder={counters.length ? 'Choose who counts' : 'No one holds the count duty'}
+            holds={DESK_BY_NAME.stockCounter[0]}
+            name={schedule && f.assignedTo === schedule.assignedTo ? schedule.assigneeName : undefined}
+            placeholder="Choose who counts"
           />
         </div>
         <div className="md:col-span-2">

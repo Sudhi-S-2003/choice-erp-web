@@ -1,4 +1,4 @@
-// Blog (/blogs, web 0.1.0): the published posts, newest first, as one list that loads part by part. Signed in it reads
+// Blog (/blogs, web 0.1.0): the published posts, newest first (a search: best matches first, below), as one list that loads part by part. Signed in it reads
 // GET /blogs (every post the person may read, each with its visibility); without a session it opens in the public layout and
 // reads GET /blogs/public (public posts only), with a line saying more are there after signing in. Filters go to the service
 // and live in the address (?kind=&q=&tag=&from=&to=): the category chips in the filter bar (contract sections 17 to 19; the bar's chips since 29 Nov 2026), words (sent
@@ -9,6 +9,11 @@
 // (lib/lastVisit.ts). The next part loads as the end comes near, or
 // with "Load more" (components/LoadMore.tsx); the rows are virtualised once the list is long (components/VirtualList.tsx,
 // heights measured); Back to this list shows the parts loaded before and puts the scroll back (lib/scrollRestore.ts).
+// A search (0.2.0 part 5-20b, after 5-17's relevance): the service answers titles and tags first, then posts that only mention
+// the words, each part best match first (newest first only for a word common to many posts): the order is the service's, never
+// re-sorted here. The first page of a signed-in reader's search carries a `searchId`, kept with the list's state (its first
+// page, in the query cache); opening a post from that answer tells the service, fire and forget (hooks/useGuides.ts
+// useSearchClick): nothing waits for it and a failure is never shown. The extract bolds the exact words only.
 // Renders: a keystroke re-renders the bar only; 300 ms later the list reads anew (the read before is cancelled) while the old
 // rows stay on screen; a card is memoized on its row, the words searched and its measure, so loading the next part draws only
 // the new cards.
@@ -26,7 +31,7 @@ import { EmptyState, PageHeader, PageLoadingIndicator, ResultsRegion } from '../
 import { blockSpacer, VirtualList, type RowMeasure } from '../../components/VirtualList';
 import { highlightParts, withTextHeading, type GuideListItem } from '../../domain/guides';
 import { oneOf, rangeParam, withParam, withRange } from '../../domain/listParams';
-import { useGuideList, useSignedIn } from '../../hooks/useGuides';
+import { useGuideList, useSearchClick, useSignedIn } from '../../hooks/useGuides';
 import { sameMeasure, useRows } from '../../hooks/useInfiniteKeyset';
 import { isNewSince, usePreviousVisit } from '../../lib/lastVisit';
 import { useScrollRestore } from '../../lib/scrollRestore';
@@ -65,6 +70,10 @@ export default function Guides() {
   const box = useRef<HTMLUListElement>(null);
   useScrollRestore(!!list.data);
   const refreshing = (list.isFetching && !list.isLoading && !list.isFetchingNextPage) || list.isPlaceholderData;
+  // The search's id from its first page (signed in, a search only): a post opened from this answer is told back, fire and forget
+  const searchId = search ? (list.data?.pages[0]?.searchId ?? null) : null;
+  const click = useSearchClick();
+  const onOpen = useMemo(() => (searchId && !list.isPlaceholderData ? () => click(searchId) : undefined), [searchId, click, list.isPlaceholderData]);
 
   const set = useCallback((key: string, value: string) => setParams((p) => withParam(p, key, value), { replace: true }), [setParams]);
   const setRange = useCallback((r: DateRange) => setParams((p) => withRange(p, r), { replace: true }), [setParams]);
@@ -96,6 +105,7 @@ export default function Guides() {
       <SearchFilterBar onClear={clear} search={searchBox} dates={dates} chips={kindChips} pills={tagPills} keysName="Blog" actions={<TagFilterPicker id="guides-tag" chosen={tags} onAdd={addTag} />} />
       <TagSuggestions words={settled} chosen={tags} onAdd={addTag} />
       {short && <p className="text-xs text-slate-600">Type at least {SEARCH_MIN} letters to search.</p>}
+      {search && rows.length > 0 && <p className="text-xs text-slate-600">Best matches first: posts with the words in the title or a tag, then posts that mention them.</p>}
       <ResultsRegion aria-busy={refreshing || undefined}>
         {list.error && !list.data ? (
           guidesUnavailable(list.error) ? <GuidesUnavailable /> : <LoadFailed error={list.error} onRetry={list.refetch} what="the posts" />
@@ -117,7 +127,7 @@ export default function Guides() {
                   item.kind === 'heading' ? (
                     <TextHeading key={item.key} measure={measure} />
                   ) : (
-                    <GuideCard key={item.key} guide={item.row} words={search} showVisibility={signedIn} isNew={isNewSince(item.row.publishedAt ?? item.row.lastPublishedAt, previous)} measure={measure} />
+                    <GuideCard key={item.key} guide={item.row} words={search} showVisibility={signedIn} isNew={isNewSince(item.row.publishedAt ?? item.row.lastPublishedAt, previous)} onOpen={onOpen} measure={measure} />
                   )
                 }
               </VirtualList>
@@ -163,11 +173,13 @@ interface CardProps {
   showVisibility: boolean;
   /** Published since the reader's previous visit to the list. */
   isNew: boolean;
+  /** Opened from a search's answer (0.2.0 part 5-20b): tells the service, fire and forget; left out when there is no search id. */
+  onOpen?: () => void;
   measure?: RowMeasure;
 }
 
 export const GuideCard = memo(
-  function GuideCard({ guide: g, words, showVisibility, isNew, measure = {} }: CardProps) {
+  function GuideCard({ guide: g, words, showVisibility, isNew, onOpen, measure = {} }: CardProps) {
     const day = guideDay(g);
     // Daily and monthly updates lead with their date (the day first published); a post short enough is read whole here
     const dated = isDatedKind(g.kind);
@@ -190,7 +202,7 @@ export const GuideCard = memo(
             {day && !dated && <span className="ml-auto text-xs text-slate-500">Updated {day}</span>}
           </div>
           <h2 className="break-words font-display text-title-md font-semibold text-slate-900 group-hover:text-brand-800">
-            <Link to={guidePath(g.slug)} className="after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-none">
+            <Link to={guidePath(g.slug)} onClick={onOpen} className="after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-none">
               {g.title}
             </Link>
           </h2>
@@ -210,7 +222,7 @@ export const GuideCard = memo(
               {!!g.tags?.length && <TagChips tags={g.tags.slice(0, 8)} />}
               {(g.tags?.length ?? 0) > 8 && <span className="text-xs text-slate-500">{(g.tags?.length ?? 0) - 8} more</span>}
               {shortText && (
-                <Link to={guidePath(g.slug)} className="ml-auto inline-flex min-h-[32px] items-center text-sm font-semibold text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px]" aria-label={`Open ${g.title}`}>
+                <Link to={guidePath(g.slug)} onClick={onOpen} className="ml-auto inline-flex min-h-[32px] items-center text-sm font-semibold text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px]" aria-label={`Open ${g.title}`}>
                   Open
                 </Link>
               )}
@@ -220,7 +232,7 @@ export const GuideCard = memo(
       </li>
     );
   },
-  (a, b) => a.guide === b.guide && a.words === b.words && a.showVisibility === b.showVisibility && a.isNew === b.isNew && sameMeasure(a.measure, b.measure),
+  (a, b) => a.guide === b.guide && a.words === b.words && a.showVisibility === b.showVisibility && a.isNew === b.isNew && a.onOpen === b.onOpen && sameMeasure(a.measure, b.measure),
 );
 
 function GuideCardsLoading() {

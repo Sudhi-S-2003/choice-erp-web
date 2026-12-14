@@ -1,6 +1,6 @@
 // Small pieces the blog screens share (the readers' list and page, the manage list and the editor): the category, "New"
 // and visibility badges, the "not available yet" and "sign in to read" panels, and the post's address helpers.
-import { BookOpen, Globe, Lock, LogIn, UsersRound } from 'lucide-react';
+import { ArrowLeft, BookOpen, Globe, Lock, LogIn, UsersRound } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { kindLabel, VISIBILITY_LABEL, type GuideVisibility } from '../../api/blogs';
 import { withReturnTo } from '../../auth/returnTo';
@@ -8,7 +8,6 @@ import { Badge, EmptyState, type Tone } from '../../components/ui';
 
 export const guidePath = (slug: string) => `/blogs/${encodeURIComponent(slug)}`;
 export const editorPath = (id: string) => `/admin/blogs/${encodeURIComponent(id)}`;
-export const groupPath = (id: string) => `/admin/blogs/groups/${encodeURIComponent(id)}`;
 
 /** The post's category (`kind`, section 18): "Daily update", "News"…; General when an older server sends none. */
 export function KindBadge({ kind }: { kind: string | null | undefined }) {
@@ -42,6 +41,15 @@ const linkButton =
   'inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2 [@media(pointer:coarse)]:min-h-[48px]';
 export const PRIMARY_LINK = `${linkButton} bg-brand-600 text-white hover:bg-brand-700`;
 export const SECONDARY_LINK = `${linkButton} bg-white text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50`;
+
+/** "Back to the posts" above a blog manage page (the tags, the searches, the editor while it loads): one look and one wording. */
+export function BackToPosts() {
+  return (
+    <Link to="/admin/blogs" className="inline-flex min-h-[36px] items-center gap-1.5 text-sm font-medium text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px]">
+      <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Back to the posts
+    </Link>
+  );
+}
 
 /** support-service is not released yet (or its route is missing): a 404 from the gateway. */
 export function GuidesUnavailable() {

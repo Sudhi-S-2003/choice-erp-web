@@ -18,7 +18,7 @@
 import { z } from 'zod';
 import { request, type Query } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema, totalOf } from './paging';
+import { PageMetaSchema } from './paging';
 import { isApiError, refusesParam } from './errors';
 import { isRealDate } from '../lib/time';
 
@@ -82,7 +82,6 @@ export type OrderWarning = z.infer<typeof WarningSchema>;
  * "Use the picked batch". `label` is the service's own "B-125 (lot 2)"; null on any other line.
  */
 const PickedBatchSchema = z.object({ batchId: z.string(), batchNumber: z.string().nullable(), lot: z.number().nullable(), label: z.string().nullable() });
-export type ApiPickedBatch = z.infer<typeof PickedBatchSchema>;
 
 /**
  * Release 0.1.0 (A10): a claim tag on an invoiced sale or one of its lines (order-view.mapper.ts toClaimView). `by` is the
@@ -153,6 +152,8 @@ export const ApiOrderSchema = z.object({
   companyId: z.string(),
   orderNo: z.string(),
   invoiceNo: text,
+  // D2-40 (0.2.0 step 4-4): CHOICE_ERP made in the app, TALLY typed in Tally and brought in (the "From Tally" badge)
+  origin: text,
   channel: z.string(),
   channelReason: text,
   seriesPrefix: z.string(),
@@ -175,11 +176,18 @@ export const ApiOrderSchema = z.object({
   placeOfSupply: z.string(),
   placeOfSupplyLabel: z.string(),
   isInterState: z.boolean(),
+  // Ship to (0.2.0 D2-52, D8): absent from an older answer, null without one
+  shipTo: z.object({ name: z.string(), address: text, city: text, pincode: text, stateCode: text, stateLabel: text, gstin: text }).nullish(),
+  thirdPartyDelivery: z.boolean().nullish(),
   subtotal: z.number(),
   cgstAmount: z.number(),
   sgstAmount: z.number(),
   igstAmount: z.number(),
   extraCharges: z.number(),
+  // Freight's GST at 18% (D2-52, piece 9e); absent from an older answer
+  freightCgst: z.number().nullish(),
+  freightSgst: z.number().nullish(),
+  freightIgst: z.number().nullish(),
   discountAmount: z.number(),
   discountReason: text,
   discountNote: text,
@@ -231,7 +239,7 @@ export type ApiOrder = z.infer<typeof ApiOrderSchema>;
 
 const ReceiptOnOrderSchema = z.object({
   id: z.string(),
-  receiptNo: z.string(),
+  receiptNo: text,
   context: z.string(),
   total: z.number(),
   createdAt: z.string(),
@@ -252,7 +260,6 @@ const OrderAllowanceSchema = z.object({
   coveredUpTo: z.number(),
   leftToday: z.number(),
 });
-export type ApiOrderAllowance = z.infer<typeof OrderAllowanceSchema>;
 
 const OrderDetailSchema = ApiOrderSchema.extend({
   receipts: z.array(ReceiptOnOrderSchema),
@@ -278,6 +285,7 @@ export const OrderSummarySchema = z.object({
   companyId: z.string(),
   orderNo: z.string(),
   invoiceNo: text,
+  origin: text,
   invoicedAt: text,
   // P9: the invoice's business date (YYYY-MM-DD); null until the order is invoiced
   invoiceDate: z.string().refine(isRealDate, 'a business date, YYYY-MM-DD').nullable(),
@@ -349,6 +357,13 @@ export interface ListOrdersParams extends Query {
   deliveredTo?: string;
   /** The 19 Nov 2026 update: delivered after (true) or by (false) the wanted-by day; needs both delivered dates, at most 366 days. */
   late?: boolean;
+  /** 0.2.0 step 2a-1 (B4), the dashboard's drill-downs: the customer's type as the order keeps it, the credit status, one issue the godown flagged, who raised it. */
+  customerType?: 'HORECA' | 'SUPERMARKET' | 'RETAIL' | 'WALKIN';
+  creditStatus?: 'APPROVED' | 'WARNED' | 'BLOCKED' | 'OVERRIDDEN';
+  issue?: 'DAMAGED' | 'SHORTAGE' | 'WRONG_BRAND' | 'WRONG_BATCH' | 'EXPIRED';
+  billingAgentId?: string;
+  /** Where its invoice is in Tally now. */
+  tally?: 'IN_TALLY' | 'CANCELLED' | 'REMOVED';
   sortBy?: 'createdAt' | 'invoicedAt' | 'orderNo' | 'deliveredAt';
   sortOrder?: 'asc' | 'desc';
   limit?: number;
@@ -420,28 +435,6 @@ const AuditPageSchema = z.object({
   nextCursor: z.string().nullish(),
 });
 export type ApiAuditEntry = z.infer<typeof AuditPageSchema>['items'][number];
-
-const CounterReceiptPageSchema = z.object({
-  items: z.array(
-    z.object({
-      id: text,
-      receiptNo: z.string(),
-      orderId: z.string(),
-      orderNo: z.string(),
-      invoiceNo: text,
-      customerId: z.string(),
-      customerName: z.string(),
-      amount: z.number(),
-      mode: text,
-      paymentComponents: z.array(z.object({ mode: z.string(), amount: z.number(), reference: text })),
-      changeReturned: z.number(),
-      issuedBy: z.string(),
-      createdAt: z.string(),
-    }),
-  ),
-  pagination: ListPaginationSchema,
-  nextCursor: z.string().nullable(),
-});
 
 const PriceSettingsSchema = z.object({
   companyId: z.string(),
@@ -558,6 +551,16 @@ export interface OrderLineBody {
   shelfNote?: string | null;
 }
 
+/** A Ship to as order-sales takes it (ShipToDto, 0.2.0 D2-52): a 6-digit pincode, a GST state code, a GSTIN of that state or null. */
+export interface ShipToBody {
+  name: string;
+  address: string;
+  city: string;
+  pincode: string;
+  stateCode: string;
+  gstin: string | null;
+}
+
 export interface CreateOrderBody {
   /** Re-save an existing draft (only while it is DRAFT). */
   orderId?: string;
@@ -575,6 +578,10 @@ export interface CreateOrderBody {
   discountAmount?: number;
   discountReason?: string | null;
   discountNote?: string | null;
+  /** Ship to (0.2.0 D2-52, D8): absent or null, the customer's ledger address. The whole form: a draft saved again without it has none */
+  shipTo?: ShipToBody | null;
+  /** Goods sent to another person on the customer's instruction: the place of supply stays the customer's state. Needs a Ship to */
+  thirdPartyDelivery?: boolean;
   items: OrderLineBody[];
 }
 
@@ -588,6 +595,9 @@ export interface PricePreviewBody {
   discountAmount?: number;
   discountReason?: string | null;
   discountNote?: string | null;
+  /** The Ship to's state and the tick as the form has them (0.2.0 D2-52), so the tax splits as the order will */
+  shipToStateCode?: string | null;
+  thirdPartyDelivery?: boolean;
   /**
    * Release 0.1.0: a line's godown (A6), so the price guard walks the same godown's batches as the order will, and its batch
    * choice and shelf note (A7), so a short or expired choice shows before the order is sent.
@@ -636,28 +646,21 @@ export const ORDER_PEOPLE_FILTERS = ['checkedBy', 'driverId', 'deliveredFrom', '
 /**
  * One page of the order list, or `unsupported` when the service is from before 19 Nov 2026 and refuses a filter on who checked or
  * delivered an order, or on late delivery: the screen then says the drill-down comes with the update instead of an empty
- * list. Any other refusal (late without delivered dates: 400 DELIVERED_DATES_REQUIRED) is thrown with the service's sentence.
+ * list. Any other refusal is thrown with the service's sentence (late needs no delivered dates since 0.2.0 step 5-15; with a filter only
+ * the order of creation serves and no days it is 400 SORT_NOT_SUPPORTED, which the register never sends: usePagedLists lateNeedsDates).
  */
-export async function listOrdersFor(params: ListOrdersParams, signal?: AbortSignal): Promise<{ items: ApiOrderSummary[]; total: number; capped?: boolean; unsupported: boolean }> {
+export async function listOrdersFor(
+  params: ListOrdersParams,
+  signal?: AbortSignal,
+): Promise<{ items: ApiOrderSummary[]; pagination: { totalItems: number | null; totalCapped?: boolean } | null; nextCursor: string | null; unsupported: boolean }> {
   try {
     const r = await listOrders(params, signal);
-    return { items: r.items, ...totalOf(r.pagination), unsupported: false };
+    // A page read by cursor (0.2.0 step 2a-2) counts nothing: totalItems is null there
+    return { items: r.items, pagination: r.pagination, nextCursor: r.nextCursor ?? null, unsupported: false };
   } catch (e) {
-    if (refusesParam(e, ...ORDER_PEOPLE_FILTERS)) return { items: [], total: 0, unsupported: true };
+    if (refusesParam(e, ...ORDER_PEOPLE_FILTERS)) return { items: [], pagination: null, nextCursor: null, unsupported: true };
     throw e;
   }
-}
-
-/** Every order matching `params`, page after page (at most `max`). */
-export async function listAllOrders(params: ListOrdersParams = {}, signal?: AbortSignal, max = 1000): Promise<ApiOrderSummary[]> {
-  const out: ApiOrderSummary[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await listOrders({ ...params, limit: 100, cursor }, signal);
-    out.push(...page.items);
-    cursor = page.nextCursor ?? undefined;
-  } while (cursor && out.length < max);
-  return out;
 }
 
 export const getOrderOverview = (signal?: AbortSignal) => request(ENDPOINTS.orders.overview, { signal, schema: OverviewSchema });
@@ -697,6 +700,9 @@ export interface AdjustOrderBody {
   discountAmount?: number;
   discountReason?: string | null;
   discountNote?: string | null;
+  /** Ship to (0.2.0 D2-52), before invoicing: absent, as it is; null clears it; an object replaces it */
+  shipTo?: ShipToBody | null;
+  thirdPartyDelivery?: boolean;
 }
 
 /** PUT /orders/:id/adjust (order:update): edit an order before it is invoiced. Answers a slim summary, not the order. */
@@ -730,9 +736,6 @@ export async function getOrderAudit(orderId: string, signal?: AbortSignal) {
 }
 /** The most pages of 100 an order's trail is read. */
 const AUDIT_PAGES = 10;
-
-export const listCounterReceipts = (params: Query = {}, signal?: AbortSignal) =>
-  request(ENDPOINTS.orders.receipts, { query: { limit: 100, ...params }, signal, schema: CounterReceiptPageSchema });
 
 export const getPriceSettings = (signal?: AbortSignal) => request(ENDPOINTS.orders.priceSettings, { signal, schema: PriceSettingsSchema });
 
@@ -776,7 +779,6 @@ export interface ClaimTagBody {
 }
 
 const ClaimTagResultSchema = z.object({ orderId: z.string(), orderItemId: z.string().nullable(), claim: ClaimSchema.nullable() });
-export type ApiClaimTagResult = z.infer<typeof ClaimTagResultSchema>;
 
 /** The tag's path: the whole sale (lineId null) or one line. */
 const claimPath = (orderId: string, lineId: string | null) =>

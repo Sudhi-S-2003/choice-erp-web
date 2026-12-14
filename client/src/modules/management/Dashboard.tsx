@@ -54,6 +54,7 @@ import { lowStockTitle } from './dashboardWords';
 import { useNotYetInTally } from '../../hooks/useApi';
 import { Link } from 'react-router-dom';
 import { TallyFreshness } from '../../components/TallyFreshness';
+import { DocNo } from '../../components/DocNo';
 
 // Reference categorical palette, slots 1–4 in their validated order (adjacent CVD ΔE ≥ 9).
 const TYPE_SERIES: Series[] = [
@@ -625,7 +626,7 @@ export default function Dashboard() {
               <TBody>
                 {d.stockDocs.manual.map((x) => (
                   <TR key={x.id} className="align-top">
-                    <TD nowrap className="font-mono text-xs font-semibold">{x.docNo}</TD>
+                    <TD nowrap className="text-xs font-semibold"><DocNo no={x.docNo} short /></TD>
                     <TD className="text-xs">{x.kind}</TD>
                     <TD className="text-xs text-slate-600">{x.lines}</TD>
                     <TD className="min-w-[14rem] max-w-[28rem] break-words text-xs text-slate-600">{x.reason}</TD>

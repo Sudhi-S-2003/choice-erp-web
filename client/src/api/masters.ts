@@ -43,7 +43,8 @@ const text = z.string().nullish();
 
 const StandingBillSchema = z.object({
   id: z.string(),
-  ref: z.string(),
+  /** Null while the sale waits for its number from Tally: a required one closed the customer's ledger page till it came (16 Dec 2026). */
+  ref: text,
   billDate: z.string(),
   dueDate: z.string(),
   amount: z.number(),
@@ -65,8 +66,11 @@ const StandingSchema = z.object({
   orderAmount: z.number(),
   projected: z.number(),
   availableAfter: z.number(),
-  utilisationPct: z.number(),
-  bills: z.array(StandingBillSchema),
+  /** Null when money is owed with no credit limit: there is no percentage of nothing (the service's credit-standing). */
+  utilisationPct: z.number().nullable(),
+  bills: z.array(StandingBillSchema).optional(),
+  /** How many open bills in all (0.2.0 A1 and A4): `bills` holds the 20 most overdue of one customer and is left out of a list row (step 2a-2). */
+  billsTotal: z.number().optional(),
 });
 
 const OwnerSchema = z.object({ id: z.string(), name: z.string(), title: text, tallyGroup: text, staffUserId: text });
@@ -285,6 +289,12 @@ const LiveSeriesSchema = z.object({
   lowestAllowed: z.number().nullish(),
   internal: z.boolean().nullish(),
   editable: z.boolean().nullish(),
+  // 0.2.0 step 4-1: who numbers the series (TALLY, ERP or UNKNOWN), its Tally voucher type, and the last number Tally gave with
+  // its date (YYYY-MM-DD). A series Tally numbers, or not known yet, is read only (editable false; PUT 409 SERIES_NUMBERED_BY_TALLY)
+  numberedBy: text,
+  tallyVoucherType: text,
+  lastInTally: text,
+  lastInTallyDate: text,
   updatedBy: text,
   updatedAt: text,
 });
@@ -307,37 +317,16 @@ const CompanyListSchema = z.array(LiveCompanySchema);
 /** An empty search is no search: the service would match everything anyway, and the URL stays cacheable. */
 const searchOf = (query?: string) => query?.trim() || undefined;
 
-/**
- * GET /customers: the whole directory, or the customers matching `query` (name, code, phone, GSTIN, area). The service leaves
- * deactivated customers out (M3); `includeInactive` asks for them too, for a directory that names old documents.
- */
-export function listCustomers(query?: string, signal?: AbortSignal, options: { includeInactive?: boolean } = {}): Promise<LiveCustomer[]> {
-  return allPages((q) => request(ENDPOINTS.customers.list, { query: q, signal, schema: CustomerPageSchema }), {
-    search: searchOf(query),
-    includeInactive: options.includeInactive || undefined,
-    sortBy: 'name',
-    sortOrder: 'asc',
-  });
-}
-
 /** GET /customers/:id, with the credit standing. Another book's customer is refused as not found. */
 export function getCustomer(customerId: string, signal?: AbortSignal): Promise<LiveCustomer> {
   return request(pathOf(ENDPOINTS.customers.detail, { id: customerId }), { signal, schema: LiveCustomerSchema });
 }
 
-/**
- * GET /inventory/items: the whole catalogue with this book's stock per godown, or the items matching `query` (SKU, name,
- * barcode, shortcode). Dormant items are included, as the screens filter them themselves ("Show dormant").
- */
-export function listItems(query?: string, signal?: AbortSignal): Promise<LiveItem[]> {
-  return allPages((q) => request(ENDPOINTS.inventory.items, { query: q, signal, schema: ItemPageSchema }), { search: searchOf(query), showDormant: true, sortBy: 'name', sortOrder: 'asc' });
-}
-
 /** GET /inventory/items, one page by name with the server's filters (SearchItemsQueryDto: search, brandId, categoryId, showDormant) and the total. */
-export async function listItemStockPage(q: { page: number; limit: number; search?: string; brandId?: string; categoryId?: string; showDormant?: boolean; godownId?: string }, signal?: AbortSignal) {
+export async function listItemStockPage(q: { page: number; limit: number; search?: string; brandId?: string; categoryId?: string; showDormant?: boolean; godownId?: string; heldIn?: string }, signal?: AbortSignal) {
   const res = await request(ENDPOINTS.inventory.items, {
     // godownId (0.1.0, A8): the order line's godown, for each item's earliest expiry there
-    query: { page: q.page, limit: q.limit, search: searchOf(q.search), brandId: q.brandId, categoryId: q.categoryId, showDormant: q.showDormant ?? true, ...(q.godownId ? { godownId: q.godownId } : {}), sortBy: 'name', sortOrder: 'asc' },
+    query: { page: q.page, limit: q.limit, search: searchOf(q.search), brandId: q.brandId, categoryId: q.categoryId, showDormant: q.showDormant ?? true, ...(q.godownId ? { godownId: q.godownId } : {}), ...(q.heldIn ? { heldIn: q.heldIn } : {}), sortBy: 'name', sortOrder: 'asc' },
     signal,
     schema: ItemPageSchema,
   });
@@ -394,4 +383,27 @@ export function getCurrentCompany(signal?: AbortSignal): Promise<LivePrintedComp
 /** GET /compliance/numbering: this book's series for the current financial year (or `fy`, as 26-27). */
 export function getNumbering(signal?: AbortSignal, fy?: string): Promise<LiveNumbering> {
   return request(ENDPOINTS.compliance.numbering, { query: { fy }, signal, schema: LiveNumberingSchema });
+}
+
+// ---------------------------------------------------------------- names by id (0.2.0 B2)
+// The customers and items a page of rows names, read by id (`ids=`, 1 to 100 uuids, deactivated and dormant ones included), so
+// no screen loads the whole directory to label its rows. hooks/useNames.ts batches and caches them by id.
+
+/** At most this many ids in one `ids=` read (the services' cap). */
+export const IDS_PER_READ = 100;
+/** Only real ids are asked for: the services refuse a list holding anything that is not a uuid (an actor 'system', a stand-in). */
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** GET /customers?ids= (customer:read): these customers, deactivated ones too. */
+export async function customersByIds(ids: readonly string[], signal?: AbortSignal): Promise<LiveCustomer[]> {
+  if (ids.length === 0) return [];
+  const res = await request(ENDPOINTS.customers.list, { query: { ids: ids.join(','), includeInactive: true, limit: IDS_PER_READ }, signal, schema: CustomerPageSchema });
+  return res.items;
+}
+
+/** GET /inventory/items?ids= (inventory:stock_read or order:create): these items, dormant ones too (no batches: see useItemBatchesEverywhere). */
+export async function itemsByIds(ids: readonly string[], signal?: AbortSignal): Promise<LiveItem[]> {
+  if (ids.length === 0) return [];
+  const res = await request(ENDPOINTS.inventory.items, { query: { ids: ids.join(','), showDormant: true, limit: IDS_PER_READ }, signal, schema: ItemPageSchema });
+  return res.items;
 }

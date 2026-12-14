@@ -2,24 +2,30 @@
 // and the signed QR) and the e-Way Bill, with the server's own PDFs and the e-Invoice JSON. Both documents are made when the
 // trip is released (or a counter sale paid); here they are read, downloaded and, when a registration failed, tried again.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, FileJson, QrCode, RefreshCw, Truck } from 'lucide-react';
+import { FileJson, FileText, QrCode, RefreshCw, Truck } from 'lucide-react';
 import { useState } from 'react';
 import { isApiError } from '../../api/errors';
 import { allows } from '../../auth/can';
 import { LoadFailed } from '../../components/messages';
 import { ROUTES } from '../../auth/routes.generated';
 import { Badge, MappedBadge, Button } from '../../components/ui';
+import { pollWhile } from '../../hooks/readPolicy';
 import { LIVE, useAction } from '../../hooks/useApi';
 import { saveFile } from '../../lib/csv';
 import { formatBusinessDate, formatInstant } from '../../lib/time';
 import { useSession } from '../../auth/session';
 import { toast } from '../../store/toast';
-import { EINVOICE_LOOK, EWAY_LOOK, EInvoiceDialog, EwayBillDialog, SignedQrImage } from './StatutoryDialogs';
+import { DESK_ACCESS } from '../../auth/deskAccess';
+import { DocumentButton } from '../../components/DocumentButton';
+import { einvoiceDoc, ewayBillDoc, invoiceChoices } from '../../lib/documentRefs';
+import { confirmFinal } from '../../store/confirm';
+import { NumberPendingChip } from '../../components/DocNo';
+import { hasNumber, namedDoc, numberOr, printWaitsText } from '../../lib/docNo';
+import { einvoiceLookOf, EWAY_LOOK, EInvoiceDialog, EwayBillDialog, ewayWaitsText, SignedQrImage, statutoryRetryReview } from './StatutoryDialogs';
 
 const loadLive = () => import('../../api/billingLive');
 
-// The statuses as the register and the document dialogs show them (StatutoryDialogs.tsx)
-const EINVOICE_STATUS = EINVOICE_LOOK;
+// The statuses as the register and the document dialogs show them (StatutoryDialogs.tsx; a bill of supply's by einvoiceLookOf)
 const EWAY_STATUS = EWAY_LOOK;
 
 /** A document read: its row, none (no row for the order, or a 404), or the failure. */
@@ -34,7 +40,7 @@ const settle = <T,>(read: Promise<T | null>): Promise<Settled<T>> =>
     (error: unknown) => (isApiError(error) && error.status === 404 ? NONE : { value: null, error: error instanceof Error ? error : new Error(String(error)) }),
   );
 
-export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoiceNo: string }) {
+export function StatutoryDocs({ orderId, invoiceNo: given }: { orderId: string; invoiceNo: string | null }) {
   const company = useSession((s) => s.activeCompany);
   const held = useSession((s) => s.permissions);
   const qc = useQueryClient();
@@ -54,7 +60,7 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
     },
     enabled: live && (can('GET /compliance/einvoices') || can('GET /compliance/eway-bills')),
     staleTime: 30_000,
-    refetchInterval: (q) => (q.state.data?.einvoice?.status === 'PENDING_RETRY' || q.state.data?.eway?.status === 'PENDING_RETRY' ? 15_000 : false),
+    refetchInterval: pollWhile<{ einvoice: { status: string } | null; eway: { status: string } | null }>({ ms: 15_000, while: (d) => d.einvoice?.status === 'PENDING_RETRY' || d.eway?.status === 'PENDING_RETRY' }),
   });
   const refresh = () => void qc.invalidateQueries({ queryKey: [LIVE, company, 'statutory-docs', orderId] });
   const retryInvoice = useAction(async () => (await loadLive()).retryEInvoice(data!.einvoice!.id));
@@ -64,18 +70,6 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
   const [openDoc, setOpenDoc] = useState<{ kind: 'einvoice' | 'eway'; id: string } | null>(null);
 
   if (!live) return null;
-  const safe = invoiceNo.replace(/[^A-Za-z0-9-]+/g, '-');
-  const save = async (what: string, get: () => Promise<{ blob: Blob; fileName: string | null }>, fallback: string) => {
-    setBusy(what);
-    try {
-      const r = await get();
-      saveFile(r.fileName ?? fallback, r.blob);
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
   const saveJson = async () => {
     setBusy('json');
     try {
@@ -90,6 +84,10 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
   const e = data?.einvoice ?? null;
   const w = data?.eway ?? null;
   const notice = e?.documentNotice ?? w?.documentNotice ?? null;
+  // 0.2.0 step 4-5: the number as the document has it (Tally may have given it since the order was read), else the order's
+  const invoiceNo = hasNumber(e?.docNo) ? e.docNo : hasNumber(w?.docNo) ? w.docNo : given;
+  const docName = numberOr(invoiceNo, 'the invoice');
+  const safe = (invoiceNo ?? orderId).replace(/[^A-Za-z0-9-]+/g, '-');
 
   return (
     <section className="rounded-xl border border-slate-200 p-3" aria-label="Statutory documents">
@@ -116,9 +114,10 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold text-slate-900">e-Invoice</span>
-                  <MappedBadge map={EINVOICE_STATUS} value={e.status} />
+                  <MappedBadge map={einvoiceLookOf(e)} value={e.status} />
+                  {!hasNumber(e.docNo) && <NumberPendingChip short />}
                   {can('GET /compliance/einvoices/:id') && (
-                    <Button size="sm" variant="ghost" offline="ok" onClick={() => setOpenDoc({ kind: 'einvoice', id: e.id })} aria-label={`e-Invoice of ${invoiceNo}: details and cancel`}>
+                    <Button size="sm" variant="ghost" offline="ok" onClick={() => setOpenDoc({ kind: 'einvoice', id: e.id })} aria-label={`e-Invoice of ${docName}: details and cancel`}>
                       Details
                     </Button>
                   )}
@@ -139,7 +138,7 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
                 {e.lastError && (e.status === 'PENDING_RETRY' || e.status === 'DEAD_LETTER') && <div className="text-xs text-rose-700">Last attempt: {e.lastError}</div>}
                 {e.status === 'PENDING_RETRY' && e.nextAttemptAt && <div className="text-xs text-slate-600">Next attempt {formatInstant(e.nextAttemptAt)}</div>}
                 {(e.status === 'PENDING_RETRY' || e.status === 'DEAD_LETTER') && can('POST /compliance/einvoices/:id/retry') && (
-                  <Button size="sm" variant="secondary" offline="pause" busy={retryInvoice.isPending} busyLabel="Queuing…" onClick={() => retryInvoice.mutate(undefined, { onSuccess: () => (toast.info(`e-Invoice for ${invoiceNo} queued to register again.`), refresh()) })}>
+                  <Button size="sm" variant="secondary" offline="pause" busy={retryInvoice.isPending} busyLabel="Queuing…" onClick={() => void confirmFinal({ ...statutoryRetryReview('einvoice', invoiceNo, e.lastError), send: () => retryInvoice.mutateAsync(undefined, { onSuccess: () => (toast.info(`e-Invoice for ${docName} queued to register again.`), refresh()) }) })}>
                     <RefreshCw className="h-4 w-4" /> Try registering again
                   </Button>
                 )}
@@ -155,7 +154,7 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
                   <span className="font-semibold text-slate-900">e-Way Bill</span>
                   <MappedBadge map={EWAY_STATUS} value={w.status} />
                   {can('GET /compliance/eway-bills/:id') && (
-                    <Button size="sm" variant="ghost" offline="ok" onClick={() => setOpenDoc({ kind: 'eway', id: w.id })} aria-label={`e-Way Bill of ${invoiceNo}: details, vehicle, extend and cancel`}>
+                    <Button size="sm" variant="ghost" offline="ok" onClick={() => setOpenDoc({ kind: 'eway', id: w.id })} aria-label={`e-Way Bill of ${docName}: details, vehicle, extend and cancel`}>
                       Details
                     </Button>
                   )}
@@ -167,9 +166,10 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
                   </div>
                 )}
                 {w.partB?.vehicleNo && <div className="text-xs text-slate-700">Vehicle {w.partB.vehicleNo}</div>}
+                {w.waitingFor && <div className="text-xs text-amber-800">{ewayWaitsText(w.waitingFor)}</div>}
                 {w.lastError && (w.status === 'PENDING_RETRY' || w.status === 'DEAD_LETTER') && <div className="text-xs text-rose-700">Last attempt: {w.lastError}</div>}
                 {(w.status === 'PENDING_RETRY' || w.status === 'DEAD_LETTER') && can('POST /compliance/eway-bills/:id/retry') && (
-                  <Button size="sm" variant="secondary" offline="pause" busy={retryEway.isPending} busyLabel="Queuing…" onClick={() => retryEway.mutate(undefined, { onSuccess: () => (toast.info(`e-Way Bill for ${invoiceNo} queued to generate again.`), refresh()) })}>
+                  <Button size="sm" variant="secondary" offline="pause" busy={retryEway.isPending} busyLabel="Queuing…" onClick={() => void confirmFinal({ ...statutoryRetryReview('eway', invoiceNo, w.lastError), send: () => retryEway.mutateAsync(undefined, { onSuccess: () => (toast.info(`e-Way Bill for ${docName} queued to generate again.`), refresh()) }) })}>
                     <RefreshCw className="h-4 w-4" /> Try generating again
                   </Button>
                 )}
@@ -180,22 +180,11 @@ export function StatutoryDocs({ orderId, invoiceNo }: { orderId: string; invoice
               can('GET /compliance/eway-bills') && <p className="text-xs text-slate-600">No e-Way Bill for this order (counter sale, or under the value that needs one).</p>
             )}
             <div className="flex flex-wrap gap-2 pt-1">
-              {can('GET /compliance/invoices/:id/pdf') && (
-                <Button size="sm" variant="secondary" offline="pause" disabled={busy !== null} busy={busy === 'invoice'} busyLabel="Downloading…" onClick={() => void save('invoice', async () => (await loadLive()).downloadTaxInvoicePdf(orderId), `${safe}_Tax_Invoice.pdf`)}>
-                  <Download className="h-4 w-4" /> Tax invoice PDF
-                </Button>
-              )}
-              {e?.irn && e.signedQr && can('GET /compliance/einvoices/:id/pdf') && (
-                <Button size="sm" variant="secondary" offline="pause" disabled={busy !== null} busy={busy === 'einvoice'} busyLabel="Downloading…" onClick={() => void save('einvoice', async () => (await loadLive()).downloadEInvoicePdf(e.id), `EINV-${safe}.pdf`)}>
-                  <QrCode className="h-4 w-4" /> e-Invoice PDF
-                </Button>
-              )}
-              {w?.ewbNo && can('GET /compliance/eway-bills/:id/pdf') && (
-                <Button size="sm" variant="secondary" offline="pause" disabled={busy !== null} busy={busy === 'eway'} busyLabel="Downloading…" onClick={() => void save('eway', async () => (await loadLive()).downloadEwayBillPdf(w.id), `EWB-${w.ewbNo}.pdf`)}>
-                  <Truck className="h-4 w-4" /> e-Way Bill PDF
-                </Button>
-              )}
-              {e && e.docType === 'INV' && e.status !== 'NOT_APPLICABLE' && can('GET /compliance/orders/:orderId/einvoice.json') && (
+              {/* The server's PDFs (0.2.0 D2-48), each opened in the viewer with Download and Print; the invoice by copy */}
+              <DocumentButton label={e?.billOfSupply ? 'Bill of Supply PDF' : 'Tax invoice PDF'} title={namedDoc(e?.billOfSupply ? 'Bill of Supply' : 'Tax invoice', invoiceNo)} doc={invoiceChoices(orderId)} access={DESK_ACCESS.taxInvoicePdf} icon={<FileText className="h-4 w-4" aria-hidden />} waitsFor={printWaitsText({ no: invoiceNo })} />
+              {e?.irn && e.signedQr && <DocumentButton label="e-Invoice PDF" title={namedDoc('e-Invoice', invoiceNo)} doc={einvoiceDoc(e.id)} access={DESK_ACCESS.einvoicePdf} icon={<QrCode className="h-4 w-4" aria-hidden />} />}
+              {w?.ewbNo && <DocumentButton label="e-Way Bill PDF" title={`e-Way Bill ${w.ewbNo}`} doc={ewayBillDoc(w.id)} access={DESK_ACCESS.ewayPdf} icon={<Truck className="h-4 w-4" aria-hidden />} />}
+              {e && e.docType === 'INV' && e.status !== 'NOT_APPLICABLE' && hasNumber(e.docNo) && can('GET /compliance/orders/:orderId/einvoice.json') && (
                 <Button size="sm" variant="ghost" offline="pause" disabled={busy !== null} busy={busy === 'json'} busyLabel="Downloading…" onClick={() => void saveJson()}>
                   <FileJson className="h-4 w-4" /> e-Invoice JSON
                 </Button>

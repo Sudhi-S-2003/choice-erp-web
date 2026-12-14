@@ -13,6 +13,7 @@ import { useAction, useOpeningStatus } from '../../hooks/useApi';
 import { countOf, formatINR } from '../../lib/format';
 import { formatInstant } from '../../lib/time';
 import { OPENING_KIND_LABEL } from '../../domain/opening';
+import { confirmFinal, type FinalRequest } from '../../store/confirm';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import { AdminOnly, SettingsShell } from './SettingsPage';
@@ -71,6 +72,16 @@ function OpeningScreen() {
   const submit = async () => {
     if (!preview || !file) return;
     let replace = false;
+    const review = openingReview(OPENING_KIND_LABEL[kind], file.name, preview);
+    const done = {
+      onSuccess: (p: { posted: number }) => {
+        toast.success(`${OPENING_KIND_LABEL[kind]}: ${countOf(p.posted, 'row')} posted as OPENING entries.`);
+        setFile(null);
+        setPreview(null);
+      },
+    };
+    // D2-50: posting with nothing to replace is the final review; replacing keeps its typed word, with the same review
+    if (!preview.replaces) return void confirmFinal({ ...review, send: () => post.mutateAsync({ replace: false }, done) });
     if (preview.replaces) {
       const typed = await askNote({
         title: `Replace the earlier ${OPENING_KIND_LABEL[kind].toLowerCase()}?`,
@@ -78,21 +89,13 @@ function OpeningScreen() {
         label: 'Type REPLACE to confirm',
         confirmLabel: 'Replace and post',
         tone: 'warning',
+        review,
       });
       if (typed === null) return;
       if (typed.trim().toUpperCase() !== 'REPLACE') return toast.error('Not posted: type REPLACE to confirm.');
       replace = true;
     }
-    post.mutate(
-      { replace },
-      {
-        onSuccess: (p) => {
-          toast.success(`${OPENING_KIND_LABEL[kind]}: ${countOf(p.posted, 'row')} posted as OPENING entries.`);
-          setFile(null);
-          setPreview(null);
-        },
-      },
-    );
+    post.mutate({ replace }, done);
   };
 
   const markLive = async () => {
@@ -102,6 +105,7 @@ function OpeningScreen() {
       label: 'Type GO LIVE to confirm',
       confirmLabel: 'Mark go-live',
       tone: 'danger',
+      review: { document: 'Go-live of the opening balances', figures: [{ label: 'Then', value: 'No more opening imports in this company, for any kind' }], tally: false },
     });
     if (typed === null) return;
     if (typed.trim().toUpperCase() !== 'GO LIVE') return toast.error('Not marked: type GO LIVE to confirm.');
@@ -281,4 +285,22 @@ function OpeningScreen() {
       )}
     </SettingsShell>
   );
+}
+
+/**
+ * The review before opening balances are posted (D2-50): the kind, the file, the rows and their total, and what it replaces.
+ * Opening entries never go to Tally (Tally already holds them), so the fixed line is the local one.
+ */
+export function openingReview(kind: string, file: string, p: Pick<ApiOpeningPreview, 'valid' | 'total' | 'replaces'>): FinalRequest {
+  return {
+    title: `Post ${countOf(p.valid, 'row')} as opening ${kind.toLowerCase()}?`,
+    document: `${kind} from ${file}`,
+    figures: [
+      { label: 'Rows', value: p.valid.toLocaleString('en-IN') },
+      { label: 'Total', value: formatINR(p.total) },
+      ...(p.replaces ? [{ label: 'Replaces', value: countOf(p.replaces, 'earlier entry', 'earlier entries') }] : []),
+    ],
+    tally: false,
+    confirmLabel: `Post ${countOf(p.valid, 'row')}`,
+  };
 }

@@ -4,6 +4,8 @@
 // chip's count is that filter's `totalItems`; the rows of the page on screen stay virtualised.
 // 27 Nov 2026: the filters live in the address (?q=, ?status=, ?raisedFrom=&raisedTo=, ?expectedFrom=&expectedTo=), so Back
 // from a purchase order keeps the view; the status is chips in the one filter bar, with the count under it.
+// 0.2.0 step 2a-2: the register pages by cursor (useServerList: the cursor, sort and size in the address too), sorts on the
+// server by raised date, expected date or total where the filters serve it, and its rows carry a line count, never the lines.
 import { ChevronRight, ClipboardList, FilePlus2, PackagePlus } from 'lucide-react';
 import { useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -19,13 +21,15 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { usePurchaseOrderCount, usePurchaseOrderPage, useSettled } from '../../hooks/usePagedLists';
 import { useReorderCounted } from '../../hooks/usePurchaseLists';
-import { usePageState } from '../../hooks/usePager';
-import { oneOf, range, text, useListFilters } from '../../hooks/useListFilters';
+import { useServerList } from '../../hooks/useServerList';
+import { servedSort } from '../../hooks/servedSort';
+import { PO_SORTS, poSortsServed } from '../../api/procurement';
+import { oneOf, range, text } from '../../hooks/useListFilters';
 import { countOf, formatINR, formatQty } from '../../lib/format';
 import { formatRate } from '../../lib/rate';
 import { businessToday, formatBusinessDate } from '../../lib/time';
 import { shortGodown } from '../../lib/godown';
-import type { PoView } from '../../domain/purchase';
+import type { PoRowView } from '../../domain/purchase';
 import type { ReorderSuggestion } from '../../domain/reorder';
 import type { PoStatus } from '../../types';
 import { PoStatusBadge } from './shared';
@@ -33,7 +37,7 @@ import { PoStatusBadge } from './shared';
 type Filter = 'OPEN' | 'APPROVAL' | 'DONE' | 'ALL';
 /** The status in the address: none is Open, the list's usual view. */
 const FILTERS = ['OPEN', 'APPROVAL', 'DONE', 'ALL'] as const satisfies readonly Filter[];
-const NONE: PoView[] = [];
+const NONE: PoRowView[] = [];
 const FILTER: Record<Filter, PoStatus[] | null> = {
   OPEN: ['DRAFT', 'AWAITING_APPROVAL', 'APPROVED', 'SENT', 'PARTLY_RECEIVED'],
   APPROVAL: ['AWAITING_APPROVAL'],
@@ -65,28 +69,34 @@ export default function PurchaseOrders() {
   const navigate = useNavigate();
   const actor = useActor();
   const canRaise = actor.heldCan(DESK_ACCESS.poWork);
-  const f = useListFilters({ q: text(), status: oneOf(FILTERS), raised: range('raisedFrom', 'raisedTo'), expected: range('expectedFrom', 'expectedTo') });
-  const filter: Filter = f.values.status || 'OPEN';
-  const setFilter = (v: Filter) => f.set('status', v === 'OPEN' ? '' : v);
-  const search = f.values.q;
-  const { raised, expected } = f.values;
+  const list = useServerList({
+    filters: { q: text(), status: oneOf(FILTERS), raised: range('raisedFrom', 'raisedTo'), expected: range('expectedFrom', 'expectedTo') },
+    sorts: PO_SORTS,
+    sort: { by: 'createdAt', order: 'desc' },
+  });
+  const filter: Filter = list.values.status || 'OPEN';
+  const setFilter = (v: Filter) => list.set('status', v === 'OPEN' ? '' : v);
+  const search = list.values.q;
+  const { raised, expected } = list.values;
   const tableBox = useRef<HTMLDivElement>(null);
   const cardBox = useRef<HTMLDivElement>(null);
-  // The search goes to the server once typing pauses; another filter or search opens on page 1
+  // The search goes to the server once typing pauses; another filter, search, sort or size opens on page 1 (no cursor)
   const settled = useSettled(search.trim());
   // Raised and expected delivery ranges go to the server (expected dates order the list there); they count in every chip
   const dates = { from: raised.from, to: raised.to, expectedFrom: expected.from, expectedTo: expected.to };
   const dated = isRangeSet(raised) || isRangeSet(expected);
-  const pages = usePageState(`${filter}|${settled}|${raised.from}~${raised.to}|${expected.from}~${expected.to}`);
-  const { data, isLoading, isFetching, error, refetch } = usePurchaseOrderPage({ page: pages.page, limit: pages.pageSize, statuses: FILTER[filter], search: settled, ...dates });
+  // A status or a date range narrows the sorts the route serves (poSortsServed): the sort sent is one of them
+  const sort = servedSort(list, poSortsServed({ statuses: FILTER[filter] !== null, raised: isRangeSet(raised), expected: isRangeSet(expected) }));
+  const { data, isLoading, isFetching, error, refetch } = usePurchaseOrderPage({ ...list.query, sortBy: sort.sortBy, sortOrder: sort.sortOrder, statuses: FILTER[filter], search: settled, ...dates });
   const pos = data?.rows ?? NONE;
   const refreshing = isFetching && !isLoading;
+  const counted = list.count(data);
   // Each chip's count: one row asked for under that filter (and the search), its `totalItems` read
   const openCount = usePurchaseOrderCount(FILTER.OPEN, settled, dates).data;
   const approvalCount = usePurchaseOrderCount(FILTER.APPROVAL, settled, dates).data;
   const doneCount = usePurchaseOrderCount(FILTER.DONE, settled, dates).data;
   const allCount = usePurchaseOrderCount(FILTER.ALL, settled, dates).data;
-  const open = (p: PoView) => navigate(`/purchase/orders/${p.id}`);
+  const open = (p: PoRowView) => navigate(`/purchase/orders/${p.id}`);
   const raise = () => navigate('/purchase/orders/new');
 
   return (
@@ -104,10 +114,10 @@ export default function PurchaseOrders() {
         }
       />
       <ReorderPanel canRaise={canRaise} />
-      <SearchFilterBar onClear={f.clear} search={{ value: search, onChange: (v) => f.set('q', v), placeholder: 'PO number or supplier', label: 'Search purchase orders' }}
+      <SearchFilterBar onClear={list.clear} search={{ value: search, onChange: (v) => list.set('q', v), placeholder: 'PO number or supplier', label: 'Search purchase orders' }}
         dates={[
-          { id: 'raised', label: 'Raised', placeholder: 'Raised any day', value: raised, onChange: (r) => f.set('raised', r), max: businessToday() },
-          { id: 'expected', label: 'Expected', value: expected, onChange: (r) => f.set('expected', r), lookAhead: true },
+          { id: 'raised', label: 'Raised', placeholder: 'Raised any day', value: raised, onChange: (r) => list.set('raised', r), max: businessToday() },
+          { id: 'expected', label: 'Expected', value: expected, onChange: (r) => list.set('expected', r), lookAhead: true },
         ]}
         chips={{
           id: 'status',
@@ -123,7 +133,7 @@ export default function PurchaseOrders() {
             { value: 'DONE', label: 'Received / closed', count: doneCount ?? null },
           ],
         }}
-        count={{ total: isLoading ? null : data?.total, capped: data?.capped, noun: ['purchase order', 'purchase orders'] }}
+        count={{ total: isLoading ? null : counted.total, capped: counted.capped, noun: ['purchase order', 'purchase orders'] }}
         keysName="Purchase orders"
       />
       {/* The results keep their place while the search or the filter changes: the filter bar never moves */}
@@ -137,7 +147,7 @@ export default function PurchaseOrders() {
           <FilteredEmpty
             filtered={dated || !!settled}
             noun={EMPTY[filter].noun}
-            onClear={f.clear}
+            onClear={list.clear}
             hint={
               dated
                 ? 'Raised is the day the PO was made; expected is the delivery day it gives. Choose other dates, or clear the filters.'
@@ -167,7 +177,7 @@ export default function PurchaseOrders() {
                         </div>
                         <div className="mt-1 break-words font-medium text-slate-900">{p.supplier.name}</div>
                         <div className="mt-0.5 break-words text-xs text-slate-600">
-                          {shortGodown(p.godown.name)} · expected {formatBusinessDate(p.expectedDate)} · {countOf(p.lines.length, 'line')}
+                          {shortGodown(p.godown.name)} · expected {formatBusinessDate(p.expectedDate)} · {countOf(p.lineCount, 'line')}
                         </div>
                         <div className="mt-2 flex items-baseline justify-between gap-2">
                           <span className="text-xs text-slate-600">{p.pendingQty > 0 ? `Pending ${p.pendingQty.toLocaleString('en-IN')}` : 'Nothing pending'}</span>
@@ -185,11 +195,15 @@ export default function PurchaseOrders() {
             <TableScroll label="Purchase orders" stickyFirst className="card hidden md:block" scrollRef={tableBox}>
               <Table className="min-w-[940px]">
                 <THead tint="order">
-                  <TH width="8rem">PO</TH>
+                  <TH width="8rem" {...sort.th('createdAt')}>
+                    PO
+                  </TH>
                   <TH>Supplier</TH>
                   <TH width="7.5rem">Godown</TH>
-                  <TH width="7rem">Expected</TH>
-                  <TH numeric width="8rem">
+                  <TH width="7rem" {...sort.th('expectedDate')}>
+                    Expected
+                  </TH>
+                  <TH numeric width="8rem" {...sort.th('grandTotal')}>
                     Total
                   </TH>
                   <TH numeric width="7rem">
@@ -210,7 +224,7 @@ export default function PurchaseOrders() {
                         </TD>
                         <TD>
                           <div className="break-words font-medium text-slate-900">{p.supplier.name}</div>
-                          <div className="whitespace-nowrap text-xs text-slate-600">{countOf(p.lines.length, 'line')}</div>
+                          <div className="whitespace-nowrap text-xs text-slate-600">{countOf(p.lineCount, 'line')}</div>
                         </TD>
                         <TD className="break-words text-slate-600">{shortGodown(p.godown.name)}</TD>
                         <TD nowrap className="text-slate-600">
@@ -234,7 +248,7 @@ export default function PurchaseOrders() {
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="purchase orders" loading={refreshing} />
+            <Pagination {...list.bar(data, refreshing)} noun="purchase orders" />
           </div>
         )}
       </ResultsRegion>

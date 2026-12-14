@@ -9,9 +9,11 @@ import type { CrewOrderView as CrewOrder, CrewStageKey as CrewStage, CrewTripVie
 import { SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed } from '../../components/messages';
 import { Badge, CodeChip, EmptyState, PageHeader, cx } from '../../components/ui';
-import { useCrewBoard } from '../../hooks/useApi';
+import { useCrewBoard, useCrewOrderLines } from '../../hooks/useApi';
 import { countOf, formatQty } from '../../lib/format';
 import { formatBusinessDate } from '../../lib/time';
+import { formatPhone, listPhoneText, telOf } from '../../domain/staffRecord';
+import { ServiceBadge } from '../admin/ServiceBadge';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 
 const STAGE_TONE: Record<CrewStage, string> = {
@@ -41,6 +43,37 @@ function Toggle({ open, onClick, label, children }: { open: boolean; onClick: ()
   );
 }
 
+const CALL = 'inline-flex min-h-[32px] items-center gap-1 font-semibold text-brand-700 [@media(pointer:coarse)]:min-h-[48px]';
+
+/**
+ * The driver, their service badge and how to reach them (0.2.0 part 8): their own phone, else "via <colleague> <phone>" (a
+ * colleague's phone, labelled so it is never read as the driver's own), or why that does not reach, or no phone at all.
+ */
+function DriverLine({ t }: { t: CrewTrip }) {
+  const via = !t.driverPhone ? t.driverContactVia : null;
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+      {t.driverPhone ? (
+        <a href={telOf(t.driverPhone)} className={CALL}>
+          <Phone className="h-3.5 w-3.5" /> {t.driver}
+        </a>
+      ) : (
+        <span className="font-semibold text-slate-800">{t.driver}</span>
+      )}
+      <ServiceBadge joinedOn={t.driverJoinedOn} />
+      {via && !via.left && via.phone ? (
+        <a href={telOf(via.phone)} className={CALL}>
+          <Phone className="h-3.5 w-3.5" /> via {via.name} {formatPhone(via.phone)}
+        </a>
+      ) : via ? (
+        <span className="text-amber-800">{listPhoneText({ phone: '', contactVia: via })}</span>
+      ) : (
+        !t.driverPhone && <span className="text-slate-500">No phone</span>
+      )}
+    </span>
+  );
+}
+
 function TripRow({ t }: { t: CrewTrip }) {
   const [open, setOpen] = useState(false);
   return (
@@ -53,9 +86,7 @@ function TripRow({ t }: { t: CrewTrip }) {
       </div>
       {t.route && <div className="mt-1 break-words text-xs text-slate-500">{t.route}</div>}
       <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <a href={`tel:${t.driverPhone}`} className="inline-flex min-h-[32px] items-center gap-1 font-semibold text-brand-700 [@media(pointer:coarse)]:min-h-[48px]">
-          <Phone className="h-3.5 w-3.5" /> {t.driver}
-        </a>
+        <DriverLine t={t} />
         <span className="text-slate-500">
           {t.stage === 'ON_ROAD' || t.stage === 'DELIVERED' ? `${t.delivered}/${t.stops} delivered` : `${countOf(t.stops, 'stop')}`}
         </span>
@@ -89,7 +120,7 @@ function TripRow({ t }: { t: CrewTrip }) {
 function OrderRow({ o }: { o: CrewOrder }) {
   const [open, setOpen] = useState(false);
   return (
-    <li className={cx('card p-3', o.stage === 'RECHECK' || o.lines.some((l) => l.orderedQty != null) ? 'tint-alert' : 'tint-order')}>
+    <li className={cx('card p-3', o.stage === 'RECHECK' || o.pickChanged ? 'tint-alert' : 'tint-order')}>
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-mono text-xs font-semibold text-slate-900">{o.invoiceNo ?? o.orderNo}</span>
         {o.urgent && (
@@ -129,27 +160,47 @@ function OrderRow({ o }: { o: CrewOrder }) {
       <Toggle open={open} onClick={() => setOpen(!open)} label={`Items of ${o.invoiceNo ?? o.orderNo}: ${o.itemCount}`}>
         Items · {o.itemCount}
       </Toggle>
-      {open && (
-        <ul className="mt-1.5 divide-y divide-black/5 text-xs">
-          {o.lines.map((l) => (
-            <li key={l.id} className="flex items-start justify-between gap-2 py-1.5">
-              <span className="min-w-0 break-words text-slate-800">
-                {l.code && <CodeChip code={l.code} />} {l.name}
-                <span className="block text-[11px] text-slate-500">{l.godown}</span>
-              </span>
-              <span className="shrink-0 text-right font-mono font-semibold text-slate-900">
-                {formatQty(l.qty, l.precision)} {l.uom}
-                {l.orderedQty != null && (
-                  <span className="block font-sans text-[11px] font-normal text-amber-700">
-                    ordered {formatQty(l.orderedQty, l.precision)}
-                  </span>
-                )}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
+      {open && <OrderLines order={o} />}
     </li>
+  );
+}
+
+/** An opened order's lines: read from the service only now, one order at a time (0.2.0 A5: the board carries the count). */
+function OrderLines({ order }: { order: CrewOrder }) {
+  const { data, isLoading, error, refetch } = useCrewOrderLines(order.id);
+  if (!data) {
+    return error ? (
+      <div className="mt-1.5">
+        <LoadFailed error={error} onRetry={refetch} what={`the items of ${order.invoiceNo ?? order.orderNo}`} />
+      </div>
+    ) : isLoading ? (
+      <p role="status" className="mt-1.5 text-xs text-slate-500">
+        Loading the items…
+      </p>
+    ) : null;
+  }
+  return (
+    <>
+      <ul className="mt-1.5 divide-y divide-black/5 text-xs">
+        {data.items.map((l) => (
+          <li key={l.id} className="flex items-start justify-between gap-2 py-1.5">
+            <span className="min-w-0 break-words text-slate-800">
+              {l.code && <CodeChip code={l.code} />} {l.name}
+              <span className="block text-[11px] text-slate-500">{l.godown}</span>
+            </span>
+            <span className="shrink-0 text-right font-mono font-semibold text-slate-900">
+              {formatQty(l.qty, l.precision)} {l.uom}
+              {l.orderedQty != null && (
+                <span className="block font-sans text-[11px] font-normal text-amber-700">
+                  ordered {formatQty(l.orderedQty, l.precision)}
+                </span>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {data.truncated && <p className="mt-1 text-[11px] text-slate-500">More lines than this list holds: billing has the whole order.</p>}
+    </>
   );
 }
 

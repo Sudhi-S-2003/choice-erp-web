@@ -1,7 +1,8 @@
-// A document's money summary: taxable value, the GST split (CGST + SGST within the state, IGST across states), freight,
-// a discount after tax, the round-off and the grand total, in Indian rupees (₹1,24,500.00, lib/format.ts). One component
-// for every voucher: it replaces billing's TotalsBlock, the purchase order's PoTotals and the bill and credit-note
-// blocks as each screen moves onto the API. A description list, so a screen reader reads each label with its amount.
+// A document's money summary: taxable value, the GST split (CGST + SGST within the state, IGST across states), freight and
+// its GST (18%, SAC 9965, D2-52), a discount after tax, the round-off and the grand total, in Indian rupees (₹1,24,500.00,
+// lib/format.ts). One component for every voucher: it replaces billing's TotalsBlock, the purchase order's PoTotals and the
+// bill and credit-note blocks as each screen moves onto the API. A description list, so a screen reader reads each label
+// with its amount.
 import type { ReactNode } from 'react';
 import { formatINR, formatSigned } from '../lib/format';
 import { cx } from './ui';
@@ -14,8 +15,12 @@ export interface DocumentTotalsProps {
   igst?: number;
   /** IGST instead of CGST + SGST. Left out: IGST when there is IGST and no CGST or SGST. */
   interState?: boolean;
-  /** Freight or other charges added to the bill. Shown when above zero. */
+  /** Freight or other charges added to the bill (a sale's freight is its taxable value, its GST below). Shown when above zero. */
   freight?: number;
+  /** Freight's GST (D2-52, piece 9e: 18%, SAC 9965, as its own line): CGST 9% + SGST 9%, or IGST 18%. Shown when above zero. */
+  freightCgst?: number;
+  freightSgst?: number;
+  freightIgst?: number;
   /** A discount taken after tax (GST stays on the full taxable value). Shown when above zero. */
   discount?: number;
   /** Shown when not zero, unless `showRoundOff` says always. */
@@ -39,6 +44,9 @@ export function DocumentTotals({
   igst = 0,
   interState,
   freight = 0,
+  freightCgst = 0,
+  freightSgst = 0,
+  freightIgst = 0,
   discount = 0,
   roundOff = 0,
   grandTotal,
@@ -63,6 +71,13 @@ export function DocumentTotals({
           </>
         )}
         {freight > 0 && <TotalRow label={freightLabel} value={formatINR(freight)} />}
+        {freightIgst > 0 && <TotalRow label="IGST on freight (18%)" value={formatINR(freightIgst)} />}
+        {freightCgst + freightSgst > 0 && (
+          <>
+            <TotalRow label="CGST on freight (9%)" value={formatINR(freightCgst)} />
+            <TotalRow label="SGST on freight (9%)" value={formatINR(freightSgst)} />
+          </>
+        )}
         {discount > 0 && <TotalRow label={discountLabel} value={`−${formatINR(discount)}`} />}
         {(showRoundOff || roundOff !== 0) && <TotalRow label="Rounded off" value={formatSigned(roundOff)} />}
         {extra}

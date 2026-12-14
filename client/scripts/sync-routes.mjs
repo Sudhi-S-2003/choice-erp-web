@@ -13,8 +13,11 @@ const target = fileURLToPath(new URL('../src/auth/routes.generated.ts', import.m
 const catalogue = parseSystemPermissions(readFileSync(path.join(servicesDir, 'auth-staff-service/src/common/constants/permissions.constant.ts'), 'utf8'));
 const known = new Set(catalogue.map((p) => p.code));
 
+// document-render-service answers the owner services alone, with their service tokens (0.2.0 D2-48): the gateway routes
+// nothing to it, so the app has no route of it to know
+const NOT_BEHIND_THE_GATEWAY = new Set(['document-render-service']);
 const services = readdirSync(servicesDir)
-  .filter((name) => name.endsWith('-service') && statSync(path.join(servicesDir, name, 'src')).isDirectory())
+  .filter((name) => name.endsWith('-service') && !NOT_BEHIND_THE_GATEWAY.has(name) && statSync(path.join(servicesDir, name, 'src')).isDirectory())
   .sort();
 const byService = services.map((name) => [name, parseService(path.join(servicesDir, name))]);
 writeFileSync(target, renderRoutesModule(byService, known));

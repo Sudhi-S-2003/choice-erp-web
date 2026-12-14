@@ -98,7 +98,7 @@ describe('answers read as the screens views', () => {
       ],
     };
     const v = toPriceLists(p);
-    expect(v.blank.CASH_AND_CARRY).toBe(1);
+    expect(v.blank?.CASH_AND_CARRY).toBe(1);
     expect(v.rows[0].levels.INSTITUTIONAL).toMatchObject({ price: 245, source: 'SEED', scheduled: { price: 250 } });
     expect(v.rows[0].levels.CASH_AND_CARRY.price).toBeNull();
     expect(v.rows[0].customerPrices).toBe(0);

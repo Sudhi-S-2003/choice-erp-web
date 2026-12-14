@@ -44,7 +44,8 @@ export function OfflineBanner() {
   );
 }
 
-/** Phone app header: connection state and the outbox count; opens the outbox sheet. */
+/** Phone app header (godown, security and driver desks): connection state and the outbox count; opens the outbox sheet. 48 px
+ * under a finger, the phone desks' rule (web walk, 14 Dec 2026: it was 44). */
 export function NetworkPill() {
   const online = useNetwork((s) => s.online);
   const items = useOutbox((s) => s.items);
@@ -56,12 +57,13 @@ export function NetworkPill() {
         type="button"
         onClick={() => setOpen(true)}
         className={cx(
-          'inline-flex min-h-[32px] items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[11px] font-semibold ring-1 backdrop-blur [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:px-3',
+          'inline-flex min-h-[32px] items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[11px] font-semibold ring-1 backdrop-blur [@media(pointer:coarse)]:min-h-[48px] [@media(pointer:coarse)]:px-3',
           failed ? 'bg-rose-100 text-rose-900 ring-rose-200' : online ? 'bg-white/15 text-white ring-white/25' : 'bg-amber-200 text-amber-950 ring-amber-300',
         )}
         aria-label={`Connection and outbox: ${online ? 'online' : 'offline'}, ${countOf(items.length, 'change')} to sync`}
       >
-        {online ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+        {/* Green for online, on the icon alone: green words are too faint on the desks' headers (under 4.5 to 1), white ones are not */}
+        {online ? <Wifi className={cx('h-3.5 w-3.5', !failed && 'text-emerald-200')} /> : <WifiOff className="h-3.5 w-3.5" />}
         {online ? 'Online' : 'Offline'}
         {items.length > 0 && <span className={cx('rounded-full px-1.5 text-[11px] font-bold text-white', failed ? 'bg-rose-600' : 'bg-slate-900/70')}>{items.length}</span>}
       </button>

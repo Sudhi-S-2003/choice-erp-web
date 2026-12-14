@@ -1,12 +1,12 @@
 // Activity log (blueprint Module L): the immutable audit trail across every desk, newest first. Live, it is
-// analytics-reporting-service's log for the open book (and the entries that belong to no book), one numbered page at a
-// time (50 rows by default, at most 100); the book's counts (the total, the area chips) come with every page.
+// analytics-reporting-service's log for the open book (and the entries that belong to no book), a page at a time by cursor
+// (0.2.0 step 2a-2; 50 rows by default, at most 100); the book's counts (the total, the area chips) come with page 1 and are kept.
 // Read-only by design — there is no edit or delete anywhere; services only ever append entries.
 // Filters live in the URL (?q=&user=&area=&action=&from=&to=) so the dashboard can link straight to a view. Since web 0.1.0 the
 // areas and an action filter come from the service's catalogue (GET /activity/areas), the app's list until it answers.
 import { ArrowRight, Download, History, Lock } from 'lucide-react';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { EmptyState } from '../../components/EmptyState';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
 import { Pagination } from '../../components/Pagination';
@@ -18,10 +18,13 @@ import { DATE_PRESET } from '../../components/DateRangeField';
 import type { ActivityRowView } from '../../api/analyticsViews';
 import { VirtualList, tableSpacer, type RowMeasure } from '../../components/VirtualList';
 import { useAnalyticsActions } from '../../hooks/useAnalyticsActions';
-import { useAction, useStaffDirectory, useTrip } from '../../hooks/useApi';
+import { useAction, useTrip } from '../../hooks/useApi';
+import { useServerList } from '../../hooks/useServerList';
+import { useStaffOptions } from '../../hooks/useStaffPicker';
+import { useNamesById } from '../../hooks/useNames';
+import { id as idFilter, range, text } from '../../hooks/useListFilters';
 import { useActor } from '../../hooks/useActor';
-import { useActivityPage, useSettled } from '../../hooks/usePagedLists';
-import { usePageState } from '../../hooks/usePager';
+import { useActivityPage, useFirstPageOf, useSettled } from '../../hooks/usePagedLists';
 import { useReceiptOpener } from '../../hooks/usePurchaseLists';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import type { Permission } from '../../auth/permissions.generated';
@@ -31,13 +34,13 @@ import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time
 import { shortGodown } from '../../lib/godown';
 import { AREAS, type ActivityArea } from '../../domain/activity';
 import { actionsOf } from '../../api/snapshots';
-import { withParam, withRange } from '../../domain/listParams';
 import { useActivityCatalogue } from '../../hooks/useScreens010';
 import { toast } from '../../store/toast';
 import type { UserRole } from '../../types';
 import { ManifestModal } from '../billing/DispatchBoard';
 import { OrderDetailModal } from '../billing/OrderDetail';
 import { CollectionReceiptModal } from '../billing/shared';
+import { docNoText } from '../../lib/docNo';
 
 export const AREA_TONE: Record<ActivityArea, Tone> = {
   ORDERS: 'indigo',
@@ -175,53 +178,60 @@ function Chip({ onClick, children, title }: { onClick?: () => void; children: Re
 const ACTIVITY_PRESETS = [DATE_PRESET.today, DATE_PRESET.last7, DATE_PRESET.thisMonth];
 
 const PAGE_SIZES = [25, 50, 100] as const;
+/** The log's filters in the address (?q=&user=&area=&action=&from=&to=), as the dashboard links them. */
+const ACTIVITY_FILTERS = { q: text('q', 100), user: idFilter('user'), area: idFilter('area'), action: idFilter('action'), dates: range('from', 'to') };
+/** GET /activity lists by the time (`at`), newest first unless asked: one sort, its direction on the When header. */
+const ACTIVITY_SORTS = ['at'] as const;
 /** The table's columns as shares of its width (When, User, Area, Action, Touched), for the skeleton. */
 const COLUMN_WIDTHS = [1, 1.2, 1.2, 3, 1.8];
 
 export default function ActivityLog() {
-  const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const today = businessToday();
-  const typed = params.get('q') ?? undefined;
+  // 0.2.0 step 2a-2: the filters, the cursor, the order and the size in the address (useServerList); any filter change starts
+  // again on page 1. The service lists by the time, newest first unless asked (GET /activity sortOrder, keyset on at and id).
+  const list = useServerList({ filters: ACTIVITY_FILTERS, sorts: ACTIVITY_SORTS, sort: { by: 'at', order: 'desc' }, pageSizes: PAGE_SIZES, defaultSize: 50 });
+  const typed = list.values.q || undefined;
   // The search box's words, settled for a moment before they are asked (one call per pause, not per key)
   const q = useSettled(typed, 350);
   const query = {
     q,
-    userId: params.get('user') ?? undefined,
-    area: params.get('area') ?? undefined,
+    userId: list.values.user || undefined,
+    area: list.values.area || undefined,
     // Web 0.1.0: one action of the service's catalogue (GET /activity/areas); choosing another area clears it
-    action: params.get('action') ?? undefined,
-    from: params.get('from') ?? undefined,
-    to: params.get('to') ?? undefined,
+    action: list.values.action || undefined,
+    from: list.values.dates.from || undefined,
+    to: list.values.dates.to || undefined,
   };
-  // Another filter or search: back to page 1
-  const pager = usePageState(JSON.stringify(query), 50);
-  const { data, error, isLoading, isFetching, refetch } = useActivityPage(query, pager.page, pager.pageSize);
+  const { data, error, isLoading, isFetching, isPlaceholderData, refetch } = useActivityPage(query, list.query);
   const refreshing = isFetching && !isLoading;
-  const users = useStaffDirectory();
-  // Each person with their roles under the name (searched too); the bar puts "Everyone" first
-  const userOptions = useMemo<SelectOption[]>(() => users.map((u) => ({ value: u.id, label: shortName(u.fullName), hint: u.roles.map((r) => roleLabel(r)).join(' + ') || undefined })), [users]);
+  // Page 1 counts the matches and carries the book's counts (the total, the area chips); a page read by cursor carries none, so
+  // page 1's are kept
+  const firstPage = data && data.matched !== null ? data : undefined;
+  const kept = useFirstPageOf(isPlaceholderData ? undefined : firstPage, list.resetKey);
+  const head = firstPage ?? kept;
+  const counted = list.count(data ? { total: data.matched, capped: data.matchedCapped } : undefined);
+  // The person filter: searched on the server as it is typed (no staff directory), the chosen one named by id
+  const [userText, setUserText] = useState('');
+  const staff = useStaffOptions(userText, { includeInactive: true });
+  const chosen = useNamesById('users', query.userId ? [query.userId] : []);
+  const chosenName = query.userId ? chosen.get(query.userId)?.fullName : undefined;
   // Web 0.1.0: the areas and actions in the service's own words (GET /activity/areas); the app's list until it answers
   const catalogue = useActivityCatalogue();
   const areaChips = catalogue.data?.areas ?? AREAS;
   // The area chips with the book's counts, made once per answer (the shared row shows the busiest, the rest under More)
-  const byArea = data?.byArea as Partial<Record<string, number>> | undefined;
+  const byArea = (head?.byArea ?? undefined) as Partial<Record<string, number>> | undefined;
   const areaOptions = useMemo(
     () => areaChips.filter((a) => a.key !== 'OTHER' || byArea?.OTHER).map((a) => ({ value: a.key, label: a.label, count: byArea ? (byArea[a.key] ?? 0) : null })),
     [areaChips, byArea],
   );
   const actionOptions = useMemo<SelectOption[]>(() => actionsOf(catalogue.data, query.area).map((a) => ({ value: a.action, label: a.label })), [catalogue.data, query.area]);
   /** An area chip: the area (or every area); an action of another area no longer applies and goes. */
-  const chooseArea = (area: string | null) =>
-    setParams(
-      (p) => {
-        const next = withParam(p, 'area', area);
-        const action = next.get('action');
-        if (area && action && catalogue.data?.actions.find((a) => a.action === action)?.area !== area) next.delete('action');
-        return next;
-      },
-      { replace: true },
-    );
+  const chooseArea = (area: string | null) => {
+    list.set('area', area ?? '');
+    const action = query.action;
+    if (area && action && catalogue.data?.actions.find((a) => a.action === action)?.area !== area) list.set('action', '');
+  };
   const actor = useActor();
   const analytics = useAnalyticsActions();
   const save = useAction(() => analytics.downloadActivity(query));
@@ -231,26 +241,15 @@ export default function ActivityLog() {
   // A trip opens by its id (GET /dispatch/trips/:id), not by looking for it among the trips on the board
   const [tripId, setTripId] = useState<string | null>(null);
   const { data: trip } = useTrip(tripId ?? undefined);
-  // A receipt opens by its id, found by its customer and day (not only among the newest receipts)
+  // A receipt opens by its id (GET /receivables/receipts/:id)
   const receipts = useReceiptOpener();
   /** A receipt chip: a delivery or counter receipt opens its order where the order can be read, else the receipt itself. */
   const openReceipt = (row: ActivityRowView) => {
     const rec = row.receipt!;
     if (rec.context !== 'COLLECTION' && row.order && actor.can(DESK_ACCESS.ordersView)) setOrderId(row.order.id);
-    else receipts.open({ id: rec.id, customerId: row.customer?.id ?? null, at: row.at });
+    else receipts.open({ id: rec.id });
   };
 
-  const set = (key: string, value: string | null) => {
-    setParams(
-      (p) => {
-        const q = new URLSearchParams(p);
-        if (value) q.set(key, value);
-        else q.delete(key);
-        return q;
-      },
-      { replace: true },
-    );
-  };
   const filtered = Object.values(query).some(Boolean) || !!typed;
   const rows = data?.rows ?? [];
 
@@ -276,10 +275,10 @@ export default function ActivityLog() {
         <Lock className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
         <span>
           Read-only. Entries are written automatically by billing, godown, drivers, the counter and the supervisor, and cannot be edited or deleted by anyone.
-          {data && (
+          {head?.total != null && (
             <>
               {' '}
-              <b className="text-slate-800">{countText(data.total, data.totalCapped)}</b> entries in total.
+              <b className="text-slate-800">{countText(head.total, head.totalCapped)}</b> entries in total.
             </>
           )}
         </span>
@@ -288,13 +287,21 @@ export default function ActivityLog() {
       {/* The shared filter bar (27 Nov 2026): it was a row of its own in a card, with "All areas" in one colour when chosen
           and every other area in another. The areas are chips with the book's counts; those at 0 fold under "More" */}
       <SearchFilterBar
-        search={{ value: typed ?? '', onChange: (v) => set('q', v.slice(0, 100) || null), placeholder: 'Order, invoice, receipt, trip, batch, customer or detail…', label: 'Search the activity log' }}
+        search={{ value: typed ?? '', onChange: (v) => list.set('q', v.slice(0, 100)), placeholder: 'Order, invoice, receipt, trip, batch, customer or detail…', label: 'Search the activity log' }}
         filters={[
-          { id: 'user', label: 'User', value: query.userId ?? '', onChange: (v) => set('user', v || null), allLabel: 'Everyone', options: userOptions },
-          { id: 'action', label: 'Action', value: query.action ?? '', onChange: (v) => set('action', v || null), allLabel: 'Every action', options: actionOptions },
+          {
+            id: 'user',
+            label: 'User',
+            value: query.userId ?? '',
+            onChange: (v) => list.set('user', v),
+            allLabel: 'Everyone',
+            options: staff.options,
+            search: { onSearch: setUserText, loading: staff.loading, total: staff.total, capped: staff.capped, selectedName: chosenName ? shortName(chosenName) : null, placeholder: 'Name or sign-in code' },
+          },
+          { id: 'action', label: 'Action', value: query.action ?? '', onChange: (v) => list.set('action', v), allLabel: 'Every action', options: actionOptions },
         ]}
         // One range (its quick ranges: today, the last 7 days, the month to date); cleared, it is every entry
-        dates={[{ id: 'dates', label: 'Dates', placeholder: 'All dates', value: { from: query.from ?? '', to: query.to ?? '' }, max: today, presets: ACTIVITY_PRESETS, onChange: (r) => setParams((p) => withRange(p, r), { replace: true }) }]}
+        dates={[{ id: 'dates', label: 'Dates', placeholder: 'All dates', value: list.values.dates, max: today, presets: ACTIVITY_PRESETS, onChange: (r) => list.set('dates', r) }]}
         chips={{
           id: 'area',
           label: 'Area',
@@ -303,8 +310,8 @@ export default function ActivityLog() {
           allLabel: 'All areas',
           options: areaOptions,
         }}
-        count={{ total: data?.matched, capped: data?.matchedCapped, noun: ['entry', 'entries'], loading: !data }}
-        onClear={() => setParams({}, { replace: true })}
+        count={{ total: counted.total, capped: counted.capped, noun: ['entry', 'entries'], loading: !data }}
+        onClear={list.clear}
         keysName="Activity log"
       />
 
@@ -314,7 +321,7 @@ export default function ActivityLog() {
           <LoadFailed error={error} onRetry={refetch} what="the activity log" />
         ) : !data ? (
           <SkeletonTable columns={5} rows={10} widths={COLUMN_WIDTHS} tableOnly label="Loading the activity log…" />
-        ) : data.matched === 0 ? (
+        ) : rows.length === 0 && list.page === 1 ? (
           <EmptyState
             icon={History}
             title={filtered ? 'No activity matches these filters' : 'No activity yet'}
@@ -323,7 +330,7 @@ export default function ActivityLog() {
                 ? 'Nothing was recorded for this search, person, area or date range. Try a wider date range, or clear the filters to see every entry.'
                 : 'Entries appear here as soon as anyone works on a desk: orders, picking, trips, cash, purchase and settings.'
             }
-            {...(filtered ? { actionLabel: 'Clear filters', onAction: () => setParams({}, { replace: true }) } : {})}
+            {...(filtered ? { actionLabel: 'Clear filters', onAction: list.clear } : {})}
           />
         ) : (
           <div className="relative">
@@ -336,7 +343,9 @@ export default function ActivityLog() {
               <TableScroll label="Activity log" className="rounded-2xl" scrollRef={box}>
                 <Table className="min-w-[940px]">
                   <THead>
-                    <TH width="8.5rem">When</TH>
+                    <TH width="8.5rem" sort={list.sortOf('at')} onSort={() => list.onSort('at')}>
+                      When
+                    </TH>
                     <TH width="10rem">User</TH>
                     <TH width="10rem">Area</TH>
                     <TH>Action</TH>
@@ -359,17 +368,7 @@ export default function ActivityLog() {
                 </Table>
               </TableScroll>
             </div>
-            <Pagination
-              page={pager.page}
-              pageSize={pager.pageSize}
-              total={data.matched}
-              more={data.matchedCapped}
-              onPageChange={pager.setPage}
-              onPageSizeChange={pager.setPageSize}
-              pageSizeOptions={PAGE_SIZES}
-              noun="entries"
-              loading={refreshing}
-            />
+            <Pagination {...list.bar({ rows, total: data.matched, capped: data.matchedCapped, nextCursor: data.nextCursor }, refreshing)} noun="entries" />
           </div>
         )}
       </ResultsRegion>
@@ -470,7 +469,7 @@ function ActivityTableRow({
           )}
           {r.receipt && (
             <Chip onClick={receiptOpens ? () => onReceipt(r) : undefined} title={receiptOpens ? 'Open receipt' : undefined}>
-              {r.receipt.receiptNo}
+              {docNoText(r.receipt.receiptNo)}
             </Chip>
           )}
           {r.batch && (

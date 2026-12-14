@@ -320,8 +320,8 @@ describe('desk gates: a role holding only the jobs or the claims permission reac
     expect(allows(held, DESK_ACCESS.supervisorDesk)).toBe(true);
     expect(desksFor(held).map((d) => d.key)).toContain('admin');
     const items = deskNav('admin', checks(held), NO_COUNTS).flatMap((g) => g.items.map((i) => i.to));
-    // Web 0.1.0: Help > Guides is on every desk menu for everyone signed in
-    expect(items).toEqual(['/admin/jobs', '/blogs']);
+    // Web 0.1.0: Help > Guides is on every desk menu for everyone signed in; 0.2.0 9d (M1): Parked messages asks the same permissions
+    expect(items).toEqual(['/admin/jobs', '/admin/parked-messages', '/blogs']);
     expect(deskEntry(desk('admin'), checks(held))).toBe('/admin/jobs');
   });
 

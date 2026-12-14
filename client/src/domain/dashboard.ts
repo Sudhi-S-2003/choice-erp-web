@@ -167,7 +167,7 @@ export interface Dashboard {
     /** Every manual document in the period, whatever became of it (the MD sees each one). */
     manual: {
       id: string;
-      docNo: string;
+      docNo: string | null;
       kind: string;
       source: string;
       status: StockDocStatus;

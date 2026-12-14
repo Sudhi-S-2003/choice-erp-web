@@ -3,7 +3,7 @@
 // service and refresh the live answers that show vehicles (liveCache.ts: the lists, the board, dispatch and transfers).
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import type { ExpiringPaper, MaintenanceStay, PaperBody, PaperKind, VehicleActiveFilter, VehicleBody, VehicleDetail, VehicleHistoryEntry, VehicleHistoryFilters, VehiclePaper, VehicleRow } from '../api/vehicles';
+import type { CorrectStayBody, ExpiringPaper, MaintenanceStay, PaperBody, PaperKind, VehicleActiveFilter, VehicleBody, VehicleDetail, VehicleHistoryEntry, VehicleHistoryFilters, VehiclePaper, VehicleRow } from '../api/vehicles';
 import { invalidateLive } from './liveCache';
 import { useSourced } from './useApi';
 import type { PageOf } from './usePagedLists';
@@ -86,6 +86,8 @@ export function useVehicleActions() {
       reinstate: (id: string, reason: string) => write((v) => v.reinstateVehicle(id, reason)),
       startMaintenance: (id: string, body: { reason: string; expectedBackOn?: string; workshop?: string }) => write((v) => v.startMaintenance(id, body)),
       endMaintenance: (id: string, body: { odometer: number; cost?: number; workshop?: string; note?: string }) => write((v) => v.endMaintenance(id, body)),
+      correctMaintenance: (id: string, stayId: string, body: CorrectStayBody) => write((v) => v.correctMaintenance(id, stayId, body)),
+      cancelMaintenance: (id: string, stayId: string, reason: string) => write((v) => v.cancelMaintenance(id, stayId, reason)),
       addPaper: (id: string, body: PaperBody & { kind: PaperKind }) => write((v) => v.addVehiclePaper(id, body)),
       updatePaper: (id: string, documentId: string, body: PaperBody) => write((v) => v.updateVehiclePaper(id, documentId, body)),
       removePaper: (id: string, documentId: string, reason: string) => write((v) => v.removeVehiclePaper(id, documentId, reason)),

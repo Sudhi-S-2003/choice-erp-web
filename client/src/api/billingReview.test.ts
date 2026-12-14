@@ -94,8 +94,8 @@ describe('GET /receivables, one page with the book’s summary (B6)', () => {
       }),
     );
     const r = await listReceivablesPage({ page: 1, limit: 25 });
-    expect(r.summary.totalOutstanding).toBe(1250);
-    expect(r.summary.buckets.map((b) => b.key)).toEqual(['CURRENT', 'D0_7', 'D8_15', 'D16_30', 'D30_PLUS']);
+    expect(r.summary?.totalOutstanding).toBe(1250);
+    expect(r.summary?.buckets.map((b) => b.key)).toEqual(['CURRENT', 'D0_7', 'D8_15', 'D16_30', 'D30_PLUS']);
     expect(r.pagination.totalItems).toBe(0);
   });
 });

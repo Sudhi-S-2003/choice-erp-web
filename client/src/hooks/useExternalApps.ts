@@ -48,6 +48,7 @@ export function useExternalAppActions() {
       enable: (id: string) => write((m) => m.enableExternalApp(id)),
       endSignIns: (id: string) => write((m) => m.endExternalAppSignIns(id)),
       retireKey: (id: string, kid: string) => write((m) => m.retireExternalAppKey(id, kid)),
+      update: (id: string, body: { name?: string; companies?: string[] }) => write((m) => m.updateExternalApp(id, body)),
     };
   }, [qc]);
 }

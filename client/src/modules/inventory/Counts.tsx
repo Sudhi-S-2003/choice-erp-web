@@ -18,8 +18,10 @@ import { countOf } from '../../lib/format';
 import { formatBusinessDate, formatExpiry } from '../../lib/time';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { useBillingActions } from '../../hooks/useBillingActions';
+import { confirmFinal } from '../../store/confirm';
 import { queued, useOutbox, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
+import { countSubmitReview } from './finalReviewsStock';
 import { PhoneCardsSkeleton, PhoneReadProblem, PhoneSheetSkeleton, WaitingForConnection, readProblem } from './PhoneSkeletons';
 import { batchLabel } from '../../domain/inventory';
 import type { CountSheet } from '../../domain/stocktake';
@@ -291,6 +293,23 @@ export function CountSheetPage() {
   }
   const mine = sheet.assignedTo === actor.id;
   const leftToCount = Math.max(0, sheet.lineCount - sheet.countedLines);
+  const canSubmit = mine && !unsaved && !save.isPending && !(queuedParts.length === 0 && leftToCount > 0);
+  // D2-50: the same checks as the button, then the review (a blind count: no system quantity in it). An outbox write: the
+  // screen's own button shows it sending
+  const submitCount = async () => {
+    if (!canSubmit) return;
+    if (!(await confirmFinal(countSubmitReview({ countNo: sheet.countNo, godown: sheet.godown, lineCount: sheet.lineCount })))) return;
+    submit.mutate(undefined, {
+      // Kept on the phone: the outbox says it is saved and will sync; sent: the thank-you below
+      onQueued: () => navigate('/inventory/counts'),
+      onSuccess: (c) => {
+        // Neutral on purpose: the counter learns nothing about the system quantity.
+        toast.success(`${c.countNo} submitted. Thank you.`);
+        navigate('/inventory/counts');
+      },
+      onError: (e) => setMissing(missingLinesOf(e)),
+    });
+  };
 
   if (sheet.status !== 'OPEN') {
     return (
@@ -448,21 +467,10 @@ export function CountSheetPage() {
             size="xl"
             className="w-full"
             // Parts still on the phone go first: whether the sheet is whole is the service's to say then
-            disabled={!mine || unsaved || save.isPending || (queuedParts.length === 0 && leftToCount > 0)}
+            disabled={!canSubmit}
             busy={submit.isPending}
             busyLabel="Submitting…"
-            onClick={() =>
-              submit.mutate(undefined, {
-                // Kept on the phone: the outbox says it is saved and will sync; sent: the thank-you below
-                onQueued: () => navigate('/inventory/counts'),
-                onSuccess: (c) => {
-                  // Neutral on purpose: the counter learns nothing about the system quantity.
-                  toast.success(`${c.countNo} submitted. Thank you.`);
-                  navigate('/inventory/counts');
-                },
-                onError: (e) => setMissing(missingLinesOf(e)),
-              })
-            }
+            onClick={() => void submitCount()}
           >
             <Send className="h-5 w-5" /> Submit count
           </Button>

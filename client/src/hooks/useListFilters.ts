@@ -67,7 +67,20 @@ export function activeCount<D extends Record<string, FilterSpec>>(defs: D, value
   return n;
 }
 
-export function useListFilters<D extends Record<string, FilterSpec>>(defs: D) {
+/** Options: `alsoClear` names keys every filter write removes as well (a server list's cursor: hooks/useServerList.ts). */
+export interface ListFilterOptions {
+  alsoClear?: readonly string[];
+}
+
+/** The params without the keys a filter change makes stale (the cursor of a server list). Never changes `p`. */
+export function withoutKeys(p: URLSearchParams, keys: readonly string[] | undefined): URLSearchParams {
+  if (!keys?.length) return p;
+  const q = new URLSearchParams(p);
+  for (const k of keys) q.delete(k);
+  return q;
+}
+
+export function useListFilters<D extends Record<string, FilterSpec>>(defs: D, opts: ListFilterOptions = {}) {
   const [params, setParams] = useSearchParams();
   // `defs` is a literal at the call site: its keys and kinds never change for a screen
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -90,7 +103,7 @@ export function useListFilters<D extends Record<string, FilterSpec>>(defs: D) {
     [setParams],
   );
   const set = useCallback(
-    <K extends keyof D>(name: K, value: FilterValues<D>[K]) => write((p) => writeFilter(p, defs[name], String(name), value)),
+    <K extends keyof D>(name: K, value: FilterValues<D>[K]) => write((p) => withoutKeys(writeFilter(p, defs[name], String(name), value), opts.alsoClear)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [write],
   );
@@ -99,12 +112,12 @@ export function useListFilters<D extends Record<string, FilterSpec>>(defs: D) {
       write((p) => {
         let q = p;
         for (const [name, d] of Object.entries(defs)) q = writeFilter(q, d, name, d.kind === 'range' ? { from: '', to: '' } : d.kind === 'flag' ? false : '');
-        return q;
+        return withoutKeys(q, opts.alsoClear);
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [write],
   );
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const active = useMemo(() => activeCount(defs, values), [values]);
-  return { values, set, clear, active };
+  return { values, set, clear, active, write, params };
 }

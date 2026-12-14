@@ -70,7 +70,7 @@ export interface CountView extends Omit<StockCount, 'lines'> {
   /** How far an approved count's posting is (null until it is approved, and in lists). */
   progress: { toPost: number; posted: number; held: number; stopped: boolean } | null;
   /** The ADJ- documents its approvals posted, the latest approval's first. */
-  adjustments: { docId: string; docNo: string; run: number | null; lines: number | null }[];
+  adjustments: { docId: string; docNo: string | null; run: number | null; lines: number | null }[];
   /** A page of its lines, or the first with a variance on a card. */
   lines: CountLineView[];
 }

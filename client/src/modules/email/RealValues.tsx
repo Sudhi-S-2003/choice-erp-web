@@ -10,7 +10,8 @@ import { resolvedRows, type TemplateAudience } from '../../api/email';
 import { isApiError } from '../../api/errors';
 import { moreMatches, SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { Disclosure, ErrorBox, SkeletonRows, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
-import { useCustomerSearch, useStaffDirectory } from '../../hooks/useApi';
+import { useCustomerSearch } from '../../hooks/useApi';
+import { useStaffOptions } from '../../hooks/useStaffPicker';
 import { useResolvedValues } from '../../hooks/useScreens010';
 import { shortName } from '../../lib/format';
 import { DESK_ACCESS } from '../../auth/deskAccess';
@@ -44,10 +45,11 @@ function RealValuesBody({ audience }: { audience: TemplateAudience }) {
   const [text, setText] = useState('');
   const [chosen, setChosen] = useState<{ id: string; label: string } | null>(null);
   const customers = useCustomerSearch(text, customer);
-  const staff = useStaffDirectory(!customer);
+  // The staff searched on the server as the customers are (0.2.0 B3: no staff directory)
+  const staff = useStaffOptions(text, {}, !customer);
   const options = useMemo<SelectOption[]>(
-    () => (customer ? (customers.data?.rows ?? []).map((c) => ({ value: c.id, label: c.name, hint: c.code ?? undefined })) : staff.map((u) => ({ value: u.id, label: shortName(u.fullName), hint: u.username }))),
-    [customer, customers.data, staff],
+    () => (customer ? (customers.data?.rows ?? []).map((c) => ({ value: c.id, label: c.name, hint: c.code ?? undefined })) : staff.rows.map((u) => ({ value: u.id, label: shortName(u.fullName), hint: u.username }))),
+    [customer, customers.data, staff.rows],
   );
   const resolved = useResolvedValues(audience, chosen?.id ?? '');
   const rows = useMemo(() => (resolved.data ? resolvedRows(resolved.data) : []), [resolved.data]);
@@ -71,8 +73,10 @@ function RealValuesBody({ audience }: { audience: TemplateAudience }) {
               const o = options.find((x) => x.value === v);
               setChosen(o ? { id: o.value, label: o.label } : null);
             }}
-            {...(customer ? { onSearch: setText, loading: customers.isFetching, more: moreMatches(options.length, customers.data?.total, customers.data?.capped) } : {})}
-            placeholder={customer ? 'Find a customer…' : 'Choose a person…'}
+            onSearch={setText}
+            loading={customer ? customers.isFetching : staff.loading}
+            more={customer ? moreMatches(options.length, customers.data?.total, customers.data?.capped) : moreMatches(options.length, staff.total, staff.capped)}
+            placeholder={customer ? 'Find a customer…' : 'Find a person…'}
           />
         </div>
         {chosen &&

@@ -5,7 +5,7 @@ import { allows, canAny, heldByName } from '../auth/can';
 import type { Permission } from '../auth/permissions.generated';
 import { SEEDED_ROLE_PERMISSIONS, type SeededRoleCode } from '../test/seededRoles.generated';
 import { ROUTES } from '../auth/routes.generated';
-import { deskNav, pageReads, type NavChecks, type NavCounts } from './deskNav';
+import { deskNav, pageOpens, pageReads, type NavChecks, type NavCounts } from './deskNav';
 
 const NONE: NavCounts = {
   flagged: 0,
@@ -73,6 +73,14 @@ describe('deskNav, by the standard roles’ seeded permissions', () => {
     expect(all).not.toContain('/admin/staff');
   });
 
+  it('the accountant runs Tally sync and reads the books, with no page that only takes money or approves credit', () => {
+    const held = rolePermissions('ACCOUNTANT');
+    expect(titles(held, 'purchase')).toEqual(['Purchase', 'Sales desk', 'Supervisor', 'Blog']);
+    const all = links(held, 'purchase');
+    expect(all).toEqual(expect.arrayContaining(['/admin/settings/tally', '/billing/orders', '/billing/customers', '/billing/receipts', '/billing/credit-notes', '/billing/statutory', '/billing/office-cash', '/reports', '/purchase/orders', '/purchase/bills', '/purchase/payments']));
+    for (const page of ['/billing/new', '/billing/counter', '/billing/dispatch', '/admin/overrides', '/admin/settings', '/admin/staff', '/management/dashboard']) expect(all).not.toContain(page);
+  });
+
   it('lists each page once', () => {
     for (const held of [rolePermissions('ADMIN'), rolePermissions('MANAGEMENT'), rolePermissions('BILLING')]) {
       const all = links(held, 'billing');
@@ -117,5 +125,26 @@ describe('deskNav, by the routes a page reads', () => {
     expect(pageReads('/billing/orders')).toEqual(['GET /orders']);
     expect(pageReads('/admin/cash-stock-approvals')).toContain('GET /stock-docs');
     expect(pageReads('/billing/customers/123')).toBeUndefined();
+  });
+});
+
+describe('pageOpens, for a page opened by its address (web walk, 14 Dec 2026)', () => {
+  it('checks a section listed under another page by its own rules, not only the menu pages', () => {
+    // The MD reached /admin/settings/external-apps by address and saw an empty list with "New external app"
+    expect(pageOpens('/admin/settings/external-apps', checksFor(rolePermissions('MANAGEMENT')))).toBe(false);
+    expect(pageOpens('/admin/settings/external-apps', checksFor(rolePermissions('ADMIN')))).toBe(true);
+    expect(pageOpens('/admin/settings/external-apps', checksFor(rolePermissions('BILLING')))).toBe(false);
+  });
+
+  it('keeps the menu pages’ check by their routes, and lets a page the menus do not list through', () => {
+    expect(pageOpens('/billing/orders', checksFor(rolePermissions('BILLING')))).toBe(true);
+    expect(pageOpens('/billing/orders', checksFor(rolePermissions('DRIVER')))).toBe(false);
+    expect(pageOpens('/billing/customers/123', checksFor(new Set()))).toBe(true);
+  });
+
+  it('does not refuse a page for a duty held by name only: the supervisor may look at a new credit note', () => {
+    // The menu leaves "New credit note" out for the supervisor (DESK_BY_NAME.creditNoteRaise); the page opens to look
+    expect(pageOpens('/billing/credit-notes/new', checksFor(rolePermissions('ADMIN')))).toBe(true);
+    expect(pageOpens('/billing/credit-notes/new', checksFor(rolePermissions('BILLING')))).toBe(true);
   });
 });

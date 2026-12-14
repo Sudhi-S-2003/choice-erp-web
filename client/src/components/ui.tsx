@@ -179,8 +179,9 @@ export function Badge({ tone = 'slate', children, className, dot }: { tone?: Ton
   // An unknown tone (a value from data) falls back to grey rather than throwing
   const look = TONES[tone] ?? TONES.slate;
   return (
-    // One line from 640 px; on a phone a long badge wraps inside its card instead of running past it
-    <span className={cx('inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-label-sm font-semibold ring-1 ring-inset sm:whitespace-nowrap', look.pill, className)}>
+    // One line from 640 px; on a phone a long badge wraps inside its card instead of running past it, and so it does in a
+    // fixed-layout table's cell narrower than its words (index.css `[data-badge]`): its words never spill out of the pill
+    <span data-badge="" className={cx('inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-label-sm font-semibold ring-1 ring-inset sm:whitespace-nowrap', look.pill, className)}>
       {dot && <span className={cx('h-1.5 w-1.5 shrink-0 rounded-full', look.dot)} />}
       {children}
     </span>
@@ -409,7 +410,9 @@ export function SectionTitle({ children, action }: { children: ReactNode; action
   return (
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
       <h2 className="min-w-0 break-words text-title-sm font-semibold text-slate-900">{children}</h2>
-      {action && <div className="shrink-0">{action}</div>}
+      {/* Never wider than the row (13 Dec 2026, UI audit): an action that is a sentence or a row of chips wraps onto its own
+          line and then inside it, instead of keeping its one-line width (Counter closing ran 215 px past a 320 px phone) */}
+      {action && <div className="min-w-0 max-w-full shrink-0">{action}</div>}
     </div>
   );
 }

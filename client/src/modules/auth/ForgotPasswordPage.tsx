@@ -67,7 +67,8 @@ export function ForgotPasswordPage() {
             {busy && <Loader2 className="h-4 w-4 animate-spin" />}
             Send code
           </Button>
-          <button type="button" onClick={toCode} className="w-full text-center text-sm font-medium text-brand-700 hover:underline">
+          {/* 44 px to a finger (13 Dec 2026, UI audit: 20 px on a phone) */}
+          <button type="button" onClick={toCode} className="w-full text-center text-sm font-medium text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px]">
             I already have a code
           </button>
         </form>

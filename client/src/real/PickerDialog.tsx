@@ -1,4 +1,4 @@
-// A list to pick from, typed into: Go To (Alt+G), Switch To (Ctrl+G), and the book choice (F3). As in Tally: type to
+// A list to pick from, typed into: Go To (Ctrl+K, or Alt+G), Switch To (Ctrl+G), and the book choice (F3). As in Tally: type to
 // narrow it, Up and Down to move, Enter to open, Esc to close. The field keeps focus and the list follows it
 // (a combobox), so a screen reader reads the item that would open.
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -15,6 +15,8 @@ export interface PickItem {
   keywords?: string;
   /** The one in use now (the current book). */
   current?: boolean;
+  /** For a part of a page (the screen search, ./screenSearch.ts): its page's label, shown before it ("Tally sync › Night check"). */
+  parent?: string;
   onSelect: () => void;
 }
 
@@ -26,7 +28,11 @@ interface Props {
   onClose: () => void;
   /** Words under the list, such as what Enter does. */
   footnote?: string;
+  /** How a search narrows the list (Go To: the screen search, which keeps pages' parts out until something is typed). */
+  search?: (items: readonly PickItem[], query: string) => readonly PickItem[];
 }
+
+const byMatch = (items: readonly PickItem[], query: string) => items.filter((i) => matches(i, query));
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 
@@ -46,13 +52,13 @@ export function PickerDialog({ open, ...props }: Props) {
   return <OpenPicker {...props} />;
 }
 
-function OpenPicker({ title, placeholder = 'Type to find', items, onClose, footnote }: Omit<Props, 'open'>) {
+function OpenPicker({ title, placeholder = 'Type to find', items, onClose, footnote, search = byMatch }: Omit<Props, 'open'>) {
   const id = useId();
   const [query, setQuery] = useState('');
-  const shown = useMemo(() => items.filter((i) => matches(i, query)), [items, query]);
+  const shown = useMemo(() => search(items, query), [items, query, search]);
   // The first row that is not the current one is highlighted (for the book list, the other book, so F3 then Enter switches);
   // a new search starts at the top again
-  const [active, setActive] = useState(() => Math.max(0, items.findIndex((i) => !i.current)));
+  const [active, setActive] = useState(() => Math.max(0, shown.findIndex((i) => !i.current)));
   const list = useRef<HTMLUListElement>(null);
   const onQuery = (value: string) => {
     setQuery(value);
@@ -112,7 +118,10 @@ function OpenPicker({ title, placeholder = 'Type to find', items, onClose, footn
             className={cx('flex cursor-default items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm', i === active ? 'bg-brand-50 text-brand-900' : 'text-slate-700')}
           >
             <span className="min-w-0">
-              <span className="block truncate font-medium">{item.label}</span>
+              <span className="block truncate font-medium">
+                {item.parent && <span className="font-normal text-slate-500">{item.parent} › </span>}
+                {item.label}
+              </span>
               {item.hint && <span className="block truncate text-xs text-slate-500">{item.hint}</span>}
             </span>
             <span className="shrink-0 text-xs text-slate-400">{item.current ? 'In use' : item.group}</span>

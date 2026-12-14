@@ -5,6 +5,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import { countOf, shortName } from '../../lib/format';
 import { SyncChip } from '../../components/Offline';
 import { YardPicker } from '../../components/YardPicker';
+import { DocumentButton } from '../../components/DocumentButton';
+import { manifestDoc } from '../../lib/documentRefs';
 import { Badge, HeroStat, Button, EmptyState, NumberInput, PriorityBadge, TripBadge, cx } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
@@ -20,8 +22,10 @@ import type { OrderView, TripView } from '../../domain/views';
 import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { useSession } from '../../auth/session';
 import { toast } from '../../store/toast';
+import { confirmFinal } from '../../store/confirm';
 import { PhoneReadProblem, PhoneSheetSkeleton, readProblem } from '../inventory/PhoneSkeletons';
 import { driverTripCash, handoverState, otherTripsOwing } from './handover';
+import { startTripReview } from './driverReviews';
 
 const NO_TRIPS: TripView[] = [];
 
@@ -299,6 +303,8 @@ export default function RunSheet() {
         <div className="space-y-4">
           <MyDesk />
           <TripCard trip={trip} />
+          {/* 0.2.0 9d: the trip's manifest PDF (the loading list), which the route lets a driver read for the driver's own trip; 48 px */}
+          <DocumentButton label="Manifest" title={`Manifest ${trip.tripNumber}`} doc={manifestDoc(trip.id)} access={DESK_ACCESS.tripManifestPdf} size="lg" className="w-full" />
 
           {(trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED' || trip.status === 'STAGED') && (
             <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-600">
@@ -358,7 +364,12 @@ export default function RunSheet() {
                 busy={start.isPending}
                 busyLabel="Starting…"
                 // Kept on the phone (offline): the outbox says it is saved and will sync; sent: this message
-                onClick={() => start.mutate(undefined, { onSuccess: () => toast.success(`${trip.tripNumber} started at ${formatKm(Number(odo))} km. Drive safe!`) })}
+                // D2-50: reviewed first; it may be kept on the phone (offline), so it is confirmed, then queued or sent as before
+                onClick={async () => {
+                  if (odo === '' || odoError || !yardId) return;
+                  const ok = await confirmFinal(startTripReview({ tripNumber: trip.tripNumber, regNumber: trip.vehicle.regNumber, odometer: Number(odo), yard: yards.find((y) => y.id === yardId)?.name ?? 'a yard', stops: trip.orders.length }));
+                  if (ok) start.mutate(undefined, { onSuccess: () => toast.success(`${trip.tripNumber} started at ${formatKm(Number(odo))} km. Drive safe!`) });
+                }}
               >
                 <Navigation className="h-5 w-5" /> Begin delivery run
               </Button>

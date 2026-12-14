@@ -11,6 +11,7 @@ import { homeEntry } from '../layouts/deskNav';
 import { mayOpen } from './screens';
 import { useSession } from '../auth/session';
 import { Button, DialogHost, Toaster } from '../components/ui';
+import { UnsavedGuardHost } from '../hooks/useUnsavedGuard';
 import { ForgotPasswordPage } from '../modules/auth/ForgotPasswordPage';
 import { ResetPasswordPage } from '../modules/auth/ResetPasswordPage';
 import { SetPasswordPage } from '../modules/auth/SetPasswordPage';
@@ -60,6 +61,12 @@ export function RealApp() {
           <Route path="/admin/roles" element={<RequirePermission rule={ACCESS.rolesScreen} what="roles"><RolesPage /></RequirePermission>} />
           <Route path="/admin/roles/new" element={<RequirePermission rule={ACCESS.roleCreate} what="making roles"><RoleEditorPage /></RequirePermission>} />
           <Route path="/admin/roles/:id" element={<RequirePermission rule={ACCESS.rolesScreen} what="roles"><RoleEditorPage key="edit" /></RequirePermission>} />
+          {/* 0.2.0 part 8: the staff records' two managed lists, beside Staff and Roles (admin:users:manage) */}
+          <Route path="/admin/designations" element={<RequirePermission rule={ACCESS.designationsScreen} what="designations"><DesignationsPage /></RequirePermission>} />
+          <Route path="/admin/leaving-reasons" element={<RequirePermission rule={ACCESS.leavingReasonsScreen} what="leaving reasons"><LeavingReasonsPage /></RequirePermission>} />
+          {/* 0.2.0 part 3: staff groups (staff:group_manage) */}
+          <Route path="/admin/staff-groups" element={<RequirePermission rule={ACCESS.staffGroupsScreen} what="staff groups"><StaffGroupsPage /></RequirePermission>} />
+          <Route path="/admin/staff-groups/:id" element={<RequirePermission rule={ACCESS.staffGroupsScreen} what="staff groups"><StaffGroupPage /></RequirePermission>} />
           <Route path="/account" element={<AccountPage />} />
           <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="/help/shortcuts" element={<ShortcutsPage />} />
@@ -87,6 +94,8 @@ export function RealApp() {
       {page}
       <Toaster />
       <DialogHost />
+      {/* The app's one leave-without-saving blocker: each screen's useUnsavedGuard only says it has unsaved typing (14 Dec 2026) */}
+      <UnsavedGuardHost />
     </>
   );
 }
@@ -99,6 +108,10 @@ const RoleEditorPage = lazy(() => import('../modules/admin/RoleEditorPage').then
 const RolesPage = lazy(() => import('../modules/admin/RolesPage').then((m) => ({ default: m.RolesPage })));
 const StaffDetailPage = lazy(() => import('../modules/admin/StaffDetailPage').then((m) => ({ default: m.StaffDetailPage })));
 const StaffListPage = lazy(() => import('../modules/admin/StaffListPage').then((m) => ({ default: m.StaffListPage })));
+const DesignationsPage = lazy(() => import('../modules/admin/StaffListsPage').then((m) => ({ default: m.DesignationsPage })));
+const LeavingReasonsPage = lazy(() => import('../modules/admin/StaffListsPage').then((m) => ({ default: m.LeavingReasonsPage })));
+const StaffGroupsPage = lazy(() => import('../modules/admin/StaffGroupsPage').then((m) => ({ default: m.StaffGroupsPage })));
+const StaffGroupPage = lazy(() => import('../modules/admin/StaffGroupsPage').then((m) => ({ default: m.StaffGroupPage })));
 const ShortcutsPage = lazy(() => import('../modules/help/ShortcutsPage').then((m) => ({ default: m.ShortcutsPage })));
 const NotificationsPage = lazy(() => import('../modules/notifications/NotificationsPage'));
 // Web 0.1.0: the guides (signed in inside AppShell; signed out in their own public frame)

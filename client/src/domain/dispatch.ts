@@ -5,8 +5,10 @@
 /** One stop's documents at release. D: `reused` = already invoiced (returned to the depot); only Part B changed. */
 export interface GeneratedInvoice {
   orderId: string;
-  invoiceNo: string;
+  invoiceNo: string | null;
   irn: string | null;
   ewbNo: string | null;
   reused?: true;
+  /** Invoiced by a release of this trip that did not finish (0.2.0 step 5-11b): its first release, counted apart. */
+  earlierAttempt?: true;
 }

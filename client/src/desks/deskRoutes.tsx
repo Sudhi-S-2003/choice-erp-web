@@ -33,6 +33,9 @@ const NewCreditNote = lazy(() => import('../modules/billing/CreditNotes').then((
 const OfficeCash = lazy(() => import('../modules/billing/OfficeCash'));
 const CustomerLedger = lazy(() => import('../modules/billing/CustomerLedger'));
 const Customers = lazy(() => import('../modules/billing/Customers'));
+// 0.2.0 step 5-11: customer groups and one group with its members
+const CustomerGroups = lazy(() => import('../modules/billing/CustomerGroups'));
+const CustomerGroupPage = lazy(() => import('../modules/billing/CustomerGroups').then((m) => ({ default: m.CustomerGroupPage })));
 const Overview = lazy(() => import('../modules/billing/Overview'));
 const Receipts = lazy(() => import('../modules/billing/Receipts'));
 const DiscrepancyQueue = lazy(() => import('../modules/billing/DiscrepancyQueue'));
@@ -67,6 +70,7 @@ const DamageLogger = lazy(() => import('../modules/inventory/DamageLogger'));
 // P8 phase 3: the e-mail screens (templates, layouts, settings, the outbox and its frozen messages)
 const EmailArea = lazy(() => import('../modules/email/EmailArea'));
 const EmailSettings = lazy(() => import('../modules/email/EmailSettings'));
+const EmailCopies = lazy(() => import('../modules/email/EmailCopies'));
 const EmailLayoutEditor = lazy(() => import('../modules/email/LayoutEditor'));
 const EmailLayouts = lazy(() => import('../modules/email/LayoutList'));
 const EmailMessage = lazy(() => import('../modules/email/MessagePage'));
@@ -93,6 +97,7 @@ const NearExpiryRedirect = lazy(() => import('./NearExpiryRedirect'));
 const LicenceRedirect = lazy(() => import('./LicenceRedirect'));
 const RateChanges = lazy(() => import('../modules/admin/RateChanges'));
 const Jobs = lazy(() => import('../modules/admin/Jobs'));
+const ParkedMessages = lazy(() => import('../modules/admin/ParkedMessages'));
 // Web 0.1.0 (26 Nov 2026): the screens for routes the web had none for
 const StaffAudit = lazy(() => import('../modules/management/StaffAudit'));
 const StaffAnnouncements = lazy(() => import('../modules/notifications/StaffAnnouncements'));
@@ -100,9 +105,9 @@ const DayEndFigures = lazy(() => import('../modules/management/DayEndFigures'));
 // Web 0.1.0 (support-service): Help's manage pages
 const GuideList = lazy(() => import('../modules/admin/guides/GuideList'));
 const GuideEditor = lazy(() => import('../modules/admin/guides/GuideEditor'));
-const ReaderGroups = lazy(() => import('../modules/admin/guides/ReaderGroups'));
-const ReaderGroupPage = lazy(() => import('../modules/admin/guides/ReaderGroups').then((m) => ({ default: m.ReaderGroupPage })));
 const GuideTags = lazy(() => import('../modules/admin/guides/GuideTags'));
+// 0.2.0 part 5-20b: the blog's searches that found nothing
+const SearchMisses = lazy(() => import('../modules/admin/guides/SearchMisses'));
 
 /**
  * Drill-downs jump between long pages: each new screen starts at the top (or at its #anchor), and Back returns to where the
@@ -127,6 +132,8 @@ export function deskRoutes() {
         <Route path="/billing/dispatch" element={<DispatchBoard />} />
         <Route path="/billing/customers" element={<Customers />} />
         <Route path="/billing/customers/:id" element={<CustomerLedger />} />
+        <Route path="/billing/customer-groups" element={<CustomerGroups />} />
+        <Route path="/billing/customer-groups/:id" element={<CustomerGroupPage />} />
         <Route path="/billing/counter" element={<CounterClosing />} />
         {/* A4: credit notes and the office cash book. */}
         <Route path="/billing/credit-notes" element={<CreditNotes />} />
@@ -235,21 +242,24 @@ export function deskRoutes() {
         <Route path="/admin/email/layouts" element={<EmailLayouts />} />
         <Route path="/admin/email/layouts/:key" element={<EmailLayoutEditor />} />
         <Route path="/admin/email/settings" element={<EmailSettings />} />
+        {/* 0.2.0 step 5-12: CC and BCC per message type; the service's notice of a change links here */}
+        <Route path="/admin/email/copies" element={<EmailCopies />} />
         <Route path="/admin/email/outbox" element={<Outbox />} />
         <Route path="/admin/email/outbox/:id" element={<EmailMessage />} />
         {/* 0.1.0 step 3 (A9, jobs): the rate-change log and each service's background jobs */}
         <Route path="/admin/rate-changes" element={<RateChanges />} />
         <Route path="/admin/jobs" element={<Jobs />} />
+        {/* 0.2.0 piece 9d (M1): each service's parked messages, replayed or dismissed */}
+        <Route path="/admin/parked-messages" element={<ParkedMessages />} />
         {/* Web 0.1.0: the staff audit log (GET /staff/audit) */}
         <Route path="/admin/staff-audit" element={<StaffAudit />} />
         {/* Web 0.1.0: staff announcements (GET and POST /notifications), off the notifications page */}
         <Route path="/admin/announcements" element={<StaffAnnouncements />} />
-        {/* Web 0.1.0 (support-service): Help's manage pages: the guides, their editor, the reader groups and the tags (blog:post_manage) */}
+        {/* Web 0.1.0 (support-service): Help's manage pages: the guides, their editor and the tags (blog:post_manage; the groups that choose readers are Staff groups since 0.2.0) */}
         <Route path="/admin/blogs" element={<GuideList />} />
         <Route path="/admin/blogs/new" element={<GuideEditor />} />
-        <Route path="/admin/blogs/groups" element={<ReaderGroups />} />
-        <Route path="/admin/blogs/groups/:id" element={<ReaderGroupPage />} />
         <Route path="/admin/blogs/tags" element={<GuideTags />} />
+        <Route path="/admin/blogs/search-misses" element={<SearchMisses />} />
         <Route path="/admin/blogs/:id" element={<GuideEditor />} />
       </Route>
       {/* 0.1.0 (A8): the stock notes' and "Push these" link, resolved per person to billing's or the godown's list */}

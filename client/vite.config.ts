@@ -1,5 +1,12 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+
+/**
+ * The version the account menu shows (src/lib/appVersion.ts): package.json's, built into the app. The image build refuses an
+ * APP_VERSION (the tag) that differs from it (Dockerfile), and the publish workflow refuses such a tag (0.2.0 part 11).
+ */
+const APP_VERSION: string = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 
 /**
  * Development: `/api` is forwarded to the staging API (CHOICE_API_TARGET to point elsewhere). The API's cookies are
@@ -12,6 +19,7 @@ const API_TARGET = process.env.CHOICE_API_TARGET ?? 'https://stg.api.choice.sudh
 
 export default defineConfig({
   plugins: [react()],
+  define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
   server: {
     port: 3000,
     proxy: {

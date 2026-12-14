@@ -40,6 +40,7 @@ import {
   type StatutoryTab,
   type StatutoryView,
 } from '../../domain/statutory';
+import { STATUTORY_SECTIONS, statutorySectionTo } from '../../domain/statutorySections';
 import { LIVE, useAction } from '../../hooks/useApi';
 import { invalidateLive } from '../../hooks/liveCache';
 import { useDebouncedValue } from '../../hooks/useDebounce';
@@ -48,7 +49,10 @@ import { usePageState } from '../../hooks/usePager';
 import { formatINR } from '../../lib/format';
 import { formatBusinessDate, formatInstant } from '../../lib/time';
 import { toast } from '../../store/toast';
-import { DOC_TYPE_LABEL, EINVOICE_LOOK, EWAY_LOOK, EInvoiceDialog, EwayBillDialog, useRouteCan, validityText } from '../documents/StatutoryDialogs';
+import { docTypeLabel, EINVOICE_LOOK, einvoiceLookOf, EWAY_LOOK, EInvoiceDialog, EwayBillDialog, ewayWaitsText, useRouteCan, validityText } from '../documents/StatutoryDialogs';
+import { DocNo } from '../../components/DocNo';
+import { docNoText } from '../../lib/docNo';
+import { seriesChannelText } from '../../domain/channels';
 import { OrderDetailModal } from './OrderDetail';
 
 const loadLive = () => import('../../api/billingLive');
@@ -60,14 +64,11 @@ const loadLive = () => import('../../api/billingLive');
  */
 export function statutorySections(pathname: string, tabs: readonly StatutoryTab[], einvoiceQueue: boolean, ewayQueue: boolean): Section[] {
   const out: Section[] = [];
-  for (const t of tabs) {
-    if (t === 'einvoices') out.push({ to: `${pathname}?tab=einvoices`, label: 'e-Invoices', icon: FileCheck2 });
-    else if (t === 'eway') out.push({ to: `${pathname}?tab=eway`, label: 'e-Way Bills', icon: Truck });
-    else {
-      if (einvoiceQueue) out.push({ to: `${pathname}?tab=queue&queue=einvoice`, label: 'e-Invoices to register', icon: RefreshCw });
-      if (ewayQueue) out.push({ to: `${pathname}?tab=queue&queue=eway`, label: 'e-Way Bills to generate', icon: RefreshCw });
-    }
-  }
+  // The labels and addresses: domain/statutorySections.ts, which the screen search reads too
+  const icon = { einvoices: FileCheck2, eway: Truck, queue: RefreshCw } as const;
+  for (const t of tabs)
+    for (const s of STATUTORY_SECTIONS)
+      if (s.tab === t && (!s.queue || (s.queue === 'einvoice' ? einvoiceQueue : ewayQueue))) out.push({ to: statutorySectionTo(pathname, s), label: s.label, icon: icon[s.tab] });
   if (out[0]) out[0] = { ...out[0], to: pathname };
   return out;
 }
@@ -318,8 +319,10 @@ function EInvoiceList({ view, search, filtered, queue = false, onClear, onOpen }
       mobile: 'title',
       cell: (r) => (
         <div>
-          <div className="whitespace-nowrap font-mono font-semibold">{r.docNo}</div>
-          {r.docType !== 'INV' && <div className="text-xs text-violet-700">{DOC_TYPE_LABEL[r.docType] ?? r.docType}</div>}
+          <div className="font-semibold"><DocNo no={r.docNo} origin={r.origin} short /></div>
+          {/* 0.2.0 step 4-1: the series says retail or not, never the number (the invoice may still wait for it) */}
+          {seriesChannelText(r.seriesChannel) && <div className="text-xs text-slate-500">{seriesChannelText(r.seriesChannel)}</div>}
+          {(r.docType !== 'INV' || r.billOfSupply) && <div className="text-xs text-violet-700">{docTypeLabel(r)}</div>}
         </div>
       ),
     };
@@ -334,7 +337,7 @@ function EInvoiceList({ view, search, filtered, queue = false, onClear, onOpen }
         </div>
       ),
     };
-    const statusCol: Column<ApiEInvoiceRow> = { key: 'status', header: 'Status', width: '12rem', cell: (r) => <MappedBadge map={EINVOICE_LOOK} value={r.status} /> };
+    const statusCol: Column<ApiEInvoiceRow> = { key: 'status', header: 'Status', width: '12rem', cell: (r) => <MappedBadge map={einvoiceLookOf(r)} value={r.status} /> };
     if (queue)
       return [
         docCol,
@@ -344,7 +347,7 @@ function EInvoiceList({ view, search, filtered, queue = false, onClear, onOpen }
         { key: 'attempts', header: 'Attempts', numeric: true, width: '6rem', cell: (r) => r.attempts },
         { key: 'next', header: 'Next try', width: '10rem', cell: (r) => <span className="whitespace-nowrap">{r.status === 'PENDING_RETRY' ? (r.nextAttemptAt ? formatInstant(r.nextAttemptAt) : 'Soon') : 'Needs a person'}</span> },
         { key: 'error', header: 'Last answer', width: '16rem', cell: (r) => <span className="block break-words text-xs text-rose-700 [overflow-wrap:anywhere]">{r.lastError ?? '—'}</span> },
-        ...(mayRetry ? [{ key: 'retry', header: <span className="sr-only">Try again</span>, width: '8.5rem', cell: (r: ApiEInvoiceRow) => <RetryCell label={`Try registering ${r.docNo} again`} busy={retryId === r.id} onRetry={() => doRetry(r.id, { onSuccess: () => (toast.info(`e-Invoice for ${r.docNo} queued to register again.`), void invalidateLive(qc, 'statutory')) })} /> }] : []),
+        ...(mayRetry ? [{ key: 'retry', header: <span className="sr-only">Try again</span>, width: '8.5rem', cell: (r: ApiEInvoiceRow) => <RetryCell label={`Try registering ${docNoText(r.docNo)} again`} busy={retryId === r.id} onRetry={() => doRetry(r.id, { onSuccess: () => (toast.info(`e-Invoice for ${docNoText(r.docNo)} queued to register again.`), void invalidateLive(qc, 'statutory')) })} /> }] : []),
       ];
     return [
       docCol,
@@ -421,7 +424,7 @@ function EwayList({ view, search, filtered, queue = false, onClear, onOpen }: Li
       header: queue ? 'Invoice' : 'e-Way Bill',
       width: '11rem',
       mobile: 'title',
-      cell: (r) => (queue || !r.ewbNo ? <span className="whitespace-nowrap font-mono font-semibold">{r.docNo}</span> : <span className="whitespace-nowrap font-mono font-semibold">{r.ewbNo}</span>),
+      cell: (r) => (queue || !r.ewbNo ? <span className="font-semibold"><DocNo no={r.docNo} short /></span> : <span className="whitespace-nowrap font-mono font-semibold">{r.ewbNo}</span>),
     };
     const invoiceCol: Column<ApiEwayRow> = {
       key: 'invoice',
@@ -429,7 +432,7 @@ function EwayList({ view, search, filtered, queue = false, onClear, onOpen }: Li
       width: '10rem',
       cell: (r) => (
         <div>
-          {!queue && <div className="whitespace-nowrap font-mono text-xs">{r.docNo}</div>}
+          {!queue && <div className="text-xs"><DocNo no={r.docNo} short /></div>}
           <div className="whitespace-nowrap text-xs text-slate-600">{formatBusinessDate(r.invoiceDate)}</div>
         </div>
       ),
@@ -445,7 +448,18 @@ function EwayList({ view, search, filtered, queue = false, onClear, onOpen }: Li
       ),
     };
     const vehicleCol: Column<ApiEwayRow> = { key: 'vehicle', header: 'Vehicle', width: '9rem', cell: (r) => <span className="whitespace-nowrap font-mono text-xs">{r.partB?.vehicleNo ?? '—'}</span> };
-    const statusCol: Column<ApiEwayRow> = { key: 'status', header: 'Status', width: '13rem', cell: (r) => <MappedBadge map={EWAY_LOOK} value={r.status} /> };
+    const statusCol: Column<ApiEwayRow> = {
+      key: 'status',
+      header: 'Status',
+      width: '13rem',
+      cell: (r) => (
+        <div>
+          <MappedBadge map={EWAY_LOOK} value={r.status} />
+          {/* 0.2.0 step 4-1: waiting for the invoice's number from Tally, or (B2B) its IRN, before it is generated */}
+          {r.waitingFor && <div className="mt-0.5 text-xs text-amber-800">{ewayWaitsText(r.waitingFor)}</div>}
+        </div>
+      ),
+    };
     if (queue)
       return [
         ewbCol,
@@ -456,7 +470,7 @@ function EwayList({ view, search, filtered, queue = false, onClear, onOpen }: Li
         { key: 'attempts', header: 'Attempts', numeric: true, width: '6rem', cell: (r) => r.attempts },
         { key: 'next', header: 'Next try', width: '10rem', cell: (r) => <span className="whitespace-nowrap">{r.status === 'PENDING_RETRY' ? (r.nextAttemptAt ? formatInstant(r.nextAttemptAt) : 'Soon') : 'Needs a person'}</span> },
         { key: 'error', header: 'Last answer', width: '16rem', cell: (r) => <span className="block break-words text-xs text-rose-700 [overflow-wrap:anywhere]">{r.lastError ?? '—'}</span> },
-        ...(mayRetry ? [{ key: 'retry', header: <span className="sr-only">Try again</span>, width: '8.5rem', cell: (r: ApiEwayRow) => <RetryCell label={`Try generating the e-Way Bill for ${r.docNo} again`} busy={retryId === r.id} onRetry={() => doRetry(r.id, { onSuccess: () => (toast.info(`e-Way Bill for ${r.docNo} queued to generate again.`), void invalidateLive(qc, 'statutory')) })} /> }] : []),
+        ...(mayRetry ? [{ key: 'retry', header: <span className="sr-only">Try again</span>, width: '8.5rem', cell: (r: ApiEwayRow) => <RetryCell label={`Try generating the e-Way Bill for ${docNoText(r.docNo)} again`} busy={retryId === r.id} onRetry={() => doRetry(r.id, { onSuccess: () => (toast.info(`e-Way Bill for ${docNoText(r.docNo)} queued to generate again.`), void invalidateLive(qc, 'statutory')) })} /> }] : []),
       ];
     return [ewbCol, invoiceCol, buyerCol, vehicleCol, { key: 'validity', header: 'Validity', width: '13rem', cell: (r) => <span className="text-xs">{validityText(r)}</span> }, statusCol];
   }, [queue, mayRetry, retryId, doRetry, qc]);

@@ -5,21 +5,25 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from '../store/toast';
 import type { LiveItem } from '../api/masters';
-import type { ApiBill, ApiIncoming, BillDates, ApiReorderRow, ApiSupplier, ApiSupplierLedgerPage, BillFilter, IncomingStageFilter, SupplierFilter } from '../api/procurement';
+import type { ApiBillPage, ApiIncomingPage, BillDates, BillSort, ApiReorderRow, ApiSupplier, ApiSupplierLedgerPage, BillFilter, IncomingStageFilter, SupplierFilter } from '../api/procurement';
 import { toBillView, toIncomingView, toReorderSuggestion, toSupplierLedger, toSupplierView, type IncomingView } from '../api/procurementViews';
 import { toReceiptView } from '../api/billingViews';
 import type { ApiReceiptListItem } from '../api/receivables';
-import { receiptSearches, type ReceiptLookup } from '../api/receiptLookup';
+/** A receipt to open: read by its id alone (GET /receivables/receipts/:id). */
+export interface ReceiptLookup {
+  id: string;
+}
 import type { ReorderList } from '../domain/answers';
-import type { BillView, SupplierLedger, SupplierView } from '../domain/payables';
+import type { BillView, SupplierLedger, SupplierLedgerEntry, SupplierView } from '../domain/payables';
 import type { ReceiptView } from '../domain/views';
 import { useItemSearch, useSourced } from './useApi';
 import type { PageOf } from './usePagedLists';
+import { cursorPageOf, type CursorPageOf, type ServerListQuery } from './useServerList';
 import { totalOf } from '../api/paging';
 
 const searchKey = (s: string | undefined) => s?.trim().slice(0, 100) ?? '';
-/** Bill and due date ranges in a query key. */
-const datesKey = (d: BillDates) => `${d.from ?? ''}~${d.to ?? ''}|${d.dueFrom ?? ''}~${d.dueTo ?? ''}`;
+/** The Tally status and the bill and due date ranges in a query key. */
+const datesKey = (d: BillDates) => `${d.tally ?? ''}|${d.from ?? ''}~${d.to ?? ''}|${d.dueFrom ?? ''}~${d.dueTo ?? ''}`;
 
 // ---------------------------------------------------------------- suppliers
 
@@ -73,15 +77,33 @@ export const useSupplierRecord = (id: string | null | undefined) =>
   });
 
 /**
- * GET /purchase/suppliers/:id/ledger, one page, newest entries first (each with the running balance over the whole ledger).
- * The supplier, its open bills (the oldest 100) and the ageing come with every page; `total` counts every entry.
+ * GET /purchase/suppliers/:id/ledger, one page by cursor (the route's one order, by entry date; newest first with `desc`),
+ * each entry with the running balance over the whole ledger. The supplier and the closing balance come with every page;
+ * the ageing and the open bills with page 1 only: read them with useSupplierLedgerSummary.
  */
-export const useSupplierLedgerPage = (id: string | null | undefined, page: number, limit: number, range: { from: string; to: string } = { from: '', to: '' }) =>
-  useSourced<SupplierLedger & { total: number; capped?: boolean }, ApiSupplierLedgerPage>({
+export const useSupplierLedgerPage = (id: string | null | undefined, q: Pick<ServerListQuery, 'cursor' | 'limit' | 'sortOrder'>, range: { from: string; to: string } = { from: '', to: '' }) =>
+  useSourced<CursorPageOf<SupplierLedgerEntry> & { supplier: SupplierView; closingBalance: number }, ApiSupplierLedgerPage>({
     route: 'GET /purchase/suppliers/:id/ledger',
-    key: ['supplier-ledger-page', id, range.from, range.to, page, limit],
-    live: (b, signal) => b.getSupplierLedgerPage(id!, { page, limit, sortOrder: 'desc', from: range.from, to: range.to }, signal),
-    adapt: (l) => ({ ...toSupplierLedger(l), ...totalOf(l.pagination) }),
+    key: ['supplier-ledger-page', id, range.from, range.to, q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.getSupplierLedgerPage(id!, { cursor: q.cursor, limit: q.limit, sortOrder: q.sortOrder, from: range.from, to: range.to }, signal),
+    adapt: (l) => {
+      const v = toSupplierLedger({ ...l, buckets: [], openBills: [] });
+      return { ...cursorPageOf({ ...l, items: v.entries }, (e) => e), supplier: v.supplier, closingBalance: v.closingBalance };
+    },
+    enabled: !!id,
+    keepPrevious: true,
+  });
+
+/**
+ * One supplier's account at a glance: the supplier, its open bills (the oldest 100), the ageing and the closing balance,
+ * from page 1 of its ledger with one entry asked for (the ageing and the open bills come with page 1 only).
+ */
+export const useSupplierLedgerSummary = (id: string | null | undefined) =>
+  useSourced<SupplierLedger, ApiSupplierLedgerPage>({
+    route: 'GET /purchase/suppliers/:id/ledger',
+    key: ['supplier-ledger-page', id, 'summary'],
+    live: (b, signal) => b.getSupplierLedgerPage(id!, { limit: 1, sortOrder: 'desc' }, signal),
+    adapt: (l) => toSupplierLedger({ ...l, buckets: l.buckets ?? [], openBills: l.openBills ?? [] }),
     enabled: !!id,
     keepPrevious: true,
   });
@@ -93,13 +115,14 @@ export const useSupplierLedgerPage = (id: string | null | undefined, page: numbe
  * `toPay` and `dueBefore`, the 19 Nov 2026 update), newest first, `search` on bill ref, supplier bill no. and supplier.
  * `unsupported` when an older service refuses those filters: the screen says so instead of showing an empty list.
  */
-export const useBillPage = (q: { page: number; limit: number; filter: BillFilter; today: string; search?: string; enabled?: boolean } & BillDates) =>
-  useSourced<PageOf<BillView> & { unsupported: boolean }, { items: ApiBill[]; total: number; capped?: boolean; unsupported: boolean }>({
+export const useBillPage = (q: ServerListQuery<BillSort> & { filter: BillFilter; today: string; search?: string; enabled?: boolean } & BillDates) =>
+  useSourced<CursorPageOf<BillView> & { unsupported: boolean }, ApiBillPage & { unsupported: boolean }>({
     route: 'GET /payables/bills',
-    key: ['supplier-bills-page', q.filter, q.filter === 'OVERDUE' ? q.today : '', searchKey(q.search), datesKey(q), q.page, q.limit],
-    live: (b, signal) => b.findBillsFor({ page: q.page, limit: q.limit, filter: q.filter, today: q.today, search: q.search, from: q.from, to: q.to, dueFrom: q.dueFrom, dueTo: q.dueTo }, signal),
+    key: ['supplier-bills-page', q.filter, q.filter === 'OVERDUE' ? q.today : '', searchKey(q.search), datesKey(q), q.sortBy, q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) =>
+      b.findBillsFor({ cursor: q.cursor, limit: q.limit, sortBy: q.sortBy, sortOrder: q.sortOrder, filter: q.filter, today: q.today, search: q.search, tally: q.tally, from: q.from, to: q.to, dueFrom: q.dueFrom, dueTo: q.dueTo }, signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: r.items.map((x) => toBillView(x, lookups)), total: r.total, capped: r.capped, unsupported: r.unsupported }),
+    adapt: (r, lookups) => ({ ...cursorPageOf(r, (x) => toBillView(x, lookups)), unsupported: r.unsupported }),
     enabled: q.enabled ?? true,
     keepPrevious: true,
   });
@@ -111,7 +134,7 @@ export const useBillCount = (filter: BillFilter, today: string, search?: string,
     key: ['supplier-bills-count', filter, filter === 'OVERDUE' ? today : '', searchKey(search), datesKey(dates)],
     live: async (b, signal) => {
       const r = await b.findBillsFor({ page: 1, limit: 1, filter, today, search, ...dates }, signal);
-      return r.unsupported ? null : r.total;
+      return r.unsupported ? null : totalOf(r.pagination).total;
     },
     adapt: (n) => n,
     keepPrevious: true,
@@ -119,16 +142,13 @@ export const useBillCount = (filter: BillFilter, today: string, search?: string,
 
 // ---------------------------------------------------------------- the sister company's invoices
 
-/** GET /purchase/incoming: one page of one stage, newest invoice first. */
-export const useIncomingPage = (q: { page: number; limit: number; stage: IncomingStageFilter; from?: string; to?: string }) =>
-  useSourced<PageOf<IncomingView>, { items: ApiIncoming[]; total: number; capped: boolean }>({
+/** GET /purchase/incoming: one page of one stage by cursor, by invoice date (the route's one sort; the order asked for). */
+export const useIncomingPage = (q: ServerListQuery<'invoiceDate'> & { stage: IncomingStageFilter; from?: string; to?: string }) =>
+  useSourced<CursorPageOf<IncomingView>, ApiIncomingPage>({
     route: 'GET /purchase/incoming',
-    key: ['incoming-page', q.stage, q.from ?? '', q.to ?? '', q.page, q.limit],
-    live: async (b, signal) => {
-      const r = await b.listIncomingPage({ page: q.page, limit: q.limit, stage: q.stage, from: q.from, to: q.to }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
-    adapt: (r) => ({ rows: r.items.map(toIncomingView), total: r.total, capped: r.capped }),
+    key: ['incoming-page', q.stage, q.from ?? '', q.to ?? '', q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listIncomingPage({ cursor: q.cursor, limit: q.limit, sortBy: 'invoiceDate', sortOrder: q.sortOrder, stage: q.stage, from: q.from, to: q.to }, signal),
+    adapt: (r) => cursorPageOf(r, toIncomingView),
     keepPrevious: true,
   });
 
@@ -211,14 +231,13 @@ export function useReceiptOpener() {
 }
 
 /**
- * One receipt by id (U11): GET /receivables/receipts/:id; null when the book has none. From an older
- * service (no such route) it is found by its customer and day (api/receiptLookup.ts), as before.
+ * One receipt by id (U11): GET /receivables/receipts/:id; null when the book has none (the list is never searched for it).
  */
 export const useReceiptById = (q: ReceiptLookup | null) =>
   useSourced<ReceiptView | null, ApiReceiptListItem | null>({
     route: 'GET /receivables/receipts/:id',
-    key: ['receipt', q?.id ?? '', q?.customerId ?? '', q?.at ?? ''],
-    live: (b, signal) => b.findReceipt(q!.id, receiptSearches(q!), signal),
+    key: ['receipt', q?.id ?? ''],
+    live: (b, signal) => b.findReceipt(q!.id, signal),
     lookups: true,
     adapt: (r, lookups) => (r ? toReceiptView(r, lookups) : null),
     enabled: !!q?.id,

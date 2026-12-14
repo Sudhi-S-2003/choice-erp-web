@@ -123,7 +123,7 @@ const toCount = (c: ApiSupervisorCount, lookups: OrderLookups): CountView => ({
   postedLines: c.postedLines ?? 0,
   heldLines: c.heldLines ?? 0,
   progress: c.progress ?? null,
-  adjustments: c.adjustments ?? [],
+  adjustments: (c.adjustments ?? []).map((a) => ({ ...a, docNo: a.docNo ?? null })),
   lines: (c.lines ?? []).map((l) => ({
     id: l.id,
     batchId: l.batchId,
@@ -185,10 +185,11 @@ export const toManageGodowns = (rows: ApiAdminGodown[], company: { code: Company
 
 export interface PriceListsView {
   rows: PriceListRow[];
-  total: number;
+  /** Every item, and per list the items with no price in force: page 1's (null on a page read by cursor). */
+  total: number | null;
   /** The columns, in their order: the book's active price lists. */
   levels: { id: string; code: ListLevel; name: string }[];
-  blank: Record<ListLevel, number>;
+  blank: Record<ListLevel, number> | null;
   date: string;
 }
 

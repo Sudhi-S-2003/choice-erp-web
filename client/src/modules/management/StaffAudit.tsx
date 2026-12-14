@@ -2,25 +2,25 @@
 // people and their access, and who moved whose work: roles created, renamed, changed, given and taken; staff accounts
 // created, changed, disabled; passwords reset; picks and load checks claimed; handovers asked for, accepted, declined and
 // forced. Each entry says who did it and the role they acted as. Read only: the service only ever adds entries.
-// Filters go to the service and live in the address (?actor=&action=&from=&to=): the person (the book's staff directory), one
-// action, and a date range (the shared DateRangeField). Numbered pages, newest first; past 1,000 entries the pages are
-// turned by cursor (api/paging.ts) and the total reads "1,000+".
+// Filters go to the service and live in the address (?actor=&action=&from=&to=): the person (searched on the server, 0.2.0
+// step 2a-2: no staff directory), one action, and a date range (the shared DateRangeField). By cursor since 0.2.0 step 2a-2
+// (useServerList: the cursor, the order and the size in the address too), newest first unless the When header turns it; page 1
+// counts ("1,000+" past 1,000), a later page counts nothing. The names of the people on the page are read by id.
 // Renders: a filter change re-renders this page and the rows of the new page only; each row is memoized on its entry and
 // the person's name, so turning a page or a refetch with the same rows leaves them as they were.
 import { History, Lock, ShieldCheck } from 'lucide-react';
-import { memo, useCallback, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { memo, useMemo, useState } from 'react';
 import { staffAuditActionLabel, STAFF_AUDIT_ACTIONS, type ApiStaffAuditRow } from '../../api/staffAudit';
 import { DESK_ACCESS } from '../../auth/deskAccess';
-import type { DateRange } from '../../components/DateRangeField';
 import { LoadFailed } from '../../components/messages';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import type { SelectOption } from '../../components/SearchSelect';
 import { Badge, EmptyState, PageHeader, PageLoadingIndicator, Pagination, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
-import { idParam, oneOf, rangeParam, withParam, withRange } from '../../domain/listParams';
 import { useActor } from '../../hooks/useActor';
-import { useStaffDirectory } from '../../hooks/useApi';
-import { usePageState } from '../../hooks/usePager';
+import { id as idFilter, oneOf, range } from '../../hooks/useListFilters';
+import { useNamesById } from '../../hooks/useNames';
+import { useServerList } from '../../hooks/useServerList';
+import { useStaffOptions } from '../../hooks/useStaffPicker';
 import { useStaffAuditPage } from '../../hooks/useScreens010';
 import { countText, shortName } from '../../lib/format';
 import { businessToday, formatInstant } from '../../lib/time';
@@ -31,32 +31,34 @@ const ACTION_OPTIONS: SelectOption[] = STAFF_AUDIT_ACTIONS.map((a) => ({ value: 
 const PAGE_SIZES = [25, 50, 100] as const;
 /** The table's columns as shares of its width, for the skeleton (When, Who, Action, Detail). */
 const WIDTHS = [1, 1.3, 1.3, 3];
+const AUDIT_FILTERS = { actor: idFilter('actor'), action: oneOf(STAFF_AUDIT_ACTIONS, 'action'), dates: range('from', 'to') };
+/** GET /staff/audit lists by the time made, newest first unless asked: one sort, its direction on the When header. */
+const AUDIT_SORTS = ['createdAt'] as const;
 
 export default function StaffAudit() {
-  const [params, setParams] = useSearchParams();
-  const actorId = idParam(params, 'actor');
-  const action = oneOf(params, 'action', STAFF_AUDIT_ACTIONS);
-  const range = rangeParam(params);
-  const { from, to } = range;
+  const list = useServerList({ filters: AUDIT_FILTERS, sorts: AUDIT_SORTS, sort: { by: 'createdAt', order: 'desc' }, pageSizes: PAGE_SIZES, defaultSize: 50 });
+  const actorId = list.values.actor;
+  const action = list.values.action;
+  const { from, to } = list.values.dates;
   const filters = useMemo(() => ({ actorId, action, from, to }), [actorId, action, from, to]);
-  const pager = usePageState(JSON.stringify(filters), 50);
-  const { data, error, isLoading, isFetching, refetch } = useStaffAuditPage(filters, pager.page, pager.pageSize);
+  const { data, error, isLoading, isFetching, refetch } = useStaffAuditPage(filters, list.query);
   const refreshing = isFetching && !isLoading;
+  const counted = list.count(data);
   const actor = useActor();
   const opensOrders = actor.can(DESK_ACCESS.ordersView);
   const [orderId, setOrderId] = useState<string | null>(null);
+  const pageRows = data?.rows;
+  const rows = pageRows ?? [];
 
-  // The book's staff by id, for the names (an entry carries the person's id and the role they acted as)
-  const staff = useStaffDirectory();
-  const names = useMemo(() => new Map(staff.map((u) => [u.id, shortName(u.fullName)])), [staff]);
-  const actorOptions = useMemo<SelectOption[]>(() => staff.map((u) => ({ value: u.id, label: shortName(u.fullName), hint: u.username })), [staff]);
+  // The names of the people on this page and of the one chosen, read by id (an entry carries the person's id and the role)
+  const ids = useMemo(() => [...(pageRows ?? []).map((r) => r.actorId), ...(actorId ? [actorId] : [])], [pageRows, actorId]);
+  const people = useNamesById('users', ids);
+  const names = useMemo(() => new Map([...people].map(([id, u]) => [id, shortName(u.fullName)])), [people]);
+  // The person filter: searched on the server as it is typed, those no longer active too (old entries name them)
+  const [actorText, setActorText] = useState('');
+  const staff = useStaffOptions(actorText, { includeInactive: true });
 
-  const set = useCallback((key: string, value: string) => setParams((p) => withParam(p, key, value), { replace: true }), [setParams]);
-  const setRange = useCallback((r: DateRange) => setParams((p) => withRange(p, r), { replace: true }), [setParams]);
-  const clear = useCallback(() => setParams({}, { replace: true }), [setParams]);
-  const rangeValue = useMemo(() => ({ from, to }), [from, to]);
   const filtered = !!(actorId || action || from || to);
-  const rows = data?.rows ?? [];
 
   return (
     <div className="space-y-4">
@@ -70,12 +72,20 @@ export default function StaffAudit() {
       {/* The shared filter bar (27 Nov 2026; a card of its own before), with the count and "Clear filters" under it */}
       <SearchFilterBar
         filters={[
-          { id: 'actor', label: 'Who', value: actorId, onChange: (v) => set('actor', v), allLabel: 'Everyone', options: actorOptions },
-          { id: 'action', label: 'Action', value: action, onChange: (v) => set('action', v), allLabel: 'Every action', options: ACTION_OPTIONS },
+          {
+            id: 'actor',
+            label: 'Who',
+            value: actorId,
+            onChange: (v) => list.set('actor', v),
+            allLabel: 'Everyone',
+            options: staff.options,
+            search: { onSearch: setActorText, loading: staff.loading, total: staff.total, capped: staff.capped, selectedName: actorId ? (names.get(actorId) ?? null) : null, placeholder: 'Name or sign-in code' },
+          },
+          { id: 'action', label: 'Action', value: action, onChange: (v) => list.set('action', v as typeof action), allLabel: 'Every action', options: ACTION_OPTIONS },
         ]}
-        dates={[{ id: 'date', label: 'Date', value: rangeValue, onChange: setRange, max: businessToday() }]}
-        count={data ? { total: data.total, capped: data.capped, noun: ['entry', 'entries'] } : undefined}
-        onClear={clear}
+        dates={[{ id: 'date', label: 'Date', value: list.values.dates, onChange: (r) => list.set('dates', r), max: businessToday() }]}
+        count={data ? { total: counted.total, capped: counted.capped, noun: ['entry', 'entries'] } : undefined}
+        onClear={list.clear}
         keysName="Staff audit log"
       />
 
@@ -89,16 +99,18 @@ export default function StaffAudit() {
             icon={History}
             title={filtered ? 'No entry matches these filters' : 'No entry yet'}
             description={filtered ? 'Nothing was recorded for this person, action or date range. Try a wider range, or clear the filters.' : 'Entries appear here as soon as roles, staff accounts or passwords change, or work is claimed or handed over.'}
-            {...(filtered ? { actionLabel: 'Clear filters', onAction: clear } : {})}
+            {...(filtered ? { actionLabel: 'Clear filters', onAction: list.clear } : {})}
           />
         ) : (
           <div className="relative">
             <PageLoadingIndicator active={refreshing} />
             {error && <LoadFailed error={error} onRetry={refetch} what="the latest entries" />}
             <div className="card">
-              <div className="border-b border-slate-100 px-4 py-2.5 text-xs text-slate-600">
-                <b className="text-slate-800">{countText(data.total, data.capped)}</b> matching {data.total === 1 && !data.capped ? 'entry' : 'entries'}, newest first
-              </div>
+              {counted.total !== null && (
+                <div className="border-b border-slate-100 px-4 py-2.5 text-xs text-slate-600">
+                  <b className="text-slate-800">{countText(counted.total, counted.capped)}</b> matching {counted.total === 1 && !counted.capped ? 'entry' : 'entries'}, {list.sort.order === 'asc' ? 'oldest first' : 'newest first'}
+                </div>
+              )}
               {/* Below 768 px one card per entry; from there the table, its columns fixed so a filter never moves them */}
               <ul className="divide-y divide-slate-100 md:hidden" aria-label="Staff audit log">
                 {rows.map((r) => (
@@ -108,7 +120,9 @@ export default function StaffAudit() {
               <TableScroll label="Staff audit log" className="hidden rounded-b-2xl md:block" floatingHeader>
                 <Table className="min-w-[860px]">
                   <THead>
-                    <TH width="9rem">When</TH>
+                    <TH width="9rem" sort={list.sortOf('createdAt')} onSort={() => list.onSort('createdAt')}>
+                      When
+                    </TH>
                     <TH width="12rem">Who</TH>
                     <TH width="13rem">Action</TH>
                     <TH>Detail</TH>
@@ -121,17 +135,7 @@ export default function StaffAudit() {
                 </Table>
               </TableScroll>
             </div>
-            <Pagination
-              page={pager.page}
-              pageSize={pager.pageSize}
-              total={data.total}
-              more={data.capped}
-              onPageChange={pager.setPage}
-              onPageSizeChange={pager.setPageSize}
-              pageSizeOptions={PAGE_SIZES}
-              noun="entries"
-              loading={refreshing}
-            />
+            <Pagination {...list.bar(data, refreshing)} noun="entries" />
           </div>
         )}
       </ResultsRegion>

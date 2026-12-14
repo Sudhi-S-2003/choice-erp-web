@@ -19,54 +19,80 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-describe('World Market links, one page', () => {
-  it('sends the service its own filters for each choice', () => {
-    expect(worldMarketQuery({ page: 2, limit: 25, search: '  mayo ', show: 'ALL' })).toEqual({ page: 2, limit: 25, search: 'mayo', link: undefined, check: undefined });
-    expect(worldMarketQuery({ page: 1, limit: 25, show: 'CHECK' })).toMatchObject({ check: true, link: undefined });
-    expect(worldMarketQuery({ page: 1, limit: 25, show: 'WM_ONLY' })).toMatchObject({ link: 'WM_ONLY', check: undefined });
-    expect(worldMarketQuery({ page: 1, limit: 25, show: 'NONE' })).toMatchObject({ link: 'NONE' });
+// 0.2.0 step 2a-2: both lists page by cursor (none on page 1, never a page number) in a served order; the counts come with page 1
+// only, and a page read by cursor carries none.
+const cursorMeta = (limit = 25) => ({ limit, totalItems: null });
+
+describe('World Market links, one page by cursor', () => {
+  const base = { limit: 25, sortBy: 'deskOrder' as const, sortOrder: 'asc' as const };
+  it('sends the service its own filters for each choice, and no order for the desk order', () => {
+    expect(worldMarketQuery({ ...base, search: '  mayo ', show: 'ALL' })).toEqual({ cursor: undefined, limit: 25, search: 'mayo', link: undefined, check: undefined, sortBy: undefined, sortOrder: undefined });
+    expect(worldMarketQuery({ ...base, show: 'CHECK' })).toMatchObject({ check: true, link: undefined });
+    expect(worldMarketQuery({ ...base, show: 'WM_ONLY' })).toMatchObject({ link: 'WM_ONLY', check: undefined });
+    expect(worldMarketQuery({ ...base, show: 'NONE' })).toMatchObject({ link: 'NONE' });
+    expect(worldMarketQuery({ ...base, show: 'ALL', sortBy: 'sku', sortOrder: 'desc', cursor: 'abc_1' })).toMatchObject({ cursor: 'abc_1', sortBy: 'sku', sortOrder: 'desc' });
   });
 
   it('keeps the page size within what the service takes', () => {
-    expect(worldMarketQuery({ page: 1, limit: 500, show: 'ALL' }).limit).toBe(100);
-    expect(worldMarketQuery({ page: 1, limit: 0, show: 'ALL' }).limit).toBe(1);
-    expect(worldMarketQuery({ page: 1, limit: 25, search: '   ', show: 'ALL' }).search).toBeUndefined();
+    expect(worldMarketQuery({ ...base, limit: 500, show: 'ALL' }).limit).toBe(100);
+    expect(worldMarketQuery({ ...base, limit: 0, show: 'ALL' }).limit).toBe(1);
+    expect(worldMarketQuery({ ...base, search: '   ', show: 'ALL' }).search).toBeUndefined();
   });
 
-  it('reads one page and the count of every matching link', async () => {
-    const row = { itemId: 'i1', sku: 'S1', name: 'Mayo', primaryUom: 'Kg', link: 'NORMALISED', mainTallyName: 'MAYO', wmTallyName: 'WM-MAYO', check: true, note: null, stockMain: 2, stockWm: 1 };
-    answer({ applies: true, counts: { EXACT: 4, NORMALISED: 2, MANUAL: 0, WM_ONLY: 1, NONE: 3, check: 2 }, items: [row], pagination: meta(2, 3, 51) });
-    const w = await listWorldMarketPage({ page: 2, limit: 25, search: 'mayo', show: 'CHECK' });
+  const row = { itemId: 'i1', sku: 'S1', name: 'Mayo', primaryUom: 'Kg', link: 'NORMALISED', mainTallyName: 'MAYO', wmTallyName: 'WM-MAYO', check: true, note: null, stockMain: 2, stockWm: 1 };
+  it('page 1: no cursor and no page; the count of every matching link, the counts and the next cursor', async () => {
+    answer({ applies: true, counts: { EXACT: 4, NORMALISED: 2, MANUAL: 0, WM_ONLY: 1, NONE: 3, check: 2 }, items: [row], pagination: meta(1, 3, 51), nextCursor: 'c2' });
+    const w = await listWorldMarketPage({ ...base, search: 'mayo', show: 'CHECK' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(urlOf().pathname).toBe('/api/inventory/items/world-market');
-    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ page: '2', limit: '25', search: 'mayo', check: 'true' });
-    expect(w.totalItems).toBe(51);
-    expect(w.counts.NONE).toBe(3);
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ limit: '25', search: 'mayo', check: 'true' });
+    expect(w.pagination.totalItems).toBe(51);
+    expect(w.counts?.NONE).toBe(3);
+    expect(w.nextCursor).toBe('c2');
     expect(w.rows.map((r) => r.itemId)).toEqual(['i1']);
+  });
+
+  it('a later page: the cursor alone, and no counts back', async () => {
+    answer({ applies: true, counts: null, items: [row], pagination: cursorMeta(), nextCursor: null });
+    const w = await listWorldMarketPage({ ...base, cursor: 'c2', sortBy: 'name', show: 'ALL' });
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ cursor: 'c2', limit: '25', sortBy: 'name', sortOrder: 'asc' });
+    expect(w.counts).toBeNull();
+    expect(w.pagination.totalItems).toBeNull();
   });
 });
 
-describe('price lists, one page', () => {
-  it('sends the search, the filters and the page, and reads the matching count', async () => {
-    const cell = { price: 245, effectiveFrom: '2026-11-01', source: 'SEED', sampledAt: null, scheduled: null };
-    const row = {
-      item: { id: 'i1', sku: '2M-WHITE', name: '2M White', brand: '2 M', category: null, primaryUom: 'Kg', gstRate: 18, mrp: 290, dormant: false, shortCode: 'WCC', tallyName: null },
-      levels: { INSTITUTIONAL: cell, CASH_AND_CARRY: cell, RETAIL: cell, LULU: { ...cell, price: null } },
-      customerPrices: 0,
-    };
-    answer({ date: '2026-11-19', total: 1240, levels: [], blank: { INSTITUTIONAL: 0, CASH_AND_CARRY: 3, RETAIL: 0, LULU: 9 }, items: [row], pagination: meta(3, 7, 151, 25) });
-    const p = await listPriceListPage({ search: ' white ', brandId: 'brd-1', blankOn: 'LULU', page: 3, limit: 25 });
+describe('price lists, one page by cursor', () => {
+  const cell = { price: 245, effectiveFrom: '2026-11-01', source: 'SEED', sampledAt: null, scheduled: null };
+  const row = {
+    item: { id: 'i1', sku: 'SKU-1', name: 'Item one', brand: 'Brand', category: null, primaryUom: 'Kg', gstRate: 18, mrp: 290, dormant: false, shortCode: 'IO1', tallyName: null },
+    levels: { INSTITUTIONAL: cell, CASH_AND_CARRY: cell, RETAIL: cell, LULU: { ...cell, price: null } },
+    customerPrices: 0,
+  };
+  const sort = { sortBy: 'name' as const, sortOrder: 'asc' as const };
+
+  it('page 1: the search, the filters and the order, no cursor and no page; the matching count and the tiles', async () => {
+    answer({ date: '2026-11-19', total: 1240, levels: [], blank: { INSTITUTIONAL: 0, CASH_AND_CARRY: 3, RETAIL: 0, LULU: 9 }, items: [row], pagination: meta(1, 7, 151, 25), nextCursor: 'p2' });
+    const p = await listPriceListPage({ search: ' white ', brandId: 'brd-1', blankOn: 'LULU', limit: 25, ...sort });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(urlOf().pathname).toBe('/api/inventory/price-lists');
-    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ search: 'white', brandId: 'brd-1', blankOn: 'LULU', page: '3', limit: '25' });
-    expect(p.totalItems).toBe(151);
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ search: 'white', brandId: 'brd-1', blankOn: 'LULU', limit: '25', sortBy: 'name', sortOrder: 'asc' });
+    expect(p.pagination.totalItems).toBe(151);
     expect(p.total).toBe(1240);
+    expect(p.nextCursor).toBe('p2');
     expect(p.rows).toHaveLength(1);
   });
 
+  it('the next page: its cursor and the same order, and no counts back', async () => {
+    answer({ date: '2026-11-19', total: null, levels: [], blank: null, items: [row], pagination: cursorMeta(), nextCursor: null });
+    const p = await listPriceListPage({ limit: 25, cursor: 'p2', sortBy: 'sku', sortOrder: 'desc' });
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ cursor: 'p2', limit: '25', sortBy: 'sku', sortOrder: 'desc' });
+    expect(urlOf().searchParams.has('page')).toBe(false);
+    expect([p.total, p.blank, p.pagination.totalItems, p.nextCursor]).toEqual([null, null, null, null]);
+  });
+
   it('never asks for more than 100 rows a page', async () => {
-    answer({ date: '2026-11-19', total: 0, levels: [], blank: { INSTITUTIONAL: 0, CASH_AND_CARRY: 0, RETAIL: 0, LULU: 0 }, items: [], pagination: meta(1, 1, 0, 100) });
-    await listPriceListPage({ page: 1, limit: 250 });
+    answer({ date: '2026-11-19', total: 0, levels: [], blank: { INSTITUTIONAL: 0, CASH_AND_CARRY: 0, RETAIL: 0, LULU: 0 }, items: [], pagination: meta(1, 1, 0, 100), nextCursor: null });
+    await listPriceListPage({ limit: 250, ...sort });
     expect(urlOf().searchParams.get('limit')).toBe('100');
   });
 });

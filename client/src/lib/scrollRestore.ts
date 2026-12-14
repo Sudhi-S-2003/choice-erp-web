@@ -15,8 +15,6 @@ export function rememberScroll(key: string, y: number) {
   if (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value as string);
 }
 export const savedScroll = (key: string): number | undefined => kept.get(key);
-/** Forgets every offset (tests; signing out needs nothing: offsets are not data). */
-export const forgetScrolls = () => kept.clear();
 
 /**
  * Where to scroll back to: the saved offset, cut to what the page can scroll now; null when there is nothing to restore (no

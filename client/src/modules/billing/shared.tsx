@@ -1,28 +1,29 @@
 import { Banknote, Building2, ChevronDown, CreditCard, Landmark, Plus, Printer, QrCode, ScrollText, Trash2, Wallet } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { QrCode as QrImage } from '../../components/QrCode';
-import { shortName } from '../../lib/format';
-import { DocumentTotals, type DocumentTotalsProps } from '../../components/DocumentTotals';
+import type { DocumentTotalsProps } from '../../components/DocumentTotals';
+import { DocumentPdfView } from '../../components/DocumentPdfView';
 import { MetricValue } from '../../components/MetricValue';
-import { Badge, Button, CreditStageBadge, Modal, NumberInput, Table, TableScroll, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
+import { Notice } from '../../components/messages';
+import { DocNo, FromTallyBadge, NumberPendingChip } from '../../components/DocNo';
+import { Badge, Button, CreditStageBadge, Modal, NumberInput, Segmented, Table, TableScroll, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
 import type { ApiAllowanceLeft } from '../../api/creditAllowances';
-import { useAllowanceLeft, useGodowns, useSettings } from '../../hooks/useApi';
-import { amountInWords, hsnSummary, round2 } from '../../lib/calc';
+import { DESK_ACCESS } from '../../auth/deskAccess';
+import { useActor } from '../../hooks/useActor';
+import { useAllowanceLeft, useGodowns, useOrder, useSettings } from '../../hooks/useApi';
+import { FREIGHT_SAC, round2 } from '../../lib/calc';
+import { invoiceChoices, receiptDoc } from '../../lib/documentRefs';
+import { EMAIL_WAITS_FOR_NUMBER, hasNumber, isInvoiced, namedDoc, PRINT_WAITS_FOR_NUMBER } from '../../lib/docNo';
 import { quickCashAmounts } from '../../lib/quickCash';
 import { formatINR, formatQty } from '../../lib/format';
-import { formatRate } from '../../lib/rate';
-import { businessZone, daysUntil, formatBusinessDate, formatExpiry, formatInstant } from '../../lib/time';
+import { daysUntil, formatBusinessDate, formatExpiry } from '../../lib/time';
 import { shortGodown, shortUom } from '../../lib/godown';
-import { placeOfSupplyLabel } from '../../lib/gstStates';
 import type { CreditAssessment } from '../../domain/credit';
 import { allowanceWords } from '../../domain/creditAllowance';
 import { termsOf } from '../../domain/creditTerms';
-import { batchLabel } from '../../domain/inventory';
 import type { GodownStock } from '../../domain/stock';
 import type { OrderAllowanceView, OrderView, ReceiptView } from '../../domain/views';
-import type { Company, CreditAllowanceStatus, Customer, PaymentComponent, Receipt, TenderMode } from '../../types';
-import { OrderDocuments } from '../documents/Downloads';
-import { useLevelName } from '../../hooks/usePriceLevels';
+import type { CreditAllowanceStatus, Customer, PaymentComponent, TenderMode } from '../../types';
+import { ReceiptTallyPanel } from './ReceiptReversal';
 
 // ---------------------------------------------------------------------------
 // Stock & expiry
@@ -166,7 +167,7 @@ export function CreditPanel({ customer, credit, compact, allowance }: { customer
               <>
                 <Figure label="This order" value={`− ${formatINR(credit.orderAmount)}`} />
                 <Figure label="Available after" value={formatINR(credit.availableAfter)} tone={credit.availableAfter < 0 ? 'rose' : 'emerald'} />
-                <Figure label="Utilisation" value={`${Math.round(credit.utilisationPct)}%`} tone={credit.stage === 'BLOCK' ? 'rose' : credit.stage === 'WARN' ? 'amber' : undefined} />
+                <Figure label="Utilisation" value={credit.utilisationPct === null ? 'No limit set' : `${Math.round(credit.utilisationPct)}%`} tone={credit.stage === 'BLOCK' ? 'rose' : credit.stage === 'WARN' ? 'amber' : undefined} />
               </>
             )}
           </div>
@@ -198,7 +199,9 @@ export function CreditPanel({ customer, credit, compact, allowance }: { customer
         <div className="mt-3">
           <button type="button" onClick={() => setOpen(!open)} className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:text-brand-800 [@media(pointer:coarse)]:min-h-[44px]">
             <ChevronDown className={cx('h-3.5 w-3.5 transition-transform', open && 'rotate-180')} />
-            {open ? 'Hide' : 'Show'} bill-wise outstanding ({credit.bills.length})
+            {/* 0.2.0 A4: the service sends the 20 most overdue bills and how many there are in all */}
+            {open ? 'Hide' : 'Show'} bill-wise outstanding (
+            {credit.billsTotal && credit.billsTotal > credit.bills.length ? `${credit.bills.length} most overdue of ${credit.billsTotal}` : credit.bills.length})
           </button>
           {open && (
             <TableScroll label="Bill-wise outstanding" className="mt-2">
@@ -215,7 +218,7 @@ export function CreditPanel({ customer, credit, compact, allowance }: { customer
                   {credit.bills.map((b) => (
                     <TR key={b.id} hover={false}>
                       <TD nowrap className="font-mono text-[11px]">
-                        {b.ref}
+                        <DocNo no={b.ref} short />
                       </TD>
                       <TD nowrap>{formatBusinessDate(b.billDate)}</TD>
                       <TD nowrap>{formatBusinessDate(b.dueDate)}</TD>
@@ -481,12 +484,15 @@ export function PaymentModal({
 // Totals
 // ---------------------------------------------------------------------------
 
-type OrderTotals = Pick<OrderView, 'subtotal' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'extraCharges' | 'roundOff' | 'grandTotal'> & { discountAmount?: number };
+type OrderTotals = Pick<OrderView, 'subtotal' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'extraCharges' | 'freightCgst' | 'freightSgst' | 'freightIgst' | 'roundOff' | 'grandTotal'> & {
+  discountAmount?: number;
+};
 
 /**
  * An order's (or a draft's) totals as the shared DocumentTotals reads them: `<DocumentTotals {...totalsOf(order, inter)} />`.
  * `ledgers`: the Tally ledgers freight and the discount post to (A3; on screen, never on the printed invoice). The discount
- * comes after tax: GST is on the full taxable value.
+ * comes after tax: GST is on the full taxable value. Freight is taxed at 18% (SAC 9965, D2-52 piece 9e): its GST is the
+ * server's figure for a saved order, calc's for a draft.
  */
 export function totalsOf(order: OrderTotals, interState: boolean | undefined, ledgers?: { freight: string; discount: string }): DocumentTotalsProps {
   return {
@@ -496,472 +502,140 @@ export function totalsOf(order: OrderTotals, interState: boolean | undefined, le
     igst: order.igstAmount,
     interState: !!interState,
     freight: order.extraCharges,
+    freightCgst: order.freightCgst ?? 0,
+    freightSgst: order.freightSgst ?? 0,
+    freightIgst: order.freightIgst ?? 0,
     discount: order.discountAmount ?? 0,
     roundOff: order.roundOff,
     showRoundOff: true,
     grandTotal: order.grandTotal,
-    freightLabel: ledgers ? `Freight (${ledgers.freight})` : 'Freight',
+    freightLabel: ledgers ? `Freight, SAC ${FREIGHT_SAC} (${ledgers.freight})` : `Freight (SAC ${FREIGHT_SAC})`,
     discountLabel: ledgers ? `Less discount (${ledgers.discount})` : 'Less discount (after tax)',
     className: 'w-full sm:w-72',
   };
 }
 
 // ---------------------------------------------------------------------------
-// Printable documents
+// Printed documents (0.2.0 D2-48): the owner service's one PDF, never a sheet drawn here
 // ---------------------------------------------------------------------------
 
-export function CompanyHeader({ company: c, title, number, date, copyLabel }: { company: Company; title: string; number: string; date: string; copyLabel?: string }) {
-  // Each line only with what the profile holds. Every desk reads the open book's seller block (hooks/useApi.ts
-  // useBillingLookups, GET /compliance/companies/current); until it loads, or if it cannot be read, only the name is known
-  const place = [[c.address, c.city].filter(Boolean).join(', '), c.stateCode && placeOfSupplyLabel(c.stateCode)].filter(Boolean).join(' · ');
-  const contact = [c.phone, c.email].filter(Boolean).join(' · ');
-  const known = !!(place || c.gstin || c.fssai || contact);
-  return (
-    <div className="flex items-start justify-between gap-6 border-b-2 border-slate-900 pb-4">
-      <div>
-        <div className="text-xl font-black uppercase tracking-tight">{c.name}</div>
-        <div className="mt-1 text-[11px] leading-4 text-slate-600">
-          {place && <div>{place}</div>}
-          {(c.gstin || c.fssai) && (
-            <div>
-              {c.gstin && (
-                <>
-                  GSTIN <b className="font-mono">{c.gstin}</b>
-                </>
-              )}
-              {c.gstin && c.fssai && ' · '}
-              {c.fssai && `FSSAI ${c.fssai}`}
-            </div>
-          )}
-          {contact && <div>{contact}</div>}
-          {/* Printed too, so a paper copy from this screen never passes for the full document */}
-          {!known && <div className="font-semibold">Address, GSTIN and FSSAI: see the PDF copy.</div>}
-        </div>
-      </div>
-      <div className="text-right">
-        {copyLabel && <div className="mb-1 text-[11px] font-bold uppercase tracking-wider text-slate-500">{copyLabel}</div>}
-        <div className="inline-block rounded-md bg-slate-900 px-2.5 py-1 text-xs font-bold tracking-widest text-white">{title}</div>
-        <div className="mt-2 font-mono text-base font-bold">{number}</div>
-        <div className="text-[11px] text-slate-500">{date}</div>
-      </div>
-    </div>
-  );
-}
-
-/** e-Invoice strip on the tax invoice: IRN, Ack and the QR the IRP returns (stand-ins until the GSP is wired in). */
-function EInvoiceStrip({ order }: { order: OrderView }) {
-  const e = order.einvoice!;
-  return (
-    <div className="flex items-center justify-between gap-4 border-b border-slate-200 py-2">
-      <div className="min-w-0 text-[11px] leading-5">
-        <div>
-          <span className="font-bold uppercase tracking-wider text-slate-400">IRN </span>
-          <span className="break-all font-mono">{e.irn}</span>
-        </div>
-        <div>
-          <span className="font-bold uppercase tracking-wider text-slate-400">Ack No </span>
-          <span className="font-mono">{e.ackNo}</span>
-          <span className="ml-3 font-bold uppercase tracking-wider text-slate-400">Ack Date </span>
-          {formatInstant(e.ackDate, businessZone(), 'dateTimeYear')}
-        </div>
-        <div className="text-[11px] font-semibold text-amber-700">Not registered with the IRP: a stand-in until the GSP connection is live</div>
-      </div>
-      <QrImage value={e.signedQr} size={84} className="shrink-0" />
-    </div>
-  );
-}
-
-/**
- * The seller's PAN and bank on the invoice's foot, each part only when the profile holds it: until the book's profile
- * loads (or where it cannot be read) none of them prints, never "Bank: , ·" with blanks.
- */
-export function sellerFootParts(c: Pick<Company, 'pan' | 'bankName' | 'bankBranch' | 'bankAccount' | 'bankIfsc'>): { label: string; value: string; mono?: boolean }[] {
-  const bank = [c.bankName, c.bankBranch].filter(Boolean).join(', ');
-  const parts: { label: string; value: string; mono?: boolean }[] = [];
-  if (c.pan) parts.push({ label: 'PAN', value: c.pan, mono: true });
-  if (bank) parts.push({ label: 'Bank:', value: bank });
-  if (c.bankAccount) parts.push({ label: 'A/c', value: c.bankAccount, mono: true });
-  if (c.bankIfsc) parts.push({ label: 'IFSC', value: c.bankIfsc, mono: true });
-  return parts;
-}
-
-/** Printable tax invoice. Title follows the Tally print settings: CW / FW / CLU / FLU → TAX INVOICE, CR / FR → RETAIL INVOICE. */
-export function InvoiceSheet({ order, copyLabel }: { order: OrderView; copyLabel?: string }) {
-  // A2: the retail series of either company (A1 renamed CTL's to CR- and this only knew FR-).
-  const levelName = useLevelName();
-  const retail = /^[CF]R-/.test(order.invoiceNo ?? '');
-  const inter = order.isInterState;
-  const summary = hsnSummary(order.items.map((l) => ({ ...l, hsnCode: l.item.hsnCode })));
-  const due = round2(order.grandTotal - order.amountReceived - order.creditAmount);
-  const c = order.customer;
-  const foot = sellerFootParts(order.company);
-  return (
-    <div className="print-area mx-auto max-w-[800px] bg-white text-[12px] text-slate-900">
-      <CompanyHeader company={order.company} title={retail ? 'RETAIL INVOICE' : 'TAX INVOICE'} number={order.invoiceNo ?? 'PROFORMA'} date={order.invoiceDate ? `${formatBusinessDate(order.invoiceDate)}${order.invoicedAt ? `, ${formatInstant(order.invoicedAt, businessZone(), 'time')}` : ''}` : ''} copyLabel={copyLabel} />
-      {order.einvoice && <EInvoiceStrip order={order} />}
-
-      <div className="grid grid-cols-3 gap-4 border-b border-slate-200 py-3">
-        <div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Buyer (Bill to / Ship to)</div>
-          <div className="font-semibold">{c.name}</div>
-          <div className="text-slate-600">
-            {c.address}, {c.pincode}
-          </div>
-          <div className="text-slate-600">Ph {c.phone}</div>
-          <div className="mt-0.5">
-            GSTIN/UIN: <span className="font-mono">{c.gstin ?? 'Unregistered/Consumer'}</span>
-          </div>
-        </div>
-        <div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Reference</div>
-          <div>Order No: {order.orderNo}</div>
-          <div>
-            Place of supply: <b>{order.placeOfSupplyLabel}</b>
-          </div>
-          <div>{inter ? 'Inter-state supply (IGST)' : 'Intra-state supply (CGST + SGST)'}</div>
-          <div>Price level: {levelName(order.priceLevel)}</div>
-        </div>
-        <div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Dispatch details</div>
-          {order.deliveryRequired ? (
-            <>
-              <div>Motor vehicle: {order.vehicle?.regNumber ?? '—'}</div>
-              <div>Trip: {order.trip?.tripNumber ?? '—'}</div>
-              <div>Destination: {c.area}</div>
-              {order.ewayBill ? (
-                <div>
-                  e-Way Bill: <b className="font-mono">{order.ewayBill.ewbNo}</b>
-                  <div className="text-[11px] text-slate-500">Valid upto {formatInstant(order.ewayBill.validUpto, businessZone(), 'dateTimeYear')}</div>
-                </div>
-              ) : (
-                order.ewayBillRequired && <div className="font-semibold text-amber-700">e-Way Bill generated at dispatch</div>
-              )}
-            </>
-          ) : (
-            <div>Counter sale · goods handed over at billing</div>
-          )}
-        </div>
-      </div>
-
-      <table className="mt-3 w-full">
-        <thead>
-          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[11px] uppercase tracking-wider text-slate-500">
-            <th className="py-1.5 pl-1">#</th>
-            <th>Description · HSN</th>
-            <th>Batch</th>
-            <th className="text-right">Qty</th>
-            <th className="text-right">Rate</th>
-            <th className="text-right">Taxable</th>
-            <th className="text-right">GST</th>
-            <th className="pr-1 text-right">Amount</th>
-          </tr>
-        </thead>
-        <tbody>
-          {order.items.map((l, i) => (
-            <tr key={l.id} className="border-b border-slate-100 align-top">
-              <td className="py-1.5 pl-1 text-slate-400">{i + 1}</td>
-              <td>
-                <div className="font-medium">{l.item.name}</div>
-                <div className="text-[11px] text-slate-500">HSN {l.item.hsnCode}</div>
-              </td>
-              <td className="text-[11px]">
-                {/* "B-123 (lot 2)" for a later lot (0.1.0, A6) */}
-                {l.batch && batchLabel(l.batch)}
-                {l.batch && <div className="text-[11px] text-slate-500">Exp {formatExpiry(l.batch.expiryDate)}</div>}
-              </td>
-              <td className="text-right tabular-nums">
-                {formatQty(l.requestedQty, l.item.uomPrecision)} {l.item.primaryUom}
-              </td>
-              <td className="text-right tabular-nums">{formatRate(l.unitPrice)}</td>
-              <td className="text-right tabular-nums">{formatINR(l.taxableAmount)}</td>
-              <td className="text-right tabular-nums">
-                {l.gstRate}%
-                <div className="text-[11px] text-slate-500">{inter ? `IGST ${formatINR(l.igstAmount)}` : `${formatINR(l.cgstAmount + l.sgstAmount)}`}</div>
-              </td>
-              <td className="pr-1 text-right font-medium tabular-nums">{formatINR(l.lineTotal)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-
-      <div className="mt-3 grid grid-cols-[1fr_auto] gap-6">
-        <div>
-          <table className="w-full text-[11px] tabular-nums">
-            <thead>
-              <tr className="border-b border-slate-300 text-left text-[11px] uppercase tracking-wider text-slate-500">
-                <th className="py-1">HSN</th>
-                <th className="text-right">Taxable</th>
-                <th className="text-right">Rate</th>
-                {inter ? (
-                  <th className="text-right">IGST</th>
-                ) : (
-                  <>
-                    <th className="text-right">CGST</th>
-                    <th className="text-right">SGST</th>
-                  </>
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              {summary.map((s) => (
-                <tr key={`${s.hsnCode}-${s.gstRate}`} className="border-b border-slate-100">
-                  <td className="py-0.5">{s.hsnCode}</td>
-                  <td className="text-right">{formatINR(s.taxable)}</td>
-                  <td className="text-right">{s.gstRate}%</td>
-                  {inter ? (
-                    <td className="text-right">{formatINR(s.igst)}</td>
-                  ) : (
-                    <>
-                      <td className="text-right">{formatINR(s.cgst)}</td>
-                      <td className="text-right">{formatINR(s.sgst)}</td>
-                    </>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="mt-3">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Amount in words</div>
-            <div className="font-semibold">{amountInWords(order.grandTotal)}</div>
-          </div>
-        </div>
-        <DocumentTotals {...totalsOf(order, inter)} />
-      </div>
-
-      <div className="mt-4 grid grid-cols-2 gap-4 border-t border-slate-200 pt-3">
-        <div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Payment</div>
-          {order.receipts.flatMap((r) =>
-            r.components.map((p, i) => (
-              <div key={`${r.id}-${i}`} className="flex justify-between tabular-nums">
-                <span>
-                  {tenderLabel(p.mode)} {p.reference ? <span className="text-slate-500">({tenderRef(p)})</span> : null} · {r.receiptNo}
-                </span>
-                <span>{formatINR(p.amount)}</span>
-              </div>
-            )),
-          )}
-          {order.creditAmount > 0 && (
-            <div className="flex justify-between tabular-nums">
-              <span>
-                On account ({termsOf(c)}){order.dueDate ? `, due ${formatBusinessDate(order.dueDate)}` : ''}
-              </span>
-              <span>{formatINR(order.creditAmount)}</span>
-            </div>
-          )}
-          {due > 0.004 && (
-            <div className="flex justify-between font-semibold tabular-nums text-amber-700">
-              <span>To collect on delivery</span>
-              <span>{formatINR(due)}</span>
-            </div>
-          )}
-          {foot.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-x-1.5 text-[11px] text-slate-600 [&>span]:whitespace-nowrap">
-              {foot.map((p, i) => (
-                <span key={p.label}>
-                  {p.label} <span className={cx(p.mono && 'font-mono')}>{p.value}</span>
-                  {i < foot.length - 1 && ' ·'}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-        <div className="flex flex-col items-end justify-between text-right">
-          <div className="text-[11px] text-slate-500">For {order.company.name}</div>
-          <div className="mt-10 border-t border-slate-400 pt-1 text-[11px]">Authorised signatory</div>
-        </div>
-      </div>
-      <div className="mt-3 flex justify-between border-t border-slate-100 pt-2 text-[11px] text-slate-500">
-        <span>
-          Certified that the particulars given above are true and correct. Goods once sold will not be taken back.{order.company.city ? ` Subject to ${order.company.city} jurisdiction.` : ''}
-        </span>
-        <span className="shrink-0 pl-4">Prepared by {order.billingAgent ? shortName(order.billingAgent.fullName) : '—'}</span>
-      </div>
-    </div>
-  );
-}
-
-export function ReceiptSheet({ receipt, order }: { receipt: Receipt | ReceiptView; order: OrderView }) {
-  return (
-    <div className="print-area mx-auto max-w-[640px] bg-white text-[12px] text-slate-900">
-      <CompanyHeader company={order.company} title="RECEIPT" number={receipt.receiptNo} date={formatInstant(receipt.createdAt, businessZone(), 'dateTimeYear')} />
-      <div className="grid grid-cols-2 gap-4 py-3">
-        <div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Received with thanks from</div>
-          <div className="font-semibold">{order.customer.name}</div>
-          <div className="text-slate-600">{order.customer.address}</div>
-        </div>
-        <div className="text-right">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Against invoice</div>
-          <div className="font-mono font-semibold">{order.invoiceNo}</div>
-          <div className="text-slate-600">Invoice value {formatINR(order.grandTotal)}</div>
-          <div className="text-slate-600">{receipt.context === 'DELIVERY' ? 'Collected on delivery' : 'Collected at counter'}</div>
-        </div>
-      </div>
-      <table className="w-full tabular-nums">
-        <thead>
-          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[11px] uppercase tracking-wider text-slate-500">
-            <th className="py-1.5 pl-1">Mode</th>
-            <th>Reference</th>
-            <th className="pr-1 text-right">Amount</th>
-          </tr>
-        </thead>
-        <tbody>
-          {receipt.components.map((c, i) => (
-            <tr key={i} className="border-b border-slate-100">
-              <td className="py-1.5 pl-1">{tenderLabel(c.mode)}</td>
-              <td className="font-mono text-[11px]">{tenderRef(c) ?? '—'}</td>
-              <td className="pr-1 text-right">{formatINR(c.amount)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <div className="mt-2 flex items-baseline justify-between">
-        <span className="font-semibold">{amountInWords(receipt.total)}</span>
-        <span className="text-xl font-semibold tabular-nums">{formatINR(receipt.total)}</span>
-      </div>
-      {receipt.change > 0 && <div className="text-right text-[11px] text-slate-500">Change returned {formatINR(receipt.change)}</div>}
-      <div className="mt-10 flex justify-between text-[11px]">
-        <span className="text-slate-500">Issued on payment</span>
-        <span className="border-t border-slate-400 pt-1">Received by</span>
-      </div>
-    </div>
-  );
-}
-
-/** Receipt for a payment against old bills (Module H): lists the bills it settled. */
-export function CollectionReceiptSheet({ receipt }: { receipt: ReceiptView }) {
-  const c = receipt.customer;
-  return (
-    <div className="print-area mx-auto max-w-[640px] bg-white text-[12px] text-slate-900">
-      <CompanyHeader company={receipt.company} title="RECEIPT" number={receipt.receiptNo} date={formatInstant(receipt.createdAt, businessZone(), 'dateTimeYear')} />
-      <div className="grid grid-cols-2 gap-4 py-3">
-        <div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Received with thanks from</div>
-          <div className="font-semibold">{c.name}</div>
-          <div className="text-slate-600">{c.address}</div>
-          {c.gstin && <div className="font-mono text-[11px]">GSTIN {c.gstin}</div>}
-        </div>
-        <div className="text-right">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Towards</div>
-          <div className="font-semibold">Payment against bill-wise outstanding</div>
-          <div className="text-slate-600">Collected at counter</div>
-        </div>
-      </div>
-      <table className="w-full tabular-nums">
-        <thead>
-          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[11px] uppercase tracking-wider text-slate-500">
-            <th className="py-1.5 pl-1">Bill settled</th>
-            <th className="pr-1 text-right">Amount</th>
-          </tr>
-        </thead>
-        <tbody>
-          {receipt.allocations.map((a) => (
-            <tr key={a.billId} className="border-b border-slate-100">
-              <td className="py-1.5 pl-1 font-mono text-[11px]">{a.ref}</td>
-              <td className="pr-1 text-right">{formatINR(a.amount)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <table className="mt-3 w-full tabular-nums">
-        <thead>
-          <tr className="border-y border-slate-300 bg-slate-50 text-left text-[11px] uppercase tracking-wider text-slate-500">
-            <th className="py-1.5 pl-1">Mode</th>
-            <th>Reference</th>
-            <th className="pr-1 text-right">Amount</th>
-          </tr>
-        </thead>
-        <tbody>
-          {receipt.components.map((p, i) => (
-            <tr key={i} className="border-b border-slate-100">
-              <td className="py-1.5 pl-1">{tenderLabel(p.mode)}</td>
-              <td className="font-mono text-[11px]">{tenderRef(p) ?? '—'}</td>
-              <td className="pr-1 text-right">{formatINR(p.amount)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <div className="mt-2 flex items-baseline justify-between">
-        <span className="font-semibold">{amountInWords(receipt.total)}</span>
-        <span className="text-xl font-semibold tabular-nums">{formatINR(receipt.total)}</span>
-      </div>
-      {receipt.change > 0 && <div className="text-right text-[11px] text-slate-500">Change returned {formatINR(receipt.change)}</div>}
-      <div className="mt-10 flex justify-between text-[11px]">
-        <span className="text-slate-500">Received by {receipt.user ? shortName(receipt.user.fullName) : '—'}</span>
-        <span className="border-t border-slate-400 pt-1">Authorised signatory</span>
-      </div>
-    </div>
-  );
-}
-
-export function CollectionReceiptModal({ receipt, onClose }: { receipt: ReceiptView | null; onClose: () => void }) {
+/** A receipt (counter, delivery or against old bills) as receivables' PDF, with Download and Print. */
+export function CollectionReceiptModal({ receipt, onClose }: { receipt: Pick<ReceiptView, 'id' | 'receiptNo'> | null; onClose: () => void }) {
+  const actor = useActor();
   return (
     <Modal
       open={!!receipt}
       onClose={onClose}
-      size="lg"
+      size="xl"
       title={
-        <span className="flex items-center gap-2">
-          Receipt <Badge tone="emerald">{receipt?.receiptNo}</Badge>
+        <span className="flex flex-wrap items-center gap-2">
+          Receipt <NumberBadge no={receipt?.receiptNo} />
         </span>
       }
-      footer={
-        <Button offline="ok" onClick={() => window.print()}>
-          <Printer className="h-4 w-4" /> Print
-        </Button>
-      }
     >
-      <div className="rounded-xl bg-slate-100 p-3 sm:p-6">
-        <div className="rounded-lg bg-white p-6 shadow-card">{receipt && <CollectionReceiptSheet receipt={receipt} />}</div>
-      </div>
+      {receipt &&
+        (actor.can(DESK_ACCESS.receiptPdf) ? (
+          <>
+            {/* 0.2.0 piece 13a: where the receipt stands with Tally, its Reverse and its Withdraw */}
+            <ReceiptTallyPanel receiptId={receipt.id} />
+            {/* 0.2.0 step 4-5: the print waits for Tally's number (receivables refuses it meanwhile, 409 NUMBER_PENDING) */}
+            {hasNumber(receipt.receiptNo) ? <DocumentPdfView doc={receiptDoc(receipt.id)} title={namedDoc('Receipt', receipt.receiptNo)} /> : <Notice tone="neutral">{`The receipt is saved. ${PRINT_WAITS_FOR_NUMBER}`}</Notice>}
+          </>
+        ) : (
+          <Notice tone="neutral">Opening a receipt needs the customer ledger or collections access.</Notice>
+        ))}
     </Modal>
   );
 }
 
-export function InvoiceModal({ order, onClose, extra }: { order: OrderView | null; onClose: () => void; extra?: ReactNode }) {
-  const [receiptId, setReceiptId] = useState<string | null>(null);
-  const receipt = order?.receipts.find((r) => r.id === receiptId) ?? null;
+/** A document's number in a dialog's title: the number in a green badge, or the amber chip while Tally has not given it. */
+function NumberBadge({ no }: { no: string | null | undefined }) {
+  return hasNumber(no) ? <Badge tone="emerald">{no}</Badge> : <NumberPendingChip />;
+}
+
+/**
+ * An invoiced order's documents: the tax invoice as compliance's PDF, its copy chosen (all three, or the original, duplicate
+ * or triplicate alone), and each receipt taken on it (counter or delivery) as receivables' PDF. `receiptId` opens on that
+ * receipt. Each document shows only to those its route lets through.
+ *
+ * 0.2.0 step 4-5: an invoiced order may still wait for its number from Tally (a counter sale completes at once). Then the
+ * dialog says so, with the amber chip, and reads the order again (useOrder `untilNumbered`, every 5 seconds at first, stopping when the
+ * number is there): the invoice opens for printing as soon as the number arrives. A receipt waits for its own number the same way.
+ */
+export function InvoiceModal({ order, onClose, extra, receiptId }: { order: OrderView | null; onClose: () => void; extra?: ReactNode; receiptId?: string | null }) {
+  if (!order) return null;
+  // A new order or receipt starts again on its own document and the first copy
+  return <InvoiceDocuments key={`${order.id}|${receiptId ?? ''}`} order={order} onClose={onClose} extra={extra} openOn={receiptId ?? null} />;
+}
+
+/** Whether an invoiced order's dialog has a number (or a receipt's) still to wait for. */
+const waitsForNumbers = (o: OrderView): boolean => (isInvoiced(o) && !hasNumber(o.invoiceNo)) || o.receipts.some((r) => !hasNumber(r.receiptNo));
+
+function InvoiceDocuments({ order: given, onClose, extra, openOn }: { order: OrderView; onClose: () => void; extra?: ReactNode; openOn: string | null }) {
+  const actor = useActor();
+  // Read live only while a number is still to come; the read stops itself once Tally's invoice number is there
+  const [waiting] = useState(() => waitsForNumbers(given));
+  const live = useOrder(waiting ? given.id : undefined, { untilNumbered: true }).data;
+  const order = live && live.id === given.id ? live : given;
+  const mayInvoice = actor.can(DESK_ACCESS.taxInvoicePdf) && isInvoiced(order);
+  const canInvoice = mayInvoice && hasNumber(order.invoiceNo);
+  const invoicePending = mayInvoice && !hasNumber(order.invoiceNo);
+  const receipts = actor.can(DESK_ACCESS.receiptPdf) ? order.receipts : [];
+  // An invoice still waiting for its number opens on itself, so it shows for printing the moment the number comes
+  const [receiptId, setReceiptId] = useState<string | null>(() => (openOn && receipts.some((r) => r.id === openOn) ? openOn : mayInvoice ? null : (receipts[0]?.id ?? null)));
+  const [copy, setCopy] = useState('0');
+  const receipt = receipts.find((r) => r.id === receiptId) ?? null;
+  const copies = invoiceChoices(order.id);
+  const picked = copies[Number(copy)] ?? copies[0];
   return (
     <Modal
-      open={!!order}
-      onClose={() => {
-        setReceiptId(null);
-        onClose();
-      }}
+      open
+      onClose={onClose}
       size="xl"
       title={
-        <span className="flex items-center gap-2">
-          {receipt ? 'Receipt' : 'Invoice'} <Badge tone="emerald">{receipt ? receipt.receiptNo : order?.invoiceNo}</Badge>
+        <span className="flex flex-wrap items-center gap-2">
+          {receipt ? 'Receipt' : 'Invoice'} <NumberBadge no={receipt ? receipt.receiptNo : order.invoiceNo} />
+          {!receipt && <FromTallyBadge origin={order.origin} />}
         </span>
       }
       subtitle={extra}
       footer={
-        <>
-          {order?.receipts.map((r) =>
-            receipt?.id === r.id ? (
-              <Button key={r.id} variant="secondary" onClick={() => setReceiptId(null)}>
+        (receipts.length > 0 || receipt) && (
+          <>
+            {receipt && mayInvoice && (
+              <Button variant="secondary" onClick={() => setReceiptId(null)}>
                 Back to invoice
               </Button>
-            ) : (
-              <Button key={r.id} variant="secondary" onClick={() => setReceiptId(r.id)}>
-                Receipt {r.receiptNo}
-              </Button>
-            ),
-          )}
-          {order && !receipt && <OrderDocuments order={order} />}
-          <Button offline="ok" onClick={() => window.print()}>
-            <Printer className="h-4 w-4" /> Print
-          </Button>
-        </>
+            )}
+            {receipts
+              .filter((r) => r.id !== receipt?.id)
+              .map((r) => (
+                <Button key={r.id} variant="secondary" onClick={() => setReceiptId(r.id)}>
+                  {namedDoc('Receipt', r.receiptNo)}
+                </Button>
+              ))}
+          </>
+        )
       }
     >
-      {/* The sheet keeps its printed width; on a phone it scrolls sideways instead of squashing to a column */}
-      <TableScroll label={receipt ? 'Receipt preview' : 'Invoice preview'} className="rounded-xl bg-slate-100">
-        <div className="p-3 sm:p-6">
-          <div className="min-w-[680px] rounded-lg bg-white p-6 shadow-card">{order && (receipt ? <ReceiptSheet receipt={receipt} order={order} /> : <InvoiceSheet order={order} />)}</div>
+      {receipt ? (
+        hasNumber(receipt.receiptNo) ? (
+          <DocumentPdfView doc={receiptDoc(receipt.id)} title={namedDoc('Receipt', receipt.receiptNo)} />
+        ) : (
+          <Notice tone="neutral">{`The receipt is saved. ${PRINT_WAITS_FOR_NUMBER}`}</Notice>
+        )
+      ) : canInvoice ? (
+        <div className="space-y-3">
+          <Segmented ariaLabel="Copy" value={copy} options={copies.map((c, i) => ({ value: String(i), label: c.label }))} onChange={setCopy} />
+          <DocumentPdfView doc={picked.doc} title={`Invoice ${order.invoiceNo}, ${picked.label}`} />
         </div>
-      </TableScroll>
+      ) : invoicePending ? (
+        <Notice tone="neutral">
+          <span role="status">The sale is invoiced. {PRINT_WAITS_FOR_NUMBER} The invoice opens here for printing as soon as the number comes; nothing needs doing. {EMAIL_WAITS_FOR_NUMBER}</span>
+        </Notice>
+      ) : (
+        <Notice tone="neutral">{isInvoiced(order) ? 'Opening the invoice needs invoice access.' : 'This order has no invoice yet.'}</Notice>
+      )}
     </Modal>
   );
 }

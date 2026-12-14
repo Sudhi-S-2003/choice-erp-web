@@ -22,6 +22,12 @@ ENV CI=true
 COPY --chown=node:node client/package.json client/package-lock.json ./
 RUN --mount=type=cache,target=/home/node/.npm,uid=1000,gid=1000 npm ci --no-audit --no-fund --ignore-scripts
 
+# The version the account menu shows is package.json's (vite.config.ts). The publish workflow passes the tag as APP_VERSION, and
+# an image is built only when the two agree; a local build without it says dev here and still shows package.json's version.
+ARG APP_VERSION=dev
+RUN pkg="$(node -p "require('./package.json').version")" \
+ && if [ "$APP_VERSION" != dev ] && [ "$APP_VERSION" != "$pkg" ]; then echo "APP_VERSION $APP_VERSION is not the version in package.json ($pkg)" >&2; exit 1; fi
+
 COPY --chown=node:node client/ ./
 # build type-checks first, so an image exists only for code that passes lint, tests, types and the build.
 RUN npm run lint \

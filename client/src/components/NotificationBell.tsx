@@ -1,7 +1,7 @@
 // The top bar's bell: this person's unread count, and a panel with the newest notifications (alerts the services raise
 // for whoever acts on them, and announcements). Opening one marks it read and goes to its screen. Live only: the real
 // app's top bar (real/shell.tsx) shows it on every screen and desk.
-import { Bell, BellOff, CheckCheck, ClipboardCheck, Hourglass, Info, Loader2, Megaphone, ShieldAlert, Tags, Truck } from 'lucide-react';
+import { Bell, BellOff, BookOpen, CheckCheck, ClipboardCheck, Hourglass, Info, Loader2, Megaphone, ShieldAlert, Tags, Truck } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { IN_APP_PATH, type ApiInboxRow, type NotificationCategory } from '../api/notifications';
@@ -23,6 +23,8 @@ export const CATEGORY: Record<NotificationCategory, { label: string; icon: React
   // 0.1.0 (A8, A9): stock notes (near expiry, last day, expired) and big rate changes
   STOCK: { label: 'Stock', icon: <Hourglass className={icon} />, tone: 'bg-amber-100 text-amber-800' },
   PRICING: { label: 'Prices', icon: <Tags className={icon} />, tone: 'bg-violet-50 text-violet-700' },
+  // 0.2.0 part 5-10: a blog post told to its readers, a guide past its review age (to its owner)
+  BLOG: { label: 'Blog', icon: <BookOpen className={icon} />, tone: 'bg-emerald-50 text-emerald-700' },
 };
 
 /** A link the service gave that is a path inside this app; anything else is not followed. */

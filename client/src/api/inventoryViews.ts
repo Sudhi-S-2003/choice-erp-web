@@ -298,7 +298,8 @@ export const toDamageLog = (d: ApiDamageRow, lookups: OrderLookups = {}): Damage
 export function toStockDoc(d: ApiStockDoc): StockDocView {
   const base = {
     id: d.id,
-    docNo: d.docNo,
+    docNo: d.docNo ?? null,
+    origin: d.origin ?? null,
     kind: d.kind,
     kindLabel: d.kindLabel,
     source: d.source,
@@ -374,7 +375,8 @@ export function toTransferView(t: ApiTransferListItem | ApiTransfer, lookups: Or
       batch: { id: l.batchId, itemId: l.itemId, godownId: t.fromGodownId, batchNumber: l.batchNumber, lot: l.lot ?? undefined, expiryDate: l.expiryDate, qtyPhysical: 0, qtyReservedInProgress: 0, qtyQuarantinedDamaged: 0 },
     };
   });
-  const ewb = one?.ewayBill;
+  // The transfer's e-Way Bill, compliance's (0.2.0 D2-52, D5): on the list row and on the one transfer alike
+  const ewb = (one ?? t).ewayBill;
   return {
     id: t.id,
     challanNo: t.challanNo,
@@ -384,8 +386,8 @@ export function toTransferView(t: ApiTransferListItem | ApiTransfer, lookups: Or
     totalValue: t.totalValue ?? 0,
     notes: one?.notes ?? null,
     status: t.status,
-    // Part B (the vehicle) is filled when the bill is generated
-    ewayBill: ewb ? { ...ewb, docType: 'CHL', docNo: t.challanNo, fromGodownId: t.fromGodownId, partBUpdatedAt: ewb.generatedAt } : null,
+    // PENDING until compliance answers; an answer from before 9e named no status: its number was issued
+    ewayBill: ewb ? { ewayBillId: ewb.ewayBillId ?? null, ewbNo: ewb.ewbNo ?? null, status: ewb.status ?? (ewb.ewbNo ? 'ACTIVE' : 'PENDING'), docNo: ewb.docNo ?? t.challanNo, generatedAt: ewb.generatedAt ?? null, validUpto: ewb.validUpto ?? null, vehicleNo: ewb.vehicleNo ?? null } : null,
     createdBy: t.createdBy,
     createdAt: t.createdAt,
     receivedBy: t.receivedBy ?? null,
@@ -435,7 +437,7 @@ const isWmLink = (v: string | null | undefined): v is WmLink => !!v && WM_LINKS.
 export const toReturnView = (r: ApiReturnInspection): ReturnView => ({
   id: r.id,
   creditNoteId: r.creditNoteId,
-  cnNo: r.cnNo,
+  cnNo: r.cnNo ?? null,
   customerId: r.customer.id,
   customer: r.customer,
   status: r.status,

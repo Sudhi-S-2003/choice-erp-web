@@ -135,17 +135,24 @@ describe('analytics', () => {
       notes: [],
       byOwner: null,
     });
-    answer(page(1, true));
-    await getReportPage({ reportId: 'MARGIN', from: '2026-11-01', to: '2026-11-17', marginBy: 'BRAND' }, 1, 100);
-    // A later page carries no totals, cards or notes: page 1's are kept
-    answer({ ...page(2, false), totals: null, summary: null, notes: null, byOwner: null, reconciliation: null });
-    const r = toReportView(await getReportPage({ reportId: 'MARGIN', from: '2026-11-01', to: '2026-11-17', marginBy: 'BRAND' }, 2, 100));
+    answer({ ...page(1, true), nextCursor: 'c1' });
+    const first = toReportView(await getReportPage({ reportId: 'MARGIN', from: '2026-11-01', to: '2026-11-17', marginBy: 'BRAND' }, { limit: 100 }));
+    // A later page (0.2.0 step 2a-2: by cursor) carries no count, totals, cards or notes: the screen keeps page 1's
+    answer({ ...page(2, false), pagination: { limit: 100, totalItems: null }, nextCursor: null, totals: null, summary: null, notes: null, byOwner: null, reconciliation: null });
+    const r = toReportView(await getReportPage({ reportId: 'MARGIN', from: '2026-11-01', to: '2026-11-17', marginBy: 'BRAND' }, { cursor: 'c1', limit: 100, sortBy: 'margin', sortOrder: 'desc' }));
     expect(urlOf(0).searchParams.get('marginBy')).toBe('BRAND');
     expect(urlOf(0).searchParams.get('actorId')).toBeNull();
-    expect(urlOf(1).searchParams.get('page')).toBe('2');
+    // Page 1 sends neither a page nor a cursor; the later page its cursor only, with the sort
+    expect(urlOf(0).searchParams.has('page')).toBe(false);
+    expect(urlOf(0).searchParams.has('cursor')).toBe(false);
+    expect(urlOf(1).searchParams.get('cursor')).toBe('c1');
+    expect(urlOf(1).searchParams.has('page')).toBe(false);
+    expect(urlOf(1).searchParams.get('sortBy')).toBe('margin');
+    expect(urlOf(1).searchParams.get('sortOrder')).toBe('desc');
+    expect(first).toMatchObject({ totalRows: 101, nextCursor: 'c1', headIncluded: true, totals: { margin: 3 } });
     expect(r.rows).toHaveLength(1);
-    expect(r).toMatchObject({ totalRows: 101, more: false, totals: { margin: 3 } });
-    expect(r.summary[0]).not.toHaveProperty('hint');
+    expect(r).toMatchObject({ totalRows: null, nextCursor: null, headIncluded: false });
+    expect(first.summary[0]).not.toHaveProperty('hint');
   });
 
   it('a CSV comes back as the bytes sent, BOM included, with the server name', async () => {
@@ -162,11 +169,15 @@ describe('analytics', () => {
   it('the activity log keeps page 1 totals and falls back for an unknown area or role', async () => {
     const entry = (id: string, area: string) => ({ id, at: '2026-11-12T12:31:42.724Z', action: 'X', label: 'X', area, detail: '', user: { id: 'u', name: 'U', role: null }, order: null, customer: null, trip: null, receipt: null, batch: null, closing: null, supplier: null, doc: { kind: null, id: 'd', no: 'D-1' }, vehicle: null, fromTrip: null, statusFrom: null, statusTo: 'BOGUS' });
     answer({ items: [entry('a', 'STAFF')], pagination: { totalItems: 1000, totalPages: 10, currentPage: 1, limit: 100, hasNextPage: true, hasPrevPage: false, totalCapped: true }, nextCursor: 'c1', total: 1000, totalCapped: true, byArea: { STAFF: 349, NOPE: 1 }, byAreaCapped: [] });
-    await getActivityPage({ q: ' order ' }, 1, 100);
-    answer({ items: [entry('a', 'STAFF'), entry('b', 'NEW_AREA')], pagination: { totalItems: 102, totalPages: 2, currentPage: 2, limit: 100, hasNextPage: false, hasPrevPage: true, totalCapped: false }, nextCursor: null, total: null, totalCapped: null, byArea: null, byAreaCapped: null });
-    const v = toActivityView(await getActivityPage({ q: ' order ' }, 2, 100));
+    const head = toActivityView(await getActivityPage({ q: ' order ' }, { limit: 100 }));
+    // A later page by cursor (0.2.0 step 2a-2) has no counts: the screen keeps page 1's
+    answer({ items: [entry('a', 'STAFF'), entry('b', 'NEW_AREA')], pagination: { limit: 100, totalItems: null }, nextCursor: null, total: null, totalCapped: null, byArea: null, byAreaCapped: null });
+    const v = toActivityView(await getActivityPage({ q: ' order ' }, { cursor: 'c1', limit: 100, sortOrder: 'desc' }));
     expect(urlOf(0).searchParams.get('q')).toBe('order');
-    expect(v).toMatchObject({ total: 1000, totalCapped: true, matched: 102, matchedCapped: false, more: false, byArea: { STAFF: 349 } });
+    expect(urlOf(1).searchParams.get('cursor')).toBe('c1');
+    expect(urlOf(1).searchParams.has('page')).toBe(false);
+    expect(head).toMatchObject({ total: 1000, totalCapped: true, matched: 1000, matchedCapped: true, nextCursor: 'c1', byArea: { STAFF: 349 } });
+    expect(v).toMatchObject({ total: null, matched: null, nextCursor: null, byArea: null });
     expect(v.rows[1].area).toBe('OTHER');
     expect(v.rows[0].statusTo).toBeNull();
     expect(v.rows[0].doc?.kind).toBeNull();
@@ -266,14 +277,14 @@ describe('Tally', () => {
       company: 'CTL',
       tallyCompany: 'CHOICE',
       mode: 'REAL',
-      health: { agent: true, agentVersion: '1.0.0', reachable: true, companyOpen: true, backup: false, paused: false },
+      health: { connector: true, connectorVersion: '1.0.0', reachable: true, companyOpen: true, backup: false, paused: false },
       counts: { SYNCED: 3, VERIFIED: 2 },
       lanes: { MASTER: 0, VOUCHER: 0 },
       needsPerson: [],
       queue: [],
       recent: [],
       differences: [],
-      nightly: [{ id: 'n', state: 'FAILED', at: '', compared: {}, vouchers: [], parties: [], items: [], verified: 0, newDifferences: 0, clean: false, failedReason: 'No agent connected.' }],
+      nightly: [{ id: 'n', state: 'FAILED', at: '', compared: {}, vouchers: [], parties: [], items: [], verified: 0, newDifferences: 0, clean: false, failedReason: 'No connector connected.' }],
       series: [],
       mapping: { voucherTypes: {}, ledgers: {}, tenderBanks: { UPI: 'bank-1' } },
       systemLedgers: null,
@@ -281,10 +292,10 @@ describe('Tally', () => {
     });
     expect(c.banner).toBeNull();
     expect(c.simulator).toBeNull();
-    expect(c.health.agentLabel).toBe('Connector connected (v1.0.0)');
+    expect(c.health.connectorLabel).toBe('Connector connected (v1.0.0)');
     expect(c.counts.QUEUED).toBe(0);
     expect(c.inTally).toEqual({ sent: 5, direct: null });
-    expect(c.nightly[0]).toMatchObject({ state: 'FAILED', failedReason: 'No agent connected.', compared: { voucherBuckets: null } });
+    expect(c.nightly[0]).toMatchObject({ state: 'FAILED', failedReason: 'No connector connected.', compared: { voucherBuckets: null } });
     expect(c.mapping.tenderBanks).toEqual({ UPI: 'bank-1' });
   });
 });

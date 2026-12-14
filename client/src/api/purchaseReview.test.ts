@@ -1,11 +1,10 @@
 // The purchase, management and staff fixes of the 19 Nov 2026 review (U5, U6, U7, U9, U10, U11): the one-page reads send
-// exactly what the services take, and the pure rules behind the forms, the payment confirmation, the receipt lookup and the
+// exactly what the services take, and the pure rules behind the forms, the payment confirmation and the
 // dashboard's capped list.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
 import { configureClient } from './client';
 import { findBills, getReorderListCounted, getSupplierLedgerPage, listIncomingPage, listSupplierPage, paymentReferenceProblem, searchSuppliers, type ApiSupplier } from './procurement';
-import { receiptSearches } from './receiptLookup';
 import { expectedLinesKey, linesFromExpected, paymentConfirmation, poFormOf, poSourceKey, type PoSource } from '../modules/purchase/purchaseRules';
 import { lowStockTitle } from '../modules/management/dashboardWords';
 
@@ -30,13 +29,19 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('one page at a time from the server (U5, U7, U10)', () => {
-  it("a supplier's ledger asks one page, newest first, and keeps the supplier and open bills that ride with it", async () => {
-    answer({ supplier, closingBalance: 146, buckets: [], openBills: [], items: [{ id: 'p1', date: '2026-11-18', kind: 'PAYMENT', ref: 'PAY-1', detail: 'bank', credit: 0, debit: 200, balance: 146, billId: null, paymentId: 'p1' }], pagination: meta(41) });
-    const page = await getSupplierLedgerPage('sup-6', { page: 2, limit: 25, sortOrder: 'desc' });
+  it("a supplier's ledger asks page 1 counted, then a later page by its cursor alone (no ageing or open bills on it)", async () => {
+    answer({ supplier, closingBalance: 146, buckets: [], openBills: [], items: [{ id: 'p1', date: '2026-11-18', kind: 'PAYMENT', ref: 'PAY-1', detail: 'bank', credit: 0, debit: 200, balance: 146, billId: null, paymentId: 'p1' }], pagination: meta(41), nextCursor: 'c2' });
+    const first = await getSupplierLedgerPage('sup-6', { limit: 25, sortOrder: 'desc' });
     expect(urlOf().pathname).toBe('/api/purchase/suppliers/sup-6/ledger');
-    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ page: '2', limit: '25', sortOrder: 'desc' });
-    expect(page.supplier.name).toBe('Malabar Spices');
-    expect(page.pagination.totalItems).toBe(41);
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ limit: '25', sortOrder: 'desc' });
+    expect(first.supplier.name).toBe('Malabar Spices');
+    expect(first.pagination.totalItems).toBe(41);
+    expect(first.nextCursor).toBe('c2');
+    answer({ supplier, closingBalance: 146, buckets: null, openBills: null, items: [], pagination: { limit: 25, totalItems: null }, nextCursor: null });
+    const later = await getSupplierLedgerPage('sup-6', { cursor: 'c2', limit: 25, sortOrder: 'desc' });
+    expect(Object.fromEntries(urlOf(1).searchParams)).toEqual({ cursor: 'c2', limit: '25', sortOrder: 'desc' });
+    expect(later.buckets).toBeNull();
+    expect(later.pagination.totalItems).toBeNull();
   });
 
   it('the supplier list sends its search trimmed and never more than 100 a page; the picker asks 50 by name', async () => {
@@ -52,11 +57,14 @@ describe('one page at a time from the server (U5, U7, U10)', () => {
     expect(urlOf(2).searchParams.has('search')).toBe(false);
   });
 
-  it('supplier bills page with the status and the search the service filters on', async () => {
+  it('supplier bills page with the status and the search the service filters on: page 1 sends the sort, a later page its cursor', async () => {
     answer({ items: [], pagination: meta(0) });
-    await findBills({ page: 3, limit: 25, status: 'AWAITING_ACCEPTANCE', search: ' PB-0001 ' });
+    await findBills({ limit: 25, sortBy: 'billDate', sortOrder: 'desc', status: 'AWAITING_ACCEPTANCE', search: ' PB-0001 ' });
     expect(urlOf().pathname).toBe('/api/payables/bills');
-    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ page: '3', limit: '25', status: 'AWAITING_ACCEPTANCE', search: 'PB-0001' });
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ limit: '25', sortBy: 'billDate', sortOrder: 'desc', status: 'AWAITING_ACCEPTANCE', search: 'PB-0001' });
+    answer({ items: [], pagination: { limit: 25, totalItems: null }, nextCursor: null });
+    await findBills({ cursor: 'c3', limit: 25, sortBy: 'billDate', sortOrder: 'desc', status: 'AWAITING_ACCEPTANCE' });
+    expect(Object.fromEntries(urlOf(1).searchParams)).toEqual({ cursor: 'c3', limit: '25', sortBy: 'billDate', sortOrder: 'desc', status: 'AWAITING_ACCEPTANCE' });
   });
 
   it('the incoming invoices page by stage, and an uncounted page (NEW with a search) is read, not refused', async () => {
@@ -126,23 +134,6 @@ describe('forms start again only for a new record (U9)', () => {
     expect(expectedLinesKey(expected.map((e) => ({ ...e })))).toBe(expectedLinesKey(expected));
     expect(expectedLinesKey([{ ...expected[0], expectedQty: 3 }])).not.toBe(expectedLinesKey(expected));
     expect(linesFromExpected(expected)).toEqual({ 'pl-1': { qty: '4', rate: '103', gstRate: 5 } });
-  });
-});
-
-describe('one receipt by its id (U11)', () => {
-  it('searches its customer on the days round it, then the customer alone, then the days alone', () => {
-    // 18:40 UTC on 17 Nov is 00:10 on 18 Nov in India (P9: the business zone decides the day): the days round 18 Nov
-    const s = receiptSearches({ id: 'r1', customerId: 'c1', at: '2026-11-17T18:40:00.000Z' });
-    expect(s).toEqual([
-      { limit: 100, sortBy: 'createdAt', sortOrder: 'desc', customerId: 'c1', from: '2026-11-17', to: '2026-11-19' },
-      { limit: 100, sortBy: 'createdAt', sortOrder: 'desc', customerId: 'c1' },
-      { limit: 100, sortBy: 'createdAt', sortOrder: 'desc', from: '2026-11-17', to: '2026-11-19' },
-    ]);
-  });
-
-  it('takes a business date as well as a time, and falls back to the newest page when nothing narrows it', () => {
-    expect(receiptSearches({ id: 'r1', at: '2026-11-17' })).toEqual([{ limit: 100, sortBy: 'createdAt', sortOrder: 'desc', from: '2026-11-16', to: '2026-11-18' }]);
-    expect(receiptSearches({ id: 'r1', at: 'not a date' })).toEqual([{ limit: 100, sortBy: 'createdAt', sortOrder: 'desc' }]);
   });
 });
 

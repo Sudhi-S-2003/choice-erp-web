@@ -9,6 +9,7 @@ import { DetailRow, PageHeader } from '../components/ui';
 import { formatInstant } from '../lib/time';
 import { companyName } from './companies';
 import { screensFor } from './screens';
+import { keyHint } from '../keyboard/keys';
 
 export function RealHome() {
   const me = useSession((s) => s.me);
@@ -55,7 +56,7 @@ export function RealHome() {
         <DetailRow label="Access renews">{accessExpiresAt ? `Before ${formatInstant(accessExpiresAt)}, on its own` : 'When needed, on its own'}</DetailRow>
       </section>
       <p className="mt-4 text-sm text-slate-500">
-        <kbd className="kbd">Alt+G</kbd> finds any screen or command. <kbd className="kbd">F1</kbd> shows the keys for the screen you are on.
+        <kbd className="kbd">{keyHint('goTo')}</kbd> finds any screen or command. <kbd className="kbd">F1</kbd> shows the keys for the screen you are on.
       </p>
     </>
   );

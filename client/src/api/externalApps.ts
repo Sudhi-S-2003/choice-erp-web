@@ -20,6 +20,8 @@ const AppSchema = z.object({
   status: z.string(),
   permissions: z.array(z.string()),
   activeKeys: z.number(),
+  /** 0.2.0 step 3-4: when each active key was added, oldest first (the key's age; two after a rotate-key until the old one is retired). */
+  activeKeysAddedAt: z.array(z.string()).optional(),
   lastTokenAt: text,
   lastIp: text,
   /** Refused for a while after too many bad requests. */
@@ -45,3 +47,9 @@ export const disableExternalApp = (id: string) => post(pathOf(ENDPOINTS.external
 export const enableExternalApp = (id: string) => post(pathOf(ENDPOINTS.externalClients.enable, { id }));
 export const endExternalAppSignIns = (id: string) => post(pathOf(ENDPOINTS.externalClients.revokeTokens, { id }));
 export const retireExternalAppKey = (id: string, kid: string) => post(pathOf(ENDPOINTS.externalClients.retireKey, { id, kid }));
+/**
+ * PATCH /auth/external-clients/:id (0.2.0 piece 9d): the app's name and its books, either or both; its keys, type and status are
+ * unchanged. A book added must be one the admin works in (403 COMPANY_NOT_ALLOWED); a book removed ends its open sign-ins.
+ */
+export const updateExternalApp = (id: string, body: { name?: string; companies?: string[] }) =>
+  request(pathOf(ENDPOINTS.externalClients.one, { id }), { method: 'PATCH', body, schema: AppDetailSchema });

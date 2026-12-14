@@ -10,7 +10,12 @@ describe('screens by permission', () => {
     expect(screensFor(new Set(['staff:crew_view'])).map((s) => s.key)).not.toContain('staff');
     expect(screensFor(new Set(['admin:users:manage'])).map((s) => s.key)).toContain('staff');
     expect(screensFor(new Set(['admin:users:manage'])).map((s) => s.key)).not.toContain('roles');
-    expect(screensFor(new Set(['*'])).map((s) => s.key)).toEqual(['home', 'staff', 'roles', 'notifications', 'account', 'shortcuts', 'guides']);
+    // 0.2.0 part 8: the staff records' lists follow the same permission as Staff
+    expect(screensFor(new Set(['admin:users:manage'])).map((s) => s.key)).toEqual(expect.arrayContaining(['designations', 'leavingReasons']));
+    // 0.2.0 part 3: staff groups are managed with staff:group_manage alone; crew view (every role) only picks them
+    expect(screensFor(new Set(['staff:group_manage'])).map((s) => s.key)).toContain('staffGroups');
+    expect(screensFor(new Set(['staff:crew_view', 'admin:users:manage'])).map((s) => s.key)).not.toContain('staffGroups');
+    expect(screensFor(new Set(['*'])).map((s) => s.key)).toEqual(['home', 'staff', 'roles', 'designations', 'leavingReasons', 'staffGroups', 'notifications', 'account', 'shortcuts', 'guides']);
   });
   it('finds the screen a path belongs to', () => {
     expect(screenOf('/notifications')?.key).toBe('notifications');

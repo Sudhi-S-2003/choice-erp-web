@@ -1,12 +1,12 @@
 // The reader page's own pieces (contract sections 10 and 11 D, C): the thin reading progress bar, the page title in the browser
 // tab, "Was this guide helpful?", a series' previous and next links, and the related guides.
 import { ArrowLeft, ArrowRight, Check, ThumbsDown, ThumbsUp } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { FEEDBACK_NOTE_MAX, guideRefusal, type ApiGuide, type ApiGuideRow } from '../../api/blogs';
 import { Button, cx } from '../../components/ui';
 import { TextArea } from '../../components/TextArea';
-import { useGuideActions, useGuideList } from '../../hooks/useGuides';
+import { useGuideActions, useGuideList, useRelatedGuides } from '../../hooks/useGuides';
 import { guidePath } from './guideParts';
 
 /** How far through the article the reader is, 0 to 1: its top at the top of the window is 0, its end at the bottom is 1. */
@@ -14,40 +14,6 @@ export function readingProgress(top: number, height: number, viewport: number): 
   const span = height - viewport;
   if (span <= 0) return top <= 0 ? 1 : 0;
   return Math.min(1, Math.max(0, -top / span));
-}
-
-/**
- * A thin bar under the top bar that fills as the guide is read. It follows the scroll by writing its own width (one frame at a
- * time), so scrolling re-renders nothing.
- */
-export function ReadingProgress({ target }: { target: React.RefObject<HTMLElement | null> }) {
-  const bar = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    let frame = 0;
-    const draw = () => {
-      frame = 0;
-      const el = target.current;
-      if (!el || !bar.current) return;
-      const r = el.getBoundingClientRect();
-      bar.current.style.transform = `scaleX(${readingProgress(r.top, r.height, window.innerHeight)})`;
-    };
-    const ask = () => {
-      if (!frame) frame = requestAnimationFrame(draw);
-    };
-    draw();
-    window.addEventListener('scroll', ask, { passive: true });
-    window.addEventListener('resize', ask);
-    return () => {
-      window.removeEventListener('scroll', ask);
-      window.removeEventListener('resize', ask);
-      if (frame) cancelAnimationFrame(frame);
-    };
-  }, [target]);
-  return (
-    <div className="no-print pointer-events-none fixed inset-x-0 top-[var(--app-top,56px)] z-20 h-0.5 bg-transparent" aria-hidden="true">
-      <div ref={bar} className="h-full origin-left scale-x-0 bg-brand-500" />
-    </div>
-  );
 }
 
 /** The browser tab says the guide's title while it is open, and what it said before after. */
@@ -163,15 +129,32 @@ export function SeriesLinks({ previous, next }: { previous?: { slug: string; tit
   );
 }
 
-/** Up to 3 of the newest other posts on the same subject (its first tag) or else of its category, from the list route (4 rows, this one left out). */
+/** Up to 3 of the newest other posts of its category, from the list route (4 rows, this one left out): an untagged post's related posts. */
 export function relatedOf(rows: readonly ApiGuideRow[], slug: string): ApiGuideRow[] {
   return rows.filter((r) => r.slug !== slug).slice(0, 3);
 }
 
-export function RelatedGuides({ kind, tag, slug }: { kind: string | null; tag: string | null; slug: string }) {
-  const filters = useMemo(() => (tag ? { tags: [tag] } : kind ? { kind } : {}), [kind, tag]);
+/**
+ * Related posts: a tagged post's come from the service (0.2.0 part 5-8e: up to 5 the reader may read, the most tags in common
+ * first); an untagged post shows the newest of its category, as before.
+ */
+export function RelatedGuides({ kind, tagged, slug }: { kind: string | null; tagged: boolean; slug: string }) {
+  return tagged ? <SharedTagGuides slug={slug} /> : <SameKindGuides kind={kind} slug={slug} />;
+}
+
+function SharedTagGuides({ slug }: { slug: string }) {
+  const { data } = useRelatedGuides(slug, true);
+  return <RelatedList related={data ?? []} />;
+}
+
+function SameKindGuides({ kind, slug }: { kind: string | null; slug: string }) {
+  const filters = useMemo(() => (kind ? { kind } : {}), [kind]);
   const { data } = useGuideList(filters, 4);
   const related = useMemo(() => relatedOf(data?.pages[0]?.items ?? [], slug), [data, slug]);
+  return <RelatedList related={related} />;
+}
+
+function RelatedList({ related }: { related: readonly ApiGuideRow[] }) {
   if (!related.length) return null;
   return (
     <section className="no-print max-w-[70ch]" aria-labelledby="related-guides">

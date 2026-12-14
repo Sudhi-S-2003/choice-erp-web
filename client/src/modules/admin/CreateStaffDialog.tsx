@@ -2,25 +2,32 @@
 // supervisor lacks is listed but cannot be chosen, with the reason, and only the supervisor's own books are offered (the API
 // refuses anything else with CANNOT_GRANT anyway). Roles are searched on the server as you type (RolePicker.tsx), never read
 // whole. The temporary password is shown once, here, and kept nowhere.
+// 0.2.0 part 8 (staff records): e-mail and phone are optional (unique when set; an e-mailed code needs an e-mail), the phone is
+// any spelling of a 10-digit mobile, and the record gains the staff number, the designation (a job title, never a grant), the
+// joining date (it may be years back) and "contact via", a colleague whose phone reaches someone with none. The licence
+// fields show only when a chosen role drives trips (holds trip:drive by name; STAFF-RECORDS.md section 6). A refusal that
+// belongs to a field (INVALID_PHONE, PHONE_TAKEN, EMAIL_TAKEN, ...) shows on that field.
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import type { ApiError } from '../../api/errors';
 import { staffApi, type Created } from '../../api/staff';
+import { DESK_BY_NAME } from '../../auth/deskAccess';
 import { useSession } from '../../auth/session';
 import { Dialog } from '../../components/Dialog';
 import { DateField } from '../../components/DateField';
+import { StaffPicker } from '../../components/StaffPicker';
 import { Button, ButtonKey, Field, ErrorBox, Select } from '../../components/ui';
 import { cleanLicenceNo, LICENCE_HELP, licenceChip, licenceNoOk } from '../../domain/licence';
+import { cleanEmployeeCode, EMPLOYEE_CODE_HELP, EMPLOYEE_CODE_RULE, PHONE_HELP, PHONE_HINT, readPhone, USERNAME_HELP, USERNAME_RULE } from '../../domain/staffRecord';
 import { useKeys } from '../../keyboard/useKeys';
 import { companyName } from '../../real/companies';
 import { onFormEnter } from '../auth/fields';
 import { RolesField, useRoleChoice } from './RolePicker';
+import { StaffListPicker } from './StaffListPicker';
 import { refreshStaff } from './staffCache';
 import { TemporaryPasswordDialog } from './TemporaryPasswordDialog';
-import { withStaffWords } from './words';
+import { fieldProblem, formProblem, withStaffWords } from './words';
 
-export const USERNAME_RULE = /^[a-z0-9][a-z0-9._-]{2,49}$/;
-export const PHONE_RULE = /^[0-9+\- ]{6,20}$/;
 const EMAIL_RULE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface Props {
@@ -43,29 +50,37 @@ function CreateForm({ onClose, onCreated }: Omit<Props, 'open'>) {
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [employeeCode, setEmployeeCode] = useState('');
+  const [designationId, setDesignationId] = useState('');
+  const [joinedOn, setJoinedOn] = useState('');
+  const [contactViaUserId, setContactViaUserId] = useState('');
   const [licenceNo, setLicenceNo] = useState('');
   const [licenceExpiry, setLicenceExpiry] = useState('');
-  const { chosen, names: roleNames, add: addRole, remove: removeRole } = useRoleChoice();
+  const { chosen, names: roleNames, add: addRole, remove: removeRole, holds } = useRoleChoice();
   const [primary, setPrimary] = useState('');
   const [books, setBooks] = useState<string[]>(activeCompany ? [activeCompany] : []);
   const [sendInvite, setSendInvite] = useState(false);
   const [tried, setTried] = useState(false);
   const [created, setCreated] = useState<Created | null>(null);
   const fieldId = useId();
+  // A driver keeps a licence on record (trip:drive by name); a helper does not
+  const drives = holds(DESK_BY_NAME.drives);
 
-  const dirty = !!(fullName || username || email || phone || licenceNo || licenceExpiry || chosen.length);
+  const dirty = !!(fullName || username || email || phone || employeeCode || designationId || joinedOn || contactViaUserId || licenceNo || licenceExpiry || chosen.length);
 
   const problems = useMemo(() => {
     const p: Record<string, string> = {};
     if (!fullName.trim()) p.fullName = 'Enter the full name.';
-    if (!USERNAME_RULE.test(username.trim().toLowerCase())) p.username = '3 to 50 letters, digits, dots, dashes or underscores, starting with a letter or digit.';
-    if (!EMAIL_RULE.test(email.trim())) p.email = 'Enter a valid e-mail address.';
-    if (phone.trim() && !PHONE_RULE.test(phone.trim())) p.phone = '6 to 20 digits; spaces, + and - are fine.';
-    if (!licenceNoOk(licenceNo)) p.licenceNo = LICENCE_HELP;
+    if (!USERNAME_RULE.test(username.trim().toLowerCase())) p.username = USERNAME_HELP;
+    if (email.trim() && !EMAIL_RULE.test(email.trim())) p.email = 'Enter a valid e-mail address, or leave it empty.';
+    if (sendInvite && !email.trim()) p.email = 'An e-mailed code needs an e-mail address.';
+    if (readPhone(phone) === null) p.phone = PHONE_HELP;
+    if (employeeCode.trim() && !EMPLOYEE_CODE_RULE.test(cleanEmployeeCode(employeeCode))) p.employeeCode = EMPLOYEE_CODE_HELP;
+    if (drives && !licenceNoOk(licenceNo)) p.licenceNo = LICENCE_HELP;
     if (!chosen.length) p.roles = 'Choose at least one role.';
     if (!books.length) p.books = 'Choose at least one book.';
     return p;
-  }, [fullName, username, email, phone, licenceNo, chosen, books]);
+  }, [fullName, username, email, sendInvite, phone, employeeCode, drives, licenceNo, chosen, books]);
 
   // The answer carries the temporary password: the mutation keeps no copy once it is done with (gcTime 0, reset on close)
   const create = useMutation({
@@ -74,14 +89,19 @@ function CreateForm({ onClose, onCreated }: Omit<Props, 'open'>) {
       staffApi.create({
         fullName: fullName.trim(),
         username: username.trim().toLowerCase(),
-        email: email.trim().toLowerCase(),
+        email: email.trim().toLowerCase() || undefined,
         phone: phone.trim() || undefined,
+        joinedOn: joinedOn || undefined,
+        employeeCode: cleanEmployeeCode(employeeCode) || undefined,
+        designationId: designationId || undefined,
+        contactViaUserId: contactViaUserId || undefined,
         roles: chosen,
         primaryRole: primary && chosen.includes(primary) ? primary : chosen[0],
         companies: books,
-        licenceNo: cleanLicenceNo(licenceNo) || undefined,
-        licenceExpiry: licenceExpiry || undefined,
-        sendInvite: sendInvite || undefined,
+        // Only for a driver: a helper's form never sends a licence
+        licenceNo: drives ? cleanLicenceNo(licenceNo) || undefined : undefined,
+        licenceExpiry: drives ? licenceExpiry || undefined : undefined,
+        sendInvite: (sendInvite && !!email.trim()) || undefined,
       }),
     onSuccess: (result) => {
       // The Staff list, the roles' people counts and the desks' staff pickers all gain the person
@@ -121,8 +141,11 @@ function CreateForm({ onClose, onCreated }: Omit<Props, 'open'>) {
     );
   }
 
+  // A refusal that belongs to a field shows there; anything else in the box under the form
+  const failed = create.error ? withStaffWords(create.error as ApiError) : null;
+  const onField = (field: Parameters<typeof fieldProblem>[1]) => fieldProblem(failed, field);
   const show = (field: string) => (tried ? problems[field] : undefined);
-  const error = create.error ? withStaffWords(create.error as ApiError) : null;
+  const formError = formProblem(failed);
 
   return (
     <Dialog
@@ -148,20 +171,26 @@ function CreateForm({ onClose, onCreated }: Omit<Props, 'open'>) {
         <Field label="Full name" problem={show('fullName')}>
           <input className="input" value={fullName} maxLength={100} onChange={(e) => setFullName(e.target.value)} data-autofocus autoComplete="off" />
         </Field>
-        <Field label="Username" problem={show('username')} hint="They sign in with this. It can't be changed later.">
+        <Field label="Username" problem={show('username') ?? onField('username')} hint="They sign in with this. It can't be changed later.">
           <input className="input font-mono" value={username} maxLength={50} onChange={(e) => setUsername(e.target.value.toLowerCase())} autoComplete="off" spellCheck={false} />
         </Field>
-        <Field label="E-mail" problem={show('email')}>
+        <Field label="E-mail (optional)" problem={show('email') ?? onField('email')}>
           <input className="input" type="email" value={email} maxLength={254} onChange={(e) => setEmail(e.target.value)} autoComplete="off" />
         </Field>
-        <Field label="Phone (optional)" problem={show('phone')}>
-          <input className="input" inputMode="tel" value={phone} maxLength={20} onChange={(e) => setPhone(e.target.value)} autoComplete="off" />
+        <Field label="Phone (optional)" problem={show('phone') ?? onField('phone')} hint={PHONE_HINT}>
+          <input className="input" inputMode="tel" value={phone} maxLength={25} onChange={(e) => setPhone(e.target.value)} autoComplete="off" />
         </Field>
-        <Field label="Driving licence number (drivers)" problem={show('licenceNo')}>
-          <input className="input font-mono uppercase" value={licenceNo} maxLength={25} onChange={(e) => setLicenceNo(e.target.value)} autoComplete="off" spellCheck={false} />
+        <Field label="Staff no. (optional)" problem={show('employeeCode') ?? onField('employeeCode')} hint="The company's own staff number.">
+          <input className="input font-mono uppercase" value={employeeCode} maxLength={30} onChange={(e) => setEmployeeCode(e.target.value)} autoComplete="off" spellCheck={false} />
         </Field>
-        <Field label="Licence good until (its last day)" hint={licenceChip(licenceExpiry)?.text} htmlFor={`${fieldId}-licence`}>
-          <DateField id={`${fieldId}-licence`} value={licenceExpiry} onChange={setLicenceExpiry} clearable />
+        <Field label="Designation (optional)" htmlFor={`${fieldId}-designation`} problem={onField('designation')} hint="The job title. It never changes what they may do.">
+          <StaffListPicker id={`${fieldId}-designation`} kind="designations" value={designationId} onChange={setDesignationId} none="No designation" placeholder="Choose a designation" />
+        </Field>
+        <Field label="Joined the company on (optional)" htmlFor={`${fieldId}-joined`} problem={onField('joinedOn')} hint="May be years before this account.">
+          <DateField id={`${fieldId}-joined`} value={joinedOn} onChange={setJoinedOn} clearable />
+        </Field>
+        <Field label="Contact via (optional)" htmlFor={`${fieldId}-contact`} problem={onField('contactVia')} hint="For someone with no phone: the colleague whose phone reaches them.">
+          <StaffPicker id={`${fieldId}-contact`} value={contactViaUserId} onChange={setContactViaUserId} none="Nobody" placeholder="Choose a colleague" />
         </Field>
 
         <div className="sm:col-span-2">
@@ -208,17 +237,29 @@ function CreateForm({ onClose, onCreated }: Omit<Props, 'open'>) {
           {show('books') && <p className="mt-1 text-xs text-rose-700">{show('books')}</p>}
         </fieldset>
 
+        {/* A driver's licence: only when a chosen role drives trips (a helper has none) */}
+        {drives && (
+          <>
+            <Field label="Driving licence number" problem={show('licenceNo')}>
+              <input className="input font-mono uppercase" value={licenceNo} maxLength={25} onChange={(e) => setLicenceNo(e.target.value)} autoComplete="off" spellCheck={false} />
+            </Field>
+            <Field label="Licence good until (its last day)" hint={licenceChip(licenceExpiry)?.text} htmlFor={`${fieldId}-licence`}>
+              <DateField id={`${fieldId}-licence`} value={licenceExpiry} onChange={setLicenceExpiry} clearable />
+            </Field>
+          </>
+        )}
+
         <label className="flex items-start gap-2 text-sm sm:col-span-2">
           <input type="checkbox" className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600" checked={sendInvite} onChange={(e) => setSendInvite(e.target.checked)} />
           <span>
             E-mail them a code to set their own password, instead of a temporary password
-            <span className="block text-xs text-slate-500">The code works for 72 hours. If the e-mail can't be sent, the account is still created.</span>
+            <span className="block text-xs text-slate-500">Needs an e-mail address. The code works for 72 hours. If the e-mail can't be sent, the account is still created.</span>
           </span>
         </label>
 
-        {error && (
+        {formError && (
           <div className="sm:col-span-2">
-            <ErrorBox error={error} />
+            <ErrorBox error={formError} />
           </div>
         )}
       </form>

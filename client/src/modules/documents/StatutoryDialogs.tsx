@@ -16,6 +16,8 @@ import type { ApiEInvoiceDetail, ApiEwayDetail, ApiEwayRow } from '../../api/com
 import { ROUTES, type RouteKey } from '../../auth/routes.generated';
 import { useSession } from '../../auth/session';
 import { LoadFailed } from '../../components/messages';
+import { DocNo } from '../../components/DocNo';
+import { HistoryPanel } from '../../components/HistoryPanel';
 import { Badge, Button, MappedBadge, Menu, Modal, NumberInput, OFFLINE_PAUSED_TITLE, Select, TextArea, cx, type MenuItem, type StatusLook } from '../../components/ui';
 import {
   EINVOICE_CANCEL_REASONS,
@@ -35,15 +37,21 @@ import {
   vehicleProblem,
   type ReasonOption,
 } from '../../domain/statutory';
+import { confirmFinal, type FinalRequest } from '../../store/confirm';
 import { useActor } from '../../hooks/useActor';
 import { LIVE, useAction } from '../../hooks/useApi';
 import { invalidateLive } from '../../hooks/liveCache';
 import { saveFile } from '../../lib/csv';
 import { formatINR } from '../../lib/format';
 import { formatBusinessDate, formatInstant } from '../../lib/time';
+import { docNoText, hasNumber, namedDoc } from '../../lib/docNo';
 import { useWritesPaused } from '../../store/network';
 import { toast } from '../../store/toast';
+import { useDocumentFile } from '../../components/DocumentButton';
+import { einvoiceDoc, ewayBillDoc, invoiceDoc } from '../../lib/documentRefs';
 import { splitPhoneActions, type RankedAction } from '../billing/footerActions';
+import { TallyAlterNoteView } from '../../components/TallyRequestNote';
+import { offersEInvoiceCancel, PROVEN_IN_T0, stopTallyWords } from '../../domain/tallyRequest';
 
 const loadLive = () => import('../../api/billingLive');
 
@@ -62,9 +70,22 @@ export const EWAY_LOOK: Record<string, StatusLook> = {
   EXPIRED: { label: 'Expired', tone: 'slate' },
   CANCELLED: { label: 'Cancelled', tone: 'slate' },
 };
-export const DOC_TYPE_LABEL: Record<string, string> = { INV: 'Tax invoice', CRN: 'Credit note' };
+/** A bill of supply needs no IRN for its own reason (D2-52, piece 9e): its status says so, from the server's flag. */
+export const einvoiceLookOf = (row: { billOfSupply?: boolean | null }): Record<string, StatusLook> =>
+  row.billOfSupply ? { ...EINVOICE_LOOK, NOT_APPLICABLE: { label: 'Not needed (bill of supply)', tone: 'slate' } } : EINVOICE_LOOK;
+export const DOC_TYPE_LABEL: Record<string, string> = { INV: 'Tax invoice', CRN: 'Credit note', CHL: 'Delivery challan' };
+/**
+ * A document's kind in words. An invoice is a Bill of Supply when compliance decided so (every line at 0% and no taxable
+ * charge, D2-52 piece 9e): its own flag on the row, never worked out here from the rates.
+ */
+export const docTypeLabel = (row: { docType?: string | null; billOfSupply?: boolean | null }): string =>
+  row.docType === 'INV' && row.billOfSupply ? 'Bill of Supply' : (DOC_TYPE_LABEL[row.docType ?? ''] ?? row.docType ?? 'invoice');
 
 /** May the person call this route (its permissions, from auth/routes.generated.ts)? */
+/** A Ship to or a godown in one line (0.2.0 D2-52): its name, address, place, pincode and GSTIN, those it has. */
+export const placeLine = (p: { name: string; address?: string | null; city?: string | null; pincode?: string | null; gstin?: string | null }): string =>
+  [p.name, p.address, [p.city, p.pincode].filter(Boolean).join(' '), p.gstin ? `GSTIN ${p.gstin}` : null].filter((x) => !!x && String(x).trim()).join(', ');
+
 export function useRouteCan() {
   const { allows } = useActor();
   // Stable while the session's permissions are (useActor memoises `allows`): safe in dependency lists
@@ -80,8 +101,6 @@ export async function saveDownload(get: () => Promise<{ blob: Blob; fileName: st
     toast.error(e as Error);
   }
 }
-
-const safeName = (s: string) => s.replace(/[^A-Za-z0-9-]+/g, '-');
 
 // ---------------------------------------------------------------- pieces
 
@@ -303,11 +322,11 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
   const cancel = useAction(async (a: { docId: string } & ReasonAnswer) => (await loadLive()).cancelEInvoice(a.docId, a), statutoryWords);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const files = useDocumentFile();
 
   const actions: FooterAction[] = [];
   let cancelWhy: string | null = null;
   if (e) {
-    const name = safeName(e.docNo);
     if ((e.status === 'PENDING_RETRY' || e.status === 'DEAD_LETTER') && can('POST /compliance/einvoices/:id/retry'))
       actions.push({
         key: 'retry',
@@ -318,7 +337,7 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
         icon: <RefreshCw className="h-4 w-4" />,
         busy: retry.isPending,
         busyLabel: 'Queuing…',
-        onSelect: () => retry.mutate(e.id, { onSuccess: () => (toast.info(`e-Invoice for ${e.docNo} queued to register again.`), done()) }),
+        onSelect: () => void confirmFinal({ ...statutoryRetryReview('einvoice', e.docNo, e.lastError), send: () => retry.mutateAsync(e.id, { onSuccess: () => (toast.info(`e-Invoice for ${docNoText(e.docNo)} queued to register again.`), done()) }) }),
       });
     if (e.irn && can('GET /compliance/einvoices/:id/pdf'))
       actions.push({
@@ -330,27 +349,30 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
         busyLabel: 'Downloading…',
         onSelect: () => {
           setBusy('pdf');
-          void saveDownload(async () => (await loadLive()).downloadEInvoicePdf(e.id), `EINV-${name}.pdf`).finally(() => setBusy(null));
+          void files.save(einvoiceDoc(e.id)).finally(() => setBusy(null));
         },
       });
     if (e.orderId && e.docType === 'INV' && can('GET /compliance/invoices/:id/pdf'))
       actions.push({
         key: 'invoice',
         rank: 3,
-        label: 'Tax invoice PDF',
+        label: e.billOfSupply ? 'Bill of Supply PDF' : 'Tax invoice PDF',
         icon: <Download className="h-4 w-4" />,
         busy: busy === 'invoice',
         busyLabel: 'Downloading…',
         onSelect: () => {
           setBusy('invoice');
-          void saveDownload(async () => (await loadLive()).downloadTaxInvoicePdf(e.orderId!), `${name}_Tax_Invoice.pdf`).finally(() => setBusy(null));
+          void files.save(invoiceDoc(e.orderId!, 'ALL')).finally(() => setBusy(null));
         },
       });
     if (e.orderId && onOpenOrder && can('GET /orders/:id')) actions.push({ key: 'order', rank: 4, label: 'Open the order', icon: <FileText className="h-4 w-4" />, onSelect: () => onOpenOrder(e.orderId!) });
-    if (can('POST /compliance/einvoices/:id/cancel') && e.status === 'GENERATED') {
+    // 0.2.0 piece 13a (T0): a credit note's IRN cancel stays hidden (the Credit Note voucher is not proven on the local Tally)
+    if (can('POST /compliance/einvoices/:id/cancel') && e.status === 'GENERATED' && offersEInvoiceCancel(e.docType)) {
       const w = einvoiceCancelWindow({ ...e, ewayBillLive: ewayBillIsLive(eway?.status) });
       if (w.open) actions.push({ key: 'cancel', rank: 9, danger: true, writes: true, variant: 'danger', label: 'Cancel IRN', icon: <Ban className="h-4 w-4" />, onSelect: () => setAsking(true) });
       else cancelWhy = w.why;
+    } else if (can('POST /compliance/einvoices/:id/cancel') && e.status === 'GENERATED' && e.docType === 'CRN') {
+      cancelWhy = "a credit note's IRN cancel isn't offered here yet, because its change in Tally is not proven. Ask the accountant.";
     }
   }
   const closesAt = e && e.status === 'GENERATED' ? einvoiceCancelWindow(e).closesAt : undefined;
@@ -363,11 +385,11 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
         size="lg"
         title={
           <span className="flex flex-wrap items-center gap-2">
-            <span>e-Invoice {e ? <span className="font-mono">{e.docNo}</span> : null}</span>
-            {e && <MappedBadge map={EINVOICE_LOOK} value={e.status} />}
+            <span className="inline-flex flex-wrap items-center gap-1.5">e-Invoice {e ? <DocNo no={e.docNo} origin={e.origin} /> : null}</span>
+            {e && <MappedBadge map={einvoiceLookOf(e)} value={e.status} />}
           </span>
         }
-        subtitle={e ? `${DOC_TYPE_LABEL[e.docType] ?? e.docType} of ${formatBusinessDate(e.invoiceDate)}${e.buyerName ? ` to ${e.buyerName}` : ''}` : undefined}
+        subtitle={e ? `${docTypeLabel(e)} of ${formatBusinessDate(e.invoiceDate)}${e.buyerName ? ` to ${e.buyerName}` : ''}` : undefined}
         footer={e ? <ActionFooter actions={actions} onClose={onClose} /> : undefined}
       >
         {error && !e ? (
@@ -378,8 +400,8 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
           <div className="space-y-3">
             {e.documentNotice && <Badge tone="amber">{e.documentNotice}</Badge>}
             <Section title="Invoice">
-              <Fact label="Number" mono>
-                {e.docNo}
+              <Fact label="Number">
+                <DocNo no={e.docNo} />
               </Fact>
               <Fact label="Invoice date">{formatBusinessDate(e.invoiceDate)}</Fact>
               <Fact label="Buyer">{e.buyerName ?? '—'}</Fact>
@@ -392,7 +414,20 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
                 </Fact>
               )}
               <Fact label="Place of supply">{e.placeOfSupply ? `${e.placeOfSupply}${e.isInterState ? ' (inter-state)' : ''}` : null}</Fact>
+              {/* 0.2.0 D2-52: the bill's Ship to (D8) and the godown the goods left from (D6), as issued */}
+              {e.shipTo && (
+                <Fact label="Ship to" wide>
+                  {placeLine(e.shipTo)}
+                </Fact>
+              )}
+              {e.dispatchFrom && (
+                <Fact label="Dispatched from" wide>
+                  {placeLine(e.dispatchFrom)}
+                </Fact>
+              )}
               <Fact label="Taxable value">{e.taxableValue != null ? formatINR(e.taxableValue) : null}</Fact>
+              {/* Freight is a taxed line at 18% (SAC 9965, D2-52): inside the taxable value and the tax above */}
+              {(e.freightValue ?? 0) > 0 && <Fact label="Of which freight (SAC 9965, 18%)">{formatINR(e.freightValue ?? 0)}</Fact>}
               <Fact label="Tax">{e.cgst != null || e.igst != null ? (e.igst ? `IGST ${formatINR(e.igst)}` : `CGST ${formatINR(e.cgst ?? 0)} · SGST ${formatINR(e.sgst ?? 0)}`) : null}</Fact>
               <Fact label="Invoice value">
                 <span className="font-semibold">{formatINR(e.invoiceValue)}</span>
@@ -413,7 +448,11 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
                 {e.signedQr && e.status === 'GENERATED' && <SignedQrImage value={e.signedQr} />}
               </div>
             ) : e.status === 'NOT_APPLICABLE' ? (
-              <p className="text-sm text-slate-600">The buyer has no GSTIN, so no IRN is due: the tax invoice is the document.</p>
+              <p className="text-sm text-slate-600">
+                {e.billOfSupply
+                  ? 'A Bill of Supply: every line is nil-rated and nothing on it is taxed, so no IRN is due. The bill of supply is the document.'
+                  : 'The buyer has no GSTIN, so no IRN is due: the tax invoice is the document.'}
+              </p>
             ) : (
               <Section title="Registration attempts" tone={e.status === 'DEAD_LETTER' ? 'rose' : 'amber'}>
                 <Fact label="Attempts">{String(e.attempts)}</Fact>
@@ -448,13 +487,16 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
                 )}
               </div>
             )}
+            <TallyAlterNoteView doc={e} />
             {cancelWhy && <Why>Cancel IRN is off: {cancelWhy}</Why>}
+            {/* 0.2.0 part 5-20b: its trail (compliance:einvoice_view); the rows carry no name, the panel names people by id */}
+            <HistoryPanel of={{ kind: 'einvoice', id: e.id }} className="rounded-xl border border-slate-200 p-3" />
           </div>
         )}
       </Modal>
       <ReasonDialog
         open={asking && !!e}
-        title={`Cancel the IRN of ${e?.docNo ?? ''}?`}
+        title={`Cancel the IRN of ${docNoText(e?.docNo)}?`}
         subtitle="The IRP cancels the IRN at once and this cannot be undone: the invoice number stays used, and a corrected invoice needs a new number."
         reasons={EINVOICE_CANCEL_REASONS}
         remarkRequired
@@ -467,8 +509,8 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
           cancel.mutate(
             { docId: e!.id, ...a },
             {
-              onSuccess: () => {
-                toast.success(`IRN of ${e!.docNo} cancelled.`);
+              onSuccess: (r) => {
+                toast.success(`IRN of ${docNoText(e!.docNo)} cancelled.${stopTallyWords(r.tallyAlter)}`);
                 setAsking(false);
                 done();
               },
@@ -530,6 +572,7 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
   const cancel = useAction(async (a: { docId: string } & ReasonAnswer) => (await loadLive()).cancelEwayBill(a.docId, a), statutoryWords);
   const [ask, setAsk] = useState<EwayAsk>(null);
   const [busy, setBusy] = useState(false);
+  const files = useDocumentFile();
   const [vehicleNo, setVehicleNo] = useState('');
   const [distance, setDistance] = useState('');
   // The vehicle and distance are filled as a form opens (in the handler), never by an effect watching the bill
@@ -553,12 +596,12 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
         icon: <RefreshCw className="h-4 w-4" />,
         busy: retry.isPending,
         busyLabel: 'Queuing…',
-        onSelect: () => retry.mutate(w.id, { onSuccess: () => (toast.info(`e-Way Bill for ${w.docNo} queued to generate again.`), done()) }),
+        onSelect: () => void confirmFinal({ ...statutoryRetryReview('eway', w.docNo, w.lastError), send: () => retry.mutateAsync(w.id, { onSuccess: () => (toast.info(`e-Way Bill for ${docNoText(w.docNo)} queued to generate again.`), done()) }) }),
       });
     if (updates) {
       const v = ewayVehicleState(w);
-      if (v.open) actions.push({ key: 'vehicle', rank: 2, writes: true, label: w.partB?.vehicleNo ? 'Change vehicle' : 'Add vehicle', icon: <Truck className="h-4 w-4" />, onSelect: () => openForm('vehicle') });
-      else if (w.status !== 'CANCELLED') offWhy.push(`Change vehicle: ${v.why}`);
+      if (v.open && PROVEN_IN_T0.ewayBillVehicle) actions.push({ key: 'vehicle', rank: 2, writes: true, label: w.partB?.vehicleNo ? 'Change vehicle' : 'Add vehicle', icon: <Truck className="h-4 w-4" />, onSelect: () => openForm('vehicle') });
+      else if (!v.open && w.status !== 'CANCELLED') offWhy.push(`Change vehicle: ${v.why}`);
       const x = ewayExtendWindow(w);
       if (x.open) actions.push({ key: 'extend', rank: 3, writes: true, label: 'Extend', icon: <CalendarClock className="h-4 w-4" />, onSelect: () => openForm('extend') });
       else if (w.status === 'ACTIVE' || w.status === 'EXPIRED') offWhy.push(`Extend: ${x.why}`);
@@ -573,11 +616,11 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
         busyLabel: 'Downloading…',
         onSelect: () => {
           setBusy(true);
-          void saveDownload(async () => (await loadLive()).downloadEwayBillPdf(w.id), `EWB-${w.ewbNo}.pdf`).finally(() => setBusy(false));
+          void files.save(ewayBillDoc(w.id)).finally(() => setBusy(false));
         },
       });
     if (w.orderId && onOpenOrder && can('GET /orders/:id')) actions.push({ key: 'order', rank: 5, label: 'Open the order', icon: <FileText className="h-4 w-4" />, onSelect: () => onOpenOrder(w.orderId!) });
-    if (updates && (w.status === 'ACTIVE' || w.status === 'PART_A')) {
+    if (updates && PROVEN_IN_T0.ewayBillCancel && (w.status === 'ACTIVE' || w.status === 'PART_A')) {
       const c = ewayCancelWindow(w);
       if (c.open) actions.push({ key: 'cancel', rank: 9, danger: true, writes: true, variant: 'danger', label: 'Cancel e-Way Bill', icon: <Ban className="h-4 w-4" />, onSelect: () => openForm('cancel') });
       else offWhy.push(`Cancel: ${c.why}`);
@@ -601,7 +644,7 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
             {w && <MappedBadge map={EWAY_LOOK} value={w.status} />}
           </span>
         }
-        subtitle={w ? `For ${DOC_TYPE_LABEL[w.docType ?? ''] ?? 'invoice'} ${w.docNo} of ${formatBusinessDate(w.invoiceDate)}` : undefined}
+        subtitle={w ? `For ${w.docTypeLabel ?? docTypeLabel(w)} ${docNoText(w.docNo)} of ${formatBusinessDate(w.invoiceDate)}${w.kind === 'TRANSFER' ? ' (godown transfer, for own use)' : ''}` : undefined}
         footer={w ? <ActionFooter actions={actions} onClose={onClose} /> : undefined}
       >
         {error && !w ? (
@@ -611,6 +654,7 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
         ) : (
           <div className="space-y-3">
             {w.documentNotice && <Badge tone="amber">{w.documentNotice}</Badge>}
+            {w.waitingFor && <Badge tone="amber">{ewayWaitsText(w.waitingFor)}</Badge>}
             <Section title="Validity">
               <Fact label="e-Way Bill no" mono>
                 {w.ewbNo ?? 'Not generated yet'}
@@ -620,20 +664,22 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
               <Fact label="Extensions">{w.extensionCount ? `${w.extensionCount}${w.lastExtendedAt ? `, last ${formatInstant(w.lastExtendedAt)}` : ''}${w.lastExtendReasonCode ? ` (${reasonLabel(EWB_EXTEND_REASONS, w.lastExtendReasonCode)})` : ''}` : null}</Fact>
             </Section>
             <Section title="Part A: the goods">
-              <Fact label="Buyer">{w.partA?.buyerName ?? '—'}</Fact>
-              <Fact label="Buyer GSTIN" mono>
+              <Fact label="Document">{w.docTypeLabel ?? docTypeLabel(w)}</Fact>
+              <Fact label={w.kind === 'TRANSFER' ? 'Recipient (own godown)' : 'Buyer'}>{w.partA?.buyerName ?? '—'}</Fact>
+              <Fact label={w.kind === 'TRANSFER' ? 'GSTIN (the same registration)' : 'Buyer GSTIN'} mono>
                 {w.partA?.buyerGstin ?? 'Unregistered'}
               </Fact>
-              <Fact label="From pincode" mono>
+              {/* 0.2.0 D2-52: from the dispatching godown (D6) to the Ship to (D8), or a transfer's receiving godown (D5) */}
+              <Fact label="Dispatch from pincode" mono>
                 {w.partA?.fromPincode}
               </Fact>
-              <Fact label="To pincode" mono>
+              <Fact label={w.kind === 'TRANSFER' ? 'Receiving godown pincode' : 'Deliver to pincode'} mono>
                 {w.partA?.toPincode}
               </Fact>
-              <Fact label="Distance">{w.partA?.distanceKm != null ? `${w.partA.distanceKm.toLocaleString('en-IN')} km` : null}</Fact>
-              <Fact label="Taxable value">{w.partA?.taxableValue != null ? formatINR(w.partA.taxableValue) : null}</Fact>
-              <Fact label="Tax">{w.partA?.taxAmount != null ? formatINR(w.partA.taxAmount) : null}</Fact>
-              <Fact label="Invoice value">{w.partA?.invoiceValue != null ? <span className="font-semibold">{formatINR(w.partA.invoiceValue)}</span> : null}</Fact>
+              <Fact label="Distance">{w.partA?.distanceKm != null ? `${w.partA.distanceKm.toLocaleString('en-IN')} km` : 'Not known: the portal works it out from the pincodes'}</Fact>
+              <Fact label={w.kind === 'TRANSFER' ? 'Value (at cost)' : 'Taxable value'}>{w.partA?.taxableValue != null ? formatINR(w.partA.taxableValue) : null}</Fact>
+              <Fact label="Tax">{w.kind === 'TRANSFER' ? 'None: a transfer within one registration' : w.partA?.taxAmount != null ? formatINR(w.partA.taxAmount) : null}</Fact>
+              <Fact label={w.kind === 'TRANSFER' ? 'Value of goods' : 'Invoice value'}>{w.partA?.invoiceValue != null ? <span className="font-semibold">{formatINR(w.partA.invoiceValue)}</span> : null}</Fact>
             </Section>
             <Section title="Part B: the vehicle">
               <Fact label="Vehicle" mono>
@@ -677,6 +723,7 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
                 </Fact>
               </Section>
             )}
+            <TallyAlterNoteView doc={w} />
             {offWhy.length > 0 && (
               <ul className="space-y-0.5">
                 {offWhy.map((t) => (
@@ -686,13 +733,15 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
                 ))}
               </ul>
             )}
+            {/* 0.2.0 part 5-20b: its trail (compliance:eway_bill_view); the rows carry no name, the panel names people by id */}
+            <HistoryPanel of={{ kind: 'ewayBill', id: w.id }} className="rounded-xl border border-slate-200 p-3" />
           </div>
         )}
       </Modal>
 
       <ReasonDialog
         open={ask === 'vehicle' && !!w}
-        title={`${w?.partB?.vehicleNo ? 'Change the vehicle' : 'Add the vehicle'} of ${w?.ewbNo ?? w?.docNo ?? ''}`}
+        title={`${w?.partB?.vehicleNo ? 'Change the vehicle' : 'Add the vehicle'} of ${w?.ewbNo ?? docNoText(w?.docNo)}`}
         subtitle={pending ? 'The bill has no number yet: the vehicle changes here and goes with the generation.' : 'Part B is updated on the e-Way Bill portal at once; the new vehicle carries the goods from now.'}
         reasons={EWB_VEHICLE_REASONS}
         remarkRequired={false}
@@ -703,7 +752,7 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
         ready={!vehicleWrong}
         onClose={() => setAsk(null)}
         onConfirm={(a) =>
-          vehicle.mutate({ docId: w!.id, vehicleNo, ...a }, { onSuccess: (r) => (toast.success(`Vehicle ${r.partB?.vehicleNo ?? vehicleNo} on ${r.ewbNo ?? r.docNo}.`), setAsk(null), done()) })
+          vehicle.mutate({ docId: w!.id, vehicleNo, ...a }, { onSuccess: (r) => (toast.success(`Vehicle ${r.partB?.vehicleNo ?? vehicleNo} on ${r.ewbNo ?? docNoText(r.docNo)}.${stopTallyWords(r.tallyAlter)}`), setAsk(null), done()) })
         }
       >
         <VehicleField value={vehicleNo} onChange={setVehicleNo} problem={vehicleNo ? vehicleWrong : null} />
@@ -724,7 +773,7 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
         onConfirm={(a) =>
           extend.mutate(
             { docId: w!.id, remainingDistanceKm: distanceKm, vehicleNo: vehicleNo.trim() && vehicleNo.trim() !== w!.partB?.vehicleNo ? vehicleNo : undefined, ...a },
-            { onSuccess: (r) => (toast.success(`${r.ewbNo ?? r.docNo} extended: ${validityText(r).toLowerCase()}.`), setAsk(null), done()) },
+            { onSuccess: (r) => (toast.success(`${r.ewbNo ?? docNoText(r.docNo)} extended: ${validityText(r).toLowerCase()}.`), setAsk(null), done()) },
           )
         }
       >
@@ -743,7 +792,7 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
         busyLabel="Cancelling…"
         busy={cancel.isPending}
         onClose={() => setAsk(null)}
-        onConfirm={(a) => cancel.mutate({ docId: w!.id, ...a }, { onSuccess: () => (toast.success(`e-Way Bill ${w!.ewbNo ?? ''} cancelled.`), setAsk(null), done()) })}
+        onConfirm={(a) => cancel.mutate({ docId: w!.id, ...a }, { onSuccess: (r) => (toast.success(`e-Way Bill ${w!.ewbNo ?? ''} cancelled.${stopTallyWords(r.tallyAlter)}`), setAsk(null), done()) })}
       />
     </>
   );
@@ -789,4 +838,28 @@ function DistanceField({ value, onChange, wrong }: { value: string; onChange: (v
       </p>
     </div>
   );
+}
+
+/** What an e-Way Bill waits for before it is generated (0.2.0 step 4-1, the server's waitingFor), in words. */
+export function ewayWaitsText(waitingFor: 'NUMBER' | 'IRN'): string {
+  return waitingFor === 'NUMBER' ? 'Waits for the invoice number from Tally, then is generated.' : 'Waits for the invoice IRN from the portal, then is generated.';
+}
+
+/**
+ * The review before a failed e-Invoice or e-Way Bill is tried again (D2-50; also StatutoryDocs.tsx). It goes to the
+ * government portal, not to Tally, and a registered IRN or e-Way Bill is only undone by cancelling it within 24 hours.
+ */
+export function statutoryRetryReview(kind: 'einvoice' | 'eway', docNo: string | null | undefined, lastError: string | null | undefined): FinalRequest {
+  const einvoice = kind === 'einvoice';
+  const doc = hasNumber(docNo) ? docNo : namedDoc('the invoice', null);
+  return {
+    title: einvoice ? `Register the e-Invoice for ${doc} again?` : `Generate the e-Way Bill for ${doc} again?`,
+    document: `${einvoice ? 'e-Invoice' : 'e-Way Bill'} for ${doc}`,
+    figures: [
+      { label: 'Does', value: einvoice ? 'Registers the invoice with the IRP' : 'Generates the e-Way Bill on the portal' },
+      ...(lastError ? [{ label: 'Last attempt', value: lastError }] : []),
+    ],
+    tally: false,
+    confirmLabel: einvoice ? 'Try registering again' : 'Try generating again',
+  };
 }

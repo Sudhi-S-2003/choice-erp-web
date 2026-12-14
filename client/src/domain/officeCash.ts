@@ -1,5 +1,6 @@
 // A4: the office cash book, cash to the MD, Contra, petty cash, banks and expense heads: the Contra labels and the
 // shapes the office-cash screen reads.
+import type { TallyRequestFields } from './tallyRequest';
 import type { BankAccount, ContraType, ContraVoucher, ExpenseHead, MdCashVoucher, OfficeCashEntry, PettyVoucher } from '../types';
 
 export const CONTRA_TYPE_LABEL: Record<ContraType, string> = { DEPOSIT: 'Cash deposited to bank', WITHDRAWAL: 'Cash withdrawn from bank', BANK_TO_BANK: 'Bank to bank' };
@@ -11,8 +12,11 @@ export interface OfficeCashRow extends OfficeCashEntry {
   byName: string;
 }
 
-/** Web 0.1.0: a reversed voucher (POST /office-cash/:id/reverse): who reversed it, when and why; null while it stands. */
-export interface VoucherReversal {
+/**
+ * Web 0.1.0: a reversed voucher (POST /office-cash/:id/reverse): who reversed it, when and why; null while it stands. 0.2.0
+ * piece 13a: with the reversal waiting for Tally (the request columns).
+ */
+export interface VoucherReversal extends TallyRequestFields {
   reversedBy?: string | null;
   reversedAt?: string | null;
   reversalReason?: string | null;

@@ -17,7 +17,8 @@
 //   (`sourceRequestId`: a replay returns the first result). Start and complete answer a replay with 409 TRIP_INVALID_STATE.
 //   No time from the phone is accepted: a delivery made offline is stamped when it syncs.
 import { z } from 'zod';
-import { download, request, type Query } from './client';
+import { request, type Query } from './client';
+import { ApiError } from './errors';
 import { ENDPOINTS, pathOf } from './endpoints';
 import { PageMetaSchema, pagedGet } from './paging';
 
@@ -122,6 +123,8 @@ const StopSchema = z.object({
   /** What the driver collects (0 on credit). */
   collectable: z.number(),
   invoiceNo: text,
+  /** The stop's invoiced moment (0.2.0 piece 13): invoiced is this, never the number, which may still be pending from Tally. */
+  invoicedAt: text,
   irn: text,
   ewbNo: text,
   /**
@@ -130,6 +133,16 @@ const StopSchema = z.object({
    */
   ewayBillNeeded: z.boolean().nullish(),
   ewayStatus: text,
+  /**
+   * 0.2.0 step 5-11b: an issued bill's id (for Extend), its validity, the end of its extend window, and whether it has expired
+   * (EXPIRED, or ACTIVE past its validity); and whether a release of this trip that did not finish invoiced the stop. Absent from
+   * an older service: then nothing is said.
+   */
+  ewayBillId: text,
+  ewayValidUpto: text,
+  ewayExtendableUntil: text,
+  ewayExpired: z.boolean().nullish(),
+  invoicedByEarlierAttempt: z.boolean().optional(),
   lines: z.array(LineSchema),
   pod: z
     .object({
@@ -187,8 +200,96 @@ export const TripDetailSchema = z.object({
 });
 export type ApiTripDetail = z.infer<typeof TripDetailSchema>;
 
-const TripListItemSchema = z.object({ tripId: z.string(), tripNumber: z.string(), status: z.enum(TRIP_STATUSES), createdAt: z.string() });
-const TripListPageSchema = z.object({ items: z.array(TripListItemSchema), pagination: PageMetaSchema });
+/**
+ * A stop as a board gives it (0.2.0 A6, logistics trip-board.ts): the order, its money and papers, and its lines counted, never the
+ * lines themselves (those are on GET /dispatch/trips/:id, read when one trip is opened).
+ */
+const BoardStopSchema = z.object({
+  stopId: z.string(),
+  orderId: z.string(),
+  orderNo: z.string(),
+  priority: z.number(),
+  /** Live stops only: PENDING, RECHECK or DELIVERED. */
+  status: z.enum(STOP_STATUSES),
+  customer: z.object({ id: z.string(), name: z.string() }),
+  paymentMode: z.enum(['CASH', 'UPI', 'CREDIT']),
+  grandTotal: z.number(),
+  extraCharges: z.number(),
+  collectable: z.number(),
+  invoiceNo: text,
+  invoicedAt: text,
+  irn: text,
+  ewbNo: text,
+  /** The dispatch board only (the gate's board leaves them out). */
+  ewayBillNeeded: z.boolean().nullish(),
+  ewayStatus: text,
+  /**
+   * 0.2.0 step 5-11b: an issued bill's id (for Extend), its validity, the end of its extend window, and whether it has expired
+   * (EXPIRED, or ACTIVE past its validity); and whether a release of this trip that did not finish invoiced the stop. Absent from
+   * an older service: then nothing is said.
+   */
+  ewayBillId: text,
+  ewayValidUpto: text,
+  ewayExtendableUntil: text,
+  ewayExpired: z.boolean().nullish(),
+  invoicedByEarlierAttempt: z.boolean().optional(),
+  /** The stop's lines and how many are ticked as loaded. */
+  loadProgress: z.object({ loaded: z.number(), total: z.number() }),
+  flaggedLines: z.number(),
+});
+export type ApiBoardStop = z.infer<typeof BoardStopSchema>;
+
+/** A trip on a board: the trip, its first 40 live stops (`stopsTruncated` past them, `stopCount` all of them) and the people's names. */
+const DispatchBoardTripSchema = TripDetailSchema.pick({
+  tripId: true,
+  tripNumber: true,
+  companyId: true,
+  status: true,
+  vehicle: true,
+  driverId: true,
+  routeName: true,
+  collectorId: true,
+  loadCheckedBy: true,
+  securityId: true,
+  loadCheckedAt: true,
+  releasedBy: true,
+  releasedAt: true,
+  startOdometer: true,
+  endOdometer: true,
+  totalDistance: true,
+  takenFromYard: true,
+  recordedYard: true,
+  parkedAtYard: true,
+  yardMismatch: true,
+  startedAt: true,
+  closedAt: true,
+  createdAt: true,
+  driverName: true,
+  collectorName: true,
+  securityName: true,
+  loadCheckedByName: true,
+  releasedByName: true,
+}).extend({
+  stopCount: z.number(),
+  stopsTruncated: z.boolean(),
+  stops: z.array(BoardStopSchema),
+});
+export type ApiBoardTrip = z.infer<typeof DispatchBoardTripSchema>;
+/** A board: at most 200 trips (`truncated` past them). */
+const TripBoardSchema = z.object({ items: z.array(DispatchBoardTripSchema), truncated: z.boolean() });
+export type ApiTripBoard = z.infer<typeof TripBoardSchema>;
+
+/** How many of the last closed trips the dispatch board shows beside the open ones (the service takes 0 to 20). */
+export const BOARD_CLOSED = 20;
+
+/**
+ * GET /dispatch/board (dispatch:manifest_assign or trip:read): every open trip with its stops summarised, and the last closed ones,
+ * in one answer (0.2.0 A6). It replaced reading every trip whole, one request a trip.
+ */
+export const getTripBoard = (signal?: AbortSignal) => request(ENDPOINTS.dispatch.board, { query: { closed: BOARD_CLOSED }, signal, schema: TripBoardSchema });
+
+/** GET /security/loading-board (dispatch:gate_check): the trips on the bay, loading first, each with its stops and their load counts. */
+export const getLoadingBoard = (signal?: AbortSignal) => request(ENDPOINTS.security.loadingBoard, { signal, schema: TripBoardSchema });
 
 /** POST /dispatch/trips: the stops are orders with their drop sequence (1 = first) and any delivery charge. */
 export interface CreateTripBody {
@@ -205,7 +306,8 @@ const ReleasedSchema = z.object({
   tripNumber: z.string(),
   vehicleReg: z.string(),
   status: z.string(),
-  generatedInvoices: z.array(z.object({ orderId: z.string(), invoiceNo: z.string(), irn: text, ewbNo: text, reused: z.boolean().optional() })),
+  // reused: a returned order kept its invoice; earlierAttempt: a release of this trip that did not finish invoiced it (0.2.0 step 5-11b)
+  generatedInvoices: z.array(z.object({ orderId: z.string(), invoiceNo: text, irn: text, ewbNo: text, reused: z.boolean().optional(), earlierAttempt: z.boolean().optional() })),
 });
 
 /** GET /dispatch/staging (dispatch:manifest_assign): urgent first, then the soonest wanted-by. */
@@ -215,8 +317,6 @@ export const getCounterPickups = (signal?: AbortSignal) =>
   everyPage((page) => request(ENDPOINTS.dispatch.counterPickups, { query: { page, limit: 100 }, signal, schema: StagingPageSchema }), 5);
 /** GET /dispatch/fleet: vehicles, drivers and collectors of both books (no query keys accepted). */
 export const getDispatchFleet = (signal?: AbortSignal) => request(ENDPOINTS.fleet.dispatchFleet, { signal, schema: DispatchFleetSchema });
-export const listTripIds = (params: Query = {}, signal?: AbortSignal) =>
-  everyPage((page) => request(ENDPOINTS.dispatch.trips, { query: { page, limit: 100, ...params }, signal, schema: TripListPageSchema }), 3);
 export const getTrip = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.dispatch.trip, byId(id)), { signal, schema: TripDetailSchema });
 export const createTrip = (body: CreateTripBody) => request(ENDPOINTS.dispatch.trips, { body, schema: CreatedTripSchema });
 /** LOAD_CHECKED → STAGED, minting each stop's invoice, IRN and e-Way Bill (no body). */
@@ -300,8 +400,9 @@ export async function getOverrideOptions(q: OverrideOptionsQuery, signal?: Abort
   return { ...trips, addable: addable.items, addablePagination: addable.pagination };
 }
 
-const StopAddedSchema = z.object({ tripNumber: z.string(), orderNo: z.string(), stop: z.number(), invoiceNo: text, ewbNo: text, irn: text, reused: z.boolean() });
-const StopMovedSchema = z.object({ orderNo: z.string(), fromTrip: z.string(), toTrip: z.string(), stop: z.number(), status: z.string() });
+// 0.2.0 piece 13a: ewayBillTallyAlter is REQUESTED when the e-Way Bill's Part B moved and the sale in Tally waits for its change
+const StopAddedSchema = z.object({ tripNumber: z.string(), orderNo: z.string(), stop: z.number(), invoiceNo: text, ewbNo: text, irn: text, reused: z.boolean(), ewayBillTallyAlter: text });
+const StopMovedSchema = z.object({ orderNo: z.string(), fromTrip: z.string(), toTrip: z.string(), stop: z.number(), status: z.string(), ewayBillTallyAlter: text });
 
 /**
  * POST /dispatch/trips/:id/add-stop: a verified order (or one returned to the depot) onto a trip on the road, released on
@@ -312,6 +413,13 @@ export const addStop = (tripId: string, body: { orderId: string; reason: string;
     body: { orderId: body.orderId, reason: body.reason.trim(), ...(body.extraCharges ? { extraCharges: body.extraCharges } : {}) },
     schema: StopAddedSchema,
   });
+
+/** The most stops one trip takes (logistics MAX_STOPS_PER_TRIP): an add or a move past it is refused with 409 TRIP_FULL. */
+export const MAX_STOPS_PER_TRIP = 40;
+
+/** An add-stop's or move-stop's refusal in plain words when the trip already holds its most stops (else null: the service's own). */
+export const tripFullWords = (e: Error): string | null =>
+  e instanceof ApiError && e.code === 'TRIP_FULL' ? `That trip already has ${MAX_STOPS_PER_TRIP} stops, the most one trip takes. Put this order on another trip.` : null;
 
 /** POST /dispatch/orders/:id/move-stop: an undelivered stop to another open trip, with a reason. */
 export const moveStop = (orderId: string, toTripId: string, reason: string) =>
@@ -333,26 +441,7 @@ export function stopRemovedMessage(r: Pick<ApiRemoveStopResult, 'orderNo' | 'inv
   return `${orderNo} taken off ${fallback.tripNumber}: it returns to the depot${invoice}.`;
 }
 
-/** The trips the dispatch board shows, each read whole (the list holds counts only): every open trip and the last 20 closed. */
-export async function getTrips(signal?: AbortSignal): Promise<ApiTripDetail[]> {
-  const open: ApiTripStatus[] = ['LOADING', 'LOAD_CHECKED', 'STAGED', 'OUT_FOR_DELIVERY'];
-  const [active, closed] = await Promise.all([
-    listTripIds({ status: open.join(',') }, signal),
-    request(ENDPOINTS.dispatch.trips, { query: { status: 'TRIP_CLOSED', page: 1, limit: 20 }, signal, schema: TripListPageSchema }),
-  ]);
-  return Promise.all([...active, ...closed.items].map((t) => getTrip(t.tripId, signal)));
-}
-
 // ---------------------------------------------------------------- the security gate
-
-const LoadingRowSchema = z.object({ tripId: z.string(), tripNumber: z.string(), status: z.enum(TRIP_STATUSES) });
-const LoadingPageSchema = z.object({ items: z.array(LoadingRowSchema), pagination: PageMetaSchema });
-
-/** GET /security/loading-trips (dispatch:gate_check): LOADING first, then LOAD_CHECKED; each read whole for its checklist. */
-export async function getLoadingTrips(signal?: AbortSignal): Promise<ApiTripDetail[]> {
-  const rows = await everyPage((page) => request(ENDPOINTS.security.loadingTrips, { query: { page, limit: 100 }, signal, schema: LoadingPageSchema }), 3);
-  return Promise.all(rows.map((r) => getTrip(r.tripId, signal)));
-}
 
 export interface FlagBody {
   lineId: string;
@@ -362,7 +451,6 @@ export interface FlagBody {
   reason: string;
 }
 
-export const claimLoadCheck = (tripId: string) => request(pathOf(ENDPOINTS.security.claim, byId(tripId)), { method: 'POST', schema: z.object({ tripId: z.string(), securityId: z.string() }) });
 /** Tick (or untick) lines as on the truck. The first tick claims a free check. */
 export const markLoaded = (orderId: string, lineIds: string[], loaded: boolean) =>
   request(pathOf(ENDPOINTS.security.load, byId(orderId)), { body: { lineIds, loaded }, schema: z.object({ orderId: z.string(), linesLoaded: z.number(), linesTotal: z.number() }) });
@@ -376,7 +464,8 @@ export const signOffLoad = (tripId: string) =>
 // ---------------------------------------------------------------- the driver
 
 const DriverTripRowSchema = z.object({ tripId: z.string(), tripNumber: z.string(), status: z.enum(TRIP_STATUSES), createdAt: z.string().optional() });
-const DriverTripPageSchema = z.object({ items: z.array(DriverTripRowSchema), pagination: PageMetaSchema });
+// Only the rows are read: one newest trip of a status (getDriverTrips)
+const DriverTripPageSchema = z.object({ items: z.array(DriverTripRowSchema) });
 
 export interface DeliverBody {
   /** A data URL (JPEG, PNG or WebP) or an image URL: mandatory. */
@@ -390,12 +479,19 @@ export interface DeliverBody {
   sourceRequestId: string;
 }
 
-/** GET /driver/trips: my trips, newest first (all but cancelled). The run sheets are read for the open ones and the last closed one. */
+/** The trip statuses of a driver's open trip (a driver on one cannot be given another). */
+export const DRIVER_OPEN_STATUSES: readonly ApiTripStatus[] = ['LOADING', 'LOAD_CHECKED', 'STAGED', 'OUT_FOR_DELIVERY'];
+
+/**
+ * GET /driver/trips: the driver's newest open trip and newest closed one, each asked of the service by its status (one row each),
+ * then the run sheet of each found: at most four requests whatever the driver's history (0.2.0 A6; it read a run sheet for every open
+ * trip on two pages of rows). The open one first.
+ */
 export async function getDriverTrips(signal?: AbortSignal): Promise<ApiTripDetail[]> {
-  const rows = await everyPage((page) => request(ENDPOINTS.driver.trips, { query: { page, limit: 50 }, signal, schema: DriverTripPageSchema }), 2);
-  const open = rows.filter((r) => r.status !== 'TRIP_CLOSED');
-  const lastClosed = rows.find((r) => r.status === 'TRIP_CLOSED');
-  return Promise.all([...open, ...(lastClosed ? [lastClosed] : [])].map((r) => getRunSheet(r.tripId, signal)));
+  const newest = (status: readonly ApiTripStatus[]) =>
+    request(ENDPOINTS.driver.trips, { query: { status: status.join(','), limit: 1 }, signal, schema: DriverTripPageSchema }).then((r) => r.items[0]);
+  const found = await Promise.all([newest(DRIVER_OPEN_STATUSES), newest(['TRIP_CLOSED'])]);
+  return Promise.all(found.flatMap((r) => (r ? [getRunSheet(r.tripId, signal)] : [])));
 }
 
 export const getRunSheet = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.driver.trip, byId(id)), { signal, schema: TripDetailSchema });
@@ -495,8 +591,3 @@ export const resequenceTrip = (tripId: string, stops: readonly { orderId: string
     schema: z.object({ tripId: z.string() }).passthrough(),
   });
 
-/**
- * GET /logistics/trips/:id/manifest/pdf (dispatch:manifest_assign or trip:driver_run_view): the trip's delivery manifest as
- * a PDF file (stops in order, cash to collect, the driver's and gatekeeper's signature lines), to send or keep.
- */
-export const downloadTripManifestPdf = (tripId: string) => download(pathOf(ENDPOINTS.screens010.tripManifestPdf, byId(tripId)));

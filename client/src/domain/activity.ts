@@ -63,7 +63,7 @@ export interface ActivityRow {
   order: { id: string; orderNo: string; invoiceNo: string | null } | null;
   customer: { id: string; name: string } | null;
   trip: { id: string; tripNumber: string } | null;
-  receipt: { id: string; receiptNo: string; context: Receipt['context'] } | null;
+  receipt: { id: string; receiptNo: string | null; context: Receipt['context'] } | null;
   batch: { id: string; batchNumber: string; itemName: string; godownId: string; godown: string } | null;
   /** The counter day the entry belongs to: its closing, or (C2) its opening float count. */
   closing: { id: string; date: string; opening?: true } | null;

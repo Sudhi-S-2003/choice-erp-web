@@ -12,7 +12,7 @@ export function expectedCash(f: { cashSales: number; cashCollections: number; dr
 /** A cheque collected on a trip's deliveries, checked at the counter against its photo; never part of the cash. */
 export interface CounterCheque {
   receiptId: string;
-  receiptNo: string;
+  receiptNo: string | null;
   orderId: string | null;
   number: string;
   bankName: string;
@@ -62,7 +62,7 @@ export interface CounterReceipt extends Omit<Receipt, 'components' | 'allocation
 /** A petty-cash voucher paid from office cash on the day. */
 export interface PettyToday {
   id: string;
-  ref: string;
+  ref: string | null;
   narration: string;
   amount: number;
 }

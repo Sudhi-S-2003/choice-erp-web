@@ -10,7 +10,7 @@ import { useActor } from '../../hooks/useActor';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { LoadFailed, Notice } from '../../components/messages';
 import { useAction, useCreditCheck, useGodowns, useItemPicker, useItemViews, useOrder } from '../../hooks/useApi';
-import { useOrderPage, useSettled } from '../../hooks/usePagedLists';
+import { useOrderQueuePage, useSettled } from '../../hooks/usePagedLists';
 import { usePageState, useStayOnLastPage } from '../../hooks/usePager';
 import { text, useListFilters } from '../../hooks/useListFilters';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
@@ -30,6 +30,7 @@ import { askNote } from '../../store/noteDialog';
 import { isWrongBatchLine, WrongBatchActions } from './WrongBatch';
 import { usePriceLevels } from '../../hooks/usePriceLevels';
 import { levelChain } from '../../domain/priceLevels';
+import { DISCREPANCY_VIEWS } from './discrepancyViews';
 
 interface EditLine {
   key: string;
@@ -66,10 +67,7 @@ export default function DiscrepancyQueue() {
             ariaLabel="View"
             value={view}
             onChange={(v) => setParams(v === 'log' ? { view: 'log' } : {}, { replace: true })}
-            options={[
-              { value: 'queue', label: 'To settle' },
-              { value: 'log', label: 'Discrepancy log' },
-            ]}
+            options={DISCREPANCY_VIEWS.map((v) => ({ value: v.value, label: v.label }))}
           />
         </div>
       )}
@@ -91,7 +89,7 @@ function FlaggedOrders() {
   const f = useListFilters({ q: text() });
   const search = useSettled(f.values.q.trim());
   const pages = usePageState(search, FLAGGED_PAGE_SIZES[0]);
-  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderPage({ page: pages.page, limit: pages.pageSize, status: 'DISCREPANCY_FLAGGED', search });
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderQueuePage({ page: pages.page, limit: pages.pageSize, status: 'DISCREPANCY_FLAGGED', search });
   const orders = data?.rows ?? NO_ORDERS;
   const total = data?.total ?? 0;
   useStayOnLastPage(pages, total, !!data && !isPlaceholderData && orders.length === 0);
@@ -151,8 +149,8 @@ function DiscrepancyCard({ order }: { order: OrderView }) {
 function SubstitutePicker({ exclude, onPick }: { exclude: string; onPick: (item: ItemView) => void }) {
   const [text, setText] = useState('');
   const searched = useDebouncedValue(text);
-  const { data } = useItemPicker(searched);
-  const options = (data?.rows ?? []).filter((i) => i.id !== exclude && i.totalAvailable > 0);
+  const found = useItemPicker(searched);
+  const options = (found.data?.rows ?? []).filter((i) => i.id !== exclude && i.totalAvailable > 0);
   return (
     <Combobox<ItemView>
       autoFocus
@@ -162,6 +160,7 @@ function SubstitutePicker({ exclude, onPick }: { exclude: string; onPick: (item:
       getLabel={(i) => i.name}
       filter={(i, q) => tokenMatch(q, i.sku, i.name, i.shortCode ?? '')}
       onQueryChange={setText}
+      source={found}
       placeholder="Search substitute SKU…"
       renderOption={(i) => (
         <div className="flex justify-between gap-2">
@@ -235,7 +234,7 @@ function DiscrepancyForm({ order }: { order: OrderView }) {
   for (const l of lines) demand.set(`${l.itemId}|${l.godownId}`, round3((demand.get(`${l.itemId}|${l.godownId}`) ?? 0) + (Number(l.quantity) || 0)));
 
   const valid = lines.filter((l) => Number(l.quantity) > 0 && itemById.has(l.itemId));
-  const totals = orderTotals(valid.map((l) => lineAmounts(Number(l.quantity), l.unitPrice, itemById.get(l.itemId)!.gstRate, order.isInterState)), 0, order.discountAmount ?? 0);
+  const totals = orderTotals(valid.map((l) => lineAmounts(Number(l.quantity), l.unitPrice, itemById.get(l.itemId)!.gstRate, order.isInterState)), order.extraCharges, order.discountAmount ?? 0, order.isInterState);
   const overStock = lines.some((l) => (demand.get(`${l.itemId}|${l.godownId}`) ?? 0) > availableFor(l.itemId, l.godownId));
   const unresolved = lines.some((l) => !l.resolved);
   const { data: levels } = usePriceLevels();

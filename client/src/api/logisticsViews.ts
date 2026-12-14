@@ -6,8 +6,9 @@ import type { FleetBoard, LocationRow, VehicleStatusView } from '../domain/yards
 import type { OrderLineView, OrderView, StopDocuments, TripView } from '../domain/views';
 import type { OrderStatus, PaymentComponent, Receipt, TripStatus, User, UserRole } from '../types';
 import { toOrderView, type OrderLookups } from './billingViews';
-import type { ApiBoardVehicle, ApiDispatchFleet, ApiFleetBoard, ApiLocationRow, ApiOverrideOptions, ApiStagingRow, ApiStop, ApiTripDetail } from './logistics';
+import type { ApiBoardStop, ApiBoardTrip, ApiBoardVehicle, ApiDispatchFleet, ApiFleetBoard, ApiLocationRow, ApiOverrideOptions, ApiStagingRow, ApiStop, ApiTripBoard, ApiTripDetail } from './logistics';
 import type { ApiOrder } from './orders';
+import { isInvoiced } from '../lib/docNo';
 
 const userOf = (id: string | null | undefined, name: string | null | undefined, lookups: OrderLookups): User | null => {
   if (!id) return null;
@@ -136,7 +137,7 @@ function stagingOrder(r: ApiStagingRow, lookups: OrderLookups): OrderView {
 }
 
 /** What an order on a trip is, from the trip and its stop. */
-function stopStatus(s: ApiStop, t: ApiTripDetail): OrderStatus {
+function stopStatus(s: Pick<ApiStop, 'status'>, t: Pick<ApiTripDetail, 'status'>): OrderStatus {
   if (s.status === 'RECHECK') return 'RECHECK';
   if (s.status === 'DELIVERED') return 'DELIVERED';
   if (s.status !== 'PENDING') return 'RETURNED_TO_DEPOT';
@@ -156,6 +157,7 @@ export function stopToOrderView(s: ApiStop, t: ApiTripDetail, lookups: OrderLook
       companyId: t.companyId,
       orderNo: s.orderNo,
       invoiceNo: s.invoiceNo ?? null,
+      invoicedAt: s.invoicedAt ?? null,
       customerId: s.customer.id,
       customerName: s.customer.name,
       customerGstin: s.customer.gstin ?? null,
@@ -181,13 +183,13 @@ export function stopToOrderView(s: ApiStop, t: ApiTripDetail, lookups: OrderLook
     }),
     lookups,
   );
-  const skuIndex = new Map([...(lookups.items?.values() ?? [])].map((i) => [i.sku, i] as const));
+  // A trip's line names its item by SKU and name, not by id (logistics keeps the snapshot): it shows its own, with no item read
+  // (0.2.0 A6; it looked each SKU up in the whole item directory, which is no longer loaded)
   const items: OrderLineView[] = s.lines.map((l) => {
-    const known = skuIndex.get(l.sku);
     return {
       id: l.lineId,
       orderId: s.orderId,
-      itemId: known?.id ?? l.sku,
+      itemId: l.sku,
       batchId: null,
       godownId: '',
       requestedQty: l.qty,
@@ -209,17 +211,17 @@ export function stopToOrderView(s: ApiStop, t: ApiTripDetail, lookups: OrderLook
       rateReason: null,
       rateNote: null,
       item: {
-        id: known?.id ?? l.sku,
+        id: l.sku,
         sku: l.sku,
         name: l.itemName,
         primaryUom: l.uom,
-        uomPrecision: known?.uomPrecision ?? (Number.isInteger(l.qty) ? 0 : 3),
-        hsnCode: known?.hsnCode ?? '',
-        gstRate: known?.gstRate ?? 0,
-        mrp: known?.mrp ?? 0,
-        reorderLevel: known?.reorderLevel ?? 0,
-        shortCode: known?.shortCode ?? null,
-        group: known?.group ?? '',
+        uomPrecision: Number.isInteger(l.qty) ? 0 : 3,
+        hsnCode: '',
+        gstRate: 0,
+        mrp: 0,
+        reorderLevel: 0,
+        shortCode: null,
+        group: '',
       },
       godown: { id: '', companyId: t.companyId, name: '', code: '', address: '', pincode: '' },
       batch: null,
@@ -287,13 +289,151 @@ export function toTripView(t: ApiTripDetail, lookups: OrderLookups = {}): TripVi
   };
 }
 
+// ---------------------------------------------------------------- the boards (0.2.0 A6)
+
+/** A stop's lines on a board: how many, how many ticked as loaded, how many flagged. */
+export interface BoardStopLoad {
+  loaded: number;
+  total: number;
+  flagged: number;
+}
+
+/**
+ * A trip as a board gives it (GET /dispatch/board, GET /security/loading-board): the trip and its live stops, each an order with no
+ * lines (`items` empty, `itemCount` its line count) and its load counts in `stopLoads`. No cash, cheques or stops taken off: those,
+ * and the lines, are the full trip's (useTrip), read when one trip is opened.
+ */
+export interface TripBoardView extends TripView {
+  /** Every live stop on the trip; the board holds the first 40 (a trip takes no more: 409 TRIP_FULL). */
+  stopCount: number;
+  stopsTruncated: boolean;
+  /** Each stop's lines and how many are ticked, by order id. */
+  stopLoads: Record<string, BoardStopLoad>;
+}
+
+/** A board: its trips, and whether more than the 200 it holds are open. */
+export interface TripBoardList {
+  trips: TripBoardView[];
+  truncated: boolean;
+}
+
+/** One board stop as an order: its money, status and documents, no lines. */
+export function boardStopToOrderView(s: ApiBoardStop, t: ApiBoardTrip, lookups: OrderLookups = {}): OrderView {
+  const view = toOrderView(
+    orderOf({
+      id: s.orderId,
+      companyId: t.companyId,
+      orderNo: s.orderNo,
+      invoiceNo: s.invoiceNo ?? null,
+      invoicedAt: s.invoicedAt ?? null,
+      customerId: s.customer.id,
+      customerName: s.customer.name,
+      status: stopStatus(s, t),
+      paymentMode: s.paymentMode,
+      // The invoice's value: a stop keeps it without the freight
+      grandTotal: Math.round((s.grandTotal + s.extraCharges) * 100) / 100,
+      extraCharges: s.extraCharges,
+      collectable: s.collectable,
+      deliveryTripId: t.tripId,
+      tripNumber: t.tripNumber,
+      vehicleReg: t.vehicle.regNumber,
+      tripStopPriority: s.priority,
+      // The board gives no note: the full trip has it
+      recheckReason: s.status === 'RECHECK' ? 'Sent back to the godown' : null,
+      deliveredByDriverId: s.status === 'DELIVERED' ? t.driverId : null,
+      onLoadingTruck: t.status === 'LOADING' || t.status === 'LOAD_CHECKED',
+      createdAt: t.createdAt,
+    }),
+    lookups,
+  );
+  return { ...view, customer: { ...view.customer, name: s.customer.name }, itemCount: s.loadProgress.total };
+}
+
+/** A board's trip in the screens' shape (the service sends the live stops, by drop order). */
+export function toBoardTripView(t: ApiBoardTrip, lookups: OrderLookups = {}): TripBoardView {
+  return {
+    id: t.tripId,
+    tripNumber: t.tripNumber,
+    vehicleId: t.vehicle.id,
+    driverId: t.driverId,
+    routeName: t.routeName,
+    startOdometer: t.startOdometer,
+    endOdometer: t.endOdometer,
+    totalDistance: t.totalDistance,
+    status: t.status,
+    loadCheckedBy: t.loadCheckedBy ?? null,
+    loadCheckedAt: t.loadCheckedAt ?? null,
+    releasedBy: t.releasedBy ?? null,
+    releasedAt: t.releasedAt ?? null,
+    securityId: t.securityId ?? null,
+    collectorId: t.collectorId ?? null,
+    startedAt: t.startedAt ?? null,
+    closedAt: t.closedAt ?? null,
+    createdAt: t.createdAt,
+    updatedAt: t.closedAt ?? t.startedAt ?? t.releasedAt ?? t.loadCheckedAt ?? t.createdAt,
+    takenFromYardId: t.takenFromYard?.id ?? null,
+    recordedYardId: t.recordedYard?.id ?? null,
+    parkedAtYardId: t.parkedAtYard?.id ?? null,
+    vehicle: { id: t.vehicle.id, regNumber: t.vehicle.regNumber, model: t.vehicle.model, payloadCapacity: t.vehicle.payloadCapacity, currentOdometer: t.vehicle.currentOdometer, currentYardId: t.vehicle.currentYardId ?? null },
+    driver: userOf(t.driverId, t.driverName, lookups) ?? { id: t.driverId, username: t.driverId, fullName: t.driverId, roles: [], phone: '' },
+    orders: t.stops.map((s) => boardStopToOrderView(s, t, lookups)),
+    // Cash, cheques and stops taken off are on the full trip only
+    cashCollected: 0,
+    handover: null,
+    cheques: [],
+    chequeTotal: 0,
+    loadCheckedByUser: userOf(t.loadCheckedBy, t.loadCheckedByName, lookups),
+    releasedByUser: userOf(t.releasedBy, t.releasedByName, lookups),
+    securityUser: userOf(t.securityId, t.securityName, lookups),
+    collector: userOf(t.collectorId, t.collectorName, lookups),
+    takenFromYard: t.takenFromYard?.name ?? null,
+    parkedAtYard: t.parkedAtYard?.name ?? null,
+    recordedYard: t.recordedYard?.name ?? null,
+    yardMismatch: t.yardMismatch,
+    removedStops: [],
+    stopDocuments: Object.fromEntries(t.stops.map((s) => [s.orderId, toStopDocuments(s)])),
+    stopCount: t.stopCount,
+    stopsTruncated: t.stopsTruncated,
+    stopLoads: Object.fromEntries(t.stops.map((s) => [s.orderId, { loaded: s.loadProgress.loaded, total: s.loadProgress.total, flagged: s.flaggedLines }])),
+  };
+}
+
+/** A board answer in the screens' shape. */
+export const toTripBoard = (b: ApiTripBoard, lookups: OrderLookups = {}): TripBoardList => ({ trips: b.items.map((t) => toBoardTripView(t, lookups)), truncated: b.truncated });
+
+/**
+ * A board trip's load check: the lines of the stops still on the truck (not with the godown) and how many are ticked, and how many
+ * stops are away with the godown. Over the trip's own stops (at most 40), as the full trip's checklist counts them.
+ */
+export function boardLoad(trip: Pick<TripBoardView, 'orders' | 'stopLoads'>) {
+  let ticked = 0;
+  let lines = 0;
+  let away = 0;
+  for (const o of trip.orders) {
+    if (o.status === 'LOADING' || o.status === 'LOAD_CHECKED') {
+      ticked += trip.stopLoads[o.id]?.loaded ?? 0;
+      lines += trip.stopLoads[o.id]?.total ?? 0;
+    } else away += 1;
+  }
+  return { ticked, lines, away };
+}
+
 /** A stop's documents from the trip detail: what is present, and whether an e-Way Bill is needed when the service says. */
-export const toStopDocuments = (s: Pick<ApiStop, 'invoiceNo' | 'irn' | 'ewbNo' | 'ewayBillNeeded' | 'ewayStatus'>): StopDocuments => ({
+export const toStopDocuments = (
+  s: Pick<ApiStop, 'invoiceNo' | 'invoicedAt' | 'irn' | 'ewbNo' | 'ewayBillNeeded' | 'ewayStatus'> &
+    Partial<Pick<ApiStop, 'ewayBillId' | 'ewayValidUpto' | 'ewayExtendableUntil' | 'ewayExpired' | 'invoicedByEarlierAttempt'>>,
+): StopDocuments => ({
   invoiceNo: s.invoiceNo ?? null,
+  invoicedAt: s.invoicedAt ?? null,
   irn: s.irn ?? null,
   ewbNo: s.ewbNo ?? null,
   ewayBillNeeded: s.ewayBillNeeded ?? null,
   ewayStatus: s.ewayStatus ?? null,
+  ewayBillId: s.ewayBillId ?? null,
+  ewayValidUpto: s.ewayValidUpto ?? null,
+  ewayExtendableUntil: s.ewayExtendableUntil ?? null,
+  ewayExpired: s.ewayExpired ?? null,
+  invoicedByEarlierAttempt: s.invoicedByEarlierAttempt ?? false,
 });
 
 /** How many of a trip's stops hold each document. */
@@ -313,12 +453,12 @@ export interface TripDocumentCounts {
  * only from the service's own `ewayBillNeeded`; the board never guesses it from the amount.
  */
 export function tripDocumentCounts(trip: Pick<TripView, 'orders' | 'stopDocuments'>): TripDocumentCounts {
-  const docs = trip.orders.map((o) => trip.stopDocuments[o.id] ?? { invoiceNo: o.invoiceNo ?? null, irn: null, ewbNo: null, ewayBillNeeded: null, ewayStatus: null });
+  const docs = trip.orders.map((o) => trip.stopDocuments[o.id] ?? { invoiceNo: o.invoiceNo ?? null, invoicedAt: o.invoicedAt ?? null, irn: null, ewbNo: null, ewayBillNeeded: null, ewayStatus: null });
   const known = docs.filter((d) => d.ewayBillNeeded !== null);
   const needed = docs.filter((d) => d.ewayBillNeeded === true);
   return {
     stops: docs.length,
-    invoiced: docs.filter((d) => d.invoiceNo).length,
+    invoiced: docs.filter((d) => isInvoiced(d)).length,
     einvoices: docs.filter((d) => d.irn).length,
     ewayBills: docs.filter((d) => d.ewbNo).length,
     ewayNeeded: known.length ? needed.length : null,

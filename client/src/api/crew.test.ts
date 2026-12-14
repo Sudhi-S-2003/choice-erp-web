@@ -66,18 +66,6 @@ describe('staff names and who may take a duty', () => {
     expect(urlOf(1).searchParams.get('page')).toBe('2');
     expect(init().headers).toMatchObject({ 'X-Company-Id': 'CTL' });
   });
-
-  it('reads everyone: the active staff, then those no longer active', async () => {
-    answer({ items: [staff('a')], pagination: page(false) });
-    answer({ items: [staff('b', false)], pagination: page(false) });
-    const rows = await crewApi.everyone();
-    expect(rows.map((r) => [r.id, r.isActive])).toEqual([
-      ['a', true],
-      ['b', false],
-    ]);
-    expect(urlOf(0).searchParams.get('isActive')).toBe('true');
-    expect(urlOf(1).searchParams.get('isActive')).toBe('false');
-  });
 });
 
 describe('handovers and claims', () => {
@@ -128,13 +116,23 @@ describe('handovers and claims', () => {
 });
 
 describe('the crew board and my cash', () => {
-  it('reads the board with an order that names no wanted-by date', async () => {
-    const line = { id: 'oi-003', code: null, name: 'Sunflower Oil 15L Tin', qty: 4, orderedQty: null, uom: 'Nos', precision: 0, godown: 'Main (Chackai)' };
-    const order = { id: 'o1', orderNo: 'ORD-2026-0002', invoiceNo: null, stage: 'WAITING_PICK', customer: 'Hotel Royal Suites', area: 'Statue', phone: '+91 98470 22334', itemCount: 1, lines: [line], urgent: false, wantedBy: null, counterPickup: false, returned: false, picker: null, trip: null };
+  it('reads the board with an order that names no wanted-by date: its line count, no lines (0.2.0 A5)', async () => {
+    const order = { id: 'o1', orderNo: 'ORD-2026-0002', invoiceNo: null, stage: 'WAITING_PICK', customer: 'Hotel Royal Suites', area: 'Statue', phone: '+91 98470 22334', itemCount: 1, pickChanged: false, urgent: false, wantedBy: null, counterPickup: false, returned: false, picker: null, trip: null };
     answer({ date: '2026-11-12', stages: [{ key: 'WAITING_PICK', label: 'Waiting for pick', orders: [order], trips: [] }] });
     const board = await crewApi.crewBoard();
     expect(urlOf().pathname).toBe('/api/staff/crew-board');
-    expect(board.stages[0].orders[0]).toMatchObject({ orderNo: 'ORD-2026-0002', wantedBy: null, lines: [{ qty: 4, code: null }] });
+    expect(board.stages[0].orders[0]).toMatchObject({ orderNo: 'ORD-2026-0002', wantedBy: null, itemCount: 1, pickChanged: false });
+    expect(board.stages[0].orders[0]).not.toHaveProperty('lines');
+  });
+
+  it("reads one order's lines from their own route, by the order's id", async () => {
+    const line = { id: 'oi-003', code: null, name: 'Sunflower Oil 15L Tin', qty: 4, orderedQty: 5, uom: 'Nos', precision: 0, godown: 'Main' };
+    answer({ orderId: 'o1', items: [line], truncated: false });
+    const lines = await crewApi.crewBoardOrderLines('o1');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(urlOf().pathname).toBe('/api/staff/crew-board/orders/o1/lines');
+    expect(lines.items).toEqual([line]);
+    expect(lines.truncated).toBe(false);
   });
 
   it('reads my cash, with a trip the logistics view no longer finds as null', async () => {

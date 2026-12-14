@@ -9,15 +9,21 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useFleet, useOverrideOptions } from '../../hooks/useApi';
 import { useLogisticsActions } from '../../hooks/useLogisticsActions';
-import { stopRemovedMessage } from '../../api/logistics';
+import { stopRemovedMessage, tripFullWords } from '../../api/logistics';
+import { stopTallyWords } from '../../domain/tallyRequest';
 import { LoadFailed, SkeletonRows } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
+import { freightWithGst } from '../../lib/calc';
 import { formatINR } from '../../lib/format';
 import { unitsSummary } from '../../lib/units';
 import type { OrderView, TripView } from '../../domain/views';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
+import { confirmFinal } from '../../store/confirm';
+import { addStopReview } from './cashReviews';
 import { StopOrderButton } from './StopOrder';
+import { NumberPendingChip } from '../../components/DocNo';
+import { docNoText, hasNumber, namedDoc } from '../../lib/docNo';
 
 export function TripsOnRoad({ trips, onOpen }: { trips: TripView[]; onOpen: (tripId: string) => void }) {
   const { can, id: actorId } = useActor();
@@ -32,7 +38,7 @@ export function TripsOnRoad({ trips, onOpen }: { trips: TripView[]; onOpen: (tri
   const onRemove = async (o: OrderView) => {
     const reason = await askNote({
       title: `Take ${o.orderNo} off ${o.trip?.tripNumber ?? 'its trip'}?`,
-      message: `${o.customer.name}. The goods come back to the depot. ${o.invoiceNo} keeps its invoice${o.einvoice ? ', IRN' : ''}${o.ewayBill ? ' and e-Way Bill' : ''}; it can go out on another trip later.`,
+      message: `${o.customer.name}. The goods come back to the depot. ${hasNumber(o.invoiceNo) ? o.invoiceNo : 'The order'} keeps its invoice${o.einvoice ? ', IRN' : ''}${o.ewayBill ? ' and e-Way Bill' : ''}; it can go out on another trip later.`,
       label: 'Reason (required)',
       confirmLabel: 'Return to depot',
       tone: 'warning',
@@ -93,7 +99,7 @@ export function TripsOnRoad({ trips, onOpen }: { trips: TripView[]; onOpen: (tri
                           <StatusBadge status={o.status} />
                         </div>
                         <div className="text-xs text-slate-500">
-                          {unitsSummary([o])} · {formatINR(o.grandTotal)} · {o.collectable > 0 ? `COD ${formatINR(o.collectable)}` : o.paymentMode === 'CREDIT' ? 'credit' : 'paid'}
+                          {unitsSummary([o]) || countOf(o.itemCount ?? 0, 'line')} · {formatINR(o.grandTotal)} · {o.collectable > 0 ? `COD ${formatINR(o.collectable)}` : o.paymentMode === 'CREDIT' ? 'credit' : 'paid'}
                         </div>
                       </div>
                     </div>
@@ -138,7 +144,7 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
   const [orderId, setOrderId] = useState('');
   const [freight, setFreight] = useState('');
   const [reason, setReason] = useState('');
-  const add = useAction(() => logistics.addStop(trip!.id, { orderId, reason, extraCharges: Number(freight) || 0 }, actorId));
+  const add = useAction(() => logistics.addStop(trip!.id, { orderId, reason, extraCharges: Number(freight) || 0 }, actorId), tripFullWords);
   const close = () => {
     setOrderId('');
     setFreight('');
@@ -164,16 +170,23 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
             disabled={!orderId || !reason.trim()}
             busy={add.isPending}
             busyLabel="Adding…"
-            onClick={() =>
-              add.mutate(undefined, {
-                onSuccess: (r) => {
-                  toast.success(
-                    `${r.orderNo} is stop ${r.stop} on ${r.tripNumber}: ${r.reused ? `same invoice ${r.invoiceNo}, e-Way Bill Part B updated` : `invoice ${r.invoiceNo}${r.irn ? ', e-Invoice' : ''}${r.ewbNo ? `, e-Way Bill ${r.ewbNo}` : ''}`}. It is on the driver's run sheet.`,
-                  );
-                  close();
-                },
-              })
-            }
+            onClick={() => {
+              if (!trip || !order || !reason.trim()) return;
+              // D2-50: a new stop is invoiced at once (Tally-bound): reviewed first. The route takes no request key; a
+              // repeat is refused because the order is already on the trip
+              void confirmFinal({
+                ...addStopReview({ tripNumber: trip.tripNumber, order, freight: Number(freight) || 0, reason }),
+                send: () =>
+                  add.mutateAsync(undefined, {
+                    onSuccess: (r) => {
+                      toast.success(
+                        `${r.orderNo} is stop ${r.stop} on ${r.tripNumber}: ${r.reused ? `same invoice ${docNoText(r.invoiceNo)}, e-Way Bill Part B updated` : `${namedDoc('invoice', r.invoiceNo)}${r.irn ? ', e-Invoice' : ''}${r.ewbNo ? `, e-Way Bill ${r.ewbNo}` : ''}`}. It is on the driver's run sheet.${stopTallyWords(r.ewayBillTallyAlter)}`,
+                      );
+                      close();
+                    },
+                  }),
+              });
+            }}
           >
             <ShieldCheck className="h-4 w-4" /> Confirm loaded & add stop
           </Button>
@@ -217,7 +230,7 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
         )}
         {order && !returned && (
           <label className="block">
-            <span className="label">Freight ₹ (optional)</span>
+            <span className="label">Freight ₹ (optional; 18% GST is added)</span>
             <NumberInput min={0} value={freight} onChange={(e) => setFreight(e.target.value)} placeholder="0" />
           </label>
         )}
@@ -229,13 +242,13 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
           <div className="rounded-xl bg-violet-50 px-3 py-2 text-xs text-violet-900">
             {returned ? (
               <>
-                Already invoiced as <b>{order.invoiceNo}</b>: no new invoice. The e-Way Bill's Part B moves to <b className="font-mono">{trip?.vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b>.
+                Already invoiced{hasNumber(order.invoiceNo) ? <> as <b>{order.invoiceNo}</b></> : <> <NumberPendingChip short /></>}: no new invoice. The e-Way Bill's Part B moves to <b className="font-mono">{trip?.vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b>.
               </>
             ) : (
               <>
-                Released now as billing's release would: a tax invoice in the open book's series{order.customer.gstin ? ', an e-Invoice with IRN' : ''}, an e-Way Bill with Part B{' '}
+                Released now as billing's release would: a tax invoice in the open book's series{order.customer.gstin ? ', an e-Invoice with IRN' : ''} (a bill of supply with no IRN when nothing on it is taxed), an e-Way Bill with Part B{' '}
                 <b className="font-mono">{trip?.vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b>
-                {order.paymentMode === 'CREDIT' ? ', and the amount charged to the account' : `; the driver collects ${formatINR(order.grandTotal + (Number(freight) || 0))}`}.
+                {order.paymentMode === 'CREDIT' ? ', and the amount charged to the account' : `; the driver collects about ${formatINR(order.grandTotal + freightWithGst(Number(freight) || 0, order.isInterState))}`}.
               </>
             )}{' '}
             It is recorded as <b>loaded outside the gate check</b>.
@@ -257,7 +270,7 @@ function MoveStopModal({ order, onClose }: { order: OrderView | null; onClose: (
   const driverName = (t: { driverId: string; driverName: string | null }) => t.driverName ?? fleet?.drivers.find((d) => d.id === t.driverId)?.fullName ?? null;
   const [toTripId, setToTripId] = useState('');
   const [reason, setReason] = useState('');
-  const move = useAction(() => logistics.moveStop(order!.id, toTripId, reason, actorId));
+  const move = useAction(() => logistics.moveStop(order!.id, toTripId, reason, actorId), tripFullWords);
   const close = () => {
     setToTripId('');
     setReason('');
@@ -273,7 +286,7 @@ function MoveStopModal({ order, onClose }: { order: OrderView | null; onClose: (
       open={!!order}
       onClose={close}
       size="md"
-      title={`Move ${order?.invoiceNo ?? ''} to another trip`}
+      title={`Move ${order ? (order.invoiceNo ?? order.orderNo) : ''} to another trip`}
       subtitle={order ? `${order.customer.name}, now stop ${order.tripStopPriority} on ${order.trip?.tripNumber ?? 'its trip'}.` : undefined}
       footer={
         <>
@@ -287,7 +300,7 @@ function MoveStopModal({ order, onClose }: { order: OrderView | null; onClose: (
             onClick={() =>
               move.mutate(undefined, {
                 onSuccess: (r) => {
-                  toast.success(`${r.orderNo} moved from ${r.fromTrip} to ${r.toTrip} as stop ${r.stop}.${r.status === 'LOADING' ? ' Security checks it with that load.' : ' e-Way Bill Part B updated.'}`);
+                  toast.success(`${r.orderNo} moved from ${r.fromTrip} to ${r.toTrip} as stop ${r.stop}.${r.status === 'LOADING' ? ' Security checks it with that load.' : ' e-Way Bill Part B updated.'}${stopTallyWords(r.ewayBillTallyAlter)}`);
                   close();
                 },
               })

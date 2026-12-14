@@ -1,6 +1,7 @@
 // Who is signed in, from GET /auth/me. Nothing secret lives here: the session itself is the API's httpOnly cookies. What is
 // kept in localStorage is not secret either: the book last used per person, whether "Keep me signed in" was ticked, and
 // when another tab last renewed.
+import { pdfStore } from '../lib/pdfStore';
 import { create } from 'zustand';
 import { authApi, type DeviceType, type Me, type TimeZonePreference } from '../api/auth';
 import { configureClient } from '../api/client';
@@ -119,6 +120,8 @@ function forget(endReason: EndReason) {
   setTimeZones();
   useSession.setState({ status: 'signed-out', me: null, permissions: new Set(), activeCompany: null, accessExpiresAt: null, unreachable: false, endReason });
   onBookChange();
+  // The printed documents kept for an offline reprint go with the session (0.2.0 D2-48): a shared counter PC keeps none
+  void pdfStore.wipe().catch(() => undefined);
 }
 
 function apply(me: Me) {
@@ -129,6 +132,8 @@ function apply(me: Me) {
   setTimeZones({ business: me.businessTimeZone, display: me.displayTimeZone });
   useSession.setState({ status: 'signed-in', me, permissions: new Set(me.permissions), activeCompany, accessExpiresAt, unreachable: false, endReason: null });
   scheduleRenewal(accessExpiresAt);
+  // Another person's offline copies never stay on a device someone else signs in to (0.2.0 D2-48)
+  void pdfStore.wipeOthers(me.id).catch(() => undefined);
 }
 
 export const useSession = create<SessionState>((set, get) => ({

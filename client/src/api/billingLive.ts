@@ -10,8 +10,6 @@ export {
   getOrderAudit,
   getOrderOverview,
   getPriceSettings,
-  listAllOrders,
-  listCounterReceipts,
   previewPrice,
   recheckOrder,
 } from './orders';
@@ -43,7 +41,6 @@ export {
 } from './receivables';
 export { toCustomerView as liveCustomerView } from './masterViews';
 export {
-  getAlerts,
   getCount,
   getCountsDue,
   getPickCard,
@@ -73,11 +70,9 @@ export {
   getBill,
   getExpectedLines,
   getGrn,
-  getInspectionQueue,
+  listInspectionQueuePage,
   getPo,
   getRules,
-  getSupplierLedger,
-  listPos,
 
   listUnbilledGrns,
   previewBill,
@@ -93,10 +88,9 @@ export {
   submitPo,
   updateSupplier,
 } from './procurement';
-export { crewApi, mergeHolders, staffApi } from './staff';
+export { crewApi, staffApi } from './staff';
 // Stage 5: dispatch, the security gate, the driver and the fleet board
 export {
-  claimLoadCheck,
   completeTrip,
   createTrip,
   deliverOrder,
@@ -106,10 +100,10 @@ export {
   getDispatchStaging,
   getDriverTrips,
   getFleetBoard,
-  getLoadingTrips,
+  getLoadingBoard,
   getRunSheet,
   getTrip,
-  getTrips,
+  getTripBoard,
   getVehicleLocations,
   markLoaded,
   releaseTrip,
@@ -183,7 +177,9 @@ export {
   rejectDocument,
   rejectProduct,
   requestProduct,
+  updateProductRequest,
   uploadDocument,
+  withdrawProductRequest,
 } from './scan';
 // Stage 7: the Tally sync
 export {
@@ -208,15 +204,13 @@ export {
   retryTallyJob,
   searchTally,
   sendNextToTally,
+  previewSyncStart,
   setSyncStart,
   setTenderBank,
   startNightly,
 } from './tally';
 // Stage 7: statutory documents and GST returns
 export {
-  downloadEInvoicePdf,
-  downloadEwayBillPdf,
-  downloadTaxInvoicePdf,
   findOrderEInvoice,
   findOrderEwayBill,
   getEInvoiceJson,
@@ -241,6 +235,7 @@ export {
   listEInvoices,
   listEwayBills,
   listEwayQueue,
+  rematchGstr2b,
   updateEwayVehicle,
 } from './compliance';
 // Stage 8: one page of each register (server-side paging)
@@ -251,7 +246,6 @@ export { listBillPage, listGrnPage, listPaymentPage, listPoPage } from './procur
 export { findBills, findBillsFor, findPayment, getReorderListCounted, getSupplierLedgerPage, listIncomingPage, listSupplierPage, listSupplierPageFor, searchSuppliers } from './procurement';
 export { getActivityPage, getReportPage } from './analytics';
 // Stage 9: the supervisor's lists, World Market links, opening balances and the stock ledger
-export { listOwners } from './owners';
 export { confirmWmLink, getCashLists, linkWm, saveBank, saveExpenseHead, setItemDormant, unlinkWm } from './settings';
 export { downloadOpeningSample, getOpeningStatus, markGoLive, postOpening, previewOpening } from './opening';
 export { getItemMovements } from './inventory';
@@ -265,6 +259,8 @@ export { listCountPage, listSchedulePage, updateSchedule } from './approvals';
 export { listReceivablesPage } from './receivables';
 // The 19 Nov 2026 update: receivables filters and summaries, one receipt by id, the ledger newest first
 export { findReceipt, listCreditNotePage, listReceivablesPageFor, readLedgerPeriod } from './receivables';
+// 0.2.0 step 2a-2 (A8): the invoice a credit note goes against, with its lines (the list rows carry lineCount only)
+export { getCreditableInvoice } from './receivables';
 // Review 19 Nov 2026: the godown, driver and scan desks' reads (alerts and product requests by page, the stock by page,
 // the driver's cash still held)
 export { getAlertsPage, getAlertsPageCompat } from './inventory';

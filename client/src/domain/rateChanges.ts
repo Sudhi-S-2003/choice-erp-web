@@ -2,7 +2,7 @@
 // words and the filters kept in the address bar,
 // `/admin/rate-changes?kind=LIST,CSV&item=<id>&customer=<id>&big=yes|no&seen=yes|no&from=YYYY-MM-DD&to=YYYY-MM-DD`, so a view
 // survives a refresh and Back. A value the list does not know is dropped, never sent. Pure: no data access.
-import { RATE_CHANGE_KINDS, type RateChangeKind, type RateChangeQuery } from '../api/inventoryRates';
+import { RATE_CHANGE_KINDS, type RateChangeKind } from '../api/inventoryRates';
 import { isRealDate } from '../lib/time';
 
 export { RATE_CHANGE_KINDS, type RateChangeKind };
@@ -16,17 +16,6 @@ export const RATE_CHANGE_KIND_LABEL: Record<RateChangeKind, string> = {
   CUSTOMER: 'Customer price',
   PURCHASE_COST: 'Purchase cost',
   INVOICE_RATE: 'Rate on an invoice',
-};
-
-/** What each kind records, for the filter's help. */
-export const RATE_CHANGE_KIND_MEANING: Record<RateChangeKind, string> = {
-  LIST: 'a price list rate changed by hand',
-  SCHEDULED: 'a price list rate set to start on a later day',
-  SCHEDULE_CANCELLED: 'a scheduled rate cancelled before it started',
-  CSV: 'a price list rate changed by a file import',
-  CUSTOMER: "a customer's own price set or removed",
-  PURCHASE_COST: "an item's purchase cost moved by a receipt",
-  INVOICE_RATE: 'a line billed at a rate other than its list or customer price',
 };
 
 export interface RateChangeFilters {
@@ -78,9 +67,6 @@ export function withRateChangeFilter(params: URLSearchParams, key: RateChangeFil
   else next.delete(key);
   return next;
 }
-
-/** The filters as the route takes them (api/inventoryRates.ts rateChangeQuery adds the page). */
-export const rateChangeRouteFilters = (f: RateChangeFilters): Omit<RateChangeQuery, 'cursor' | 'limit'> => ({ ...f });
 
 /** "+12.5%" or "−8%" (a minus sign, not a hyphen); "" without a figure. */
 export function pctWords(pct: number | null): string {

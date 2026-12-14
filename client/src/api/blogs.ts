@@ -1,7 +1,8 @@
 // The guides (blogs) on support-service (web 0.1.0, 26 Nov 2026; choice-doc plans/0.1.0/SUPPORT-SERVICE-CONTRACT.md). Readers:
 // the published guides, signed in (every visibility the person may read) or without a session (the `public` routes: published
 // PUBLIC guides only, no book, never a refresh). Managers (blog:post_manage): every article in any status, drafts with an
-// optimistic `version`, publish and unpublish, the revisions, a guide's chosen readers, and the reader groups with members.
+// optimistic `version`, publish and unpublish, the revisions, a guide's books and its chosen readers (people and auth's staff
+// groups, 0.2.0).
 // A guide's body is an array of blocks with a few inline marks, never HTML (components/ArticleBody.tsx draws it).
 import { z } from 'zod';
 import { buildUrl, download, request } from './client';
@@ -41,6 +42,8 @@ export type GuideStatus = (typeof GUIDE_STATUSES)[number];
 export const GUIDE_VISIBILITIES = ['STAFF', 'PUBLIC', 'RESTRICTED'] as const;
 export type GuideVisibility = (typeof GUIDE_VISIBILITIES)[number];
 export const VISIBILITY_LABEL: Readonly<Record<GuideVisibility, string>> = { STAFF: 'Signed-in staff', PUBLIC: 'Public', RESTRICTED: 'Chosen readers' };
+/** The books a post can be for (0.2.0), as support's BOOK_CODES: the codes X-Company-Id carries (real/companies.ts names them). */
+export const GUIDE_BOOKS = ['CTL', 'FS'] as const;
 
 // ---------------------------------------------------------------- the body
 
@@ -120,6 +123,8 @@ const SectionSchema = z.object({
   textLength: z.number().nullish(),
   /** Manage only: the section's own version (two people editing two sections never collide). */
   version: z.number().nullish(),
+  /** Manage writes only (0.2.0 part 5-8d): the guide's draftVersion after this write (domain/draftVersions.ts). */
+  draftVersion: z.number().nullish(),
   updatedAt: text,
   updatedByName: text,
 });
@@ -142,21 +147,44 @@ const GuideSchema = GuideRowSchema.extend({
 });
 export type ApiGuide = z.infer<typeof GuideSchema>;
 
+/** How many published posts link to a guide (0.2.0 part 5-8e), counted up to 1,000. */
+const LinkedFromSchema = z.object({ count: z.number(), capped: z.boolean() });
+export type ApiLinkedFrom = z.infer<typeof LinkedFromSchema>;
+
+/**
+ * Sent on every manager's read (support's managerView); read by the editor and the list since the blog redesign (13 Dec 2026):
+ * published with changes readers do not have yet, and published but not republished for 180 days.
+ */
+const ManageState = { hasUnpublishedChanges: z.boolean().nullish(), stale: z.boolean().nullish() };
+
 const ManagedSchema = GuideRowSchema.extend({
+  /** The books it is for (0.2.0); empty or absent: every book. */
+  bookIds: z.array(z.string()).nullish(),
   totalLength: z.number().nullish(),
   sectionCount: z.number().nullish(),
   id: z.string(),
   status: z.string(),
   version: z.number(),
+  /** Raised by every section write; publish, restore and delete send it back (0.2.0 part 5-8d, domain/draftVersions.ts). */
+  draftVersion: z.number().nullish(),
   createdAt: text,
   createdBy: text,
   createdByName: text,
   updatedBy: text,
   helpfulCount: z.number().nullish(),
   notHelpfulCount: z.number().nullish(),
+  /** The addresses it had before, newest first (0.2.0 part 5-8e): they still open it. */
+  oldSlugs: z.array(z.string()).nullish(),
+  /** Publish only (5-8e): its links to guide addresses that open no published post (a warning; it is published). */
+  linkWarnings: z.object({ notFound: z.array(z.string()), notFoundCount: z.number() }).nullish(),
+  /** Publish only (0.2.0 part 5-10): whether its readers were told (in their notifications; by e-mail for a policy). */
+  readersTold: z.boolean().nullish(),
+  /** Unpublish only (5-8e): how many published posts link to it. */
+  linkedFrom: LinkedFromSchema.nullish(),
+  ...ManageState,
 });
 export type ApiManagedGuide = z.infer<typeof ManagedSchema>;
-const ManagedRowSchema = GuideRowSchema.extend({ id: z.string(), status: z.string(), version: z.number().nullish(), helpfulCount: z.number().nullish(), notHelpfulCount: z.number().nullish() });
+const ManagedRowSchema = GuideRowSchema.extend({ id: z.string(), status: z.string(), version: z.number().nullish(), helpfulCount: z.number().nullish(), notHelpfulCount: z.number().nullish(), sectionCount: z.number().nullish(), ...ManageState });
 export type ApiManagedRow = z.infer<typeof ManagedRowSchema>;
 
 /** A keyset page as every service answers it: the rows, the next page's cursor, and a total only where the list counts. */
@@ -166,7 +194,9 @@ const cursorPage = <T extends z.ZodTypeAny>(row: T) =>
     pagination: z.object({ totalItems: z.number().nullish(), totalCapped: z.boolean().nullish(), limit: z.number().nullish() }).passthrough().nullish(),
     nextCursor: z.string().nullish(),
   });
-const GuidePageSchema = cursorPage(GuideRowSchema);
+// `searchId` (0.2.0 part 5-20b, D2-59 B12): on the first page of a signed-in reader's search only; a guide opened from the
+// answer is told back by it (sendSearchClick). A manager's search, a later page and the public list carry none.
+const GuidePageSchema = cursorPage(GuideRowSchema).extend({ searchId: text });
 export type ApiGuidePage = z.infer<typeof GuidePageSchema>;
 const ManagedPageSchema = cursorPage(ManagedRowSchema);
 export type ApiManagedPage = z.infer<typeof ManagedPageSchema>;
@@ -233,6 +263,11 @@ export const listPublicGuides = (q: GuideQuery, cursor: string | undefined, limi
   request(ENDPOINTS.blogs.publicList, { ...OPEN, query: guideQuery(q, cursor, limit), signal, schema: GuidePageSchema });
 export const getPublicGuide = (slug: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.blogs.publicOne, { slug }), { ...OPEN, signal, schema: GuideSchema });
 
+/** Up to 5 other posts the reader may read sharing a tag with this one, the most tags in common first (0.2.0 part 5-8e). */
+const RelatedSchema = z.object({ items: z.array(GuideRowSchema.extend({ sharedTags: z.number().nullish() })) });
+export const getRelatedGuides = (slug: string, signedIn: boolean, signal?: AbortSignal) =>
+  request(pathOf(signedIn ? ENDPOINTS.blogs.related : ENDPOINTS.blogs.publicRelated, { slug }), { ...(signedIn ? {} : OPEN), signal, schema: RelatedSchema });
+
 /** Managers: every article, any status. */
 export const listManagedGuides = (q: ManageQuery, cursor: string | undefined, limit: number, signal?: AbortSignal) =>
   request(ENDPOINTS.blogs.manage, { query: guideQuery(q, cursor, limit), signal, schema: ManagedPageSchema });
@@ -257,18 +292,100 @@ export interface GuideFields {
   seriesPart?: number | null;
   /** Its tags by id, 0 to 10, active ones (section 12). */
   tagIds?: string[];
+  /** The books it is for (0.2.0): none for every book; a PUBLIC post has none (the service refuses one with a book, 422). */
+  bookIds?: string[];
 }
 
 export const createGuide = (body: GuideFields) => request(ENDPOINTS.blogs.manage, { body, schema: ManagedSchema });
 /** Only the fields that changed, with the version the editor was opened at: 409 ARTICLE_CHANGED when someone saved since. */
 export const patchGuide = (id: string, version: number, fields: Partial<GuideFields>) =>
   request(pathOf(ENDPOINTS.blogs.manageOne, { id }), { method: 'PATCH', body: { version, ...fields }, schema: ManagedSchema });
-export const publishGuide = (id: string, version: number) => request(pathOf(ENDPOINTS.blogs.publish, { id }), { body: { version }, schema: ManagedSchema });
+/** With the draft's version too (0.2.0 part 5-8d): 409 ARTICLE_CHANGED when someone saved a section since the editor read the draft. */
+/**
+ * Publish (contract section 14). `tellReaders` (0.2.0 part 5-10): tell the readers it is for, in their notifications (and by
+ * e-mail for a policy); left out, the service tells them on a first publish only.
+ */
+export const publishGuide = (id: string, version: number, draftVersion: number, tellReaders?: boolean) =>
+  request(pathOf(ENDPOINTS.blogs.publish, { id }), { body: { version, draftVersion, ...(tellReaders === undefined ? {} : { tellReaders }) }, schema: ManagedSchema });
 export const unpublishGuide = (id: string, version: number, reason: string) => request(pathOf(ENDPOINTS.blogs.unpublish, { id }), { body: { version, reason }, schema: ManagedSchema });
+/** DELETE /blogs/manage/:id?version=&draftVersion=: a draft never published, gone for good (0.2.0 piece 9d); 409 WAS_PUBLISHED for one that ever was. */
+export const deleteDraftGuide = (id: string, version: number, draftVersion: number) =>
+  request(pathOf(ENDPOINTS.blogs.manageOne, { id }), { method: 'DELETE', query: { version, draftVersion }, schema: z.object({ id: z.string(), deleted: z.literal(true), linkedFrom: LinkedFromSchema.nullish() }) });
 
-/** An earlier version back into the draft (section 14: the service copies its section list in one transaction). */
-export const restoreRevision = (id: string, revision: number, articleVersion: number) =>
-  request(pathOf(ENDPOINTS.blogs.revisionRestore, { id, version: String(revision) }), { body: { version: articleVersion }, schema: z.unknown() });
+/** An earlier version back into the draft (section 14: the service copies its section list in one transaction), with the guide's and the draft's versions (5-8d). */
+export const restoreRevision = (id: string, revision: number, articleVersion: number, draftVersion: number) =>
+  request(pathOf(ENDPOINTS.blogs.revisionRestore, { id, version: String(revision) }), { body: { version: articleVersion, draftVersion }, schema: ManagedSchema });
+
+// ---------------------------------------------------------------- 0.2.0 part 5-20b: the 5-8e and 5-17 manager screens
+
+/** A part of one published version's sections, in order, with their words (up to 20 a part): read before it is loaded into the draft. */
+const RevisionSectionsSchema = SectionPageSchema.extend({ version: z.number().nullish() });
+export type ApiRevisionSections = z.infer<typeof RevisionSectionsSchema>;
+export const REVISION_SECTIONS_PAGE = 20;
+export const listRevisionSections = (id: string, revision: number, cursor: string | undefined, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.blogs.revisionSections, { id, version: String(revision) }), {
+    query: { limit: REVISION_SECTIONS_PAGE, ...(cursor ? { cursor } : {}) },
+    signal,
+    schema: RevisionSectionsSchema,
+  });
+
+/** The published posts whose text links to this one (its address or an old one), newest first. */
+const LinkedFromRowSchema = z.object({ id: z.string(), slug: z.string(), title: z.string(), lastPublishedAt: text });
+export type ApiLinkedFromRow = z.infer<typeof LinkedFromRowSchema>;
+const LinkedFromPageSchema = cursorPage(LinkedFromRowSchema);
+export type ApiLinkedFromPage = z.infer<typeof LinkedFromPageSchema>;
+export const LINKED_FROM_PAGE = 10;
+export const listLinkedFrom = (id: string, cursor: string | undefined, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.blogs.linkedFrom, { id }), { query: { limit: LINKED_FROM_PAGE, ...(cursor ? { cursor } : {}) }, signal, schema: LinkedFromPageSchema });
+
+/** An old address taken off: it no longer opens the post (404 OLD_SLUG_NOT_FOUND when it was already gone). Answers what is left. */
+export const removeOldSlug = (id: string, slug: string) =>
+  request(pathOf(ENDPOINTS.blogs.oldSlug, { id, slug }), { method: 'DELETE', schema: z.object({ removed: z.string().nullish(), oldSlugs: z.array(z.string()) }) });
+
+/**
+ * A guide opened from a search's answer (D2-59 B12): fire and forget. Never awaited by the screen, never shown, never retried:
+ * a failure (offline, an old search, a refused id) is swallowed. The service always answers 204.
+ */
+export function sendSearchClick(searchId: string): Promise<void> {
+  try {
+    return request(pathOf(ENDPOINTS.blogs.searchClick, { id: searchId }), { method: 'POST' }).then(
+      () => undefined,
+      () => undefined,
+    );
+  } catch {
+    // A path that cannot be built is no reason to stop the reader
+    return Promise.resolve();
+  }
+}
+
+/** The searches that found nothing (`none`) or found guides no one opened (`no-click`). */
+export type SearchMissKind = 'none' | 'no-click';
+export interface SearchMissQuery {
+  kind: SearchMissKind;
+  /** IST days, YYYY-MM-DD. */
+  from?: string;
+  to?: string;
+}
+const SearchMissSchema = z.object({
+  id: z.string(),
+  at: z.string(),
+  query: z.string(),
+  /** How many guides it found (0 for `none`); `more` when the count stopped at its cap. */
+  found: z.number().nullish(),
+  more: z.boolean().nullish(),
+  /** The searcher's staff groups; a group the service could not name comes with `name: null`. */
+  groups: z.array(z.object({ id: z.string(), name: z.string().nullish() })).nullish(),
+});
+export type ApiSearchMiss = z.infer<typeof SearchMissSchema>;
+const SearchMissPageSchema = cursorPage(SearchMissSchema);
+export type ApiSearchMissPage = z.infer<typeof SearchMissPageSchema>;
+export const SEARCH_MISS_PAGE = 20;
+/** Exactly the keys the route takes; `none` is the service's default and is still sent, so the address says what is shown. */
+export function searchMissQuery(q: SearchMissQuery, cursor: string | undefined) {
+  return { kind: q.kind, limit: SEARCH_MISS_PAGE, ...(q.from ? { from: q.from } : {}), ...(q.to ? { to: q.to } : {}), ...(cursor ? { cursor } : {}) };
+}
+export const listSearchMisses = (q: SearchMissQuery, cursor: string | undefined, signal?: AbortSignal) =>
+  request(ENDPOINTS.blogs.searchMisses, { query: searchMissQuery(q, cursor), signal, schema: SearchMissPageSchema });
 
 // ---------------------------------------------------------------- sections (contract section 14)
 
@@ -281,6 +398,8 @@ export const listSections = (slug: string, signedIn: boolean, q: { cursor?: stri
     ...(signedIn ? {} : OPEN),
     query: { limit: Math.min(BOOK_LIMITS.sectionsPage, Math.max(1, q.limit ?? BOOK_LIMITS.sectionsPage)), ...(q.cursor ? { cursor: q.cursor } : {})},
     signal,
+    // The service lets a browser keep these five minutes; a post published again must show at once
+    cache: 'no-store',
     schema: SectionPageSchema,
   });
 
@@ -309,16 +428,24 @@ export interface SectionFields {
   title: string;
   blocks: ArticleBlock[];
 }
-export const createSection = (id: string, body: SectionFields & { afterSectionId?: string | null }) => request(pathOf(ENDPOINTS.blogs.draftSections, { id }), { body, schema: SectionSchema });
+/**
+ * A new section's answer: id, position, title, textLength, imageCount, version and draftVersion, without its blocks (support's
+ * sections.service create); the full schema refused it, so every new section saved but showed "not in the expected form".
+ */
+const CreatedSectionSchema = SectionSchema.partial({ blocks: true });
+export const createSection = (id: string, body: SectionFields & { afterSectionId?: string | null }) =>
+  request(pathOf(ENDPOINTS.blogs.draftSections, { id }), { body, schema: CreatedSectionSchema });
 /** One section, with the version it was opened at: 409 SECTION_CHANGED when someone saved it since. */
 export const patchSection = (id: string, sectionId: string, version: number, fields: Partial<SectionFields>) =>
   request(pathOf(ENDPOINTS.blogs.draftSection, { id, sectionId }), { method: 'PATCH', body: { version, ...fields }, schema: SectionSchema });
-export const moveSection = (id: string, sectionId: string, afterSectionId: string | null) => request(pathOf(ENDPOINTS.blogs.sectionMove, { id, sectionId }), { body: { afterSectionId }, schema: z.unknown() });
-export const removeSection = (id: string, sectionId: string) => request(pathOf(ENDPOINTS.blogs.sectionRemove, { id, sectionId }), { body: {}, schema: z.unknown() });
+/** What a section move, remove or import answers that the editor reads: the guide's draftVersion after it (0.2.0 part 5-8d). */
+const DraftWriteSchema = z.object({ draftVersion: z.number().nullish() }).passthrough();
+export const moveSection = (id: string, sectionId: string, afterSectionId: string | null) => request(pathOf(ENDPOINTS.blogs.sectionMove, { id, sectionId }), { body: { afterSectionId }, schema: DraftWriteSchema });
+export const removeSection = (id: string, sectionId: string) => request(pathOf(ENDPOINTS.blogs.sectionRemove, { id, sectionId }), { body: {}, schema: DraftWriteSchema });
 /** Up to 50 sections in one request (a long pasted document goes in turn, batch by batch). */
 export const importSections = (id: string, sections: readonly SectionFields[]) => {
   if (sections.length > BOOK_LIMITS.importBatch) throw new Error(`importSections: at most ${BOOK_LIMITS.importBatch} at once`);
-  return request(pathOf(ENDPOINTS.blogs.sectionImport, { id }), { body: { sections }, schema: z.unknown() });
+  return request(pathOf(ENDPOINTS.blogs.sectionImport, { id }), { body: { sections }, schema: DraftWriteSchema });
 };
 
 
@@ -436,47 +563,19 @@ export async function getImageBlob(id: string, signedIn: boolean, signal?: Abort
 
 // ---------------------------------------------------------------- chosen readers (contract section 9)
 
-const GroupSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  description: text,
-  active: z.boolean(),
-  memberCount: z.number().nullish(),
-  /** More members than the service counts: "1,000+". */
-  memberCountCapped: z.boolean().nullish(),
-  version: z.number().nullish(),
-  createdAt: text,
-  updatedAt: text,
-  updatedByName: text,
-});
-export type ApiReaderGroup = z.infer<typeof GroupSchema>;
-const GroupPageSchema = cursorPage(GroupSchema);
-export type ApiReaderGroupPage = z.infer<typeof GroupPageSchema>;
-
-const MemberSchema = z.object({
-  userId: z.string(),
-  fullName: text,
-  name: text,
-  username: text,
-  addedAt: z.string(),
-  addedBy: text,
-  addedByName: text,
-});
-export type ApiMember = z.infer<typeof MemberSchema>;
-const MemberPageSchema = cursorPage(MemberSchema);
-export type ApiMemberPage = z.infer<typeof MemberPageSchema>;
-/** A member's name as the service gave it, else their user name, else the id. */
-export const memberName = (m: Pick<ApiMember, 'fullName' | 'name' | 'username' | 'userId'>) => m.fullName || m.name || m.username || m.userId;
+// The groups are auth-staff-service's staff groups (0.2.0, GROUPS.md section 3): picked from GET /staff/groups (api/staffGroups.ts)
+// and managed in Staff groups; a guide names them by id. The blog keeps no groups of its own.
 
 const AudiencePersonSchema = z.object({ userId: z.string(), fullName: text, name: text, username: text, isActive: z.boolean().nullish(), addedAt: text });
 /**
  * GET /blogs/manage/:id/audience as the service answers it (verified on staging, 27 Nov 2026): the groups, and the people as a
  * page of their own (`people: { items, pagination, nextCursor }`), with `reachesAbout`. Read into the flat form the editor
- * uses. (It had been read as `people: [...]` with `nextCursor` beside it, so every chosen-readers guide failed to open.)
+ * uses. (It had been read as `people: [...]` with `nextCursor` beside it, so every chosen-readers guide failed to open.) A
+ * group's name and count come from auth: null while auth's view cannot be read.
  */
 const AudienceSchema = z
   .object({
-    groups: z.array(z.object({ id: z.string(), name: z.string(), memberCount: z.number().nullish(), memberCountCapped: z.boolean().nullish(), active: z.boolean().nullish() })),
+    groups: z.array(z.object({ id: z.string(), name: text, memberCount: z.number().nullish(), memberCountCapped: z.boolean().nullish(), active: z.boolean().nullish() })),
     people: z.object({ items: z.array(AudiencePersonSchema), nextCursor: z.string().nullish() }),
     reachesAbout: z.number().nullish(),
     reachesAboutCapped: z.boolean().nullish(),
@@ -484,7 +583,7 @@ const AudienceSchema = z
   .transform((a): ApiAudience => ({ groups: a.groups, people: a.people.items, nextCursor: a.people.nextCursor ?? null, reachesAbout: a.reachesAbout ?? null, reachesAboutCapped: a.reachesAboutCapped === true }));
 /** A guide's audience as the editor holds it: the groups, the people loaded so far, the next people's cursor, the reach. */
 export interface ApiAudience {
-  groups: { id: string; name: string; memberCount?: number | null; memberCountCapped?: boolean | null; active?: boolean | null }[];
+  groups: { id: string; name?: string | null; memberCount?: number | null; memberCountCapped?: boolean | null; active?: boolean | null }[];
   people: z.infer<typeof AudiencePersonSchema>[];
   nextCursor: string | null;
   reachesAbout?: number | null;
@@ -494,84 +593,13 @@ export interface ApiAudience {
 /** The service's limits on one article's audience. */
 export const AUDIENCE_MAX = { groups: 50, people: 500 } as const;
 /** The most people in one add or remove call. */
-export const MEMBER_BATCH = 200;
-/** The member list's page: 1 to 100. */
-export const MEMBER_PAGE_MAX = 100;
-
-export interface GroupQuery {
-  q?: string;
-  active?: boolean;
-}
-export const listReaderGroups = (q: GroupQuery, cursor: string | undefined, limit: number, signal?: AbortSignal) =>
-  request(ENDPOINTS.blogs.groups, {
-    query: { limit: Math.min(GUIDE_PAGE_MAX, Math.max(1, limit)), ...(cursor ? { cursor } : {}), ...(q.q?.trim() ? { q: q.q.trim().slice(0, 80) } : {}), ...(q.active !== undefined ? { active: q.active } : {}) },
-    signal,
-    schema: GroupPageSchema,
-  });
-export const getReaderGroup = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.blogs.group, { id }), { signal, schema: GroupSchema });
-export const createReaderGroup = (body: { name: string; description: string }) => request(ENDPOINTS.blogs.groups, { body, schema: GroupSchema });
-export const patchReaderGroup = (id: string, version: number, body: { name?: string; description?: string }) =>
-  request(pathOf(ENDPOINTS.blogs.group, { id }), { method: 'PATCH', body: { version, ...body }, schema: GroupSchema });
-export const deactivateReaderGroup = (id: string, reason: string) => request(pathOf(ENDPOINTS.blogs.groupDeactivate, { id }), { body: { reason }, schema: z.unknown() });
-export const reactivateReaderGroup = (id: string, reason: string) => request(pathOf(ENDPOINTS.blogs.groupReactivate, { id }), { body: { reason }, schema: z.unknown() });
-
-export interface MemberQuery {
-  q?: string;
-  from?: string;
-  to?: string;
-}
-export function memberQuery(q: MemberQuery, cursor: string | undefined, limit: number) {
-  const search = q.q?.trim() ?? '';
-  return {
-    limit: Math.min(MEMBER_PAGE_MAX, Math.max(1, Math.floor(limit))),
-    ...(cursor ? { cursor } : {}),
-    ...(search ? { q: search.slice(0, 80) } : {}),
-    ...(q.from ? { from: q.from } : {}),
-    ...(q.to ? { to: q.to } : {}),
-  };
-}
-export const listMembers = (id: string, q: MemberQuery, cursor: string | undefined, limit: number, signal?: AbortSignal) =>
-  request(pathOf(ENDPOINTS.blogs.groupMembers, { id }), { query: memberQuery(q, cursor, limit), signal, schema: MemberPageSchema });
-
-/** What an add answered: how many were added, and the ids it would not add (unknown or inactive staff), whatever it named the list. */
-const MemberWriteSchema = z.record(z.unknown());
-export function refusedIdsOf(answer: Record<string, unknown>): string[] {
-  const out: string[] = [];
-  for (const key of ['notAdded', 'refused', 'rejected', 'unknown', 'inactive', 'invalid']) {
-    const v = answer[key];
-    if (!Array.isArray(v)) continue;
-    for (const x of v) {
-      if (typeof x === 'string') out.push(x);
-      else if (x && typeof x === 'object' && typeof (x as { userId?: unknown }).userId === 'string') out.push((x as { userId: string }).userId);
-    }
-  }
-  return [...new Set(out)];
-}
-
-/** Split ids into the service's batches of MEMBER_BATCH. */
-export const batchesOf = <T,>(ids: readonly T[], size = MEMBER_BATCH): T[][] => {
-  const out: T[][] = [];
-  for (let i = 0; i < ids.length; i += size) out.push(ids.slice(i, i + size));
-  return out;
-};
-
-/** Adds people in batches of up to 200, one call after another; answers every id the service would not add. */
-export async function addMembers(id: string, userIds: readonly string[]): Promise<{ refused: string[] }> {
-  const refused: string[] = [];
-  for (const batch of batchesOf([...new Set(userIds)])) {
-    const r = await request(pathOf(ENDPOINTS.blogs.groupMembers, { id }), { body: { userIds: batch }, schema: MemberWriteSchema });
-    refused.push(...refusedIdsOf(r));
-  }
-  return { refused };
-}
-/** Removes people in batches of up to 200 (idempotent: someone already gone is fine). */
-export async function removeMembers(id: string, userIds: readonly string[]): Promise<void> {
-  for (const batch of batchesOf([...new Set(userIds)])) await request(pathOf(ENDPOINTS.blogs.groupMembersRemove, { id }), { body: { userIds: batch }, schema: z.unknown() });
-}
+export const AUDIENCE_PEOPLE_PER_CALL = 200;
+/** The audience's people page: 1 to 100. */
+const AUDIENCE_PAGE_MAX = 100;
 
 /** One page of a guide's audience: its groups (with the first page) and a page of its people, 100 at most (section 13). */
 export const listAudience = (id: string, cursor: string | undefined, signal?: AbortSignal) =>
-  request(pathOf(ENDPOINTS.blogs.audience, { id }), { query: { limit: MEMBER_PAGE_MAX, ...(cursor ? { cursor } : {}) }, signal, schema: AudienceSchema });
+  request(pathOf(ENDPOINTS.blogs.audience, { id }), { query: { limit: AUDIENCE_PAGE_MAX, ...(cursor ? { cursor } : {}) }, signal, schema: AudienceSchema });
 
 /** Audience changes in steps (section 16.6): add or remove some groups and people (idempotent; at most 50 groups, 200 people a call). */
 export interface AudienceChange {
@@ -579,11 +607,13 @@ export interface AudienceChange {
   userIds?: string[];
 }
 const audienceBody = (c: AudienceChange) => {
-  if ((c.groupIds?.length ?? 0) > AUDIENCE_MAX.groups || (c.userIds?.length ?? 0) > MEMBER_BATCH) throw new Error('audience change: at most 50 groups and 200 people at once');
+  if ((c.groupIds?.length ?? 0) > AUDIENCE_MAX.groups || (c.userIds?.length ?? 0) > AUDIENCE_PEOPLE_PER_CALL) throw new Error('audience change: at most 50 groups and 200 people at once');
   return { ...(c.groupIds?.length ? { groupIds: c.groupIds } : {}), ...(c.userIds?.length ? { userIds: c.userIds } : {}) };
 };
-export const addToAudience = (id: string, c: AudienceChange) => request(pathOf(ENDPOINTS.blogs.audienceAdd, { id }), { body: audienceBody(c), schema: z.unknown() });
-export const removeFromAudience = (id: string, c: AudienceChange) => request(pathOf(ENDPOINTS.blogs.audienceRemove, { id }), { body: audienceBody(c), schema: z.unknown() });
+/** An audience step answers the guide's version (0.2.0 part 5-8d: a step that changed a row raises it, as a save of the details does). */
+const AudienceStepSchema = z.object({ version: z.number().nullish() }).passthrough();
+export const addToAudience = (id: string, c: AudienceChange) => request(pathOf(ENDPOINTS.blogs.audienceAdd, { id }), { body: audienceBody(c), schema: AudienceStepSchema });
+export const removeFromAudience = (id: string, c: AudienceChange) => request(pathOf(ENDPOINTS.blogs.audienceRemove, { id }), { body: audienceBody(c), schema: AudienceStepSchema });
 
 /** Draft sections with their blocks, paged by position and size (section 16.7): Preview guide. */
 export const listDraftSectionsWithBlocks = (id: string, cursor: string | undefined, signal?: AbortSignal) =>
@@ -598,7 +628,7 @@ export const guideChanged = (e: unknown) => isApiError(e) && e.status === 409 &&
  * The guides service is not there: a 404 that is not the service's own "no such article" (the gateway's page, or a service
  * without the route). Until support-service is released every guide screen says "Guides are not available yet".
  */
-export const guidesUnavailable = (e: unknown) => isApiError(e) && e.status === 404 && !['ARTICLE_NOT_FOUND', 'GROUP_NOT_FOUND', 'NOT_FOUND'].includes(e.code);
+export const guidesUnavailable = (e: unknown) => isApiError(e) && e.status === 404 && !['ARTICLE_NOT_FOUND', 'NOT_FOUND'].includes(e.code);
 /** The service's own "no such guide" (a draft, an unknown slug, or one this person may not read: it never says which). */
 export const guideNotFound = (e: unknown) => isApiError(e) && e.status === 404 && (e.code === 'ARTICLE_NOT_FOUND' || e.code === 'NOT_FOUND');
 
@@ -616,7 +646,7 @@ export function invalidBodyWords(details: unknown): string | null {
   return said.length ? said.join(' ') : null;
 }
 
-/** The words for a refusal of a guide or reader-group write; null to show the server's own sentence. */
+/** The words for a refusal of a guide or tag write; null to show the server's own sentence. */
 export function guideRefusal(e: unknown): string | null {
   if (!isApiError(e)) return null;
   if (guidesUnavailable(e)) return 'The blog is not available yet: it has not been switched on for this app.';
@@ -629,14 +659,18 @@ export function guideRefusal(e: unknown): string | null {
       return 'Someone else saved this section after you opened it, so your save was refused. Reload the section to see theirs; what you typed here is not saved.';
     case 'ARTICLE_CHANGED':
       return 'Someone else saved this post after you opened it, so your save was refused. Reload to see their version; what you typed here is not saved.';
-    case 'GROUP_CHANGED':
-      return 'Someone else changed this group after you opened it. Reload it, then make your change again.';
     case 'SLUG_TAKEN':
-      return 'Another post already uses this address. Choose another.';
-    case 'SLUG_FIXED':
-      return 'The address cannot change once the post has been published: links in the app point at it.';
+      return 'Another post uses this address, now or as an old address that links still open. Choose another.';
+    case 'TOO_MANY_OLD_SLUGS':
+      return 'This post already keeps 20 old addresses. Remove one it no longer needs, then change the address.';
+    case 'OLD_SLUG_NOT_FOUND':
+      return 'That is not an old address of this post any more. Reload the post.';
+    case 'WAS_PUBLISHED':
+      return 'This post has been published, so it is kept with its published versions. Unpublish it instead.';
     case 'ALREADY_PUBLISHED':
       return 'Nothing changed since the last publish: readers already see this version.';
+    case 'PUBLIC_HAS_NO_BOOK':
+      return 'A public post is for every book: clear its books, or choose who reads it again.';
     case 'NAME_TAKEN':
       return 'That name is taken already (names are compared without capitals). Choose another.';
     case 'TAG_CHANGED':

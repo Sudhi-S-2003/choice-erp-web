@@ -9,19 +9,22 @@ import { useEffect, useState } from 'react';
 import type { ApiActivity, ApiReport } from '../api/analytics';
 import { toActivityView, toReportView, type ActivityView, type ReportView } from '../api/analyticsViews';
 import { summaryToOrderView, toCreditNoteView, toCustomerLedger, toOfficeCashRow, toReceiptView, toReceivableRow, type ReceivableRowView } from '../api/billingViews';
-import type { ApiReturnInspection, ApiTransferListItem } from '../api/inventory';
+import type { ApiReturnPage, ApiTransferListItem, ApiTransferPage } from '../api/inventory';
 import { toReturnView, toTransferView } from '../api/inventoryViews';
 import type { ApiOrderSummary, ListOrdersParams } from '../api/orders';
-import type { ApiGrn, ApiPayment, ApiPo } from '../api/procurement';
-import { toGrnView, toPaymentView, toPoView } from '../api/procurementViews';
-import type { ApiBookRow, ApiCreditNote, ApiLedger, ApiReceiptListItem, CreditNoteFlag } from '../api/receivables';
-import type { CreditNoteList, GrnList, OrderList, PaymentList, PoList, ReceiptList, ReturnList, TransferList } from '../domain/answers';
+import type { ApiGrnPage, ApiPaymentPage, ApiPoPage, GrnSort, PaymentSort, PoSort } from '../api/procurement';
+import { toGrnView, toPaymentView, toPoRowView } from '../api/procurementViews';
+import type { PoRowView } from '../domain/purchase';
+import { cursorPageOf, type CursorPageOf, type ServerListQuery } from './useServerList';
+import type { ApiBookRow, ApiCreditNoteRow, ApiLedger, ApiReceiptListItem, CreditNoteFlag, CreditNotePageQuery, listCreditNotePage } from '../api/receivables';
+import type { CreditNoteList, GrnList, OrderList, PaymentList, ReceiptList, ReturnList, TransferList } from '../domain/answers';
 import type { AgeBucket, CustomerLedger } from '../domain/collections';
 import type { CustomerView } from '../domain/views';
 import type { OfficeCashRow } from '../domain/officeCash';
 import type { ActivityQuery } from '../domain/schemas';
 import type { OrderStatus, PoStatus } from '../types';
 import { useSourced, type ReportRequest } from './useApi';
+import type { TallyStanding } from '../components/tallyFilter';
 import { totalOf } from '../api/paging';
 
 export interface PageOf<T> {
@@ -47,9 +50,8 @@ export function useSettled<T>(value: T, ms = 300): T {
 
 // ---------------------------------------------------------------- billing
 
-export interface OrderPageQuery {
-  page: number;
-  limit: number;
+/** The order list's own filters (GET /orders), as the register or a queue sends them; empty ones are left out. */
+export interface OrderFilters {
   status?: OrderStatus;
   /** Order number, invoice number or customer name. */
   search?: string;
@@ -65,13 +67,26 @@ export interface OrderPageQuery {
   placedTo?: string;
   deliveredTo?: string;
   late?: boolean;
+  /** 0.2.0 step 2a-1 (B4), the dashboard's drill-downs: the customer's type as the order keeps it, the credit status, one issue the godown flagged, who raised the order. */
+  customerType?: ListOrdersParams['customerType'];
+  creditStatus?: ListOrdersParams['creditStatus'];
+  issue?: ListOrdersParams['issue'];
+  billingAgentId?: string;
+  tally?: TallyStanding;
   enabled?: boolean;
 }
 
-/** What one order-list page sends: the service's own filters, empty ones left out (an older service sees only what it knows). */
-export const orderPageParams = (q: OrderPageQuery): ListOrdersParams => ({
-  page: q.page,
-  limit: limitOf(q.limit),
+/** The register's header sorts (order-sales ORDER_SORT_COLUMNS): the order number goes with the search alone (order-list-plan.ts). */
+export type OrderSort = 'createdAt' | 'orderNo';
+
+/** One numbered page of a short queue of orders (the price holds, the flagged orders). */
+export interface OrderPageQuery extends OrderFilters {
+  page: number;
+  limit: number;
+}
+
+/** The service's own filters of a page of orders, empty ones left out (an older service sees only what it knows). */
+const orderFilterParams = (q: OrderFilters): ListOrdersParams => ({
   status: q.status,
   search: searchOf(q.search),
   invoiceFrom: q.invoiceFrom || undefined,
@@ -83,81 +98,130 @@ export const orderPageParams = (q: OrderPageQuery): ListOrdersParams => ({
   deliveredFrom: q.deliveredFrom || undefined,
   deliveredTo: q.deliveredTo || undefined,
   late: q.late,
-  // A delivered-days drill-down reads the latest deliveries first
-  sortBy: q.deliveredFrom || q.deliveredTo ? 'deliveredAt' : 'createdAt',
-  sortOrder: 'desc',
+  customerType: q.customerType || undefined,
+  creditStatus: q.creditStatus || undefined,
+  issue: q.issue || undefined,
+  billingAgentId: q.billingAgentId || undefined,
+  tally: q.tally || undefined,
 });
 
 /**
- * GET /orders (order:read): one page of the register, newest first. Rows carry no lines (`itemCount` says how many).
- * `unsupported` when an older service refuses a the 19 Nov 2026 update filter (who checked or delivered, late): the screen says
- * so instead of showing an empty list.
+ * Late or on time without placed or delivery days is read in delivery order (order-sales order-list-plan.ts, 0.2.0 step 5-15: it no
+ * longer needs the delivery days), which goes with the status, the driver and the search alone: with any of these filters too it is
+ * 400 SORT_NOT_SUPPORTED. True when the screen must ask for days (or one filter fewer) instead of sending it.
  */
-export const useOrderPage = (q: OrderPageQuery) =>
-  useSourced<PageOf<OrderList[number]> & { unsupported: boolean }, { items: ApiOrderSummary[]; total: number; capped?: boolean; unsupported: boolean }>({
+export const lateNeedsDates = (q: OrderFilters): boolean =>
+  q.late !== undefined && !(q.placedFrom || q.placedTo || q.deliveredFrom || q.deliveredTo) && !!(q.checkedBy || q.customerType || q.creditStatus || q.issue || q.billingAgentId || q.tally || q.invoiceFrom || q.invoiceTo);
+
+/** A delivered-days drill-down reads the latest deliveries first (the index of those days); else the order of creation. */
+const orderTimeSort = (q: OrderFilters): 'createdAt' | 'deliveredAt' => (q.deliveredFrom || q.deliveredTo ? 'deliveredAt' : 'createdAt');
+
+/** What one numbered page of a queue of orders sends, newest first. */
+export const orderPageParams = (q: OrderPageQuery): ListOrdersParams => ({ page: q.page, limit: limitOf(q.limit), ...orderFilterParams(q), sortBy: orderTimeSort(q), sortOrder: 'desc' });
+
+/**
+ * What one page of the order register sends (0.2.0 step 2a-2): page 1 neither a page nor a cursor (the service counts it), a later
+ * page its cursor only; the sort asked for (the order number, which the screen offers with the search alone, or the time).
+ */
+export const orderListParams = (q: ServerListQuery<OrderSort> & OrderFilters): ListOrdersParams => ({
+  ...(q.cursor && { cursor: q.cursor }),
+  limit: limitOf(q.limit),
+  ...orderFilterParams(q),
+  sortBy: q.sortBy === 'orderNo' ? 'orderNo' : orderTimeSort(q),
+  sortOrder: q.sortOrder,
+});
+
+/** GET /orders as listOrdersFor answers it: `pagination` null when an older service refused a filter (`unsupported`). */
+interface OrderAnswer {
+  items: ApiOrderSummary[];
+  pagination: { totalItems: number | null; totalCapped?: boolean } | null;
+  nextCursor: string | null;
+  unsupported: boolean;
+}
+
+const orderFiltersKey = (q: OrderFilters) => [
+  q.status ?? 'all',
+  searchOf(q.search) ?? '',
+  q.invoiceFrom ?? '',
+  q.invoiceTo ?? '',
+  q.checkedBy ?? '',
+  q.driverId ?? '',
+  q.deliveredFrom ?? '',
+  q.deliveredTo ?? '',
+  q.late ?? '',
+  q.placedFrom ?? '',
+  q.placedTo ?? '',
+  q.customerType ?? '',
+  q.creditStatus ?? '',
+  q.issue ?? '',
+  q.billingAgentId ?? '',
+  q.tally ?? '',
+];
+
+/**
+ * GET /orders (order:read): one page of the register by cursor, in the sort asked for, with every drill-down filtered by the
+ * service (0.2.0 step 2a-2: customer type, credit, issue and billing agent too; no window of rows filtered here). Rows carry no
+ * lines (`itemCount` says how many); the customer's area comes by id (lookups). `unsupported` when an older service refuses a
+ * the 19 Nov 2026 update filter (who checked or delivered, late): the screen says so instead of showing an empty list.
+ */
+export const useOrderPage = (q: ServerListQuery<OrderSort> & OrderFilters) =>
+  useSourced<CursorPageOf<OrderList[number]> & { unsupported: boolean }, OrderAnswer>({
     route: 'GET /orders',
-    key: [
-      'orders-page',
-      q.status ?? 'all',
-      searchOf(q.search) ?? '',
-      q.invoiceFrom ?? '',
-      q.invoiceTo ?? '',
-      q.checkedBy ?? '',
-      q.driverId ?? '',
-      q.deliveredFrom ?? '',
-      q.deliveredTo ?? '',
-      q.late ?? '',
-      q.placedFrom ?? '',
-      q.placedTo ?? '',
-      q.page,
-      q.limit,
-    ],
-    live: (b, signal) => b.listOrdersFor(orderPageParams(q), signal),
+    key: ['orders-page', ...orderFiltersKey(q), q.sortBy, q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listOrdersFor(orderListParams(q), signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: r.items.map((o) => summaryToOrderView(o, lookups)), total: r.total, capped: r.capped, unsupported: r.unsupported }),
+    adapt: (r, lookups) => ({ ...cursorPageOf({ items: r.items, pagination: r.pagination, nextCursor: r.nextCursor }, (o) => summaryToOrderView(o, lookups)), unsupported: r.unsupported }),
     enabled: q.enabled ?? true,
     keepPrevious: true,
     noRetry: true,
   });
 
-/** How many orders a filter the service does not have (customer type, credit, a godown's issue) is applied over. */
-export const ORDER_WINDOW = 500;
-
-/**
- * GET /orders (order:read), the newest ORDER_WINDOW orders matching the service's own filters (status, invoiced from / to),
- * page after page: for a dashboard drill-down on what only the rows carry. `more` says the window was full, so matches
- * beyond it are not shown (the screen says so).
- */
-export const useOrderWindow = (q: Omit<OrderPageQuery, 'page' | 'limit' | 'search'>) =>
-  useSourced<{ rows: OrderList; more: boolean }, { items: ApiOrderSummary[] }>({
+/** GET /orders (order:read): one numbered page of a short queue (the price holds, the flagged orders), newest first. */
+export const useOrderQueuePage = (q: OrderPageQuery) =>
+  useSourced<PageOf<OrderList[number]> & { unsupported: boolean }, OrderAnswer>({
     route: 'GET /orders',
-    key: ['orders-window', q.status ?? 'all', q.invoiceFrom ?? '', q.invoiceTo ?? '', q.checkedBy ?? '', q.driverId ?? '', q.deliveredFrom ?? '', q.deliveredTo ?? '', q.late ?? '', q.placedFrom ?? '', q.placedTo ?? ''],
-    live: async (b, signal) => {
-      // The service's own filters; the window reads by cursor, so no page (page and cursor together are a 400)
-      const params = orderPageParams({ ...q, page: 1, limit: 100 });
-      delete params.page;
-      delete params.limit;
-      return { items: await b.listAllOrders(params, signal, ORDER_WINDOW) };
-    },
+    key: ['orders-page', 'queue', ...orderFiltersKey(q), q.page, q.limit],
+    live: (b, signal) => b.listOrdersFor(orderPageParams(q), signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: r.items.map((o) => summaryToOrderView(o, lookups)), more: r.items.length >= ORDER_WINDOW }),
+    adapt: (r, lookups) => ({ rows: r.items.map((o) => summaryToOrderView(o, lookups)), ...totalOf(r.pagination ?? { totalItems: 0 }), unsupported: r.unsupported }),
     enabled: q.enabled ?? true,
     keepPrevious: true,
+    noRetry: true,
   });
 
 export type ReceiptContext = 'COUNTER' | 'DELIVERY' | 'COLLECTION';
 
-/** GET /receivables/receipts: one page, newest first; `from` on the receipt day, `context` counter / delivery / collection. */
-export const useReceiptPage = (q: { page: number; limit: number; context?: ReceiptContext | null; from?: string | null; to?: string | null }) =>
-  useSourced<PageOf<ReceiptList[number]>, { items: ApiReceiptListItem[]; total: number; capped?: boolean }>({
+/** The receipts register's filters: `from`/`to` on the receipt day, `context` counter / delivery / collection. */
+export interface ReceiptFilters {
+  context?: ReceiptContext | null;
+  tally?: TallyStanding;
+  from?: string | null;
+  to?: string | null;
+}
+
+/**
+ * What one page of receipts sends (0.2.0 step 2a-2): page 1 neither a page nor a cursor, a later page its cursor only; by the time
+ * received, newest or oldest first (receiptNo, which the service sorts the whole list by, follows the time anyway).
+ */
+export const receiptPageParams = (q: ServerListQuery<'createdAt'> & ReceiptFilters) => ({
+  ...(q.cursor && { cursor: q.cursor }),
+  limit: limitOf(q.limit),
+  context: q.context ?? undefined,
+  tally: q.tally || undefined,
+  from: q.from || undefined,
+  to: q.to || undefined,
+  sortBy: q.sortBy,
+  sortOrder: q.sortOrder,
+});
+
+/** GET /receivables/receipts: one page by cursor, in the order asked for, with the filters. */
+export const useReceiptPage = (q: ServerListQuery<'createdAt'> & ReceiptFilters) =>
+  useSourced<CursorPageOf<ReceiptList[number]>, { items: ApiReceiptListItem[]; pagination: { totalItems: number | null; totalCapped?: boolean }; nextCursor: string | null }>({
     route: 'GET /receivables/receipts',
-    key: ['receipts-page', q.context ?? 'all', q.from ?? '', q.to ?? '', q.page, q.limit],
-    live: async (b, signal) => {
-      const r = await b.listReceipts({ page: q.page, limit: limitOf(q.limit), context: q.context ?? undefined, from: q.from || undefined, to: q.to || undefined, sortBy: 'createdAt', sortOrder: 'desc' }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
+    key: ['receipts-page', q.context ?? 'all', q.tally ?? '', q.from ?? '', q.to ?? '', q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listReceipts(receiptPageParams(q), signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: r.items.map((x) => toReceiptView(x, lookups)), total: r.total, capped: r.capped }),
+    adapt: (r, lookups) => cursorPageOf(r, (x) => toReceiptView(x, lookups)),
     keepPrevious: true,
   });
 
@@ -166,18 +230,45 @@ export type CreditNoteStatusFilter = 'AWAITING_APPROVAL' | 'ISSUED' | 'REJECTED'
 /** A credit-note page's totals over every note the filters match; null from an older service. */
 export type CreditNoteSummary = { count: number; total: number } | null;
 
+/** The credit notes register's header sorts (receivables CREDIT_NOTE_SORT_COLUMNS). */
+export type CreditNoteSort = 'createdAt' | 'issuedAt' | 'total';
+
+/** One status, or (the 19 Nov 2026 update) one return flag (A1: OPEN is goods credited, not received, not acknowledged), and issue days. */
+export interface CreditNoteFilters {
+  status?: CreditNoteStatusFilter | null;
+  flag?: CreditNoteFlag;
+  tally?: TallyStanding;
+  issuedFrom?: string;
+  issuedTo?: string;
+  enabled?: boolean;
+}
+
 /**
- * GET /receivables/credit-notes (customer:credit_note_view): one page, newest first, optionally one status or (release
- * the 19 Nov 2026 update) one return flag (A1: OPEN is goods credited, not received, not acknowledged), with the server's `summary`
- * (B14). `unsupported` when an older service refuses `flag`: the screen says so instead of showing an empty list.
+ * What one page of credit notes sends (0.2.0 step 2a-2): page 1 neither a page nor a cursor, a later page its cursor only. Inside
+ * issue days the service lists by issue date (createdAt is refused there); issuedAt and total go with no status, flag or tally, so a filter
+ * set falls back to the time made (the screen offers those sorts only on the whole list).
  */
-export const useCreditNotePage = (q: { page: number; limit: number; status?: CreditNoteStatusFilter | null; flag?: CreditNoteFlag; issuedFrom?: string; issuedTo?: string; enabled?: boolean }) =>
-  useSourced<PageOf<CreditNoteList[number]> & { summary: CreditNoteSummary; unsupported: boolean }, { items: ApiCreditNote[]; total: number; capped?: boolean; summary: CreditNoteSummary; unsupported: boolean }>({
+export const creditNoteListParams = (q: ServerListQuery<CreditNoteSort> & CreditNoteFilters): CreditNotePageQuery => {
+  const issued = !!(q.issuedFrom || q.issuedTo);
+  const sortBy: CreditNoteSort = issued ? 'issuedAt' : q.status || q.flag || q.tally ? 'createdAt' : q.sortBy;
+  return { cursor: q.cursor, limit: limitOf(q.limit), status: q.status ?? undefined, flag: q.flag, tally: q.tally || undefined, issuedFrom: q.issuedFrom || undefined, issuedTo: q.issuedTo || undefined, sortBy, sortOrder: q.sortOrder };
+};
+
+/** listCreditNotePage's answer. */
+type CreditNoteAnswer = Awaited<ReturnType<typeof listCreditNotePage>>;
+
+/**
+ * GET /receivables/credit-notes (customer:credit_note_view): one page of the register by cursor, in the sort asked for, with the
+ * server's `summary` on page 1 (B14). Rows carry lineCount and allocationCount, not the lines (A8): one note is read by id.
+ * `unsupported` when an older service refuses `flag`: the screen says so instead of showing an empty list.
+ */
+export const useCreditNotePage = (q: ServerListQuery<CreditNoteSort> & CreditNoteFilters) =>
+  useSourced<CursorPageOf<CreditNoteList[number]> & { summary: CreditNoteSummary; unsupported: boolean }, CreditNoteAnswer>({
     route: 'GET /receivables/credit-notes',
-    key: ['credit-notes-page', q.status ?? 'all', q.flag ?? '', q.issuedFrom ?? '', q.issuedTo ?? '', q.page, q.limit],
-    live: (b, signal) => b.listCreditNotePage({ page: q.page, limit: limitOf(q.limit), status: q.status ?? undefined, flag: q.flag, issuedFrom: q.issuedFrom, issuedTo: q.issuedTo }, signal),
+    key: ['credit-notes-page', q.status ?? 'all', q.flag ?? '', q.tally ?? '', q.issuedFrom ?? '', q.issuedTo ?? '', q.sortBy, q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listCreditNotePage(creditNoteListParams(q), signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: r.items.map((n) => toCreditNoteView(n, lookups)), total: r.total, capped: r.capped, summary: r.summary, unsupported: r.unsupported }),
+    adapt: (r, lookups) => ({ ...cursorPageOf({ items: r.items, pagination: r.pagination, nextCursor: r.nextCursor }, (n) => toCreditNoteView(n, lookups)), summary: r.summary, unsupported: r.unsupported }),
     enabled: q.enabled ?? true,
     keepPrevious: true,
   });
@@ -187,7 +278,7 @@ export const useCreditNotePage = (q: { page: number; limit: number; status?: Cre
  * cached answer), with the number alone, so the badge loads no directory.
  */
 export const useCreditNoteCount = (q: { status?: CreditNoteStatusFilter | null; flag?: CreditNoteFlag }) =>
-  useSourced<{ total: number; unsupported: boolean }, { items: ApiCreditNote[]; total: number; capped?: boolean; summary: CreditNoteSummary; unsupported: boolean }>({
+  useSourced<{ total: number; unsupported: boolean }, { items: ApiCreditNoteRow[]; total: number; capped?: boolean; summary: CreditNoteSummary; unsupported: boolean }>({
     route: 'GET /receivables/credit-notes',
     key: ['credit-notes-page', q.status ?? 'all', q.flag ?? '', 1, 1],
     live: (b, signal) => b.listCreditNotePage({ page: 1, limit: limitOf(1), status: q.status ?? undefined, flag: q.flag }, signal),
@@ -227,14 +318,13 @@ export const useCustomerLedgerPeriod = (id: string | undefined, period: LedgerPe
 
 /**
  * GET /receivables/receipts/:id (customer:ledger_view or receivables:collect, the 19 Nov 2026 update): one receipt of a customer's
- * ledger, read by id, for the receipt dialog (B8); null when the book has none (404 RECEIPT_NOT_FOUND). From an older
- * service (no such route) it is found among that customer's receipts of its day, as before (api/receivables.ts findReceipt).
+ * ledger, read by id, for the receipt dialog (B8); null when the book has none (404 RECEIPT_NOT_FOUND).
  */
 export const useCustomerReceipt = (q: { customerId: string | undefined; receiptId: string | null; day: string | null }) =>
   useSourced<ReceiptList[number] | null, ApiReceiptListItem | null>({
     route: 'GET /receivables/receipts/:id',
     key: ['receipt', q.receiptId, q.customerId, q.day],
-    live: (b, signal) => b.findReceipt(q.receiptId!, [{ customerId: q.customerId, from: q.day ?? undefined, to: q.day ?? undefined, limit: 100 }], signal),
+    live: (b, signal) => b.findReceipt(q.receiptId!, signal),
     lookups: true,
     adapt: (r, lookups) => (r ? toReceiptView(r, lookups) : null),
     enabled: !!q.receiptId,
@@ -260,7 +350,8 @@ export interface ReceivablesFilteredView {
   buckets: { key: AgeBucket; label: string; amount: number; bills: number; customers: number }[];
 }
 
-type ReceivablesPageView = PageOf<ReceivableRowView> & { summary: ReceivablesSummaryView; filtered: ReceivablesFilteredView | null };
+// summary and filtered come with page 1 only (Q3, 0.2.0 step 2a-2): a later page keeps page 1's (api/paging.ts), else null
+type ReceivablesPageView = PageOf<ReceivableRowView> & { summary: ReceivablesSummaryView | null; filtered: ReceivablesFilteredView | null };
 
 /**
  * GET /receivables (customer:read): one page of customers and dues, largest outstanding first, searched (name or code) and
@@ -282,7 +373,7 @@ export const useReceivablesPage = (q: { page: number; limit: number; search?: st
       return {
         rows: r.items.map((x) => toReceivableRow(x, b.liveCustomerView(x.customer))),
         ...totalOf(r.pagination),
-        summary: { ...r.summary, buckets: r.summary.buckets.map((x) => ({ ...x, key: x.key as AgeBucket })) },
+        summary: r.summary ? { ...r.summary, buckets: r.summary.buckets.map((x) => ({ ...x, key: x.key as AgeBucket })) } : null,
         filtered: r.filtered ? { ...r.filtered, buckets: r.filtered.buckets.map((x) => ({ ...x, key: x.key as AgeBucket })) } : null,
         unsupported: false,
       };
@@ -380,18 +471,51 @@ export interface PoDates {
 }
 const poDatesKey = (d: PoDates) => `${d.from ?? ''}~${d.to ?? ''}|${d.expectedFrom ?? ''}~${d.expectedTo ?? ''}`;
 
-/** GET /purchase/orders (purchase:po_read): one page, newest first; `statuses` (null: all), `search` on PO number and supplier. */
-export const usePurchaseOrderPage = (q: { page: number; limit: number; statuses: readonly PoStatus[] | null; search?: string } & PoDates) =>
-  useSourced<PageOf<PoList[number]>, { items: ApiPo[]; total: number; capped?: boolean }>({
+/**
+ * GET /purchase/orders (purchase:po_read): one page by cursor (0.2.0 step 2a-2: page 1 sends no cursor and is counted, a later
+ * page its cursor only), in the sort asked for; `statuses` (null: all), `search` on PO number and supplier. Rows carry
+ * `lineCount` and `grnCount` (A7), never their lines: GET /purchase/orders/:id has them.
+ */
+export const usePurchaseOrderPage = (q: ServerListQuery<PoSort> & { statuses: readonly PoStatus[] | null; search?: string } & PoDates) =>
+  useSourced<CursorPageOf<PoRowView>, ApiPoPage>({
     route: 'GET /purchase/orders',
-    key: ['purchase-orders-page', q.statuses?.join(',') ?? 'all', searchOf(q.search) ?? '', poDatesKey(q), q.page, q.limit],
-    live: async (b, signal) => {
-      const r = await b.listPoPage({ page: q.page, limit: limitOf(q.limit), status: q.statuses?.join(','), search: searchOf(q.search), from: q.from, to: q.to, expectedFrom: q.expectedFrom, expectedTo: q.expectedTo }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
+    key: ['purchase-orders-page', q.statuses?.join(',') ?? 'all', searchOf(q.search) ?? '', poDatesKey(q), q.sortBy, q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) =>
+      b.listPoPage({ cursor: q.cursor, limit: limitOf(q.limit), sortBy: q.sortBy, sortOrder: q.sortOrder, status: q.statuses?.join(','), search: searchOf(q.search), from: q.from, to: q.to, expectedFrom: q.expectedFrom, expectedTo: q.expectedTo }, signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: r.items.map((p) => toPoView(p, lookups)), total: r.total, capped: r.capped }),
+    adapt: (r, lookups) => cursorPageOf(r, (p) => toPoRowView(p, lookups)),
     keepPrevious: true,
+  });
+
+/**
+ * An open-PO picker (receiving's "Goods arrived against…"): the first 50 sent or partly received purchase orders matching `text`
+ * (PO number, supplier name or code), soonest expected first, and how many match. Lines come with the one picked (usePurchaseOrder).
+ */
+export const useOpenPoSearch = (text: string, enabled = true) =>
+  useSourced<CursorPageOf<PoRowView>, ApiPoPage>({
+    route: 'GET /purchase/orders',
+    key: ['purchase-orders-page', 'open-picker', searchOf(text) ?? ''],
+    live: (b, signal) => b.listPoPage({ limit: 50, sortBy: 'expectedDate', sortOrder: 'asc', status: OPEN_FOR_RECEIVING.join(','), search: searchOf(text) }, signal),
+    lookups: true,
+    adapt: (r, lookups) => cursorPageOf(r, (p) => toPoRowView(p, lookups)),
+    enabled,
+    keepPrevious: true,
+  });
+
+/** What goods can still arrive against. */
+export const OPEN_FOR_RECEIVING = ['SENT', 'PARTLY_RECEIVED'] as const satisfies readonly PoStatus[];
+
+/**
+ * The godown's expected deliveries: sent or partly received POs expected on or before `today`, soonest first, the first `limit`
+ * (the server filters and orders; the count is page 1's). A card's pending lines are read when it is opened.
+ */
+export const useExpectedDeliveries = (today: string, limit = 20) =>
+  useSourced<CursorPageOf<PoRowView>, ApiPoPage>({
+    route: 'GET /purchase/orders',
+    key: ['purchase-orders-page', 'expected', today, limit],
+    live: (b, signal) => b.listPoPage({ limit, sortBy: 'expectedDate', sortOrder: 'asc', status: OPEN_FOR_RECEIVING.join(','), expectedTo: today }, signal),
+    lookups: true,
+    adapt: (r, lookups) => cursorPageOf(r, (p) => toPoRowView(p, lookups)),
   });
 
 /** How many purchase orders a filter holds (one row asked for, its `totalItems` read): the counts on the filter chips. */
@@ -399,24 +523,21 @@ export const usePurchaseOrderCount = (statuses: readonly PoStatus[] | null, sear
   useSourced<number, number>({
     route: 'GET /purchase/orders',
     key: ['purchase-orders-count', statuses?.join(',') ?? 'all', searchOf(search) ?? '', poDatesKey(dates)],
-    live: async (b, signal) => (await b.listPoPage({ ...dates, page: 1, limit: 1, status: statuses?.join(','), search: searchOf(search) }, signal)).pagination.totalItems,
+    live: async (b, signal) => (await b.listPoPage({ ...dates, page: 1, limit: 1, status: statuses?.join(','), search: searchOf(search) }, signal)).pagination.totalItems ?? 0,
     adapt: (n) => n,
     keepPrevious: true,
   });
 
 export type GrnStatusFilter = 'AWAITING_INSPECTION' | 'INSPECTED';
 
-/** GET /purchase/receiving: one page of receiving notes, newest first; `status` narrows. */
-export const useReceivingPage = (q: { page: number; limit: number; status?: GrnStatusFilter | null; from?: string; to?: string }) =>
-  useSourced<PageOf<GrnList[number]>, { items: ApiGrn[]; total: number; capped?: boolean }>({
+/** GET /purchase/receiving: one page of receiving notes by cursor, in the sort asked for; `status` narrows (to createdAt). */
+export const useReceivingPage = (q: ServerListQuery<GrnSort> & { status?: GrnStatusFilter | null; from?: string; to?: string }) =>
+  useSourced<CursorPageOf<GrnList[number]>, ApiGrnPage>({
     route: 'GET /purchase/receiving',
-    key: ['receiving-page', q.status ?? 'all', q.from ?? '', q.to ?? '', q.page, q.limit],
-    live: async (b, signal) => {
-      const r = await b.listGrnPage({ page: q.page, limit: limitOf(q.limit), status: q.status ?? undefined, from: q.from, to: q.to }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
+    key: ['receiving-page', q.status ?? 'all', q.from ?? '', q.to ?? '', q.sortBy, q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listGrnPage({ cursor: q.cursor, limit: limitOf(q.limit), sortBy: q.sortBy, sortOrder: q.sortOrder, status: q.status ?? undefined, from: q.from, to: q.to }, signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: r.items.map((g) => toGrnView(g, lookups)), total: r.total, capped: r.capped }),
+    adapt: (r, lookups) => cursorPageOf(r, (g) => toGrnView(g, lookups)),
     keepPrevious: true,
   });
 
@@ -425,37 +546,47 @@ export const useReceivingCount = (status: GrnStatusFilter, from = '', to = '') =
   useSourced<number, number>({
     route: 'GET /purchase/receiving',
     key: ['receiving-count', status, from, to],
-    live: async (b, signal) => (await b.listGrnPage({ page: 1, limit: 1, status, from, to }, signal)).pagination.totalItems,
+    live: async (b, signal) => (await b.listGrnPage({ page: 1, limit: 1, status, from, to }, signal)).pagination.totalItems ?? 0,
     adapt: (n) => n,
   });
 
-/** GET /payables/payments: one page of payment vouchers, newest first. A voucher's supplier address is read when it is downloaded. */
-export const usePaymentPage = (q: { page: number; limit: number; search?: string; from?: string; to?: string }) =>
-  useSourced<PageOf<PaymentList[number]>, { items: ApiPayment[]; total: number; capped?: boolean }>({
-    route: 'GET /payables/payments',
-    key: ['supplier-payments-page', searchOf(q.search) ?? '', q.from ?? '', q.to ?? '', q.page, q.limit],
-    live: async (b, signal) => {
-      const r = await b.listPaymentPage({ page: q.page, limit: limitOf(q.limit), search: searchOf(q.search), from: q.from, to: q.to }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
+/**
+ * GET /purchase/receiving/inspection-queue: one page of the notes waiting for inspection by cursor, oldest arrival first
+ * (createdAt, the one sort the route serves with `assignedTo`; the order is always sent, as a sent sort defaults to newest).
+ * `assignedTo` narrows to one person's notes on the server (the godown's "yours").
+ */
+export const useInspectionQueuePage = (q: ServerListQuery<'createdAt'> & { assignedTo?: string; enabled?: boolean }) =>
+  useSourced<CursorPageOf<GrnList[number]>, ApiGrnPage>({
+    route: 'GET /purchase/receiving/inspection-queue',
+    key: ['inspection-queue', q.assignedTo ?? 'all', q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listInspectionQueuePage({ cursor: q.cursor, limit: limitOf(q.limit), sortBy: 'createdAt', sortOrder: q.sortOrder, assignedTo: q.assignedTo }, signal),
     lookups: true,
-    adapt: ({ items, total, capped }, lookups) => ({ rows: items.map((p) => toPaymentView(p, lookups)), total, capped }),
+    adapt: (r, lookups) => cursorPageOf(r, (g) => toGrnView(g, lookups)),
+    enabled: q.enabled ?? true,
+    keepPrevious: true,
+  });
+
+/** GET /payables/payments: one page of payment vouchers by cursor, in the sort asked for. A voucher's supplier address is read when it is downloaded. */
+export const usePaymentPage = (q: ServerListQuery<PaymentSort> & { search?: string; tally?: TallyStanding; from?: string; to?: string }) =>
+  useSourced<CursorPageOf<PaymentList[number]>, ApiPaymentPage>({
+    route: 'GET /payables/payments',
+    key: ['supplier-payments-page', searchOf(q.search) ?? '', q.tally ?? '', q.from ?? '', q.to ?? '', q.sortBy, q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listPaymentPage({ cursor: q.cursor, limit: limitOf(q.limit), sortBy: q.sortBy, sortOrder: q.sortOrder, search: searchOf(q.search), tally: q.tally, from: q.from, to: q.to }, signal),
+    lookups: true,
+    adapt: (r, lookups) => cursorPageOf(r, (p) => toPaymentView(p, lookups)),
     keepPrevious: true,
   });
 
 // ---------------------------------------------------------------- the godown
 
-/** GET /inventory/transfers: one page of transfers with one status (the history under the ones on the road). */
-export const useTransferPage = (q: { page: number; limit: number; status: 'IN_TRANSIT' | 'RECEIVED'; from?: string; to?: string }) =>
-  useSourced<PageOf<TransferList[number]>, { items: ApiTransferListItem[]; total: number; capped?: boolean }>({
+/** GET /inventory/transfers: one page of transfers with one status by cursor (createdAt, the one sort; the order asked for). */
+export const useTransferPage = (q: ServerListQuery<'createdAt'> & { status: 'IN_TRANSIT' | 'RECEIVED'; tally?: TallyStanding; from?: string; to?: string }) =>
+  useSourced<CursorPageOf<TransferList[number]>, ApiTransferPage>({
     route: 'GET /inventory/transfers',
-    key: ['transfers-page', q.status, q.from ?? '', q.to ?? '', q.page, q.limit],
-    live: async (b, signal) => {
-      const r = await b.listTransfers({ page: q.page, limit: limitOf(q.limit), status: q.status, from: q.from || undefined, to: q.to || undefined }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
+    key: ['transfers-page', q.status, q.tally ?? '', q.from ?? '', q.to ?? '', q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listTransfers({ cursor: q.cursor || undefined, limit: limitOf(q.limit), sortBy: 'createdAt', sortOrder: q.sortOrder, status: q.status, tally: q.tally || undefined, from: q.from || undefined, to: q.to || undefined }, signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: r.items.map((t) => toTransferView(t, lookups)), total: r.total, capped: r.capped }),
+    adapt: (r, lookups) => cursorPageOf(r, (t) => toTransferView(t, lookups)),
     keepPrevious: true,
   });
 
@@ -471,31 +602,56 @@ export const useTransferCount = (status: 'IN_TRANSIT' | 'RECEIVED') =>
     adapt: (r) => r.total,
   });
 
-/** GET /inventory/returns: one page of returns with one status (the inspected history under the waiting ones). */
-export const useReturnPage = (q: { page: number; limit: number; status: 'AWAITING_INSPECTION' | 'INSPECTED'; from?: string; to?: string }) =>
-  useSourced<PageOf<ReturnList[number]>, { items: ApiReturnInspection[]; total: number; capped?: boolean }>({
+/**
+ * GET /inventory/returns: one page of returns with one status by cursor (the inspected history under the waiting ones). The route
+ * takes no sortBy (its order is createdAt within the status), only `sortOrder`.
+ */
+export const useReturnPage = (q: ServerListQuery<'createdAt'> & { status: 'AWAITING_INSPECTION' | 'INSPECTED'; from?: string; to?: string }) =>
+  useSourced<CursorPageOf<ReturnList[number]>, ApiReturnPage>({
     route: 'GET /inventory/returns',
-    key: ['returns-page', q.status, q.from ?? '', q.to ?? '', q.page, q.limit],
-    live: async (b, signal) => {
-      const r = await b.listReturns({ page: q.page, limit: limitOf(q.limit), status: q.status, from: q.from || undefined, to: q.to || undefined }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
-    adapt: (r) => ({ rows: r.items.map(toReturnView), total: r.total, capped: r.capped }),
+    key: ['returns-page', q.status, q.from ?? '', q.to ?? '', q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listReturns({ cursor: q.cursor || undefined, limit: limitOf(q.limit), sortOrder: q.sortOrder, status: q.status, from: q.from || undefined, to: q.to || undefined }, signal),
+    adapt: (r) => cursorPageOf(r, toReturnView),
     keepPrevious: true,
+  });
+
+/** How many returns have this status, for the godown's tab badge: one row asked for, its total read. */
+export const useReturnCount = (status: 'AWAITING_INSPECTION' | 'INSPECTED') =>
+  useSourced<number, ApiReturnPage>({
+    route: 'GET /inventory/returns',
+    key: ['returns-page', status, 'count'],
+    live: (b, signal) => b.listReturns({ page: 1, limit: 1, status }, signal),
+    adapt: (r) => totalOf(r.pagination).total,
   });
 
 // ---------------------------------------------------------------- the MD's reports and the activity log
 
-/** GET /reports/:reportId, one numbered page; totals, cards and notes cover every row. Keeps the last page while one loads. */
-export const useReportPage = (query: ReportRequest, page: number, limit: number) =>
+/**
+ * A list's page-1 figures (a report's totals and cards, the activity log's counts), kept for the pages read by cursor: the service
+ * sends them on page 1 alone. `first` is page 1's own answer (undefined on a cursor page and while another list's answer stands in);
+ * `listKey` changes when the list starts again, and what was kept for another list is never shown.
+ */
+export function useFirstPageOf<T>(first: T | undefined, listKey: string): T | undefined {
+  const [kept, setKept] = useState<{ key: string; value: T } | null>(null);
+  if (first !== undefined && (kept?.key !== listKey || kept.value !== first)) setKept({ key: listKey, value: first });
+  return first ?? (kept?.key === listKey ? kept.value : undefined);
+}
+
+/** A report's sort: a column key of its catalogue `sortBy`, or '' for the report's own order (no sortBy sent). */
+export type ReportSort = string;
+
+/**
+ * GET /reports/:reportId, one page by cursor (0.2.0 step 2a-2): page 1 neither a page nor a cursor, a later page its cursor only, in
+ * the column order asked for ('' = the report's own). Page 1's totals, cards and notes cover every row (useFirstPageOf keeps them).
+ */
+export const useReportPage = (query: ReportRequest, q: ServerListQuery<ReportSort>) =>
   useSourced<ReportView, ApiReport>({
     route: 'GET /reports/:reportId',
-    key: ['report-page', query, page, limit],
+    key: ['report-page', query, q.sortBy, q.sortBy ? q.sortOrder : '', q.cursor ?? '', q.limit],
     live: (b, signal) =>
       b.getReportPage(
         { reportId: query.report, from: query.from, to: query.to, collectionOwnerId: query.owner || undefined, marginBy: query.report === 'MARGIN' ? query.marginBy : undefined },
-        page,
-        limit,
+        { cursor: q.cursor, limit: q.limit, sortBy: q.sortBy || undefined, sortOrder: q.sortBy ? q.sortOrder : undefined },
         signal,
       ),
     adapt: toReportView,
@@ -504,12 +660,16 @@ export const useReportPage = (query: ReportRequest, page: number, limit: number)
     noRetry: true,
   });
 
-/** GET /activity (audit:trail_view), one numbered page, newest first; the book's counts ride with every page. */
-export const useActivityPage = (query: ActivityQuery, page: number, limit: number) =>
+/**
+ * GET /activity (audit:trail_view), one page by cursor (0.2.0 step 2a-2), by the time, newest first unless asked: page 1 neither a
+ * page nor a cursor (it counts and carries the book's counts), a later page its cursor only.
+ */
+export const useActivityPage = (query: ActivityQuery, q: ServerListQuery<'at'>) =>
   useSourced<ActivityView, ApiActivity>({
     route: 'GET /activity',
-    key: ['activity-page', query, page, limit],
-    live: (b, signal) => b.getActivityPage({ q: query.q, userId: query.userId, area: query.area, action: query.action, from: query.from, to: query.to }, page, limit, signal),
+    key: ['activity-page', query, q.sortOrder, q.cursor ?? '', q.limit],
+    live: (b, signal) =>
+      b.getActivityPage({ q: query.q, userId: query.userId, area: query.area, action: query.action, from: query.from, to: query.to }, { cursor: q.cursor, limit: q.limit, sortOrder: q.sortOrder }, signal),
     adapt: toActivityView,
     keepPrevious: true,
     noRetry: true,
@@ -533,7 +693,7 @@ export const useSupplierBillCount = (status: 'AWAITING_ACCEPTANCE') =>
   useSourced<number, number>({
     route: 'GET /payables/bills',
     key: ['supplier-bills-count', status],
-    live: async (b, signal) => (await b.listBillPage({ page: 1, limit: 1, status }, signal)).pagination.totalItems,
+    live: async (b, signal) => (await b.listBillPage({ page: 1, limit: 1, status }, signal)).pagination.totalItems ?? 0,
     adapt: (n) => n,
   });
 

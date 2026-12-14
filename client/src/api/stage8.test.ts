@@ -35,17 +35,18 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('one page of a register', () => {
-  it('purchase orders: page, limit capped at 100, status CSV, trimmed search, no cursor', async () => {
-    answer({ items: [], pagination: meta(0, 2, 100) });
-    const r = await listPoPage({ page: 2, limit: 500, status: 'DRAFT,SENT', search: '  kerala ' });
+  it('purchase orders: a later page sends its cursor and the sort, never a page; limit capped at 100, status CSV, trimmed search', async () => {
+    answer({ items: [], pagination: { limit: 100, totalItems: null }, nextCursor: null });
+    const r = await listPoPage({ cursor: 'c2', limit: 500, sortBy: 'createdAt', sortOrder: 'desc', status: 'DRAFT,SENT', search: '  kerala ' });
     const u = urlOf();
     expect(u.pathname).toBe('/api/purchase/orders');
-    expect(u.searchParams.get('page')).toBe('2');
+    expect(u.searchParams.get('cursor')).toBe('c2');
     expect(u.searchParams.get('limit')).toBe('100');
+    expect(u.searchParams.get('sortBy')).toBe('createdAt');
     expect(u.searchParams.get('status')).toBe('DRAFT,SENT');
     expect(u.searchParams.get('search')).toBe('kerala');
-    expect(u.searchParams.has('cursor')).toBe(false);
-    expect(r.pagination.totalItems).toBe(0);
+    expect(u.searchParams.has('page')).toBe(false);
+    expect(r.pagination.totalItems).toBeNull();
   });
 
   it('office cash entries: cursor and limit only (the route refuses page)', async () => {
@@ -75,36 +76,45 @@ describe('one page of a register', () => {
       summary: [],
       notes: [],
     });
-    const r = await getReportPage({ reportId: 'SALES', from: '2026-11-01', to: '2026-11-17' }, 3, 50);
+    const r = await getReportPage({ reportId: 'SALES', from: '2026-11-01', to: '2026-11-17' }, { limit: 50, sortBy: 'invoiceNo', sortOrder: 'asc' });
     const u = urlOf();
     expect(u.pathname).toBe('/api/reports/SALES');
-    expect(u.searchParams.get('page')).toBe('3');
+    // Page 1 (0.2.0 step 2a-2): neither a page nor a cursor; the sort the screen asked for
+    expect(u.searchParams.has('page')).toBe(false);
+    expect(u.searchParams.has('cursor')).toBe(false);
     expect(u.searchParams.get('limit')).toBe('50');
+    expect(u.searchParams.get('sortBy')).toBe('invoiceNo');
+    expect(u.searchParams.get('sortOrder')).toBe('asc');
     expect(r.rows).toHaveLength(1);
     expect(r.totalRows).toBe(120);
-    expect(r.more).toBe(false);
+    expect(r.nextCursor).toBeNull();
     expect(r.totals?.grandTotal).toBe(99000);
   });
 
-  it('a later activity page keeps the book counts of page 1', async () => {
+  it('a later activity page is asked by its cursor only and carries no counts', async () => {
     const row = { id: 'a1', at: '2026-11-17T05:00:00Z', action: 'ORDER_CREATED', label: 'Order created', area: 'ORDERS', detail: '', user: null, order: null, customer: null, trip: null, receipt: null, batch: null, closing: null, supplier: null, doc: null, vehicle: null, fromTrip: null };
     answer({ items: [row], pagination: { ...meta(130, 1, 50) }, nextCursor: 'x', total: 900, byArea: { ORDERS: 130 } });
-    await getActivityPage({ area: 'ORDERS', q: '  ' }, 1, 50);
-    answer({ items: [row], pagination: { ...meta(130, 3, 50) }, nextCursor: null, total: null, byArea: null });
-    const a = await getActivityPage({ area: 'ORDERS', q: '  ' }, 3, 50);
-    expect(urlOf(1).searchParams.get('page')).toBe('3');
+    const first = await getActivityPage({ area: 'ORDERS', q: '  ' }, { limit: 50 });
+    answer({ items: [row], pagination: { limit: 50, totalItems: null }, nextCursor: null, total: null, byArea: null });
+    const a = await getActivityPage({ area: 'ORDERS', q: '  ' }, { cursor: 'x', limit: 50, sortOrder: 'desc' });
+    expect(urlOf(0).searchParams.has('page')).toBe(false);
+    expect(urlOf(0).searchParams.has('cursor')).toBe(false);
+    expect(urlOf(1).searchParams.get('cursor')).toBe('x');
+    expect(urlOf(1).searchParams.has('page')).toBe(false);
     expect(urlOf(1).searchParams.get('limit')).toBe('50');
+    expect(urlOf(1).searchParams.get('sortOrder')).toBe('desc');
     expect(urlOf(1).searchParams.has('q')).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(a.total).toBe(900);
-    expect(a.byArea).toEqual({ ORDERS: 130 });
-    expect(a.matched).toBe(130);
-    expect(a.more).toBe(false);
+    expect(first).toMatchObject({ total: 900, matched: 130, nextCursor: 'x', byArea: { ORDERS: 130 } });
+    expect(a.total).toBeNull();
+    expect(a.byArea).toBeNull();
+    expect(a.matched).toBeNull();
+    expect(a.nextCursor).toBeNull();
   });
 
   it('activity page 1 reads its own counts (one call)', async () => {
     answer({ items: [], pagination: meta(0, 1, 50), nextCursor: null, total: 12, byArea: {} });
-    const a = await getActivityPage({}, 1, 50);
+    const a = await getActivityPage({}, { limit: 50 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(a.total).toBe(12);
     expect(a.matched).toBe(0);
@@ -151,18 +161,24 @@ describe('pages and counts added after Stage 8', () => {
     expect(r.pagination.totalItems).toBe(7);
   });
 
-  it('the scan desk asks for a numbered page, not a cursor', async () => {
-    answer({ items: [], pagination: meta(60, 3, 25), nextCursor: null });
-    const r = await listDocuments('CUSTOMER_ORDER', null, 3, 25);
+  it('the scan desk asks page 1 with neither a page nor a cursor, a later page by its cursor only (0.2.0 step 2a-2)', async () => {
+    answer({ items: [], pagination: meta(60, 1, 25), nextCursor: 'n2' });
+    const r = await listDocuments('CUSTOMER_ORDER', null, { limit: 25 });
     const u = urlOf();
     expect(u.pathname).toBe('/api/documents');
     expect(u.searchParams.get('documentType')).toBe('CUSTOMER_ORDER');
-    expect(u.searchParams.get('page')).toBe('3');
+    expect(u.searchParams.has('page')).toBe(false);
     expect(u.searchParams.get('limit')).toBe('25');
     expect(u.searchParams.has('cursor')).toBe(false);
     expect(u.searchParams.has('status')).toBe(false);
-    expect(r.total).toBe(60);
-    expect(r.more).toBe(false);
+    // One order, the service's: no sort is sent
+    expect(u.searchParams.has('sortBy')).toBe(false);
+    expect(r).toMatchObject({ total: 60, capped: false, nextCursor: 'n2' });
+    answer({ items: [], pagination: { limit: 25, totalItems: null }, nextCursor: null });
+    const next = await listDocuments('CUSTOMER_ORDER', ['UPLOADED'], { cursor: 'n2', limit: 25 });
+    expect(urlOf(1).searchParams.get('cursor')).toBe('n2');
+    expect(urlOf(1).searchParams.has('page')).toBe(false);
+    expect(next).toMatchObject({ total: null, nextCursor: null });
   });
 
   it('the GSTR-2B match pages with page and limit (at most 100)', async () => {

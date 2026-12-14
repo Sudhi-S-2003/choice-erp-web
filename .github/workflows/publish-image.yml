@@ -2,7 +2,8 @@
 # Runs only when a tag is pushed. Branch pushes and pull requests do not start it.
 #
 # The type check, lint, tests and build all run inside the Dockerfile's build stage, so an image is published only for
-# code that passes them; there is no separate test workflow.
+# code that passes them; there is no separate test workflow. It refuses a tag that does not match the version in
+# client/package.json, and the Dockerfile refuses an APP_VERSION that differs from it (0.2.0 part 11).
 # Tagging 0.0.1 publishes version 0.0.1. Tagging v0.0.1 publishes both 0.0.1 and v0.0.1.
 
 name: Publish image
@@ -31,6 +32,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # A tag publishes that version only from a package.json that says it, so the image and the account menu's version agree
+      - name: Check the tag matches package.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(jq -r .version client/package.json)"
+          if [ "${TAG#v}" != "$version" ]; then
+            echo "::error::Tag $TAG does not match the version in client/package.json ($version)"
+            exit 1
+          fi
 
       # Registry names must be lowercase, and the GitHub account name is not
       - name: Work out the image name
@@ -69,5 +81,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APP_VERSION=${{ steps.meta.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

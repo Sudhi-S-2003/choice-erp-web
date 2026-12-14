@@ -23,35 +23,29 @@ import { usePageTitle } from '../lib/pageTitle';
 import { listCount, shortName } from '../lib/format';
 import { Avatar, Button, Dialog, EmptyState, cx } from '../components/ui';
 import { useActor } from '../hooks/useActor';
-import {
-  useInventoryAlerts,
-  useLoadingTrips,
-  useMyCountsCount,
-  useMyInspectionsCount,
-  usePickingQueueCount,
-  useOpenScanCount,
-  useGodowns,
-  useCreditNotes,
-  useOfficeCash,
-  useNotYetInTally,
-} from '../hooks/useApi';
-import { useCreditNoteCount, useOrderCount, usePurchaseOrderCount, useReturnPage, useStockDocCount, useSupplierBillCount, useTransferCount } from '../hooks/usePagedLists';
+import { useMyCountsCount, useMyInspectionsCount, usePickingQueueCount, useOpenScanCount, useGodowns, useNotYetInTally } from '../hooks/useApi';
+import { useBadgeCounts, type BadgeKey } from '../hooks/useBadgeCounts';
+import { useCreditNoteCount, useOrderCount, usePurchaseOrderCount, useReturnCount, useStockDocCount, useSupplierBillCount, useTransferCount } from '../hooks/usePagedLists';
 import { useCountTotal, useRateChangesUnseen } from '../hooks/useSupervisorPages';
 import { useProductRequestPage } from '../hooks/useGodownPages';
 import { useIncomingCount } from '../hooks/usePurchaseLists';
+import { PageReads } from '../hooks/readScope';
 import { COUNTS_WAITING } from '../api/approvals';
 import { NetworkPill } from '../components/Offline';
-import { matches } from '../real/PickerDialog';
+import { AboutLine } from '../components/AboutLine';
+import { pathOf, screenCatalogue, searchScreens } from '../real/screenSearch';
+import { useSession } from '../auth/session';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { ScreenBoundary } from '../components/ErrorScreen';
 import { DESK_ACCESS } from '../auth/deskAccess';
 import { MyDesk } from '../modules/staff/MyDesk';
 import { DESKS, type DeskKey } from '../auth/desks';
 import { useShownDesk } from '../lib/currentDesk';
-import { deskNav, pageReads, PHONE_NAV, type NavItem, type PhoneDesk } from './deskNav';
+import { deskNav, pageOpens, PHONE_NAV, type NavItem, type PhoneDesk } from './deskNav';
 import { ROUTES, type RouteKey } from '../auth/routes.generated';
 import { fitTabs } from './fitTabs';
 import { useToastLift } from './toastLift';
+import { keyHint } from '../keyboard/keys';
 
 /** A bottom tab of the phone desks. */
 interface TabItem {
@@ -123,12 +117,25 @@ const SideNavLink = memo(function SideNavLink({ item, active }: { item: NavItem;
     >
       <span className={cx(active ? 'text-brand-600' : 'text-slate-400 group-hover:text-slate-600')}>{item.icon}</span>
       <span className="min-w-0 flex-1 truncate">{item.label}</span>
-      {!!item.count && (
-        <span className={cx('rounded-full px-1.5 text-[11px] font-bold leading-5 text-white', item.tone === 'amber' ? 'bg-amber-500' : 'bg-rose-500')}>{listCount(item.count)}</span>
-      )}
+      {!!item.count && <CountBadge count={item.count} className={cx('rounded-full px-1.5 text-[11px] font-bold leading-5 text-white', item.tone === 'amber' ? 'bg-amber-500' : 'bg-rose-500')} />}
     </Link>
   );
 });
+
+/**
+ * A menu or tab badge: past 99 it shows "99+", with the figure on hover and for a screen reader ("1,000+" from the services'
+ * count cap on; plans/0.2.0/LISTS-AND-QUERIES.md sections 2 and 6b).
+ */
+export function CountBadge({ count, className }: { count: number; className: string }) {
+  if (count <= 99) return <span className={className}>{count}</span>;
+  const full = listCount(count);
+  return (
+    <span className={className} title={full}>
+      <span aria-hidden="true">99+</span>
+      <span className="sr-only">{full}</span>
+    </span>
+  );
+}
 
 const STRIP_GAP = 4; // gap-1
 const stripTab = 'flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium';
@@ -207,7 +214,7 @@ function DeskStrip({ groups }: { groups: ReturnType<typeof deskNav> }) {
           <span key={i.to} className={stripTab}>
             {i.icon}
             {i.label}
-            {!!i.count && <span className={stripBadge}>{listCount(i.count)}</span>}
+            {!!i.count && <CountBadge count={i.count} className={stripBadge} />}
           </span>
         ))}
         <span className={stripTab}>
@@ -227,7 +234,7 @@ function DeskStrip({ groups }: { groups: ReturnType<typeof deskNav> }) {
           >
             {i.icon}
             {i.label}
-            {!!i.count && <span className={stripBadge}>{listCount(i.count)}</span>}
+            {!!i.count && <CountBadge count={i.count} className={stripBadge} />}
           </Link>
         ) : null,
       )}
@@ -241,7 +248,7 @@ function DeskStrip({ groups }: { groups: ReturnType<typeof deskNav> }) {
         >
           <MoreHorizontal className="h-4 w-4" />
           More
-          {!!hiddenCount && <span className={stripBadge}>{hiddenCount > 99 ? '99+' : hiddenCount}</span>}
+          {!!hiddenCount && <CountBadge count={hiddenCount} className={stripBadge} />}
         </button>
       )}
       <Dialog open={moreOpen} onClose={() => setMoreOpen(false)} title="More screens" size="sm">
@@ -252,23 +259,49 @@ function DeskStrip({ groups }: { groups: ReturnType<typeof deskNav> }) {
   );
 }
 
+/** A row of the More sheet: a menu page, or once something is typed any screen or part the screen search finds. */
+interface MoreRow {
+  key: string;
+  to: string;
+  label: string;
+  parent?: string;
+  icon?: ReactNode;
+  count?: number;
+}
+
 /**
- * The More sheet's screens, with a search over them: the same match as Go To (Alt+G, real/PickerDialog `matches`), so
- * "cred appr" finds Credit approvals and a desk's name finds its screens. Enter opens the first one found. On a phone the
- * field is not focused when the sheet opens (the keyboard would cover half the list); with a mouse it is, as in Go To.
+ * The More sheet's screens, with a search over them. Nothing typed: the menu's screens that did not fit the strip, grouped as
+ * in the sidebar. Typed: the screen search Go To uses (Ctrl+K, real/screenSearch.ts), over every screen the person may open and
+ * the pages' parts (Rules & settings › Godowns, Tally sync › Night check), grouped by desk, so one search finds the same
+ * screens here and in Go To; "cred appr" finds Credit approvals and a desk's name finds its screens. Enter opens the first one
+ * found. On a phone the field is not focused when the sheet opens (the keyboard would cover half the list); with a mouse it
+ * is, as in Go To.
  */
 function MoreScreens({ groups, hidden, onClose }: { groups: ReturnType<typeof deskNav>; hidden: readonly NavItem[]; onClose: () => void }) {
   const [query, setQuery] = useState('');
   const fieldId = useId();
   const coarse = useMediaQuery('(pointer: coarse)', false);
   const navigate = useNavigate();
-  const found = useMemo(
-    () =>
-      groups
-        .map((g) => ({ desk: g.desk, title: g.title, items: g.items.filter((i) => hidden.includes(i) && matches({ label: i.label, group: g.title }, query)) }))
-        .filter((g) => g.items.length > 0),
-    [groups, hidden, query],
-  );
+  const held = useSession((s) => s.permissions);
+  // The open desk's group comes first in the menu (deskNav), so in the search too
+  const desk = groups.find((g) => g.desk !== 'blog')?.desk;
+  const catalogue = useMemo(() => screenCatalogue(held, desk && desk !== 'blog' ? desk : 'billing'), [held, desk]);
+  const found = useMemo(() => {
+    if (!query.trim())
+      return groups
+        .map((g) => ({ title: g.title, items: g.items.filter((i) => hidden.includes(i)).map((i): MoreRow => ({ key: i.to, to: i.to, label: i.label, icon: i.icon, count: i.count })) }))
+        .filter((g) => g.items.length > 0);
+    const menu = new Map(groups.flatMap((g) => g.items.map((i) => [i.to, i] as const)));
+    const out: { title: string; items: MoreRow[] }[] = [];
+    for (const e of searchScreens(catalogue, query)) {
+      const item = menu.get(e.to);
+      const row: MoreRow = { key: e.key, to: e.to, label: e.label, parent: e.parent, icon: (item ?? (e.under ? menu.get(e.under) : undefined))?.icon, count: item?.count };
+      const g = out.find((x) => x.title === e.group);
+      if (g) g.items.push(row);
+      else out.push({ title: e.group, items: [row] });
+    }
+    return out;
+  }, [groups, hidden, query, catalogue]);
   const first = found[0]?.items[0];
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && first) {
@@ -323,25 +356,29 @@ function MoreScreens({ groups, hidden, onClose }: { groups: ReturnType<typeof de
         </p>
       ) : (
         found.map((g) => (
-          <section key={g.desk} aria-label={g.title}>
+          <section key={g.title} aria-label={g.title}>
             <h3 className="mb-1 px-3 text-label-sm font-semibold uppercase tracking-wider text-slate-500">{g.title}</h3>
             <ul className="space-y-1">
               {g.items.map((i) => (
-                <li key={i.to}>
+                <li key={i.key}>
                   <NavLink
                     to={i.to}
+                    aria-label={i.parent ? pathOf(i) : undefined}
                     onClick={onClose}
                     className={({ isActive }) =>
                       cx(
                         'flex min-h-[48px] items-center gap-3 rounded-xl px-3 text-base font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
-                        isActive ? 'bg-brand-50 text-brand-800' : 'text-slate-800 hover:bg-slate-50',
+                        isActive && !i.parent ? 'bg-brand-50 text-brand-800' : 'text-slate-800 hover:bg-slate-50',
                         query && i === first && 'ring-1 ring-brand-200',
                       )
                     }
                   >
                     <span className="text-slate-500">{i.icon}</span>
-                    <span className="flex-1">{i.label}</span>
-                    {!!i.count && <span className={cx(stripBadge, 'px-2 text-xs')}>{listCount(i.count)}</span>}
+                    <span className="flex-1">
+                      {i.parent && <span className="font-normal text-slate-500">{i.parent} › </span>}
+                      {i.label}
+                    </span>
+                    {!!i.count && <CountBadge count={i.count} className={cx(stripBadge, 'px-2 text-xs')} />}
                   </NavLink>
                 </li>
               ))}
@@ -359,17 +396,25 @@ function MoreScreens({ groups, hidden, onClose }: { groups: ReturnType<typeof de
  */
 function PageAccess({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
-  const { allows } = useActor();
-  const reads = pageReads(pathname);
-  if (!reads || reads.some((r) => allows(ROUTES[r].anyOf))) return <>{children}</>;
+  const { allows, canByName } = useActor();
+  // A menu page by its routes; a section listed under another page (Rules & settings, E-mail) by its own rules (14 Dec 2026)
+  if (pageOpens(pathname, { allows, byName: canByName, reads: (r) => allows(ROUTES[r].anyOf) })) return <PageReads>{children}</PageReads>;
   return (
     <EmptyState
       icon={ShieldOff}
       title="Your role can't open this screen"
-      description="What this screen shows needs a permission your acting role does not have. If you have another role, switch to it (Alt+G, then Act as); otherwise ask the supervisor."
+      description={`What this screen shows needs a permission your acting role does not have. If you have another role, switch to it (${keyHint('goTo')}, then Act as); otherwise ask the supervisor.`}
     />
   );
 }
+
+/**
+ * The count-route badges each shell shows (hooks/useBadgeCounts.ts): a shell asks only for the ones it shows, and the hook only
+ * for those the person may read. A badge shown by two shells is one cache entry.
+ */
+const DESKTOP_BADGES: readonly BadgeKey[] = ['creditNoteFlags', 'pettyWaiting'];
+const INVENTORY_BADGES: readonly BadgeKey[] = ['stockAlerts'];
+const SECURITY_BADGES: readonly BadgeKey[] = ['loadingTrips'];
 
 /**
  * The billing, purchase, supervisor and MD desks' shell: sidebar on desktop, a one-line menu with More on narrow screens. Every
@@ -397,12 +442,11 @@ function DesktopShell({ desk }: { desk: DeskKey }) {
   // A1: sister-company invoices waiting to be received or billed.
   const { data: incomingNew } = useIncomingCount('NEW');
   const { data: incomingToBill } = useIncomingCount('TO_BILL');
-  // A4: credit notes, petty cash and stock documents waiting for the supervisor; goods credited but not received, counted
-  // by the service (`flag=OPEN`, A1). A service without that filter answers `unsupported`: then the newest notes are read.
-  const { data: openFlags } = useCreditNoteCount({ flag: 'OPEN' });
-  const { data: creditNotes = [] } = useCreditNotes(!!openFlags?.unsupported);
+  // A4: credit notes, petty cash and stock documents waiting for the supervisor; goods credited but not received. The return
+  // flags and the petty vouchers come from their services' count routes through the shared badge hook (0.2.0 step 2a-2: no
+  // office-cash overview or newest-notes list read for a number)
+  const badges = useBadgeCounts(DESKTOP_BADGES);
   const { data: notesWaiting } = useCreditNoteCount({ status: 'AWAITING_APPROVAL' });
-  const { data: officeCash } = useOfficeCash();
   const { data: docsWaiting = 0 } = useStockDocCount('AWAITING_APPROVAL');
 
   // The desk you are in stays while its menu offers this page (Reports from the MD dashboard keeps the MD's menu)
@@ -411,9 +455,8 @@ function DesktopShell({ desk }: { desk: DeskKey }) {
   // person's access or a count changes, not on every render of the shell (29 Nov 2026)
   const pendingProducts = newProducts?.total ?? 0;
   const incomingOpen = (incomingNew ?? 0) + (incomingToBill ?? 0);
-  const creditNoteFlags =
-    openFlags && !openFlags.unsupported ? openFlags.total : creditNotes.filter((n) => n.inspection && n.inspection.notReceivedQty > 0 && !n.inspection.flagAckAt).length;
-  const cashStockWaiting = (notesWaiting?.total ?? 0) + docsWaiting + (officeCash?.pettyWaiting.length ?? 0);
+  const creditNoteFlags = badges.creditNoteFlags?.count ?? 0;
+  const cashStockWaiting = (notesWaiting?.total ?? 0) + docsWaiting + (badges.pettyWaiting?.count ?? 0);
   const tallyOpen = tallyCount?.count ?? 0;
   const tallyNeedsPerson = tallyCount?.needsPerson ?? 0;
   const groups = useMemo(
@@ -458,7 +501,9 @@ function DesktopShell({ desk }: { desk: DeskKey }) {
   return (
     <div className="lg:grid lg:grid-cols-[248px_minmax(0,1fr)]">
       <aside className="sticky top-12 hidden h-[calc(100dvh-3rem)] flex-col border-r border-slate-200/80 bg-white/80 backdrop-blur lg:flex no-print">
-        <nav ref={menu} className="flex-1 space-y-6 overflow-y-auto px-3 py-5" aria-label="Desk menu">
+        {/* relative: the menu holds its own absolute children (a badge's sr-only count). Without it they are placed against the sticky
+            aside, outside this scroll box, and stretch the page with empty space below the content (13 Dec 2026) */}
+        <nav ref={menu} className="relative flex-1 space-y-6 overflow-y-auto px-3 py-5" aria-label="Desk menu">
           {/* Each group a labelled list, so a screen reader can move group by group */}
           {groups.map((g) => (
             <div key={g.desk}>
@@ -485,6 +530,8 @@ function DesktopShell({ desk }: { desk: DeskKey }) {
             </div>
           </div>
         )}
+        {/* The copyright and version, quiet under the person's card (components/AboutLine.tsx; 13 Dec 2026) */}
+        <AboutLine className="mx-3 mb-3 -mt-1 px-1" />
       </aside>
       <DeskStrip groups={groups} />
       <main id="main" tabIndex={-1} className="min-w-0 px-4 py-6 focus:outline-none sm:px-6 lg:px-8">
@@ -558,7 +605,7 @@ function MobileNav({ items }: { items: TabItem[] }) {
   // The tab's page names the browser tab (the longest match, as the desktop menu)
   usePageTitle(items.reduce<TabItem | undefined>((best, i) => ((pathname === i.to || pathname.startsWith(`${i.to}/`)) && (!best || i.to.length > best.to.length) ? i : best), undefined)?.label);
   const badge = (count: number | undefined) =>
-    !!count && <span className="absolute right-[calc(50%-26px)] top-1.5 rounded-full bg-rose-500 px-1.5 text-[11px] font-bold leading-4 text-white">{count > 99 ? '99+' : count}</span>;
+    !!count && <CountBadge count={count} className="absolute right-[calc(50%-26px)] top-1.5 rounded-full bg-rose-500 px-1.5 text-[11px] font-bold leading-4 text-white" />;
   // Five tabs share the width (at 320 px about 62 px each); a long label wraps onto a second line, never cut
   const tab = 'relative flex min-h-[60px] min-w-0 flex-1 flex-col items-center justify-center gap-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-500';
   const pill = (active: boolean) => cx('flex h-8 w-14 items-center justify-center rounded-full transition-colors', active && 'bg-brand-100');
@@ -614,7 +661,7 @@ function MobileNav({ items }: { items: TabItem[] }) {
                 >
                   <span className="text-slate-500">{i.icon}</span>
                   <span className="flex-1">{i.label}</span>
-                  {!!i.count && <span className="rounded-full bg-rose-500 px-2 text-xs font-bold leading-5 text-white">{listCount(i.count)}</span>}
+                  {!!i.count && <CountBadge count={i.count} className="rounded-full bg-rose-500 px-2 text-xs font-bold leading-5 text-white" />}
                 </NavLink>
               </li>
             ))}
@@ -653,7 +700,8 @@ export function InventoryLayout() {
   const canRead = useCanRead();
   // The tab badges read numbers alone (no directories): the lists they count are the same cached answers the screens read
   const { data: queued = 0 } = usePickingQueueCount();
-  const { data: alerts } = useInventoryAlerts();
+  // The low items and the batches near expiry, counted by the service (GET /inventory/alerts/count), not a page of alerts
+  const { stockAlerts } = useBadgeCounts(INVENTORY_BADGES);
   // Badge counts from the server's own total for that status (a one-row page), not from a first page of mixed rows
   const { data: transfersInTransit = 0 } = useTransferCount('IN_TRANSIT');
   // A1: transfers stay within one company, so a company with one godown has none.
@@ -664,8 +712,7 @@ export function InventoryLayout() {
   const { data: myInspections = 0 } = useMyInspectionsCount(me);
   const { data: myCounts = 0 } = useMyCountsCount(me);
   // A4: returned goods waiting for the godown's sign-off.
-  const { data: waitingReturnsPage } = useReturnPage({ page: 1, limit: 1, status: 'AWAITING_INSPECTION' });
-  const returnsWaiting = waitingReturnsPage?.total ?? 0;
+  const { data: returnsWaiting = 0 } = useReturnCount('AWAITING_INSPECTION');
   return (
     <DeskGate desk="inventory">
       <main id="main" tabIndex={-1} className="pb-24 focus:outline-none">
@@ -684,7 +731,7 @@ export function InventoryLayout() {
             '/inventory/receiving': [<PackageSearch className={mIcon} />, myInspections],
             '/inventory/returns': [<PackageOpen className={mIcon} />, returnsWaiting],
             '/inventory/counts': [<CalendarCheck className={mIcon} />, myCounts],
-            '/inventory/alerts': [<BellRing className={mIcon} />, alerts?.count],
+            '/inventory/alerts': [<BellRing className={mIcon} />, stockAlerts?.count],
             '/inventory/transfers': [<ArrowRightLeft className={mIcon} />, transfersInTransit],
             '/inventory/damaged': [<PackageX className={mIcon} />],
             '/inventory/stock-docs': [<Eraser className={mIcon} />],
@@ -706,7 +753,8 @@ export function MobileSheet({ children, wide }: { children: ReactNode; wide?: bo
 /** C1 security load check: a phone app like the godown's, one screen per loading trip. */
 export function SecurityLayout() {
   const canRead = useCanRead();
-  const { data: loading = [] } = useLoadingTrips();
+  // The trips loading now, counted by the service (GET /security/loading-trips/count): no board read to count its rows
+  const { loadingTrips } = useBadgeCounts(SECURITY_BADGES);
   return (
     <DeskGate desk="security">
       <main id="main" tabIndex={-1} className="pb-40 focus:outline-none">
@@ -718,7 +766,7 @@ export function SecurityLayout() {
       </main>
       <MobileNav
         items={phoneItems('security', canRead, {
-          '/security/trips': [<ShieldCheck className={mIcon} />, loading.filter((t) => t.status === 'LOADING').length],
+          '/security/trips': [<ShieldCheck className={mIcon} />, loadingTrips?.count],
           '/security/crew': [<UsersRound className={mIcon} />],
         })}
       />

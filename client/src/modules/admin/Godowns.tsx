@@ -15,6 +15,7 @@ import { ZONES, ZONE_LABEL, type Zone } from '../../domain/bins';
 import { TALLY_POSTING_LABEL, godownSchema } from '../../domain/godowns';
 import { idParam, withParam } from '../../domain/listParams';
 import { countOf } from '../../lib/format';
+import { confirmDelete, type DeleteRequest } from '../../store/confirm';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import type { CompanyCode, Godown } from '../../types';
@@ -177,12 +178,14 @@ export default function Godowns() {
                     busy={toggle.isPending && toggle.variables?.id === g.id}
                     busyLabel={g.active ? 'Deactivating…' : 'Reactivating…'}
                     tooltip={g.blockers.join('; ') || undefined}
-                    onClick={() =>
+                    onClick={async () => {
+                      // Deactivating asks first (D2-50); a godown is never deleted, its documents keep it. Reactivating does not ask
+                      if (g.active && !(await confirmDelete(godownDeleteWords(g.name)))) return;
                       toggle.mutate(
                         { id: g.id, active: !g.active },
                         { onSuccess: () => toast.success(g.active ? `${g.name} deactivated; its history stays in this book.` : `${g.name} is active again.`) },
-                      )
-                    }
+                      );
+                    }}
                   >
                     <Power className="h-3.5 w-3.5" /> {g.active ? 'Deactivate' : 'Reactivate'}
                   </Button>
@@ -254,3 +257,11 @@ export default function Godowns() {
     </SettingsShell>
   );
 }
+
+/** The deactivate question for a godown (D2-50): referenced, so Deactivate, never Delete. */
+export const godownDeleteWords = (name: string): DeleteRequest => ({
+  what: 'godown',
+  name,
+  referenced: true,
+  effect: 'It leaves the pickers and no stock can move into it. Its history stays in this book, and it can be reactivated.',
+});

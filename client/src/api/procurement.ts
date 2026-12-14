@@ -20,10 +20,11 @@
 // - Nothing here takes an idempotency key: a replay is refused by a business key (DUPLICATE_DOC, ALREADY_RECEIVED,
 //   GRN_ALREADY_INSPECTED, DUPLICATE_BILL), and a payment has none at all, so the screens guard double submits.
 import { z } from 'zod';
-import { request, type Query } from './client';
+import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
 import { PageMetaSchema, totalOf } from './paging';
-import { isApiError, isMissingRoute, refusesParam } from './errors';
+import { isApiError, refusesParam } from './errors';
+import { TallyRequestShape } from './tallyRequests';
 
 const text = z.string().nullish();
 /** A cost figure: absent for a caller without pricing:cost_view. */
@@ -31,6 +32,20 @@ const cost = z.number().optional();
 const byId = (id: string) => ({ id });
 const UserRefSchema = z.object({ id: z.string(), fullName: z.string() });
 const userRef = UserRefSchema.nullish();
+/** A list page's envelope: numbered on page 1 (the total, capped), `{ limit, totalItems: null }` on a page read by cursor. */
+const ListPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]);
+const cursorPageSchema = <T extends z.ZodTypeAny>(row: T) => z.object({ items: z.array(row), pagination: ListPaginationSchema, nextCursor: z.string().nullish() });
+/**
+ * A register's page as useServerList asks for it (0.2.0 step 2a-2): the cursor (none on page 1, and never with `page`: 400), at
+ * most 100 rows, and the sort the route serves. Page 1 sends neither `page` nor `cursor`, so the service counts it (capped at 1,000).
+ */
+export interface CursorListQuery<S extends string = string> {
+  cursor?: string;
+  limit: number;
+  sortBy?: S;
+  sortOrder?: 'asc' | 'desc';
+}
+const cursorQuery = (q: CursorListQuery) => ({ cursor: q.cursor || undefined, limit: Math.min(Math.max(1, q.limit), 100), sortBy: q.sortBy, sortOrder: q.sortOrder });
 export type ApiUserRef = z.infer<typeof UserRefSchema>;
 
 /** The company printed on a purchase order or payment voucher. */
@@ -163,7 +178,7 @@ const LedgerEntrySchema = z.object({
   id: z.string(),
   date: z.string(),
   kind: z.enum(['OPENING', 'BILL', 'PAYMENT']),
-  ref: z.string(),
+  ref: text,
   detail: z.string(),
   credit: z.number(),
   debit: z.number(),
@@ -173,7 +188,7 @@ const LedgerEntrySchema = z.object({
 });
 const OpenBillSchema = z.object({
   id: z.string(),
-  billRef: z.string(),
+  billRef: text,
   supplierBillNo: z.string(),
   billDate: z.string(),
   dueDate: z.string(),
@@ -185,15 +200,20 @@ const OpenBillSchema = z.object({
 });
 export type ApiOpenBill = z.infer<typeof OpenBillSchema>;
 const BucketSchema = z.object({ key: z.string(), label: z.string(), amount: z.number(), bills: z.number() });
+// The ageing and the open bills come on the first page only (A8, 0.2.0 step 2a-1): null on a page read by cursor
 const LedgerPageSchema = z.object({
   supplier: SupplierSchema,
   closingBalance: z.number(),
-  buckets: z.array(BucketSchema),
-  openBills: z.array(OpenBillSchema),
+  buckets: z.array(BucketSchema).nullable(),
+  openBills: z.array(OpenBillSchema).nullable(),
   items: z.array(LedgerEntrySchema),
-  pagination: PageMetaSchema,
+  pagination: ListPaginationSchema,
+  nextCursor: z.string().nullish(),
 });
-export type ApiSupplierLedger = Omit<z.infer<typeof LedgerPageSchema>, 'pagination'>;
+export type ApiSupplierLedger = Omit<z.infer<typeof LedgerPageSchema>, 'pagination' | 'nextCursor' | 'buckets' | 'openBills'> & {
+  buckets: z.infer<typeof BucketSchema>[];
+  openBills: ApiOpenBill[];
+};
 
 const UnbilledGrnSchema = z.object({ id: z.string(), grnNo: z.string(), poNo: z.string(), supplierDocNo: z.string(), supplierDocDate: z.string(), inspectedAt: text });
 export type ApiUnbilledGrn = z.infer<typeof UnbilledGrnSchema>;
@@ -202,19 +222,6 @@ const UnbilledPageSchema = z.object({ items: z.array(UnbilledGrnSchema), paginat
 
 export const createSupplier = (body: SupplierBody) => request(ENDPOINTS.purchase.suppliers, { body, schema: SupplierSchema });
 export const updateSupplier = (id: string, body: SupplierBody) => request(pathOf(ENDPOINTS.purchase.supplier, byId(id)), { method: 'PUT', body, schema: SupplierSchema });
-
-/** GET /purchase/suppliers/:id/ledger: every entry in date order (bills Cr, payments Dr), the open bills and the ageing. */
-export async function getSupplierLedger(id: string, signal?: AbortSignal): Promise<ApiSupplierLedger> {
-  const first = await request(pathOf(ENDPOINTS.purchase.supplierLedger, byId(id)), { query: { page: 1, limit: 100 }, signal, schema: LedgerPageSchema });
-  const items = [...first.items];
-  let more = first.pagination.hasNextPage;
-  for (let page = 2; more && page <= 20; page++) {
-    const res = await request(pathOf(ENDPOINTS.purchase.supplierLedger, byId(id)), { query: { page, limit: 100 }, signal, schema: LedgerPageSchema });
-    items.push(...res.items);
-    more = res.pagination.hasNextPage;
-  }
-  return { supplier: first.supplier, closingBalance: first.closingBalance, buckets: first.buckets, openBills: first.openBills, items };
-}
 
 /** GET /purchase/suppliers/:id/unbilled-grns: inspected notes not billed yet with something accepted (headers only). */
 export const listUnbilledGrns = (supplierId: string, signal?: AbortSignal) =>
@@ -314,7 +321,27 @@ export const PoSchema = z.object({
   updatedAt: z.string(),
 });
 export type ApiPo = z.infer<typeof PoSchema>;
-const PoPageSchema = z.object({ items: z.array(PoSchema), pagination: PageMetaSchema });
+/**
+ * A purchase order as the list gives it (A7, 0.2.0 step 2a-2): the header with `lineCount` and `grnCount`, never its lines or
+ * receiving notes (GET /purchase/orders/:id has them, read when one is opened or picked).
+ */
+export const PoRowSchema = PoSchema.omit({ lines: true, grns: true }).extend({ lineCount: z.number(), grnCount: z.number() });
+export type ApiPoRow = z.infer<typeof PoRowSchema>;
+const PoPageSchema = cursorPageSchema(PoRowSchema);
+export type ApiPoPage = z.infer<typeof PoPageSchema>;
+/** The purchase order register's sorts (the DTO's allow-list); with a status or dates only createdAt and expectedDate (see poSortsServed). */
+export type PoSort = 'createdAt' | 'expectedDate' | 'grandTotal' | 'poNo';
+export const PO_SORTS = ['createdAt', 'expectedDate', 'grandTotal', 'poNo'] as const satisfies readonly PoSort[];
+/**
+ * The sorts GET /purchase/orders serves under these filters (purchase-orders.service.ts list, assertSortServed): a status narrows
+ * to createdAt or expectedDate; raised dates to createdAt (and expectedDate with expected dates too); expected dates alone to
+ * expectedDate. The default is the first.
+ */
+export function poSortsServed(f: { statuses: boolean; raised: boolean; expected: boolean }): readonly PoSort[] {
+  if (f.expected && !f.raised) return ['expectedDate'];
+  if (f.raised) return f.expected ? ['createdAt', 'expectedDate'] : ['createdAt'];
+  return f.statuses ? ['createdAt', 'expectedDate'] : PO_SORTS;
+}
 
 /** POST /purchase/orders: a new DRAFT, or (`poId`) an edit that takes it back to DRAFT. `gstRate` left out = the item's. */
 export interface SavePoBody {
@@ -326,14 +353,21 @@ export interface SavePoBody {
   lines: { itemId: string; qty: number; rate: number; gstRate?: number }[];
 }
 
-/** GET /purchase/orders (purchase:po_read): newest first, every page; `statuses` filters (CSV). */
-export const listPos = (statuses?: readonly ApiPoStatus[], signal?: AbortSignal) =>
-  everyPage((page) => request(ENDPOINTS.purchase.orders, { query: { page, limit: 100, status: statuses?.length ? statuses.join(',') : undefined }, signal, schema: PoPageSchema }));
-
-/** GET /purchase/orders, one page (Stage 8): `search` on PO number and supplier, `status` CSV, newest first. */
-// `from`, `to`: raised (createdAt); `expectedFrom`, `expectedTo`: the expected delivery day, which then orders the list (the service picks the sort).
-export const listPoPage = (params: { page: number; limit: number; status?: string; search?: string; from?: string; to?: string; expectedFrom?: string; expectedTo?: string }, signal?: AbortSignal) =>
-  request(ENDPOINTS.purchase.orders, { query: { ...params, limit: Math.min(params.limit, 100), search: params.search?.trim() || undefined, from: params.from || undefined, to: params.to || undefined, expectedFrom: params.expectedFrom || undefined, expectedTo: params.expectedTo || undefined }, signal, schema: PoPageSchema });
+/** GET /purchase/orders, one page: `search` on PO number and supplier, `status` CSV. */
+// `from`, `to`: raised (createdAt); `expectedFrom`, `expectedTo`: the expected delivery day. A register page sends the cursor and the
+// sort (CursorListQuery, never `page`); the chips' counts send `page: 1, limit: 1` and read the total.
+export const listPoPage = (
+  params: (CursorListQuery<PoSort> | { page: 1; limit: number }) & { status?: string; search?: string; from?: string; to?: string; expectedFrom?: string; expectedTo?: string },
+  signal?: AbortSignal,
+) => {
+  const { status, search, from, to, expectedFrom, expectedTo } = params;
+  const paging = 'page' in params ? { page: params.page, limit: Math.min(params.limit, 100) } : cursorQuery(params);
+  return request(ENDPOINTS.purchase.orders, {
+    query: { ...paging, status: status || undefined, search: search?.trim() || undefined, from: from || undefined, to: to || undefined, expectedFrom: expectedFrom || undefined, expectedTo: expectedTo || undefined },
+    signal,
+    schema: PoPageSchema,
+  });
+};
 export const getPo = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.purchase.order, byId(id)), { signal, schema: PoSchema });
 export const savePo = (body: SavePoBody) => request(ENDPOINTS.purchase.orders, { body, schema: PoSchema });
 /** Above the limit only: DRAFT → AWAITING_APPROVAL. */
@@ -403,7 +437,11 @@ export const GrnSchema = z.object({
   createdAt: z.string(),
 });
 export type ApiGrn = z.infer<typeof GrnSchema>;
-const GrnPageSchema = z.object({ items: z.array(GrnSchema), pagination: PageMetaSchema });
+const GrnPageSchema = cursorPageSchema(GrnSchema);
+export type ApiGrnPage = z.infer<typeof GrnPageSchema>;
+/** The receiving notes' sorts (the DTO's allow-list); a status or dates narrow to createdAt (receiving.service.ts assertFiltersServed). */
+export type GrnSort = 'createdAt' | 'inspectedAt' | 'grnNo';
+export const GRN_SORTS = ['createdAt', 'inspectedAt', 'grnNo'] as const satisfies readonly GrnSort[];
 const ArrivalResultSchema = GrnSchema.extend({ excess: z.array(z.string()) });
 
 /** POST /purchase/receiving/arrival (purchase:grn_arrival): step 1. The godown is the PO's; lines at 0 are dropped. */
@@ -431,15 +469,23 @@ export interface InspectBody {
   }[];
 }
 
-/** GET /purchase/receiving, one page (Stage 8): `status` AWAITING_INSPECTION or INSPECTED, newest first. */
+/** GET /purchase/receiving, one page: `status` AWAITING_INSPECTION or INSPECTED. A register page by cursor; a count with `page: 1, limit: 1`. */
 // `from`, `to`: business days the note was made (createdAt)
-export const listGrnPage = (params: { page: number; limit: number; status?: string; search?: string; from?: string; to?: string }, signal?: AbortSignal) =>
-  request(ENDPOINTS.purchase.receiving, { query: { ...params, limit: Math.min(params.limit, 100), search: params.search?.trim() || undefined, from: params.from || undefined, to: params.to || undefined }, signal, schema: GrnPageSchema });
+export const listGrnPage = (params: (CursorListQuery<GrnSort> | { page: 1; limit: number }) & { status?: string; search?: string; from?: string; to?: string }, signal?: AbortSignal) => {
+  const paging = 'page' in params ? { page: params.page, limit: Math.min(params.limit, 100) } : cursorQuery(params);
+  return request(ENDPOINTS.purchase.receiving, { query: { ...paging, status: params.status || undefined, search: params.search?.trim() || undefined, from: params.from || undefined, to: params.to || undefined }, signal, schema: GrnPageSchema });
+};
 export const getGrn = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.purchase.receivingNote, byId(id)), { signal, schema: GrnSchema });
 
-/** GET /purchase/receiving/inspection-queue: every note waiting for inspection in the book, oldest first (not only mine). */
-export const getInspectionQueue = (signal?: AbortSignal) =>
-  everyPage((page) => request(ENDPOINTS.purchase.inspectionQueue, { query: { page, limit: 100 }, signal, schema: GrnPageSchema }), 5);
+/**
+ * GET /purchase/receiving/inspection-queue, one page: the notes waiting for inspection, oldest arrival first (the route's
+ * default; createdAt is the one sort with `assignedTo`). `assignedTo` narrows to one person's (the godown's "yours"); a count
+ * sends `page: 1, limit: 1` and reads the total.
+ */
+export const listInspectionQueuePage = (params: (CursorListQuery<'createdAt'> | { page: 1; limit: number }) & { assignedTo?: string }, signal?: AbortSignal) => {
+  const paging = 'page' in params ? { page: params.page, limit: Math.min(params.limit, 100) } : cursorQuery(params);
+  return request(ENDPOINTS.purchase.inspectionQueue, { query: { ...paging, assignedTo: params.assignedTo || undefined }, signal, schema: GrnPageSchema });
+};
 
 export const recordArrival = (body: ArrivalBody) => request(ENDPOINTS.purchase.arrival, { body, schema: ArrivalResultSchema });
 export const inspectGrn = (id: string, body: InspectBody) => request(pathOf(ENDPOINTS.purchase.inspect, byId(id)), { body, schema: GrnSchema });
@@ -550,14 +596,20 @@ export type ApiBillLine = z.infer<typeof BillLineSchema>;
  * (purchase:voucher_pay) without the rate permissions read bills: each line then comes without its rate and amounts, and
  * each difference keeps only its kind and item. The preview (BillCheckSchema) always carries them.
  */
-const BillRowLineSchema = BillLineSchema.partial({ rate: true, taxableAmount: true, cgstAmount: true, sgstAmount: true, igstAmount: true, lineTotal: true, expectedRate: true });
+const BillRowLineSchema = BillLineSchema.partial({ rate: true, taxableAmount: true, cgstAmount: true, sgstAmount: true, igstAmount: true, lineTotal: true, expectedRate: true }).extend({
+  // A bill brought in from Tally (origin TALLY) has no order, so no PO line (M-10, 18 Dec 2026: one such bill made the whole list
+  // fail); BillSchema allows the null only on such a bill
+  poLineId: z.string().nullable(),
+});
 const BillRowFlagSchema = BillFlagSchema.partial({ expected: true, billed: true, amount: true });
 export type ApiBillRowLine = z.infer<typeof BillRowLineSchema>;
 export type ApiBillRowFlag = z.infer<typeof BillRowFlagSchema>;
 
 export const BillSchema = z.object({
   id: z.string(),
-  billRef: z.string(),
+  // Null while the number is pending from Tally (0.2.0 step 4-3); origin TALLY: brought in from Tally (D2-40)
+  billRef: text,
+  origin: text,
   supplierId: z.string(),
   supplier: z.object({ id: z.string(), code: z.string(), name: z.string(), gstin: text }),
   supplierBillNo: z.string(),
@@ -591,10 +643,27 @@ export const BillSchema = z.object({
   createdByUser: userRef,
   createdAt: z.string(),
   /** Only on one bill (GET /:id and the writes): what each payment put against this bill. */
-  payments: z.array(z.object({ id: z.string(), voucherNo: z.string(), amount: z.number(), createdAt: z.string() })).optional(),
+  payments: z.array(z.object({ id: z.string(), voucherNo: text, amount: z.number(), createdAt: z.string(), status: text })).optional(),
+  // 0.2.0 piece 13a: a cancel waiting for Tally, who asked (by name), and the last refusal
+  ...TallyRequestShape,
+  tallyRequestedByUser: userRef,
+}).superRefine((b, ctx) => {
+  // Only a bill brought in from Tally may have a line without a PO line: an app bill is always made against its order
+  if (b.origin === 'TALLY') return;
+  b.lines.forEach((l, i) => {
+    if (l.poLineId === null) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'poLineId'], message: 'Only a bill brought in from Tally has a line without a PO line' });
+  });
 });
 export type ApiBill = z.infer<typeof BillSchema>;
-const BillPageSchema = z.object({ items: z.array(BillSchema), pagination: PageMetaSchema });
+const BillPageSchema = cursorPageSchema(BillSchema);
+/** The supplier bills' sorts (the DTO's allow-list); bill or due dates narrow to their own column (bills.service.ts sortOf: billSortsServed). */
+export type BillSort = 'createdAt' | 'billDate' | 'dueDate';
+export const BILL_SORTS = ['createdAt', 'billDate', 'dueDate'] as const satisfies readonly BillSort[];
+/** The sorts GET /payables/bills serves under these dates (the first is the default): bill dates, due dates, both, or neither. */
+export function billSortsServed(f: { billed: boolean; due: boolean }): readonly BillSort[] {
+  if (f.billed || f.due) return [...(f.billed ? (['billDate'] as const) : []), ...(f.due ? (['dueDate'] as const) : [])];
+  return BILL_SORTS;
+}
 
 const ExpectedLineSchema = z.object({ poLineId: z.string(), poNo: z.string(), itemId: z.string(), itemName: z.string(), expectedQty: z.number(), expectedRate: z.number(), expectedGstRate: z.number() });
 export type ApiExpectedLine = z.infer<typeof ExpectedLineSchema>;
@@ -631,9 +700,11 @@ export interface BillBody {
   note?: string;
 }
 
-/** GET /payables/bills, one page: `status` CSV (OPENING is always left out by the service); for counts and paged reads. */
-export const listBillPage = (params: { page: number; limit: number; status?: string }, signal?: AbortSignal) =>
-  request(ENDPOINTS.payables.bills, { query: { ...params, limit: Math.min(params.limit, 100) }, signal, schema: BillPageSchema });
+/** GET /payables/bills, one page: `status` CSV (OPENING is always left out by the service); a queue by cursor, a count with `page: 1, limit: 1`. */
+export const listBillPage = (params: (CursorListQuery<BillSort> | { page: 1; limit: number }) & { status?: string }, signal?: AbortSignal) => {
+  const paging = 'page' in params ? { page: params.page, limit: Math.min(params.limit, 100) } : cursorQuery(params);
+  return request(ENDPOINTS.payables.bills, { query: { ...paging, status: params.status || undefined }, signal, schema: BillPageSchema });
+};
 
 export const getBill = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.payables.bill, byId(id)), { signal, schema: BillSchema });
 export const getExpectedLines = (supplierId: string, grnIds: string[], signal?: AbortSignal) =>
@@ -653,7 +724,9 @@ export const billIncoming = (id: string, note?: string) => request(pathOf(ENDPOI
 export const PaymentSchema = z.object({
   id: z.string(),
   company: DocCompanySchema.nullish(),
-  voucherNo: z.string(),
+  // Null while the number is pending from Tally (0.2.0 step 4-3); origin TALLY: brought in from Tally (D2-40)
+  voucherNo: text,
+  origin: text,
   supplierId: z.string(),
   supplier: z.object({ id: z.string(), code: z.string(), name: z.string() }),
   amount: z.number(),
@@ -662,14 +735,24 @@ export const PaymentSchema = z.object({
   bankName: text,
   chequeDate: text,
   fromCounter: z.boolean(),
-  allocations: z.array(z.object({ ref: z.string(), amount: z.number(), billId: z.string(), supplierBillNo: z.string(), billDate: text })),
+  allocations: z.array(z.object({ ref: text, amount: z.number(), billId: z.string(), supplierBillNo: z.string(), billDate: text })),
   note: text,
   paidBy: z.string(),
   paidById: z.string(),
   createdAt: z.string(),
+  // 0.2.0 piece 13a: the undo (ACTIVE or REVERSED, who by name, when, why; the number kept) and its request waiting for Tally
+  status: text,
+  reversedAt: text,
+  reversedByName: text,
+  reverseReason: text,
+  ...TallyRequestShape,
 });
 export type ApiPayment = z.infer<typeof PaymentSchema>;
-const PaymentPageSchema = z.object({ items: z.array(PaymentSchema), pagination: PageMetaSchema });
+const PaymentPageSchema = cursorPageSchema(PaymentSchema);
+export type ApiPaymentPage = z.infer<typeof PaymentPageSchema>;
+/** The supplier payments' sorts (the DTO's allow-list); paid dates narrow to createdAt (payments.service.ts list). */
+export type PaymentSort = 'createdAt' | 'amount' | 'voucherNo';
+export const PAYMENT_SORTS = ['createdAt', 'amount', 'voucherNo'] as const satisfies readonly PaymentSort[];
 
 /** POST /payables/payments: no per-bill amounts (the amount fills bills in date order); CASH comes out of the counter drawer. */
 export interface PaymentBody {
@@ -685,30 +768,23 @@ export interface PaymentBody {
   note?: string;
 }
 
-/** GET /payables/payments (voucher_pay or reports:purchase_view): newest first. */
-export const listPayments = (params: Query = {}, signal?: AbortSignal) =>
-  everyPage((page) => request(ENDPOINTS.payables.payments, { query: { page, limit: 100, ...params }, signal, schema: PaymentPageSchema }));
-
-/** GET /payables/payments, one page (Stage 8): `search` on voucher, reference and supplier, newest first. */
+/** GET /payables/payments, one page by cursor: `search` on voucher, reference and supplier. */
 // `from`, `to`: business days the voucher was made (createdAt, the one sort with dates)
-export const listPaymentPage = (params: { page: number; limit: number; search?: string; from?: string; to?: string }, signal?: AbortSignal) =>
-  request(ENDPOINTS.payables.payments, { query: { ...params, limit: Math.min(params.limit, 100), search: params.search?.trim() || undefined, from: params.from || undefined, to: params.to || undefined }, signal, schema: PaymentPageSchema });
-export const recordPayment = (body: PaymentBody) => request(ENDPOINTS.payables.payments, { body, schema: PaymentSchema });
+export const listPaymentPage = (params: CursorListQuery<PaymentSort> & { search?: string; tally?: string; from?: string; to?: string }, signal?: AbortSignal) =>
+  request(ENDPOINTS.payables.payments, { query: { ...cursorQuery(params), search: params.search?.trim() || undefined, tally: params.tally || undefined, from: params.from || undefined, to: params.to || undefined }, signal, schema: PaymentPageSchema });
+// sourceRequestId (0.2.0 F7): the form's own key, so a repeat after a lost reply answers the payment already made
+export const recordPayment = (body: PaymentBody, sourceRequestId: string) => request(ENDPOINTS.payables.payments, { body: { ...body, sourceRequestId }, schema: PaymentSchema });
 
 /** GET /payables/payments/:id (purchase:voucher_pay or reports:purchase_view, the 19 Nov 2026 update): one payment, the list's row. 404 PAYMENT_NOT_FOUND. */
 export const getPayment = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.payables.payment, byId(id)), { signal, schema: PaymentSchema });
 
-/**
- * One payment for a `?pay=` link: read by id; null when this book has no such payment. A service from before 19 Nov 2026 has no
- * such route (404 "Cannot GET"): then the payment is found in the register, as before.
- */
+/** One payment for a `?pay=` link, read by id; null when this book has no such payment (404 PAYMENT_NOT_FOUND). */
 export async function findPayment(id: string, signal?: AbortSignal): Promise<ApiPayment | null> {
   try {
     return await getPayment(id, signal);
   } catch (e) {
     if (isApiError(e) && e.status === 404 && e.code === 'PAYMENT_NOT_FOUND') return null;
-    if (!isMissingRoute(e)) throw e;
-    return (await listPayments({}, signal)).find((p) => p.id === id) ?? null;
+    throw e;
   }
 }
 
@@ -768,21 +844,33 @@ export async function searchSuppliers(query: string, signal?: AbortSignal, inclu
 export type ApiSupplierLedgerPage = z.infer<typeof LedgerPageSchema>;
 
 /**
- * GET /purchase/suppliers/:id/ledger, one page. `sortOrder: 'desc'` reads the newest entries first; each entry keeps the
- * running balance worked out over the whole ledger. The supplier, the open bills (the oldest 100) and the ageing come
- * with every page. The supplier alone is GET /purchase/suppliers/:id (api/suppliers.ts).
+ * GET /purchase/suppliers/:id/ledger, one page by cursor (the DTO has no sortBy: the entry date, `sortOrder` desc reads the
+ * newest first); each entry keeps the running balance worked out over the whole ledger. The open bills (the oldest 100) and the
+ * ageing come on the first page only (null on a cursor page). The supplier alone is GET /purchase/suppliers/:id (api/suppliers.ts).
  */
-// `from`, `to`: the entries' business days, both included (the supplier, open bills and ageing come whole with every page)
-export const getSupplierLedgerPage = (id: string, params: { page: number; limit: number; sortOrder?: 'asc' | 'desc'; from?: string; to?: string }, signal?: AbortSignal) =>
-  request(pathOf(ENDPOINTS.purchase.supplierLedger, byId(id)), { query: { ...params, limit: pageLimit(params.limit), from: params.from || undefined, to: params.to || undefined }, signal, schema: LedgerPageSchema });
+// `from`, `to`: the entries' business days, both included
+export const getSupplierLedgerPage = (id: string, params: Omit<CursorListQuery, 'sortBy'> & { from?: string; to?: string }, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.purchase.supplierLedger, byId(id)), {
+    query: { cursor: params.cursor || undefined, limit: pageLimit(params.limit), sortOrder: params.sortOrder, from: params.from || undefined, to: params.to || undefined },
+    signal,
+    schema: LedgerPageSchema,
+  });
 
 /**
  * GET /payables/bills, one page with the service's filters: `search` (bill ref, supplier bill no., supplier), `status` CSV,
  * and `toPay` (a voucher can pay it now: accepted with something pending) and `dueBefore` (due strictly
  * before that day; today gives the overdue ones).
  */
-export const findBills = (params: { page: number; limit: number; status?: string; search?: string; toPay?: boolean; dueBefore?: string } & BillDates, signal?: AbortSignal) =>
-  request(ENDPOINTS.payables.bills, { query: { ...params, limit: pageLimit(params.limit), search: searchText(params.search) }, signal, schema: BillPageSchema });
+export const findBills = (params: (CursorListQuery<BillSort> | { page: 1; limit: number }) & { status?: string; search?: string; toPay?: boolean; dueBefore?: string } & BillDates, signal?: AbortSignal) => {
+  const { status, search, toPay, dueBefore, tally, from, to, dueFrom, dueTo } = params;
+  const paging = 'page' in params ? { page: params.page, limit: pageLimit(params.limit) } : cursorQuery(params);
+  return request(ENDPOINTS.payables.bills, {
+    query: { ...paging, status: status || undefined, search: searchText(search), tally: tally || undefined, toPay, dueBefore: dueBefore || undefined, from: from || undefined, to: to || undefined, dueFrom: dueFrom || undefined, dueTo: dueTo || undefined },
+    signal,
+    schema: BillPageSchema,
+  });
+};
+export type ApiBillPage = Awaited<ReturnType<typeof findBills>>;
 
 /** The supplier bills screen's filters. */
 export type BillFilter = 'TO_PAY' | 'OVERDUE' | 'AWAITING_SUPERVISOR' | 'ALL';
@@ -790,6 +878,8 @@ export type BillFilter = 'TO_PAY' | 'OVERDUE' | 'AWAITING_SUPERVISOR' | 'ALL';
 /** What each bills filter sends: To pay and Overdue are the service's own `toPay` and `dueBefore`. */
 /** Bill date (`from`, `to`) and due date (`dueFrom`, `dueTo`) ranges, business days or empty. */
 export interface BillDates {
+  /** Where its voucher is in Tally now (?tally=), counted in every chip as the dates are. */
+  tally?: string;
   from?: string;
   to?: string;
   dueFrom?: string;
@@ -808,26 +898,31 @@ export function billFilterQuery(filter: BillFilter, today: string): { status?: s
  * `dueBefore` (400): the screen then says the filter comes with the update instead of showing an empty list.
  */
 export async function findBillsFor(
-  q: { page: number; limit: number; filter: BillFilter; today: string; search?: string } & BillDates,
+  q: (CursorListQuery<BillSort> | { page: 1; limit: number }) & { filter: BillFilter; today: string; search?: string } & BillDates,
   signal?: AbortSignal,
-): Promise<{ items: ApiBill[]; total: number; capped?: boolean; unsupported: boolean }> {
+): Promise<ApiBillPage & { unsupported: boolean }> {
+  const { filter, today, ...rest } = q;
   try {
-    // Dates choose the sort on the service (bill date, else due date), so none is sent
-    const r = await findBills({ page: q.page, limit: q.limit, search: q.search, ...billFilterQuery(q.filter, q.today), from: q.from || undefined, to: q.to || undefined, dueFrom: q.dueFrom || undefined, dueTo: q.dueTo || undefined }, signal);
-    return { items: r.items, ...totalOf(r.pagination), unsupported: false };
+    // The register sends the sort it shows (billSortsServed: dates choose their own column); a count sends none
+    const r = await findBills({ ...rest, ...billFilterQuery(filter, today) }, signal);
+    return { ...r, unsupported: false };
   } catch (e) {
-    if (refusesParam(e, 'toPay', 'dueBefore')) return { items: [], total: 0, unsupported: true };
+    if (refusesParam(e, 'toPay', 'dueBefore')) return { items: [], pagination: { limit: q.limit, totalItems: null }, nextCursor: null, unsupported: true };
     throw e;
   }
 }
 
 export type IncomingStageFilter = (typeof INCOMING_STAGES)[number] | 'ALL';
-const IncomingOnePageSchema = z.object({ items: z.array(IncomingSchema), pagination: PageMetaSchema });
+const IncomingOnePageSchema = cursorPageSchema(IncomingSchema);
+export type ApiIncomingPage = z.infer<typeof IncomingOnePageSchema>;
 
 /** GET /purchase/incoming, one page of one stage (ALL: every invoice with where it stands), newest invoice first. */
 // `from`, `to`: the invoice date (business days, both included)
-export const listIncomingPage = (params: { page: number; limit: number; stage?: IncomingStageFilter; search?: string; from?: string; to?: string }, signal?: AbortSignal) =>
-  request(ENDPOINTS.purchase.incoming, { query: { ...params, limit: pageLimit(params.limit), search: searchText(params.search), from: params.from || undefined, to: params.to || undefined }, signal, schema: IncomingOnePageSchema });
+// The one sort is the invoice date (the DTO's allow-list); a register page by cursor, a count with `page: 1, limit: 1`
+export const listIncomingPage = (params: (CursorListQuery<'invoiceDate'> | { page: 1; limit: number }) & { stage?: IncomingStageFilter; search?: string; from?: string; to?: string }, signal?: AbortSignal) => {
+  const paging = 'page' in params ? { page: params.page, limit: pageLimit(params.limit) } : cursorQuery(params);
+  return request(ENDPOINTS.purchase.incoming, { query: { ...paging, stage: params.stage, search: searchText(params.search), from: params.from || undefined, to: params.to || undefined }, signal, schema: IncomingOnePageSchema });
+};
 
 /** GET /inventory/reorder-list: up to 5 pages of 100, and how many items are at or below their reorder level in all. */
 export async function getReorderListCounted(signal?: AbortSignal): Promise<{ items: ApiReorderRow[]; total: number; capped?: boolean }> {

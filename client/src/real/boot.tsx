@@ -3,8 +3,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
-import { isApiError } from '../api/errors';
 import { forgetPages } from '../api/paging';
+import { retryRead, retryReadDelay } from '../hooks/readPolicy';
+import { forgetListCursors } from '../hooks/useServerList';
 import { useSession, wireSession } from '../auth/session';
 import { RouteErrorScreen } from '../components/ErrorScreen';
 import { loadConfig } from '../config';
@@ -29,8 +30,9 @@ export async function bootReal() {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
-        // Retry only when the server could not be reached; a refusal is an answer
-        retry: (failures, error) => isApiError(error) && error.isUnreachable && failures < 2,
+        // A failed read tried again, and when (hooks/readPolicy.ts)
+        retry: retryRead,
+        retryDelay: retryReadDelay,
         refetchOnWindowFocus: false,
         staleTime: 30_000,
       },
@@ -44,6 +46,7 @@ export async function bootReal() {
   wireSession(() => {
     queryClient.clear();
     forgetPages();
+    forgetListCursors();
   });
 
   // A data router, so a screen with unsaved typing can ask before the person leaves it (useBlocker). RealApp keeps its own

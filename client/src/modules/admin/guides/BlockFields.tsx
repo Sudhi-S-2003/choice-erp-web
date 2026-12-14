@@ -3,13 +3,13 @@
 // takes **bold**, `code` and [words](/path or https://...), shown in the preview as the reader will see it.
 // Renders: a card is memoized on its block object, its place and the stable callbacks, so typing in one block redraws that
 // card only (the reducer keeps the other blocks' objects).
-import { ArrowDown, ArrowUp, ImagePlus, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Heading2, ImagePlus, Info, List, Pilcrow, Plus, SeparatorHorizontal, SquareCode, Table2, Trash2, X, type LucideIcon } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type Dispatch } from 'react';
 import { ALT_LIMITS, guideRefusal, imageDimensions, imageFileProblem, imageSizeProblem, uploadImage, type BlockType, type CalloutTone } from '../../../api/blogs';
 import { ArticleBody } from '../../../components/ArticleBody';
 import { useSession } from '../../../auth/session';
 import { rememberLocalImage } from '../../../lib/guideImages';
-import { Button, IconButton, Menu, MENU_BUTTON, Segmented, Select, cx } from '../../../components/ui';
+import { Button, IconButton, Segmented, Select, cx } from '../../../components/ui';
 import { TextArea } from '../../../components/TextArea';
 import { blockProblems, GUIDE_LIMITS } from '../../../domain/guides';
 import { blockForSave, newBlockId, type SectionAction, type EditorBlock } from './editorModel';
@@ -24,7 +24,22 @@ export const BLOCK_LABEL: Readonly<Record<BlockType, string>> = {
   image: 'Picture',
   divider: 'Divider',
 };
-const BLOCK_HINT: Readonly<Record<BlockType, string>> = {
+/** Each block's icon (the editor toolbar and the block's own label; blog redesign, 13 Dec 2026). */
+export const BLOCK_ICON: Readonly<Record<BlockType, LucideIcon>> = {
+  heading: Heading2,
+  paragraph: Pilcrow,
+  list: List,
+  callout: Info,
+  code: SquareCode,
+  table: Table2,
+  image: ImagePlus,
+  divider: SeparatorHorizontal,
+};
+/** The toolbar's order: the blocks used most first. */
+export const TOOLBAR_BLOCKS: readonly BlockType[] = ['paragraph', 'heading', 'list', 'callout', 'image', 'code', 'table', 'divider'];
+/** What a picture may be, in words (the service's own limits: api/blogs.ts imageFileProblem and imageSizeProblem). */
+export const IMAGE_GUIDE = 'PNG, JPEG or WebP, up to 5 MB. Screenshots read sharpest at 1,200 px wide or more.';
+export const BLOCK_HINT: Readonly<Record<BlockType, string>> = {
   heading: 'A section or sub-section title, with its own anchor',
   paragraph: 'Text, with bold, code and links',
   list: 'Bullets or numbered steps, one per line',
@@ -35,31 +50,7 @@ const BLOCK_HINT: Readonly<Record<BlockType, string>> = {
   divider: 'A line between parts',
 };
 export const BLOCK_TYPES = Object.keys(BLOCK_LABEL) as BlockType[];
-const MARKS_HINT = 'Marks: **bold**, `code`, [words](/admin/settings) or [words](https://...).';
-
-/** The "Add a block" menu: at the end, or after a given block. */
-export function AddBlockMenu({ dispatch, at, label = 'Add a block', disabled }: { dispatch: Dispatch<SectionAction>; at?: number; label?: string; disabled?: boolean }) {
-  if (disabled) return null;
-  const add = (t: BlockType) => {
-    const id = newBlockId();
-    dispatch({ type: 'add', blockType: t, id, at });
-    // The new block's first field takes the focus, so typing goes on from there
-    setTimeout(() => (document.querySelector<HTMLElement>(`[data-block-id="${id}"] input, [data-block-id="${id}"] textarea, [data-block-id="${id}"] button[data-first]`) ?? document.getElementById(id))?.focus(), 0);
-  };
-  return (
-    <Menu
-      label={
-        <span className="inline-flex items-center gap-1.5">
-          <Plus className="h-4 w-4" aria-hidden="true" /> {label}
-        </span>
-      }
-      ariaLabel={label}
-      align="start"
-      buttonClassName={MENU_BUTTON}
-      items={BLOCK_TYPES.map((t) => ({ key: t, label: BLOCK_LABEL[t], text: BLOCK_LABEL[t], hint: BLOCK_HINT[t], onSelect: () => add(t) }))}
-    />
-  );
-}
+const MARKS_HINT = 'Select words, then Bold, Code or Link in the toolbar; or type **bold**, `code`, [words](/admin/settings).';
 
 export interface BlockCardProps {
   block: EditorBlock;
@@ -76,21 +67,28 @@ export const BlockCard = memo(function BlockCard({ block: b, index, count, dispa
   const fid = (part: string) => `${b.id}-${part}`;
   const problemId = fid('problems');
   const described = problems.length ? problemId : undefined;
+  const Icon = BLOCK_ICON[b.type];
   return (
     <section
       id={b.id}
       data-block-id={b.id}
       tabIndex={-1}
       aria-label={`Block ${index + 1} of ${count}: ${BLOCK_LABEL[b.type]}`}
-      className={cx('rounded-2xl border bg-white p-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500', problems.length ? 'border-amber-300' : 'border-slate-200')}
+      // Blog redesign (13 Dec 2026): a quiet card that lights up while you work in it; its move and remove buttons show on hover
+      // and while a field in it has the focus (always on a touch screen, and for the keyboard by focus-within)
+      className={cx(
+        'group rounded-xl border bg-white px-4 py-3 transition-[border-color,box-shadow] duration-fast focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-within:border-brand-300 focus-within:shadow-sm',
+        problems.length ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200 hover:border-slate-300',
+      )}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-label-md font-semibold uppercase text-slate-500">
+      <div className="flex min-h-[32px] flex-wrap items-center gap-2">
+        <span className="inline-flex items-center gap-1.5 text-label-sm font-semibold uppercase tracking-wider text-slate-500">
+          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
           {index + 1} · {BLOCK_LABEL[b.type]}
           {b.type === 'heading' ? (b.level === 2 ? ' (section)' : ' (sub-section)') : ''}
         </span>
         {!readOnly && (
-          <div className="ml-auto flex items-center gap-0.5">
+          <div className="ml-auto flex items-center gap-0.5 transition-opacity duration-fast sm:opacity-40 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100">
             <IconButton label="Move up (Alt+Up)" disabled={index === 0} onClick={() => dispatch({ type: 'move', id: b.id, delta: -1 })}>
               <ArrowUp className="h-4 w-4" aria-hidden="true" />
             </IconButton>
@@ -151,7 +149,7 @@ function Fields({ block: b, set, fid, describedBy }: { block: EditorBlock; set: 
           <label htmlFor={fid('text')} className="label">
             Text
           </label>
-          <TextArea id={fid('text')} minRows={3} maxRows={30} value={b.text} onChange={(e) => set({ ...b, text: e.target.value })} aria-describedby={[describedBy, fid('hint')].filter(Boolean).join(' ')} />
+          <TextArea id={fid('text')} data-marks="true" minRows={3} maxRows={30} value={b.text} onChange={(e) => set({ ...b, text: e.target.value })} aria-describedby={[describedBy, fid('hint')].filter(Boolean).join(' ')} />
           <p id={fid('hint')} className="mt-1 text-xs text-slate-500">
             {MARKS_HINT}
           </p>
@@ -173,7 +171,7 @@ function Fields({ block: b, set, fid, describedBy }: { block: EditorBlock; set: 
             <label htmlFor={fid('items')} className="label">
               Items, one per line
             </label>
-            <TextArea id={fid('items')} minRows={3} maxRows={30}value={b.items.join('\n')} onChange={(e) => set({ ...b, items: e.target.value.split('\n') })} aria-describedby={[describedBy, fid('hint')].filter(Boolean).join(' ')} />
+            <TextArea id={fid('items')} data-marks="true" minRows={3} maxRows={30} value={b.items.join('\n')} onChange={(e) => set({ ...b, items: e.target.value.split('\n') })} aria-describedby={[describedBy, fid('hint')].filter(Boolean).join(' ')} />
             <p id={fid('hint')} className="mt-1 text-xs text-slate-500">
               Empty lines are left out. {MARKS_HINT}
             </p>
@@ -210,7 +208,7 @@ function Fields({ block: b, set, fid, describedBy }: { block: EditorBlock; set: 
             <label htmlFor={fid('text')} className="label">
               Text
             </label>
-            <TextArea id={fid('text')} minRows={2} maxRows={20} value={b.text} onChange={(e) => set({ ...b, text: e.target.value })} aria-describedby={describedBy} />
+            <TextArea id={fid('text')} data-marks="true" minRows={2} maxRows={20} value={b.text} onChange={(e) => set({ ...b, text: e.target.value })} aria-describedby={describedBy} />
           </div>
         </>
       );
@@ -395,42 +393,79 @@ function ImageFields({ block: b, set, fid, describedBy }: { block: Extract<Edito
     void send(file);
   };
   const altMissing = !!b.imageId && b.alt.trim().length < ALT_LIMITS.min;
+  const choose = () => input.current?.click();
+  const cancel = () => {
+    abort.current?.abort();
+    setProgress(null);
+  };
+  // Blog redesign (13 Dec 2026): an empty picture is one large drop area with the limits under it; an uploaded one is shown as
+  // readers see it, with Replace and Remove picture under it (dropping or pasting on it replaces it too). Removing the picture
+  // keeps the block, empty, with its words: Remove block (top right) takes the block away.
+  const drag = {
+    onDragOver: (e: DragEvent) => {
+      e.preventDefault();
+      setOver(true);
+    },
+    onDragLeave: () => setOver(false),
+    onDrop,
+  };
   return (
     <div className="space-y-3" onPaste={onPaste}>
-      <div
-        onDragOver={(e) => {
-          e.preventDefault();
-          setOver(true);
-        }}
-        onDragLeave={() => setOver(false)}
-        onDrop={onDrop}
-        className={cx('flex flex-wrap items-center gap-3 rounded-xl border border-dashed p-3 text-sm', over ? 'border-brand-500 bg-brand-50' : 'border-slate-300 bg-slate-50')}
-      >
-        <input ref={input} type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(e) => e.target.files?.[0] && void send(e.target.files[0])} />
-        <Button size="sm" variant="secondary" data-first onClick={() => input.current?.click()} busy={progress !== null} busyLabel="Uploading…">
-          <ImagePlus className="h-4 w-4" aria-hidden="true" /> {b.imageId ? 'Replace the picture' : 'Choose a picture'}
-        </Button>
-        <span className="text-slate-600">or drop it here, or paste a screenshot (Ctrl+V). PNG, JPEG or WebP, up to 5 MB.</span>
-        {b.imageId && b.width && b.height && <span className="text-xs text-slate-500">{b.width} × {b.height} px</span>}
-      </div>
-      {/* The picture itself, small, drawn as readers will see it (the same image block): what was uploaded is seen at once */}
-      {b.imageId && (
-        <div className="max-w-xs">
-          <ArticleBody blocks={[{ type: 'image', imageId: b.imageId, alt: b.alt.trim() || 'The uploaded picture', width: b.width ?? undefined, height: b.height ?? undefined }]} anchorPrefix={`thumb-${b.id}-`} />
+      <input ref={input} type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (file) void send(file);
+      }} />
+      {b.imageId ? (
+        <figure {...drag} className={cx('overflow-hidden rounded-xl border bg-slate-50', over ? 'border-brand-500 ring-2 ring-brand-500/30' : 'border-slate-200')}>
+          {/* The picture itself, drawn as readers will see it (the same image block): what was uploaded is seen at once */}
+          <div className="mx-auto max-w-xl p-3">
+            <ArticleBody blocks={[{ type: 'image', imageId: b.imageId, alt: b.alt.trim() || 'The uploaded picture', width: b.width ?? undefined, height: b.height ?? undefined }]} anchorPrefix={`thumb-${b.id}-`} />
+          </div>
+          <figcaption className="flex flex-wrap items-center gap-2 border-t border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+            {b.width && b.height ? <span>{b.width.toLocaleString('en-IN')} × {b.height.toLocaleString('en-IN')} px</span> : <span>Uploaded</span>}
+            {!!b.width && b.width < 800 && <span className="text-amber-800">Narrow: small text in it may be hard to read.</span>}
+            <span className="ml-auto flex flex-wrap gap-1.5">
+              <Button size="sm" variant="secondary" data-first onClick={choose} busy={progress !== null} busyLabel="Uploading…">
+                <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" /> Replace
+              </Button>
+              <Button size="sm" variant="ghost" className="text-rose-700 hover:bg-rose-50" disabled={progress !== null} onClick={() => set({ ...b, imageId: '', width: null, height: null })}>
+                <X className="h-3.5 w-3.5" aria-hidden="true" /> Remove picture
+              </Button>
+            </span>
+          </figcaption>
+        </figure>
+      ) : (
+        <div
+          {...drag}
+          className={cx('flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-7 text-center transition-colors duration-fast', over ? 'border-brand-500 bg-brand-50' : problem ? 'border-rose-300 bg-rose-50/50' : 'border-slate-300 bg-slate-50')}
+        >
+          <ImagePlus className="h-7 w-7 text-slate-400" aria-hidden="true" />
+          <p className="text-sm font-medium text-slate-800">Drop a picture here, or paste a screenshot (Ctrl+V)</p>
+          <Button size="sm" variant="secondary" data-first onClick={choose} busy={progress !== null} busyLabel="Uploading…">
+            Choose a picture
+          </Button>
+          <p className="max-w-sm text-xs text-slate-500">{IMAGE_GUIDE}</p>
         </div>
       )}
       {progress !== null && (
-        <div className="space-y-1" role="status" aria-live="polite">
-          <div className="h-1.5 overflow-hidden rounded-full bg-slate-200">
+        <div className="flex items-center gap-3" role="status" aria-live="polite">
+          <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-200">
             <div className="h-full rounded-full bg-brand-500 transition-[width] duration-fast" style={{ width: `${Math.round(progress * 100)}%` }} />
           </div>
-          <p className="text-xs text-slate-600">Uploading: {Math.round(progress * 100)}%</p>
+          <span className="shrink-0 text-xs text-slate-600">Uploading: {Math.round(progress * 100)}%</span>
+          <Button size="sm" variant="ghost" onClick={cancel}>
+            Cancel
+          </Button>
         </div>
       )}
       {problem && (
-        <p className="text-xs text-rose-700" role="alert">
-          {problem}
-        </p>
+        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-800 ring-1 ring-inset ring-rose-200" role="alert">
+          <span className="min-w-0 flex-1">Not uploaded: {problem}</span>
+          <Button size="sm" variant="secondary" onClick={choose}>
+            Choose another
+          </Button>
+        </div>
       )}
       {/* Short labels on one line, so the two boxes line up; what alt text is goes under its box */}
       <div className="grid gap-3 sm:grid-cols-2 sm:items-start">

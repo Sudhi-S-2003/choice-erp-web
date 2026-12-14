@@ -46,3 +46,15 @@ describe('the names in Tally as a form', () => {
     expect(mappingProblem({ ...f, units: [{ name: 'Nos', decimals: '5', erp: '' }] })).toBe('Nos: a unit has 0 to 4 decimals.');
   });
 });
+
+describe('the credit note without reference ledger (0.2.0 D2-52)', () => {
+  it('may stay empty; a name given is sent, and an empty one never is', () => {
+    const f = mappingForm(read);
+    expect(mappingProblem({ ...f, ledgers: { ...f.ledgers, creditNoteWithoutRef: '' } })).toBeNull();
+    expect(mappingEdit({ ...f, ledgers: { ...f.ledgers, creditNoteWithoutRef: '' } }, read)).toEqual({});
+    expect(mappingEdit({ ...f, ledgers: { ...f.ledgers, creditNoteWithoutRef: ' Rebate Allowed ' } }, read)).toEqual({ ledgers: { creditNoteWithoutRef: 'Rebate Allowed' } });
+    expect(mappingProblem({ ...f, ledgers: { ...f.ledgers, creditNoteWithoutRef: 'x'.repeat(101) } })).toMatch(/every ledger/);
+    // A required ledger still needs its name
+    expect(mappingProblem({ ...f, ledgers: { ...f.ledgers, sales: ' ' } })).toMatch(/every ledger/);
+  });
+});

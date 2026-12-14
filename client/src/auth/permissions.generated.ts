@@ -29,6 +29,7 @@ export const PERMISSION_LIST = [
   { code: "customer:credit_note_set_off", module: "Billing & Accounts", name: "Set Off Credit", action: "EXECUTE", description: "Set credit held on account against open bills" },
   { code: "customer:credit_note_view", module: "Billing & Accounts", name: "View Credit Notes", action: "READ", description: "View credit notes and the invoices that can take one. Never shows cost" },
   { code: "customer:credit_terms_manage", module: "Billing & Accounts", name: "Manage Credit Terms", action: "UPDATE", description: "Change a customer's credit days, credit cycle and credit limit, with a reason (release 0.1.0, S2)" },
+  { code: "customer:group_manage", module: "Billing & Accounts", name: "Manage Customer Groups", action: "UPDATE", description: "Make, rename, deactivate and bring back customer groups, and add or take off their customers, one by one or a page of the customer list's filters (area, collection owner, type) at a time. Groups are named sets of one book's customers that a notice or a statement goes to; picking a group for a notice needs only customer:read. Supervisor only by default: no role but the ADMIN wildcard holds it" },
   { code: "customer:ledger_view", module: "Billing & Accounts", name: "View Customer Ledger", action: "READ", description: "View bill-wise ageing and ledger statements" },
   { code: "customer:manage", module: "Billing & Accounts", name: "Manage Customers", action: "UPDATE", description: "Create or edit customer credit limits and price tiers" },
   { code: "customer:owner_assign", module: "Billing & Accounts", name: "Assign Collection Owners", action: "UPDATE", description: "Assign one customer or many to a collection owner. Supervisor only: no role but the ADMIN wildcard holds it" },
@@ -45,7 +46,6 @@ export const PERMISSION_LIST = [
   { code: "dispatch:trip_cash_collect", module: "Logistics & Dispatch", name: "Collect Driver Cash", action: "EXECUTE", description: "Be named as the collector who takes a driver's cash at the trip's return and hands it to billing. Whoever holds cash_desk:close is the counter itself and is not offered" },
   { code: "dispatch:trip_override", module: "Logistics & Dispatch", name: "Trip Manifest Overrides", action: "OVERRIDE", description: "Add, remove, or re-sequence delivery stops on manifests" },
   { code: "dispatch:trip_release", module: "Logistics & Dispatch", name: "Release Vehicle", action: "EXECUTE", description: "Release vehicle with tax invoices & e-Way bills" },
-  { code: "document:delete", module: "Compliance & OCR", name: "Delete Scanned Documents", action: "OVERRIDE", description: "Remove unlinked or rejected files" },
   { code: "document:ocr_approve", module: "Compliance & OCR", name: "Approve OCR Fields", action: "OVERRIDE", description: "Correct and approve OCR fields, reject, link" },
   { code: "document:ocr_process", module: "Compliance & OCR", name: "Process OCR", action: "EXECUTE", description: "Trigger or retry OCR" },
   { code: "document:scan_upload", module: "Compliance & OCR", name: "Upload Scans", action: "CREATE", description: "Upload scans and receipts" },
@@ -53,7 +53,6 @@ export const PERMISSION_LIST = [
   { code: "email:notice_send", module: "Notification & Email", name: "Send Customer Notices", action: "EXECUTE", description: "Preview and send manual ledger balance or holiday notices" },
   { code: "email:outbox_manage", module: "Notification & Email", name: "Manage Email Queue", action: "EXECUTE", description: "Trigger manual sweeps and retry failed delivery notices" },
   { code: "email:outbox_view", module: "Notification & Email", name: "View Email Outbox", action: "READ", description: "View queued, sent, and failed transactional emails" },
-  { code: "email:send", module: "Notification & Email", name: "Send Email by API", action: "EXECUTE", description: "Send a custom e-mail template through POST /email/messages. Service tokens only: no staff role can hold it, and each template names the services allowed to send it" },
   { code: "email:settings_manage", module: "Notification & Email", name: "Manage Email Settings", action: "UPDATE", description: "Change the sender name and address, the reply-to, the link allow-list and the reminder rules, and pause or resume sending. Every change is told to the holders of this code" },
   { code: "email:template_manage", module: "Notification & Email", name: "Manage Email Templates", action: "UPDATE", description: "Edit e-mail layouts and template drafts, preview them, read versions and send a test to yourself. Publishing needs email:template_publish" },
   { code: "email:template_publish", module: "Notification & Email", name: "Publish Email Templates", action: "EXECUTE", description: "Publish a template draft as the live version, and archive or delete a custom template: the checker to email:template_manage's maker" },
@@ -106,7 +105,9 @@ export const PERMISSION_LIST = [
   { code: "purchase:supplier_manage", module: "Procurement", name: "Manage Suppliers", action: "UPDATE", description: "Create and edit supplier records and credit days" },
   { code: "purchase:supplier_read", module: "Procurement", name: "View Suppliers", action: "READ", description: "View supplier records and payment terms" },
   { code: "purchase:voucher_pay", module: "Procurement", name: "Issue Payment Voucher", action: "CREATE", description: "Issue payment voucher to settle supplier payables" },
+  { code: "purchase:voucher_reverse", module: "Procurement", name: "Reverse Payment Vouchers", action: "OVERRIDE", description: "Reverse a supplier payment voucher with a reason: its bills reopen and its cash or bank line is reversed once Tally confirms the cancel. Supervisor only: no role but the ADMIN wildcard holds it" },
   { code: "receivables:collect", module: "Billing & Accounts", name: "Receive Payment", action: "CREATE", description: "Record payment receipts against open invoices" },
+  { code: "receivables:receipt_reverse", module: "Billing & Accounts", name: "Reverse Receipts", action: "OVERRIDE", description: "Reverse a customer receipt with a reason: its bills reopen and its cash or bank line is reversed once Tally confirms the cancel. Supervisor only: no role but the ADMIN wildcard holds it" },
   { code: "reports:claims_view", module: "Reporting & Admin", name: "View Possible Claims", action: "READ", description: "View sales made at a loss and sales tagged as claimable, with their amounts. Shows cost (release 0.1.0, S3)" },
   { code: "reports:executive_dashboard", module: "Reporting & Admin", name: "Executive Dashboard", action: "READ", description: "View high-level executive MD business metrics" },
   { code: "reports:margin_view", module: "Reporting & Admin", name: "View Margin Reports", action: "READ", description: "View margin by item, brand or customer" },
@@ -116,16 +117,19 @@ export const PERMISSION_LIST = [
   { code: "reports:statutory_tax", module: "Reporting & Admin", name: "View Statutory Tax Reports", action: "READ", description: "View statutory GSTR-1, 3B, 2B match and HSN reports" },
   { code: "staff:crew_view", module: "Staff & Operations", name: "View Crew Board", action: "READ", description: "View the crew board of live duty claims, the duty handover lists, and the staff list that staff pickers draw from" },
   { code: "staff:duty_claim", module: "Staff & Operations", name: "Claim Operational Duty", action: "EXECUTE", description: "Claim responsibility for an order pick, load check, or delivery" },
+  { code: "staff:group_manage", module: "Staff & Operations", name: "Manage Staff Groups", action: "UPDATE", description: "Make, rename, deactivate and bring back staff groups, and add or take off their members. Groups are named sets of staff used wherever people are chosen (who reads a guide, who receives a notification); picking a group needs only staff:crew_view. Supervisor only by default: no role but the ADMIN wildcard holds it" },
   { code: "staff:handover", module: "Staff & Operations", name: "Manage Duty Handovers", action: "EXECUTE", description: "Request, accept or decline duty handovers. Forcing one needs staff:handover_force" },
   { code: "staff:handover_force", module: "Staff & Operations", name: "Force Duty Handovers", action: "OVERRIDE", description: "Close a waiting duty handover without the receiver, so the duty moves at its owner. Supervisor only: no role but the ADMIN wildcard holds it" },
   { code: "stock_doc:approve", module: "Inventory", name: "Approve Stock Documents", action: "OVERRIDE", description: "Approve or reject stock documents. Supervisor only: no role but the ADMIN wildcard holds it" },
   { code: "stock_doc:raise", module: "Inventory", name: "Raise Stock Documents", action: "CREATE", description: "Raise a stock adjustment, write-off or quarantine release" },
   { code: "stock_doc:view", module: "Inventory", name: "View Stock Documents", action: "READ", description: "View stock adjustments, write-offs and releases. Cost also needs pricing:cost_view" },
-  { code: "tally_agent:jobs", module: "Tally Sync", name: "Tally Agent: Fetch Jobs", action: "READ", description: "Fetch waiting Tally jobs. External apps only: no staff role can hold it" },
-  { code: "tally_agent:status", module: "Tally Sync", name: "Tally Agent: Report Status", action: "UPDATE", description: "Report the connector's health and Tally's state. External apps only: no staff role can hold it" },
-  { code: "tally_agent:upload", module: "Tally Sync", name: "Tally Agent: Upload Results", action: "EXECUTE", description: "Send job results and Tally data back to the ERP. External apps only: no staff role can hold it" },
-  { code: "tally:manage", module: "Tally Sync", name: "Manage Tally Sync", action: "UPDATE", description: "Pair the Tally connector, retry or skip sync jobs and bring in Tally vouchers. Supervisor only: no role but the ADMIN wildcard holds it" },
+  { code: "system:alerts_receive", module: "Reporting & Admin", name: "Receive system alerts", action: "READ", description: "Be told in the app of every system alert (0.2.0 D2-41): Tally connection lost or not answering, numbers waiting, vouchers needing a person, a difference with Tally, mail not going out or held, events failing, a background job parked, company settings not confirmed, a counter sale beyond the books. Grantable to any role or person; no standard role holds it, the ADMIN wildcard does. The e-mail goes to the deployment's EMAIL_SYSTEM_ALERTS_TO" },
+  { code: "tally_connector:jobs", module: "Tally Sync", name: "Tally Connector: Fetch Jobs", action: "READ", description: "Fetch waiting Tally jobs. External apps only: no staff role can hold it" },
+  { code: "tally_connector:status", module: "Tally Sync", name: "Tally Connector: Report Status", action: "UPDATE", description: "Report the connector's health and Tally's state. External apps only: no staff role can hold it" },
+  { code: "tally_connector:upload", module: "Tally Sync", name: "Tally Connector: Upload Results", action: "EXECUTE", description: "Send job results and Tally data back to the ERP. External apps only: no staff role can hold it" },
+  { code: "tally:manage", module: "Tally Sync", name: "Manage Tally Sync", action: "UPDATE", description: "Run the Tally sync: pause it, retry or settle jobs, fix names and bring in Tally vouchers. Held by the Accountant and the ADMIN wildcard; pairing a Tally PC also needs auth:external_client_manage" },
   { code: "tally:view", module: "Tally Sync", name: "View Tally Sync", action: "READ", description: "View the Tally connection, sync jobs and what is not yet in Tally" },
+  { code: "trip:drive", module: "Logistics & Dispatch", name: "Drive a trip", action: "EXECUTE", description: "Be offered as a trip's driver and named as one, take a trip's driver duty, and keep a driving licence on record with its expiry reminders. Held by name: the wildcard does not count. DRIVER holds it; HELPER does not (0.2.0 D2-31b)" },
   { code: "trip:driver_run_view", module: "Logistics & Dispatch", name: "Driver Mobile Run-Sheet", action: "READ", description: "View assigned mobile delivery run-sheet and stops" },
   { code: "trip:odometer_log", module: "Logistics & Dispatch", name: "Record Odometer", action: "UPDATE", description: "Record vehicle start and end odometer readings" },
   { code: "trip:read", module: "Logistics & Dispatch", name: "View Trips", action: "READ", description: "View dispatch trips and run sheets" },
@@ -135,7 +139,7 @@ export type Permission = (typeof PERMISSION_LIST)[number]['code'];
 export type PermissionDef = (typeof PERMISSION_LIST)[number];
 export type PermissionAction = PermissionDef['action'];
 
-export const PERMISSION_COUNT = 125;
+export const PERMISSION_COUNT = 129;
 
 /** The catalogue by code: `PERMISSIONS_BY_CODE["admin:users:manage"].name`. */
 export const PERMISSIONS_BY_CODE: Readonly<Record<Permission, PermissionDef>> = Object.freeze(
@@ -146,10 +150,10 @@ export const PERMISSIONS_BY_CODE: Readonly<Record<Permission, PermissionDef>> = 
 export const PERMISSION_MODULES = ["Pricing","Reporting & Admin","Sales & Orders","Inventory","Logistics & Dispatch","Billing & Accounts","Procurement","Compliance & OCR","Notification & Email","Staff & Operations","Tally Sync","Blog"] as const;
 
 /** Held only by external apps (the Tally connector): no staff role may hold them. */
-export const EXTERNAL_ONLY_PERMISSIONS: readonly Permission[] = ["tally_agent:jobs", "tally_agent:upload", "tally_agent:status"];
+export const EXTERNAL_ONLY_PERMISSIONS: readonly Permission[] = ["tally_connector:jobs", "tally_connector:upload", "tally_connector:status"];
 
 /** Carried only by another service's own token: no staff role may hold them. */
-export const SERVICE_ONLY_PERMISSIONS: readonly Permission[] = ["customer:tally_group_sync", "notification:staff_security_mail", "email:send"];
+export const SERVICE_ONLY_PERMISSIONS: readonly Permission[] = ["customer:tally_group_sync", "notification:staff_security_mail"];
 
 /** Every code no role may hold: a role editor lists them but cannot grant them. */
 export const NO_ROLE_PERMISSIONS: readonly Permission[] = [...EXTERNAL_ONLY_PERMISSIONS, ...SERVICE_ONLY_PERMISSIONS];

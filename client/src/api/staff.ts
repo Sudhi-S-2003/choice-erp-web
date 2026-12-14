@@ -8,7 +8,14 @@ import { TimeZonePreferenceSchema } from './auth';
 import { refusesParam } from './errors';
 
 const RoleRef = z.object({ id: z.string(), code: z.string(), name: z.string() });
-const PersonRef = z.object({ id: z.string(), name: z.string() }).nullish();
+// Who recorded something: an actor column holds a user id, or "system" for the staff loader and the seed, and the service
+// names only ids it finds, so `name` is null for "system" (or a removed user). 13 Dec 2026: a required name refused every
+// seeded staff member's page ("employment.periods.0.joinedRecordedBy.name: Expected string, received null").
+const PersonRef = z.object({ id: z.string(), name: z.string().nullable() }).nullish();
+export type PersonRefValue = z.infer<typeof PersonRef>;
+
+/** The words for who recorded something: their name, "the system" for the loader, nothing when unknown. */
+export const recordedByName = (by: PersonRefValue): string | null => by?.name ?? (by?.id === 'system' ? 'the system' : null);
 
 export const PaginationSchema = z.object({
   page: z.number(),
@@ -17,6 +24,8 @@ export const PaginationSchema = z.object({
   totalPages: z.number(),
   hasNextPage: z.boolean(),
   hasPrevPage: z.boolean(),
+  /** 0.2.0: page 1 counts at most 1,000 people; past that the total is "at least". */
+  totalCapped: z.boolean().optional(),
 });
 export type Pagination = z.infer<typeof PaginationSchema>;
 
@@ -24,6 +33,10 @@ export type Pagination = z.infer<typeof PaginationSchema>;
 export const MAX_PAGE_SIZE = 100;
 
 // ---------------------------------------------------------------- staff
+
+/** Employment (0.2.0 part 8), apart from ERP access: a person who left is always disabled, a disabled one has not always left. */
+export const EMPLOYMENT = ['WORKING', 'LEFT'] as const;
+export type Employment = (typeof EMPLOYMENT)[number];
 
 export const StaffRowSchema = z.object({
   id: z.string(),
@@ -39,17 +52,66 @@ export const StaffRowSchema = z.object({
   isDriver: z.boolean().nullish(),
   licenceNo: z.string().nullish(),
   licenceExpiry: z.string().nullish(),
+  // 0.2.0 part 8 (staff records): the staff number, the job title's name (never a grant), working or left, the current
+  // period's joining day and the last leaving day, and the colleague whose phone reaches someone with none
+  employeeCode: z.string().nullish(),
+  designation: z.string().nullish(),
+  employment: z.enum(EMPLOYMENT).nullish(),
+  joinedOn: z.string().nullish(),
+  leftOn: z.string().nullish(),
+  contactVia: z.object({ id: z.string(), name: z.string(), phone: z.string().nullish(), left: z.boolean() }).nullish(),
 });
 export type StaffRow = z.infer<typeof StaffRowSchema>;
 
 const StaffPageSchema = z.object({ items: z.array(StaffRowSchema), pagination: PaginationSchema });
 
+/** One employment period, newest first in the person's record (50 at most). */
+const PeriodSchema = z.object({
+  id: z.string(),
+  joinedOn: z.string(),
+  joinNote: z.string().nullish(),
+  joinedRecordedBy: PersonRef,
+  joinedRecordedAt: z.string().nullish(),
+  leftOn: z.string().nullish(),
+  leftReason: z.object({ id: z.string(), name: z.string() }).nullish(),
+  leftNote: z.string().nullish(),
+  leftRecordedBy: PersonRef,
+  leftRecordedAt: z.string().nullish(),
+});
+export type EmploymentPeriod = z.infer<typeof PeriodSchema>;
+
+const EmploymentSchema = z.object({
+  status: z.enum(EMPLOYMENT),
+  /** The current (latest) period's joining day: the service badge counts from it, so a rejoiner counts from the rejoining. */
+  joinedOn: z.string().nullish(),
+  leftOn: z.string().nullish(),
+  periods: z.array(PeriodSchema),
+});
+export type EmploymentRecord = z.infer<typeof EmploymentSchema>;
+
+/** The colleague whose phone reaches a person with none (D2-37), read live from the colleague's own record. */
+const ContactViaSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  designation: z.string().nullish(),
+  companies: z.array(z.string()),
+  phone: z.string().nullish(),
+  employment: z.enum(EMPLOYMENT),
+  isActive: z.boolean(),
+});
+export type ContactVia = z.infer<typeof ContactViaSchema>;
+
 export const AccountSchema = z.object({
   id: z.string(),
   username: z.string(),
   fullName: z.string(),
-  email: z.string(),
+  /** 0.2.0 (D2-36): optional, unique when set. */
+  email: z.string().nullish(),
   phone: z.string().nullish(),
+  employeeCode: z.string().nullish(),
+  designation: z.object({ id: z.string(), name: z.string(), active: z.boolean() }).nullish(),
+  contactVia: ContactViaSchema.nullish(),
+  employment: EmploymentSchema.nullish(),
   companies: z.array(z.string()),
   isActive: z.boolean(),
   role: RoleRef,
@@ -96,13 +158,57 @@ const ResetSchema = z.object({
 });
 export type ResetResult = z.infer<typeof ResetSchema>;
 
+// 0.2.0 part 8: what would refuse a leaving now, and what the supervisor moves after it
+const ToMoveSchema = z.object({
+  trips: z.array(z.object({ tripId: z.string(), companyId: z.string(), tripNumber: z.string(), status: z.string(), as: z.array(z.enum(['DRIVER', 'SECURITY', 'COLLECTOR'])) })),
+  picks: z.array(z.object({ orderId: z.string(), orderNo: z.string().nullish(), status: z.string() })),
+  handovers: z.array(z.object({ id: z.string(), companyId: z.string(), kind: z.string(), docNo: z.string(), direction: z.enum(['FROM', 'TO']), otherPerson: z.string() })),
+  /** More exist than are listed. */
+  cut: z.boolean(),
+});
+export type ToMove = z.infer<typeof ToMoveSchema>;
+
+const BlockerSchema = z.object({
+  kind: z.enum(['TRIP_ON_ROAD', 'CASH_HELD']),
+  companyId: z.string(),
+  tripId: z.string().nullish(),
+  tripNumber: z.string().nullish(),
+  context: z.string().nullish(),
+});
+export type LeavingBlocker = z.infer<typeof BlockerSchema>;
+
+const LeavingCheckSchema = z.object({
+  userId: z.string(),
+  employment: z.enum(EMPLOYMENT),
+  joinedOn: z.string().nullish(),
+  /** No period recorded: the leaving needs the joining day too. */
+  joinedOnRequired: z.boolean(),
+  ownAccount: z.boolean(),
+  canLeave: z.boolean(),
+  blockers: z.array(BlockerSchema),
+  toMove: ToMoveSchema,
+});
+export type LeavingCheck = z.infer<typeof LeavingCheckSchema>;
+
+/** The blockers a 409 LEAVING_BLOCKED carries in its details (none when they do not read as blockers). */
+export function blockersOf(details: unknown): LeavingBlocker[] {
+  const parsed = z.object({ blockers: z.array(BlockerSchema) }).safeParse(details);
+  return parsed.success ? parsed.data.blockers : [];
+}
+
+const LeftSchema = AccountSchema.extend({ sessionsEnded: z.number().optional(), toMove: ToMoveSchema.optional() });
+export type LeftAccount = z.infer<typeof LeftSchema>;
+
 const RolesSetSchema = z.object({ userId: z.string(), primaryRoleId: z.string(), roles: z.array(RoleRef) });
 const CompaniesSetSchema = z.object({ userId: z.string(), companies: z.array(z.string()) });
 
 export interface StaffListQuery extends Query {
+  /** Matches name, username, phone or staff number. */
   search?: string;
   roleId?: string;
   isActive?: boolean;
+  /** The staff screen (0.2.0 part 8): with it and no isActive, people signed in or not both come. Pickers send nothing. */
+  employment?: Employment | 'ALL';
   sortBy?: 'name' | 'code' | 'createdAt';
   sortOrder?: 'asc' | 'desc';
   page?: number;
@@ -112,9 +218,15 @@ export interface StaffListQuery extends Query {
 export interface NewStaff {
   username: string;
   fullName: string;
-  email: string;
-  /** Left out when empty: an empty string is refused on create. */
+  /** 0.2.0: optional; left out when empty. An invite needs one (400 EMAIL_REQUIRED). */
+  email?: string;
+  /** Left out when empty. Any spelling of a 10-digit Indian mobile (+91 or 0 in front is fine). */
   phone?: string;
+  /** 0.2.0 part 8: the company joining day (may be years back), the staff number, the job title, the colleague who reaches them. */
+  joinedOn?: string;
+  employeeCode?: string;
+  designationId?: string;
+  contactViaUserId?: string;
   roles: string[];
   primaryRole?: string;
   companies: string[];
@@ -128,9 +240,8 @@ export const staffApi = {
   list: (query: StaffListQuery, signal?: AbortSignal) => request(ENDPOINTS.staff.users, { query, signal, schema: StaffPageSchema }),
   get: (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.staff.user, { id }), { signal, schema: AccountSchema }),
   create: (body: NewStaff) => request(ENDPOINTS.staff.users, { body, schema: CreatedSchema }),
-  /** An empty phone, licence number or licence day clears it here (unlike create). */
-  update: (id: string, body: { fullName?: string; email?: string; phone?: string; licenceNo?: string; licenceExpiry?: string }) =>
-    request(pathOf(ENDPOINTS.staff.user, { id }), { method: 'PATCH', body, schema: AccountSchema }),
+  /** An empty e-mail, phone, staff number, licence number or licence day clears it here (unlike create); a null id clears the link. */
+  update: (id: string, body: StaffChanges) => request(pathOf(ENDPOINTS.staff.user, { id }), { method: 'PATCH', body, schema: AccountSchema }),
   disable: (id: string, reason: string) => request(pathOf(ENDPOINTS.staff.userDisable, { id }), { body: { reason }, schema: DisabledSchema }),
   enable: (id: string) => request(pathOf(ENDPOINTS.staff.userEnable, { id }), { method: 'POST', schema: AccountSchema }),
   resetPassword: (id: string, method: 'TEMPORARY_PASSWORD' | 'EMAIL_CODE') =>
@@ -139,7 +250,93 @@ export const staffApi = {
     request(pathOf(ENDPOINTS.staff.userRoles, { id }), { method: 'PUT', body: { roles, primaryRole }, schema: RolesSetSchema }),
   setCompanies: (id: string, companies: string[]) =>
     request(pathOf(ENDPOINTS.staff.userCompanies, { id }), { method: 'PUT', body: { companies }, schema: CompaniesSetSchema }),
+
+  // 0.2.0 part 8: employment. Leaving ends access (the account is disabled, every session ends); rejoining keeps it disabled
+  /** Reads only: what would refuse a leaving now (a trip on the road, cash held) and what will need moving. */
+  leavingCheck: (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.staff.userLeavingCheck, { id }), { signal, schema: LeavingCheckSchema }),
+  /** `joinedOn` only when the check said joinedOnRequired. Answers the person, how many sessions ended and what to move. */
+  leave: (id: string, body: { leftOn: string; reasonId: string; note?: string; joinedOn?: string }) =>
+    request(pathOf(ENDPOINTS.staff.userLeave, { id }), { body, schema: LeftSchema }),
+  /** A new period with the roles chosen again (old roles do not come back); the account stays disabled until enabled. */
+  rejoin: (id: string, body: { joinedOn: string; roles: string[]; primaryRole?: string; note?: string }) =>
+    request(pathOf(ENDPOINTS.staff.userRejoin, { id }), { body, schema: AccountSchema }),
+  /** The first joining day of someone with none recorded (409 EMPLOYMENT_RECORDED once a period exists). */
+  recordJoining: (id: string, body: { joinedOn: string; note?: string }) => request(pathOf(ENDPOINTS.staff.userEmployment, { id }), { body, schema: AccountSchema }),
+  /** A mistake in a period put right; the leaving fields only on an ended period (400 PERIOD_OPEN). */
+  correctPeriod: (id: string, periodId: string, body: PeriodChanges) =>
+    request(pathOf(ENDPOINTS.staff.userEmploymentPeriod, { id, periodId }), { method: 'PATCH', body, schema: AccountSchema }),
 };
+
+/** PATCH /staff/users/:id: only what changed. */
+export interface StaffChanges {
+  fullName?: string;
+  email?: string | null;
+  phone?: string | null;
+  employeeCode?: string | null;
+  designationId?: string | null;
+  contactViaUserId?: string | null;
+  licenceNo?: string;
+  licenceExpiry?: string;
+}
+
+/** PATCH /staff/users/:id/employment/:periodId: only what changed. */
+export interface PeriodChanges {
+  joinedOn?: string;
+  joinNote?: string | null;
+  leftOn?: string;
+  leftReasonId?: string;
+  leftNote?: string | null;
+}
+
+// ---------------------------------------------------------------- designations and leaving reasons (0.2.0 part 8)
+// Two small managed lists of the same shape, behind admin:users:manage: paged on the server by name, searched there, each
+// change made from the version the screen showed (409 VERSION_CONFLICT otherwise). A designation is a job title and never
+// grants anything; a leaving reason is chosen when a leaving is recorded.
+
+export const StaffListEntrySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  active: z.boolean(),
+  version: z.number(),
+  createdAt: z.string().nullish(),
+  updatedAt: z.string().nullish(),
+});
+export type StaffListEntry = z.infer<typeof StaffListEntrySchema>;
+
+const StaffListPageSchema = z.object({ items: z.array(StaffListEntrySchema), pagination: PaginationSchema, nextCursor: z.string().nullish() });
+export type StaffListPage = z.infer<typeof StaffListPageSchema>;
+
+export type StaffListKind = 'designations' | 'leavingReasons';
+
+export interface StaffListEntryQuery extends Query {
+  search?: string;
+  status?: 'ACTIVE' | 'INACTIVE' | 'ALL';
+  page?: number;
+  limit?: number;
+  cursor?: string;
+}
+
+const LIST_PATHS = {
+  designations: { list: ENDPOINTS.staff.designations, one: ENDPOINTS.staff.designation, deactivate: ENDPOINTS.staff.designationDeactivate, reactivate: ENDPOINTS.staff.designationReactivate },
+  leavingReasons: { list: ENDPOINTS.staff.leavingReasons, one: ENDPOINTS.staff.leavingReason, deactivate: ENDPOINTS.staff.leavingReasonDeactivate, reactivate: ENDPOINTS.staff.leavingReasonReactivate },
+} as const;
+
+const DeletedSchema = z.object({ id: z.string(), deleted: z.boolean() });
+
+/** The calls of one managed list: designations or leaving reasons. */
+export function staffListApi(kind: StaffListKind) {
+  const p = LIST_PATHS[kind];
+  return {
+    list: (query: StaffListEntryQuery, signal?: AbortSignal) => request(p.list, { query, signal, schema: StaffListPageSchema }),
+    get: (id: string, signal?: AbortSignal) => request(pathOf(p.one, { id }), { signal, schema: StaffListEntrySchema }),
+    create: (name: string) => request(p.list, { body: { name }, schema: StaffListEntrySchema }),
+    rename: (id: string, name: string, version: number) => request(pathOf(p.one, { id }), { method: 'PATCH', body: { name, version }, schema: StaffListEntrySchema }),
+    deactivate: (id: string, version: number) => request(pathOf(p.deactivate, { id }), { body: { version }, schema: StaffListEntrySchema }),
+    reactivate: (id: string, version: number) => request(pathOf(p.reactivate, { id }), { body: { version }, schema: StaffListEntrySchema }),
+    /** Only one nothing uses (409 DESIGNATION_IN_USE / LEAVING_REASON_IN_USE: deactivate it instead). */
+    remove: (id: string) => request(pathOf(p.one, { id }), { method: 'DELETE', schema: DeletedSchema }),
+  };
+}
 
 // ---------------------------------------------------------------- roles and the permission catalogue
 
@@ -372,20 +569,10 @@ const CrewOrderSchema = z.object({
   customer: z.string(),
   area: z.string(),
   phone: z.string(),
+  /** How many lines; the lines themselves come on tap (crewApi.crewBoardOrderLines, 0.2.0 A5). */
   itemCount: z.number(),
-  lines: z.array(
-    z.object({
-      id: z.string(),
-      code: nameText,
-      name: z.string(),
-      qty: z.number(),
-      /** Only when the pick changed it. */
-      orderedQty: z.number().nullable(),
-      uom: z.string(),
-      precision: z.number(),
-      godown: z.string(),
-    }),
-  ),
+  /** A pick changed a quantity on one of its lines (the board tints the order). */
+  pickChanged: z.boolean(),
   urgent: z.boolean(),
   /** Null when the order names no date (staging, 12 Nov). */
   wantedBy: nameText,
@@ -395,6 +582,23 @@ const CrewOrderSchema = z.object({
 });
 export type CrewOrderView = z.infer<typeof CrewOrderSchema>;
 
+/** One line of a crew-board order: what goes on the truck, and what was ordered when the pick changed it. Never a price. */
+const CrewLineSchema = z.object({
+  id: z.string(),
+  code: nameText,
+  name: z.string(),
+  qty: z.number(),
+  /** Only when the pick changed it. */
+  orderedQty: z.number().nullable(),
+  uom: z.string(),
+  precision: z.number(),
+  godown: z.string(),
+});
+export type CrewLineView = z.infer<typeof CrewLineSchema>;
+/** GET /staff/crew-board/orders/:id/lines: the order's lines (as many as an order holds; `truncated` past them). */
+const CrewOrderLinesSchema = z.object({ orderId: z.string(), items: z.array(CrewLineSchema), truncated: z.boolean() });
+export type CrewOrderLines = z.infer<typeof CrewOrderLinesSchema>;
+
 const CrewTripSchema = z.object({
   id: z.string(),
   tripNumber: z.string(),
@@ -403,6 +607,10 @@ const CrewTripSchema = z.object({
   vehicle: z.string(),
   driver: z.string(),
   driverPhone: z.string(),
+  // 0.2.0 part 8: a driver with no phone is reached on a colleague's (read live; phone '' when that colleague has none),
+  // and the joining date drives the service badge
+  driverContactVia: z.object({ name: z.string(), phone: z.string().nullish(), left: z.boolean() }).nullish(),
+  driverJoinedOn: z.string().nullish(),
   stops: z.number(),
   delivered: z.number(),
   load: z.array(z.object({ itemId: z.string(), code: nameText, name: z.string(), qty: z.number(), uom: z.string(), precision: z.number(), orders: z.number() })),
@@ -418,17 +626,6 @@ const CrewBoardSchema = z.object({
 });
 export type CrewBoardView = z.infer<typeof CrewBoardSchema>;
 
-/**
- * The people of one `holds` read per code, each once, in name order: someone holding any of the codes may do the work.
- * null when any read was refused by an older service (crewApi.holding), so the picker falls back as a whole.
- */
-export function mergeHolders(lists: readonly (StaffRow[] | null)[]): StaffRow[] | null {
-  if (lists.some((l) => l === null)) return null;
-  const byId = new Map<string, StaffRow>();
-  for (const l of lists) for (const r of l ?? []) if (!byId.has(r.id)) byId.set(r.id, r);
-  return [...byId.values()].sort((a, b) => a.fullName.localeCompare(b.fullName));
-}
-
 /** Every page of a staff list (the API pages by 100 at most). */
 async function allStaff(query: Query, signal?: AbortSignal): Promise<StaffRow[]> {
   const out: StaffRow[] = [];
@@ -442,27 +639,29 @@ async function allStaff(query: Query, signal?: AbortSignal): Promise<StaffRow[]>
 
 const decision = (note?: string) => (note?.trim() ? { note: note.trim() } : {});
 
+/** GET /staff/users?ids= (staff:crew_view): these people, those no longer active too (0.2.0 B2: the names beside a page of rows). */
+export async function staffByIds(ids: readonly string[], signal?: AbortSignal): Promise<StaffRow[]> {
+  if (ids.length === 0) return [];
+  const res = await request(ENDPOINTS.staff.users, { query: { ids: ids.join(','), limit: MAX_PAGE_SIZE }, signal, schema: StaffPageSchema });
+  return res.items;
+}
+
+/**
+ * GET /staff/users?search=&inBook=true (staff:crew_view): one page of the active people of this book matching `search`, by name, for
+ * a server-searched staff picker (0.2.0 B3); `holds` narrows to those whose roles grant a permission by name.
+ */
+export async function searchStaff(q: { search?: string; holds?: string; includeInactive?: boolean }, signal?: AbortSignal): Promise<{ rows: StaffRow[]; total: number; capped: boolean }> {
+  const res = await request(ENDPOINTS.staff.users, {
+    query: { search: q.search?.trim() || undefined, inBook: true, isActive: q.includeInactive ? undefined : true, holds: q.holds || undefined, limit: 50, sortBy: 'name', sortOrder: 'asc' },
+    signal,
+    schema: StaffPageSchema,
+  });
+  return { rows: res.items, total: res.pagination.totalItems, capped: res.pagination.totalCapped === true };
+}
+
 export const crewApi = {
-  /** Everyone on the staff, active first, then those no longer active (their names stay on old documents). */
-  async everyone(signal?: AbortSignal): Promise<StaffRow[]> {
-    // Both asked at once (they were one after the other, a round trip apart); the order stays active first
-    const [active, gone] = await Promise.all([allStaff({ isActive: true }, signal), allStaff({ isActive: false }, signal)]);
-    return [...active, ...gone];
-  },
   /** Who may take a duty over: active, in this book, holding the duty's permission by name; never the caller. */
   receivers: (kind: DutyKindCode, signal?: AbortSignal) => allStaff({ eligibleFor: kind }, signal),
-  /**
-   * Who may be given work checked by name (GET /staff/users?holds=, the 19 Nov 2026 update): active people of this book whose roles
-   * grant `code` itself (the wildcard does not count). null when the service is older and does not know `holds` yet.
-   */
-  async holding(code: string, signal?: AbortSignal): Promise<StaffRow[] | null> {
-    try {
-      return await allStaff({ isActive: true, holds: code }, signal);
-    } catch (e) {
-      if (refusesParam(e, 'holds')) return null;
-      throw e;
-    }
-  },
   /** This book's handovers, newest first (one page). */
   handovers: (query: HandoverQuery, signal?: AbortSignal) => request(ENDPOINTS.staff.handovers, { query, signal, schema: z.object({ items: z.array(DutyHandoverSchema) }) }),
   /** The caller's handovers, pending unless a status is asked for, each INCOMING or OUTGOING. */
@@ -477,4 +676,6 @@ export const crewApi = {
   /** A pick (the order's id) or a load check (the trip's id); the acting role must list the duty's permission itself. */
   claim: (kind: 'PICK' | 'LOAD_CHECK', id: string) => request(ENDPOINTS.staff.dutyClaim, { body: { kind, id }, schema: ClaimSchema }),
   crewBoard: (signal?: AbortSignal) => request(ENDPOINTS.staff.crewBoard, { signal, schema: CrewBoardSchema }),
+  /** One order's lines, read when the board opens it (0.2.0 A5): the board itself carries the count. */
+  crewBoardOrderLines: (orderId: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.staff.crewBoardOrderLines, { id: orderId }), { signal, schema: CrewOrderLinesSchema }),
 };

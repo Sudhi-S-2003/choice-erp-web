@@ -23,8 +23,12 @@ export interface RequestOptions<T> {
   schema?: AnswerSchema<T>;
   /** Never refresh after a 401 (the refresh code's own check of `/auth/me`, made while it holds the refresh lock). */
   noRefresh?: boolean;
+  /** The browser's cache for this call. Left out: what the answer's own Cache-Control says. */
+  cache?: RequestCache;
   /** `If-Match: "<revision>"`: the version of a record this write was made from (an e-mail template's draft), so a newer one is refused, never overwritten. */
   ifMatch?: number;
+  /** `Idempotency-Key: <key>` (0.2.0 part 5-20b): the same write sent again with the same key is done once (a message resent). 1 to 200 of A-Z a-z 0-9 . _ : - */
+  idempotencyKey?: string;
 }
 
 export type RefreshOutcome = 'ok' | 'ended' | 'offline';
@@ -59,7 +63,7 @@ export function upload<T = unknown>(path: string, form: FormData, opts: Omit<Req
 
 /** A file from the API (a CSV export, a scanned original): the bytes as they came (a CSV keeps its BOM) and the server's name for it. */
 export async function download(path: string, opts: Pick<RequestOptions<unknown>, 'query' | 'signal' | 'company'> = {}): Promise<{ blob: Blob; fileName: string | null; headers: Headers }> {
-  const res = await exchange(path, { ...opts, accept: '*/*' }, false);
+  const res = await exchange(path, { ...opts, accept: '*/*', cache: 'no-store' }, false);
   try {
     return { blob: await res.blob(), fileName: fileNameOf(res.headers.get('Content-Disposition')), headers: res.headers };
   } catch (e) {
@@ -73,7 +77,7 @@ async function send<T>(path: string, opts: Exchange & { schema?: AnswerSchema<T>
   let last: Response | undefined;
   const call = async (query: Query | undefined) => {
     last = await exchange(path, { ...opts, query }, false);
-    return unwrap(await readBody(last));
+    return unwrap(await readBody(last, opts.signal));
   };
   // A list read by page number goes past the depth the service numbers on its own (paging.ts)
   const { query } = opts;
@@ -99,6 +103,7 @@ async function exchange(path: string, opts: Exchange, retried: boolean): Promise
   const company = bookOf(path, opts);
   if (company) headers['X-Company-Id'] = company;
   if (opts.ifMatch !== undefined) headers['If-Match'] = `"${Math.max(0, Math.floor(opts.ifMatch))}"`;
+  if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
 
   let res: Response;
   try {
@@ -107,7 +112,9 @@ async function exchange(path: string, opts: Exchange, retried: boolean): Promise
       headers,
       body: opts.form ?? (hasBody ? JSON.stringify(opts.body) : undefined),
       credentials: 'include',
-      cache: 'no-store',
+      // Left to the answer: the services mark every answer no-store, so the browser keeps none. Asking for no-store here as well
+      // makes Chromium skip its record of the CORS checks (OPTIONS) too, and every call then goes out twice (15 Dec 2026)
+      cache: opts.cache,
       signal: opts.signal,
     });
   } catch (e) {
@@ -117,7 +124,7 @@ async function exchange(path: string, opts: Exchange, retried: boolean): Promise
 
   if (res.ok) return res;
 
-  const error = errorFromResponse(res.status, await readBody(res), res.headers);
+  const error = errorFromResponse(res.status, await readBody(res, opts.signal), res.headers);
   switch (decide(res.status, error.code, path, retried || opts.noRefresh === true)) {
     case 'refresh-then-retry': {
       const outcome = await hooks.refresh();
@@ -156,12 +163,20 @@ export function buildUrl(path: string, query?: Query): string {
   return `${config().apiBaseUrl}${path}${s ? `?${s}` : ''}`;
 }
 
-async function readBody(res: Response): Promise<unknown> {
+/**
+ * The answer's body (null for 204). Reading it can fail after the headers came (O32, 13 Dec 2026): a read cancelled then
+ * (the screen was left) is ABORTED, and a successful answer cut off by the connection is NETWORK; neither is handed on as a
+ * null answer, which the schema check would report as a wrong shape. A body that came whole but is not JSON stays null
+ * (BAD_RESPONSE under a schema), and a refusal whose body cannot be read keeps its own status.
+ */
+async function readBody(res: Response, signal?: AbortSignal): Promise<unknown> {
   if (res.status === 204) return null;
   const type = res.headers.get('Content-Type') ?? '';
   try {
     return type.includes('json') ? await res.json() : await res.text();
-  } catch {
+  } catch (e) {
+    if (signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')) throw new ApiError({ status: 0, code: 'ABORTED', message: 'Cancelled.' });
+    if (res.ok && !(e instanceof SyntaxError)) throw new ApiError({ status: 0, code: 'NETWORK', message: UNREACHABLE_MESSAGE });
     return null;
   }
 }

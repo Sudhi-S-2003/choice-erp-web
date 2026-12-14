@@ -2,8 +2,10 @@
 // challans are used only for these transfers; the move also gets an e-Way Bill like every
 // vehicle movement. Dispatch takes stock out of the sending godown; the receiving godown
 // confirms receipt to land it there as the same batch.
+// The e-Way Bill is compliance's, from the portal (0.2.0 D2-52, D5): inventory mints no number of its own.
+// 0.2.0 step 2a-2: on the road and received each page by cursor (useServerList; the road list with its own keys, ?road.cursor=).
 import { ArrowRight, ArrowRightLeft, PackageCheck, Plus, Trash2, Truck } from 'lucide-react';
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { countOf, shortName } from '../../lib/format';
 import { SyncChip } from '../../components/Offline';
 import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
@@ -13,31 +15,33 @@ import { Pagination } from '../../components/Pagination';
 import { YardPicker } from '../../components/YardPicker';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useBillingLookups, useGodowns, useTransferVehicles, useYards } from '../../hooks/useApi';
+import { namedIdsOf, useGodowns, useLookupsFor, useTransferVehicles, useYards } from '../../hooks/useApi';
 import { useItemBatchesAt, useTransfer } from '../../hooks/useGodownPages';
 import { ItemSearchField } from '../../components/ItemSearchField';
 import type { ItemBatch } from '../../types';
 import { useTransferPage } from '../../hooks/usePagedLists';
-import { usePageState } from '../../hooks/usePager';
+import { useServerList } from '../../hooks/useServerList';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 import { round3 } from '../../lib/calc';
 import { formatINR, formatQty, countText } from '../../lib/format';
 import { businessToday, formatExpiry, formatInstant } from '../../lib/time';
 import { DateRangeField, isRangeSet } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
-import { range, useListFilters } from '../../hooks/useListFilters';
+import { oneOf, range } from '../../hooks/useListFilters';
 import { shortGodown } from '../../lib/godown';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import type { ApiTransfer } from '../../api/inventory';
 import { toTransferView } from '../../api/inventoryViews';
-import type { TransferView } from '../../domain/transfers';
+import { transferEwayWords, type TransferView } from '../../domain/transfers';
 import type { ItemView } from '../../domain/views';
-import { confirm } from '../../store/confirm';
+import { confirmFinal } from '../../store/confirm';
+import { transferDispatchReview, transferReceiveReview } from './finalReviewsStock';
 import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
-import { TransferDocuments } from '../documents/Downloads';
-import { groupEwb } from '../documents/Sheets';
+import { DocumentButton } from '../../components/DocumentButton';
+import { challanChoices, ewayBillDoc } from '../../lib/documentRefs';
 import { TallyChip } from '../../components/TallyChip';
+import { ANY_IN_TALLY, TALLY_OPTIONS, TALLY_STANDINGS, type TallyStanding } from '../../components/tallyFilter';
 import { batchLabel } from '../../domain/inventory';
 
 interface Line {
@@ -53,25 +57,25 @@ export default function Transfers() {
   const actor = useActor();
   // Dispatching and receiving are inventory:transfer's: anyone else who opens the desk sees the transfers read-only
   const canMove = actor.can(DESK_ACCESS.transferWork);
-  const lookups = useBillingLookups();
   // A1: transfers stay within the open company: its active godowns only.
   const { data: allGodowns = [] } = useGodowns();
   const godowns = allGodowns.filter((g) => g.active !== false);
   // The godown's own vehicle list (inventory:transfer): the fleet lists are dispatch's
   const vehicleList = useTransferVehicles();
   const vehicles = vehicleList.data ?? [];
-  // On the road, and received (the history): each a page at a time from the server
-  const roadPager = usePageState('', 10);
-  const road = useTransferPage({ page: roadPager.page, limit: roadPager.pageSize, status: 'IN_TRANSIT' });
+  // On the road, and received (the history): each a page at a time from the server by cursor, newest first (the route's one
+  // sort); the road list keeps its own keys in the address (?road.cursor=, ?road.size=)
+  const roadList = useServerList({ filters: {}, sorts: ['createdAt'] as const, sort: { by: 'createdAt', order: 'desc' }, prefix: 'road', defaultSize: 10 });
+  const road = useTransferPage({ ...roadList.query, status: 'IN_TRANSIT' });
   const inTransit = road.data?.rows ?? [];
   // The history between two business days (the day the transfer was made), asked of the server
-  // In the address (27 Nov 2026: lost on refresh and Back before)
-  const f = useListFilters({ sent: range('sentFrom', 'sentTo') });
+  // In the address (27 Nov 2026: lost on refresh and Back before), with its cursor and size
+  const f = useServerList({ filters: { sent: range('sentFrom', 'sentTo'), tally: oneOf(TALLY_STANDINGS) }, sorts: ['createdAt'] as const, sort: { by: 'createdAt', order: 'desc' }, defaultSize: 10 });
   const sent = f.values.sent;
-  const dated = isRangeSet(sent);
-  const hist = usePageState(`${sent.from}~${sent.to}`, 10);
-  const history = useTransferPage({ page: hist.page, limit: hist.pageSize, status: 'RECEIVED', from: sent.from, to: sent.to });
+  const narrowed = isRangeSet(sent) || !!f.values.tally;
+  const history = useTransferPage({ ...f.query, status: 'RECEIVED', tally: f.values.tally || undefined, from: sent.from, to: sent.to });
   const received = history.data?.rows ?? [];
+  const receivedCount = f.count(history.data);
   const historyRefreshing = history.isFetching && !history.isLoading;
   // The first two active godowns until the person picks others (the godowns load from the API)
   const [pickedFrom, setFromId] = useState('');
@@ -94,6 +98,8 @@ export default function Transfers() {
   const [notes, setNotes] = useState('');
   // The transfer just dispatched, as the service answered it: lines, value and e-Way Bill (a list row carries none of them)
   const [latestRaw, setLatestRaw] = useState<ApiTransfer | null>(null);
+  // The names the one just dispatched shows, read by id (0.2.0 B2: no item directory)
+  const lookups = useLookupsFor(useMemo(() => (latestRaw ? namedIdsOf(latestRaw, toTransferView) : {}), [latestRaw]));
 
   // First expiry first: the server's own order
   const batchesQ = useItemBatchesAt(item?.id, fromId, canMove);
@@ -157,19 +163,22 @@ export default function Transfers() {
   );
   const vehicle = vehicles.find((v) => v.id === vehicleId);
   const godownName = (id: string) => godowns.find((g) => g.id === id)?.name ?? '';
-  // Dispatch mints the e-Way Bill and takes the stock out of the sending godown: asked first
+  // Dispatch takes the stock out of the sending godown and asks compliance for the e-Way Bill (0.2.0 D2-52, D5): checked, then the review (D2-50). An outbox
+  // write: the screen's own button shows it sending
   const submit = async () => {
-    const ok = await confirm({
-      title: `Dispatch ${countOf(lines.length, 'batch', 'batches')} to ${shortGodown(godownName(toId))}?`,
-      message: `A delivery challan and an e-Way Bill are made for ${vehicle?.regNumber ?? 'the vehicle'} over ${distance} km, and the stock leaves ${shortGodown(godownName(fromId))} now. The e-Way Bill cannot be taken back from here.`,
-      confirmLabel: 'Dispatch with e-Way Bill',
-      tone: 'warning',
-    });
-    if (!ok) return;
+    if (!ready) return;
+    const review = transferDispatchReview(
+      { from: shortGodown(godownName(fromId)), to: shortGodown(godownName(toId)), vehicle: vehicle?.regNumber ?? '', distanceKm: Number(distance), value: lineValue },
+      lines.map((l) => {
+        const info = lineInfo[l.batchId];
+        return { name: info?.item.name ?? '', precision: info?.item.uomPrecision ?? 0, uom: info?.item.primaryUom ?? '', batch: info ? batchLabel(info.batch) : '', qty: l.qty };
+      }),
+    );
+    if (!(await confirmFinal(review))) return;
     dispatch.mutate(undefined, {
       onQueued: reset,
       onSuccess: (t) => {
-        toast.success(`${t.challanNo} dispatched${t.ewayBill ? ` with e-Way Bill ${groupEwb(t.ewayBill.ewbNo)}` : ''}. Download the challan from the card at the top.`);
+        toast.success(`${t.challanNo} dispatched: ${transferEwayWords(toTransferView(t, lookups).ewayBill).text}. Print the challan from the card at the top.`);
         reset();
         setLatestRaw(t);
       },
@@ -182,8 +191,11 @@ export default function Transfers() {
   const lineValue = rates.every((r) => r > 0) ? lines.reduce((s, l, i) => s + l.qty * rates[i], 0) : null;
   // The one just dispatched stays at the top until the list shows it received (it left the transfers on the road)
   const latest = latestRaw ? toTransferView(latestRaw, lookups) : null;
-  const latestReceived = !!latest && !!road.data && !road.isFetching && road.data.total <= inTransit.length && !inTransit.some((t) => t.id === latest.id);
-  const onRoadCount = road.data?.total ?? inTransit.length;
+  // The whole road list on this one page (no page before it, none after) and the one just dispatched not in it
+  const roadWhole = !roadList.cursor && !road.data?.nextCursor;
+  const latestReceived = !!latest && !!road.data && !road.isFetching && roadWhole && !inTransit.some((t) => t.id === latest.id);
+  const roadCount = roadList.count(road.data);
+  const onRoadCount = roadCount.total ?? inTransit.length;
   const ready = lines.length > 0 && !!vehicleId && !!yardId && Number(distance) > 0 && fromId !== toId;
   const roadProblem = readProblem(road);
   const historyProblem = readProblem(history);
@@ -206,20 +218,19 @@ export default function Transfers() {
                 <PackageCheck className="h-5 w-5" /> {latest.challanNo} is on the road
               </div>
               <div className="text-xs text-slate-600">
-                {latest.ewayBill ? (
-                  <>
-                    e-Way Bill <span className="font-mono">{groupEwb(latest.ewayBill.ewbNo)}</span> · Part B {latest.ewayBill.vehicleNo}.{' '}
-                  </>
-                ) : null}
-                Print the challan for the driver.
+                {/* compliance's real e-Way Bill (0.2.0 D2-52, D5), or pending while the portal answers */}
+                <EwayLine ewb={latest.ewayBill} />. Print the challan for the driver.
               </div>
-              <TransferDocuments transfer={latest} size="lg" />
+              <div className="flex flex-wrap gap-2">
+                <DocumentButton size="lg" label="Delivery challan" title={`Delivery challan ${latest.challanNo}`} doc={challanChoices(latest.id)} access={DESK_ACCESS.transferChallanPdf} />
+                <EwayPdfButton ewb={latest.ewayBill} />
+              </div>
             </section>
           )}
 
           {canMove && (
           <section className="card space-y-5 p-5">
-            <p className="-mt-1 text-sm text-slate-600">Move stock between godowns on a delivery challan. An e-Way Bill is generated with the vehicle as Part B.</p>
+            <p className="-mt-1 text-sm text-slate-600">Move stock between godowns on a delivery challan. Every transfer gets its e-Way Bill from the e-Way Bill portal (outward, for own use), the vehicle as Part B.</p>
             <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2">
               <GodownPick label="From" godowns={godowns} value={fromId} onChange={switchFrom} />
               <ArrowRight className="mb-3.5 h-5 w-5 text-slate-600" />
@@ -370,7 +381,7 @@ export default function Transfers() {
 
           <section>
             <h2 className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-slate-900">
-              <ArrowRightLeft className="h-4 w-4" /> In transit {!road.isLoading && <Badge tone={onRoadCount ? 'amber' : 'slate'}>{countText(onRoadCount, road.data?.capped)}</Badge>}
+              <ArrowRightLeft className="h-4 w-4" /> In transit {!road.isLoading && <Badge tone={onRoadCount ? 'amber' : 'slate'}>{countText(onRoadCount, roadCount.capped)}</Badge>}
             </h2>
             {queuedTransfers.map((i) => (
               <div key={i.id} className="card mb-3 flex flex-wrap items-center justify-between gap-2 p-4 text-sm">
@@ -394,18 +405,19 @@ export default function Transfers() {
                   ))}
                 </div>
                 {/* The history bar below takes the [ ] keys only when this list fits on one page */}
-                <Pagination page={roadPager.page} pageSize={roadPager.pageSize} total={onRoadCount} more={road.data?.capped} onPageChange={roadPager.setPage} onPageSizeChange={roadPager.setPageSize} noun="transfers on the road" loading={road.isFetching} />
+                <Pagination {...roadList.bar(road.data, road.isFetching)} noun="transfers on the road" />
               </div>
             )}
           </section>
 
-          {(history.isLoading || received.length > 0 || dated) && (
+          {(history.isLoading || received.length > 0 || narrowed) && (
             <section>
               <h2 className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-slate-900">
-                Received {history.data && history.data.total > 0 && <Badge tone="emerald">{countText(history.data.total, history.data.capped)}</Badge>}
+                Received {!!receivedCount.total && <Badge tone="emerald">{countText(receivedCount.total, receivedCount.capped)}</Badge>}
               </h2>
               <DateRangeField label="Sent" placeholder="Sent any day" value={sent} onChange={(r) => f.set('sent', r)} max={businessToday()} large className="mb-3" />
-              {dated && !history.isLoading && received.length === 0 && (
+              <Select large ariaLabel="Tally status" value={f.values.tally} onChange={(t) => f.set('tally', t as TallyStanding | '')} options={[{ value: '', label: ANY_IN_TALLY }, ...TALLY_OPTIONS]} className="mb-3" />
+              {narrowed && !history.isLoading && received.length === 0 && (
                 <div className="card">
                   <FilteredEmpty compact filtered noun="received transfers" onClear={f.clear} empty={{ title: 'No transfer has been received.' }} />
                 </div>
@@ -420,16 +432,7 @@ export default function Transfers() {
                       <TransferCard key={t.id} t={t} actorId={actor.id} canMove={canMove} />
                     ))}
                   </div>
-                  <Pagination
-                    page={hist.page}
-                    pageSize={hist.pageSize}
-                    total={history.data?.total ?? 0} more={history.data?.capped}
-                    onPageChange={hist.setPage}
-                    onPageSizeChange={hist.setPageSize}
-                    noun="received transfers"
-                    loading={historyRefreshing}
-                    keyboard={onRoadCount <= roadPager.pageSize}
-                  />
+                  <Pagination {...f.bar(history.data, historyRefreshing)} noun="received transfers" keyboard={roadWhole} />
                 </div>
               )}
             </section>
@@ -456,7 +459,7 @@ function GodownPick({ label, godowns, value, onChange }: { label: string; godown
 
 /**
  * One transfer on the road or received. A list row has no lines and no e-Way Bill, so the card reads the transfer whole
- * (GET /inventory/transfers/:id) for its line summary, its value and its documents: the challan is never built from a row.
+ * (GET /inventory/transfers/:id) for its line summary and value; its challan is inventory's PDF, opened by the transfer's id.
  */
 function TransferCard({ t: row, actorId, canMove }: { t: TransferView; actorId: string; canMove: boolean }) {
   const [yardId, setYardId] = useState('');
@@ -493,7 +496,8 @@ function TransferCard({ t: row, actorId, canMove }: { t: TransferView; actorId: 
           <div className="text-xs text-slate-600">
             Sent {formatInstant(t.createdAt)} by {t.createdByUser ? shortName(t.createdByUser.fullName) : '—'}
             {t.receivedAt && ` · received ${formatInstant(t.receivedAt)} by ${t.receivedByUser ? shortName(t.receivedByUser.fullName) : '—'}`}
-            {t.ewayBill && ` · EWB ${groupEwb(t.ewayBill.ewbNo)}`}
+            {' · '}
+            <EwayLine ewb={t.ewayBill} />
           </div>
           {t.takenFromYard && (
             <div className="text-xs text-slate-600">
@@ -513,8 +517,9 @@ function TransferCard({ t: row, actorId, canMove }: { t: TransferView; actorId: 
         </div>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        {/* Built from the transfer read whole: its lines on the challan, and the e-Way Bill when it has one */}
-        {detail.data && <TransferDocuments transfer={detail.data.transfer} size="lg" />}
+        {/* The challan is inventory's one PDF (0.2.0 D2-48); the transfer's e-Way Bill is compliance's (0.2.0 D2-52, D5) */}
+        <DocumentButton size="lg" label="Delivery challan" title={`Delivery challan ${row.challanNo}`} doc={challanChoices(row.id)} access={DESK_ACCESS.transferChallanPdf} />
+        <EwayPdfButton ewb={t.ewayBill} />
         {receivable && (
           <Button
             variant="success"
@@ -522,7 +527,16 @@ function TransferCard({ t: row, actorId, canMove }: { t: TransferView; actorId: 
             disabled={!yardId}
             busy={receive.isPending}
             busyLabel="Confirming…"
-            onClick={() => receive.mutate(undefined, { onSuccess: (r) => toast.success(`${r.challanNo} received at ${t.to.name}; stock added. Vehicle parked at ${r.parkedAtYard}.`) })}
+            onClick={async () => {
+              // D2-50: the yard first (the button is off without it), then the review
+              if (!yardId) return;
+              const review = transferReceiveReview(
+                { challanNo: t.challanNo, from: shortGodown(t.from.name), to: shortGodown(t.to.name), yard: yards.find((y) => y.id === yardId)?.name ?? '' },
+                t.lines.map((l) => ({ name: l.item.name, precision: l.item.uomPrecision, uom: l.item.primaryUom, batch: l.batch ? batchLabel(l.batch) : '', qty: l.qty })),
+              );
+              if (!(await confirmFinal(review))) return;
+              receive.mutate(undefined, { onSuccess: (r) => toast.success(`${r.challanNo} received at ${t.to.name}; stock added. Vehicle parked at ${r.parkedAtYard}.`) });
+            }}
           >
             <PackageCheck className="h-4 w-4" /> Confirm received at {shortGodown(t.to.name)}
           </Button>
@@ -530,4 +544,16 @@ function TransferCard({ t: row, actorId, canMove }: { t: TransferView; actorId: 
       </div>
     </div>
   );
+}
+
+/** A transfer's e-Way Bill in words (0.2.0 D2-52, D5): compliance's real number and its state, or pending while it is asked. */
+function EwayLine({ ewb }: { ewb: TransferView['ewayBill'] }) {
+  const w = transferEwayWords(ewb);
+  return <span className={cx(w.tone === 'emerald' && 'text-emerald-800', w.tone === 'amber' && 'text-amber-800', w.tone === 'rose' && 'text-rose-700')}>{w.text}</span>;
+}
+
+/** The transfer's e-Way Bill as compliance prints it (GET /compliance/eway-bills/:id/pdf), once the portal has given its number. */
+function EwayPdfButton({ ewb }: { ewb: TransferView['ewayBill'] }) {
+  if (!ewb?.ewayBillId || !transferEwayWords(ewb).ready) return null;
+  return <DocumentButton size="lg" label="e-Way Bill" title={`e-Way Bill ${ewb.ewbNo ?? ''}`} doc={ewayBillDoc(ewb.ewayBillId)} access={DESK_ACCESS.ewayPdf} icon={<Truck className="h-4 w-4" aria-hidden />} />;
 }

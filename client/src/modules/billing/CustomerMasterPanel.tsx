@@ -13,7 +13,7 @@ import { useOwnerSearch } from '../../hooks/useOwners';
 import { COMPANIES, companyName } from '../../real/companies';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { LIVE } from '../../hooks/useApi';
+import { CUSTOMER_OWNER_SCOPES, invalidateLive } from '../../hooks/liveCache';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { CHANNEL_LABEL, CHANNEL_SOURCE_LABEL, CHANNELS } from '../../domain/channels';
 import { ownerLabel, UNASSIGNED, UNASSIGNED_GROUP } from '../../domain/owners';
@@ -39,10 +39,10 @@ export function CustomerMasterPanel({ customer: c }: { customer: CustomerView })
   const [owner, setOwner] = useState(c.ownerId ?? UNASSIGNED);
   const [reason, setReason] = useState('');
   const qc = useQueryClient();
-  // A saved change closes the dialog and refreshes every live read (the ledger, the directory, the owners' totals)
+  // A saved change closes the dialog and refreshes the customer reads (the ledger, the directory) and the owners' totals
   const saved = () => {
     setEdit(null);
-    void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE });
+    void invalidateLive(qc, ...CUSTOMER_OWNER_SCOPES);
   };
   // PUT /customers/:id/channel (customer:manage), with a reason: the answer names the new series
   const saveChannel = useAppMutation(async () => (await loadLive()).setCustomerChannel(c.id, channel, reason), {

@@ -1,13 +1,24 @@
-// A4: credit notes (goods returned, price correction, on account) and the godown's inspection of returned goods:
+// A4: credit notes (goods returned, price correction, without reference) and the godown's inspection of returned goods:
 // the kind and reason labels, and the note, invoice and return views billing and the godown read (no cost anywhere).
 import type { OrderTotals } from '../lib/calc';
+import type { TallyRequestFields } from './tallyRequest';
 import type { Company, CompanyCode, CreditNote, CreditNoteKind, CreditNoteLine, CreditNoteReason, Customer, ReturnInspection, ReturnInspectionLine, StockItem } from '../types';
 
 export const CREDIT_NOTE_KIND_LABEL: Record<CreditNoteKind, string> = {
   GOODS_RETURN: 'Goods returned',
   PRICE_CORRECTION: 'Price correction',
-  ON_ACCOUNT: 'On account',
+  ON_ACCOUNT: 'Without reference',
 };
+
+/**
+ * The two kinds of credit note (0.2.0 D2-52). With reference (goods returned, price correction): an invoice's lines, with GST, an
+ * e-Invoice credit note and GSTR-1. Without reference (kind ON_ACCOUNT, the service's enum name): a value and a reason only; it
+ * reduces the customer's balance, with no GST, no IRN, not in GSTR-1, and goes to Tally as a financial note.
+ */
+export const isWithReference = (kind: CreditNoteKind) => kind !== 'ON_ACCOUNT';
+
+/** What a note without reference says of itself, as its print does. */
+export const WITHOUT_REFERENCE_TEXT = 'Credit note (without reference): reduces the balance; no GST';
 
 export const CREDIT_NOTE_REASONS: CreditNoteReason[] = ['GOODS_RETURNED', 'DAMAGED_IN_TRANSIT', 'NEAR_EXPIRY', 'WRONG_ITEM', 'SHORT_SUPPLY', 'RATE_CORRECTION', 'SCHEME', 'OTHER'];
 export const CREDIT_NOTE_REASON_LABEL: Record<CreditNoteReason, string> = {
@@ -34,7 +45,8 @@ export interface CreditNoteLineView extends CreditNoteLine {
   batchNumber: string | null;
 }
 
-export interface CreditNoteView extends Omit<CreditNote, 'lines'> {
+/** 0.2.0 piece 13a: with a reversal or set-off waiting for Tally and the last refusal. */
+export interface CreditNoteView extends Omit<CreditNote, 'lines'>, TallyRequestFields {
   company: Company;
   customer: Customer;
   kindLabel: string;
@@ -49,7 +61,11 @@ export interface CreditNoteView extends Omit<CreditNote, 'lines'> {
   inspectedByName: string;
   /** The stage of the goods, for the list: none, with the godown, signed off, or short. */
   goodsStage: string;
+  /** One note's lines (GET /receivables/credit-notes/:id); empty on a row of the list, which has lineCount (0.2.0 A8). */
   lines: CreditNoteLineView[];
+  /** How many lines and allocations the note has: a list row's counts, or what one note carries. */
+  lineCount: number;
+  allocationCount: number;
 }
 
 /** An invoice line with what is left to credit on it. */
@@ -70,7 +86,7 @@ export interface InvoiceForCreditLine {
 /** An invoice that can take a credit note, with what is left on each line. */
 export interface InvoiceForCredit {
   id: string;
-  invoiceNo: string;
+  invoiceNo: string | null;
   orderNo: string;
   invoicedAt: string;
   grandTotal: number;
@@ -80,6 +96,9 @@ export interface InvoiceForCredit {
   refundable: number;
   openOnBill: number;
   discountAmount: number;
+  /** How many lines the invoice has (0.2.0 A8). */
+  lineCount: number;
+  /** Its lines with what is left on each: the invoice chosen only (GET .../invoices/:orderId); empty on a row of the list. */
   lines: InvoiceForCreditLine[];
 }
 
@@ -102,4 +121,13 @@ export interface ReturnView extends Omit<ReturnInspection, 'lines' | 'status'> {
   inspectedByName: string;
   flagAckByName: string;
   lines: ReturnLineView[];
+}
+
+/**
+ * The body of a note without reference (D2-52): the customer, the amount and the reason, never a line, an item, a quantity or a
+ * rate (goods and GST go back only against their invoice). Null until each is there and the amount is above zero.
+ */
+export function withoutReferenceBody(a: { customerId: string | null; amount: number | null; reason: CreditNoteReason | ''; note: string }) {
+  if (!a.reason || !a.customerId || a.amount == null || !(a.amount > 0)) return null;
+  return { kind: 'ON_ACCOUNT' as const, reason: a.reason, note: a.note, refundCash: false, customerId: a.customerId, amount: a.amount };
 }

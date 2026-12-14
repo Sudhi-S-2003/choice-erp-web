@@ -75,7 +75,6 @@ export async function listCreditOverridePage(q: CreditOverridePageQuery, signal?
 
 /** The approved order and the allowance given with the approval (release 0.1.0, S2), or null for this bill only. */
 const CreditApprovedSchema = DecidedOrderSchema.extend({ creditAllowance: CreditAllowanceSchema.nullable() });
-export type ApiCreditApproved = z.infer<typeof CreditApprovedSchema>;
 
 /**
  * POST /orders/:id/credit/approve. With `allowance { kind, amount, endDate? }` (release 0.1.0, S2) the supervisor also gives
@@ -106,7 +105,7 @@ export const rejectPrice = (orderId: string, note: string) => request(pathOf(END
 export const decisionKey = (kind: string, id: string) => `${kind}-${id}-${Date.now().toString(36)}`.replace(/[^A-Za-z0-9._:-]/g, '-').slice(0, 64);
 
 const CreditNoteDecidedSchema = z.object({ id: z.string(), cnNo: text, status: z.string() });
-const PettyDecidedSchema = z.object({ id: z.string(), voucherNo: z.string(), status: z.string() });
+const PettyDecidedSchema = z.object({ id: z.string(), voucherNo: z.string().nullish(), status: z.string() });
 const withNote = (key: string, note: string) => ({ sourceRequestId: key, ...(note.trim() ? { note: note.trim() } : {}) });
 
 /** AWAITING_APPROVAL → ISSUED: the number is minted, the refund paid or the credit set against the bills. */
@@ -125,7 +124,7 @@ export const acknowledgeReturnFlag = (inspectionId: string, note: string, key: s
 
 // ---------------------------------------------------------------- stock documents
 
-const StockDocDecidedSchema = z.object({ id: z.string(), docNo: z.string(), status: z.string() });
+const StockDocDecidedSchema = z.object({ id: z.string(), docNo: z.string().nullish(), status: z.string() });
 /** AWAITING_APPROVAL → POSTED: stock moves now, at the last purchase rate. */
 export const approveStockDoc = (id: string, note: string, key: string) =>
   request(pathOf(ENDPOINTS.approvals.stockDocApprove, byId(id)), { body: withNote(key, note), schema: StockDocDecidedSchema });

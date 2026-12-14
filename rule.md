@@ -35,7 +35,7 @@ Every action works from the keyboard alone, and every action also works with a n
 The staff come from TallyPrime, so a key means here what it means there.
 
 - **Where TallyPrime has a key for the action, use that key with Tally's meaning**: `Alt+G` Go To, `Ctrl+A` save, `Alt+C` create a master on the fly, `Ctrl+D` remove a line, `Alt+D` delete the document, `F3` switch company (book), `F8` sales, `F9` purchase, `F5` payment, `F6` receipt, `F4` Contra, `Alt+F9` goods received, `Alt+F6` credit note, `Ctrl+F` filter, `Alt+P` / `Ctrl+P` print, `Alt+E` / `Ctrl+E` export. The reference is TallyHelp's [Keyboard Shortcuts in TallyPrime](https://help.tallysolutions.com/keyboard-shortcuts-tally-prime/).
-- **Where TallyPrime has no key for the action, choose another key**, one that does not clash with a Tally key or with the browser.
+- **Where TallyPrime has no key for the action, choose another key**, one that does not clash with a Tally key or with the browser. One exception, the owner's choice (15 Dec 2026): `Alt+R` refreshes the screen, though Tally uses it to repeat a narration.
 - **Never take a key the browser or the system keeps:** `Ctrl+N`, `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+1` to `Ctrl+9`, `Alt+F4`, `F11`, `F12`. Leave `Ctrl+R` to the browser too, as the way to reload.
 - **Where the demo already uses a key** (`F2` customer search and `F4` submit on the order screen), keep it unless the owner decides otherwise.
 - A key that opens a screen works only for a person whose permission allows that screen; otherwise it says so ("You don't have access to supplier payments") and stays put.

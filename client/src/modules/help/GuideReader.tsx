@@ -10,7 +10,7 @@
 // this guide" ("/"). Signed out it reads the public routes and a guide that is not public asks the person to sign in.
 import { ArrowLeft, ChevronRight, Clock, FilePen, FileQuestion, Printer, RotateCcw } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Link, useLocation, useNavigationType, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigationType, useParams } from 'react-router-dom';
 import { GUIDE_KINDS, guideChanged, guideNotFound, guidesUnavailable, kindLabel, type ApiOutlineSection, type ApiSection } from '../../api/blogs';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { ArticleBody } from '../../components/ArticleBody';
@@ -22,7 +22,7 @@ import { keepLoading, loadedSections, pagesOfRevision, revisionMixed, sectionAnc
 import { useActor } from '../../hooks/useActor';
 import { useGuide, useGuideSectionPages, useReloadGuide, useSignedIn } from '../../hooks/useGuides';
 import { isDataSaving, readGuidePosition, saveGuidePosition } from '../../lib/scrollRestore';
-import { editorPath, GuidesUnavailable, KindBadge, SECONDARY_LINK, SignInToRead, VisibilityBadge } from './guideParts';
+import { editorPath, guidePath, GuidesUnavailable, KindBadge, SECONDARY_LINK, SignInToRead, VisibilityBadge } from './guideParts';
 import { FindInGuide, OnThisPage, OutlineProgress, sectionDomId, type OutlineRow } from './guideOutline';
 import { guideDay } from './Guides';
 import { HelpfulQuestion, RelatedGuides, SeriesLinks, useDocumentTitle } from './readerParts';
@@ -55,7 +55,7 @@ export const partsOf = (totalLength: number, loaded: number, more: boolean) => M
 
 export default function GuideReader() {
   const { slug } = useParams();
-  const { pathname, state } = useLocation();
+  const { pathname, search, hash, state } = useLocation();
   // Opened from a screen's guide link (components/GuideLink.tsx): offer the way back to it, top and foot
   const from = guideFromOf(state);
   const backToScreen = from && (
@@ -85,6 +85,9 @@ export default function GuideReader() {
       </div>
     );
   }
+  // An old address of the post (its slug was changed since: 0.2.0 part 5-8e): the service answers the post with its current slug,
+  // and the page moves there in place (the heading link after # and the way back to the screen kept)
+  if (g.slug && g.slug !== slug) return <Navigate to={`${guidePath(g.slug)}${search}${hash}`} replace state={state} />;
   const mayEdit = signedIn && !!g.id && actor.can(DESK_ACCESS.guidesManage);
   const totalLength = g.totalLength ?? g.outline.reduce((n, s) => n + s.textLength, 0);
   return (
@@ -114,7 +117,7 @@ export default function GuideReader() {
       <Sections key={`${slug}:${g.revisionId ?? ''}`} slug={slug} revisionId={g.revisionId ?? ''} outline={g.outline} totalLength={totalLength} publicImages={!signedIn}>
         {signedIn && <HelpfulQuestion key={g.slug} guide={g} />}
         <SeriesLinks previous={g.series?.previous} next={g.series?.next} />
-        <RelatedGuides kind={g.kind ?? null} tag={g.tags?.[0]?.slug ?? null} slug={g.slug} />
+        <RelatedGuides kind={g.kind ?? null} tagged={(g.tags?.length ?? 0) > 0} slug={g.slug} />
       </Sections>
       <footer className="no-print flex max-w-[70ch] flex-wrap gap-x-6 gap-y-1 border-t border-slate-200 pt-4">
         {backToScreen}
@@ -248,7 +251,9 @@ function Sections({ slug, revisionId, outline, totalLength, publicImages, childr
         </Button>
       </div>
       <div className={outline.length >= 2 ? 'lg:grid lg:grid-cols-[minmax(0,70ch)_15rem] lg:items-start lg:gap-10 xl:gap-12' : undefined}>
-        <div className="lg:order-2">
+        {/* Stretched to the text column's height (13 Dec 2026): with the grid's items-start this cell was only as tall as the
+            outline, so its sticky "On this page" scrolled away and left the right column empty while reading */}
+        <div className="lg:order-2 lg:self-stretch">
           <OnThisPage outline={outline} loadedCount={shown.length} onJump={jump} />
         </div>
         <div ref={box} className="min-w-0 max-w-[70ch] lg:order-1">

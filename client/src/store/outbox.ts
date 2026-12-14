@@ -10,11 +10,14 @@ import { confirm } from './confirm';
 import { useMutation } from '@tanstack/react-query';
 import { create } from 'zustand';
 import type { LiveCallContext, liveOutboxOps } from '../api/inventoryLive';
+import type { LiveScope } from '../hooks/liveCache';
 import { useSession } from '../auth/session';
-import { createOutbox, type OutboxItem, type ReplayResult } from '../lib/outbox';
+import { createOutbox, OutboxStorageFull, type OutboxItem, type ReplayResult } from '../lib/outbox';
+import { indexedDbMedia } from '../lib/idbMedia';
 import { isOnline, onReconnect, useNetwork } from './network';
 import { toast } from './toast';
 import { countOf } from '../lib/format';
+import { useRequestKey, type RequestKeyKeeper } from '../hooks/useRequestKey';
 
 type Ops = typeof liveOutboxOps;
 export type OutboxOp = keyof Ops;
@@ -35,20 +38,49 @@ export function queued<K extends OutboxOp>(op: K, args: ArgsOf<K>, label: string
   return { op, args, label, refs };
 }
 
-let onLiveWrite: () => void = () => undefined;
-/** Set by the desks: refreshes the live answers after a change lands (now or on a later replay). */
-export function setLiveWriteListener(fn: () => void) {
+/**
+ * What each outbox call changes (hooks/liveCache.ts scopes, 0.2.0 step 5-20a C3): the desks' listener refreshes these after the
+ * call lands, never every live query. A new call must name its scopes here (the Record's type holds it).
+ */
+export const OUTBOX_WRITE_SCOPES: Record<OutboxOp, readonly LiveScope[]> = {
+  // The gate: the load check moves the trip and its orders
+  markLoaded: ['trips'],
+  flagLoadLine: ['trips'],
+  signOffLoad: ['trips'],
+  // The driver: a delivery may take cash (a receipt, the driver's cash); closing the trip leaves the cash to hand over
+  startTrip: ['trips'],
+  deliverOrder: ['trips', 'invoices', 'receipts', 'counter'],
+  completeTrip: ['trips', 'counter'],
+  // The godown
+  inspectGrn: ['purchases', 'stock'],
+  verifyOrder: ['orders', 'stock'],
+  requestRecheck: ['orders'],
+  inspectReturn: ['returns', 'stock'],
+  raiseStockDoc: ['stockDocs'],
+  saveCountLines: ['counts'],
+  submitCount: ['counts'],
+  logDamage: ['damage', 'stock'],
+  createTransfer: ['transfers', 'stock'],
+  receiveTransfer: ['transfers', 'stock'],
+};
+
+let onLiveWrite: (op: OutboxOp) => void = () => undefined;
+/** Set by the desks: refreshes the live answers a change touched after it lands (now or on a later replay). */
+export function setLiveWriteListener(fn: (op: OutboxOp) => void) {
   onLiveWrite = fn;
 }
 
-/** `requestKey`: the outbox item's id for a change that waited (a replay resends the same key), else a fresh one. */
-async function invokeLive(op: OutboxOp, args: unknown[], requestKey = `now-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`) {
+/** A call sent at once: its key's prefix (never `obx-`, which marks a replay of a queued item; api/inventoryLive.ts isReplay). */
+const NOW_KEY = 'now';
+
+/** `requestKey`: the outbox item's id for a change that waited (a replay resends the same key), else the form's key (sendNow). */
+async function invokeLive(op: OutboxOp, args: unknown[], requestKey: string) {
   // The API client loads the first time a phone desk sends something
   const { liveOutboxOps: ops } = await import('../api/inventoryLive');
   const call = ops[op] as ((ctx: LiveCallContext, ...a: unknown[]) => Promise<unknown>) | undefined;
   if (!call) throw new Error(`No live version of ${op}`);
   const result = await call({ requestKey }, ...args);
-  onLiveWrite();
+  onLiveWrite(op);
   return result;
 }
 
@@ -108,6 +140,8 @@ export const ownsItem = (item: OutboxItem) =>
 
 export const outbox = createOutbox({
   storage: hasWindow ? window.localStorage : null,
+  // Queued photos wait in IndexedDB, not in localStorage (0.2.0 F3)
+  media: hasWindow ? indexedDbMedia() : null,
   key: KEY,
   // Never before a book is open, and only into the book each item belongs to (ownsItem)
   canRun: () => isOnline() && !!openCompany(),
@@ -167,15 +201,26 @@ export function useOutboxFor(ref: string | null | undefined, op?: OutboxOp) {
 }
 
 /**
+ * The request key of a call sent at once (0.2.0 9d, data integrity): one per open form, from its key keeper
+ * (hooks/useRequestKey.ts). A retry of the same unchanged form sends the same key, as a queued change resends its item id, so a
+ * write whose reply was lost is answered by the server, not made twice; a changed form gets a new key; a success clears it. The
+ * key reaches the server as `sourceRequestId` only where the route takes one (api/inventoryLive.ts: a delivery, a return
+ * inspection, a stock document, a damage log, a transfer, a count's parts); the other calls ignore it.
+ */
+export function sendNow<R>(keeper: RequestKeyKeeper, call: QueuedCall<R>): Promise<R> {
+  return keeper.run({ op: call.op, args: call.args }, (key) => invokeLive(call.op, call.args, key) as Promise<R>);
+}
+
+/**
  * Like `useAction`, for the phone desks: online the call runs straight away; offline (or while older changes are still
  * waiting, so nothing jumps the queue) it goes into the outbox as "Will sync" and `onQueued` runs instead of `onSuccess`.
+ * A call sent at once carries the form's own request key (sendNow); `requestKey` shares one keeper between actions of a form.
  */
-export function useQueuedAction<TArgs, R>(build: (args: TArgs) => QueuedCall<R>) {
+export function useQueuedAction<TArgs, R>(build: (args: TArgs) => QueuedCall<R>, options: { requestKey?: RequestKeyKeeper } = {}) {
+  const own = useRequestKey(NOW_KEY);
+  const keeper = options.requestKey ?? own;
   const m = useMutation({
-    mutationFn: (args: TArgs) => {
-      const call = build(args);
-      return invokeLive(call.op, call.args) as Promise<R>;
-    },
+    mutationFn: (args: TArgs) => sendNow(keeper, build(args)),
     // A refusal: the server's sentence with its Ref (store/toast.ts)
     onError: (e: Error) => toast.error(e),
   });
@@ -194,10 +239,26 @@ export function useQueuedAction<TArgs, R>(build: (args: TArgs) => QueuedCall<R>)
         return;
       }
       const s = useSession.getState();
-      outbox.enqueue({ op: call.op, args: call.args, label: call.label, refs: call.refs, role: s.me?.actingRole ?? null, user: s.me?.id ?? null, device: DEVICE, company, mode: 'live', live: true });
-      toast.info(online ? `Saved: “${call.label}” syncs after the changes waiting before it.` : `Offline: “${call.label}” is saved on this phone and will sync when you're back online.`);
-      opts?.onQueued?.();
-      if (online) void syncOutbox();
+      // Saved for real, or not at all (0.2.0 F3): photos to IndexedDB first, then the item; a full phone says so and the form
+      // stays as it is (onQueued, which clears it, never runs), so the driver can try again instead of losing the delivery
+      void (async () => {
+        let stashed: { args: unknown[]; keys: string[] } | null = null;
+        try {
+          stashed = await outbox.stash(call.args);
+          outbox.enqueue({ op: call.op, args: stashed.args, label: call.label, refs: call.refs, role: s.me?.actingRole ?? null, user: s.me?.id ?? null, device: DEVICE, company, mode: 'live', live: true });
+        } catch (e) {
+          if (stashed) await outbox.release(stashed.keys);
+          const err = e instanceof OutboxStorageFull ? e : new OutboxStorageFull();
+          toast.error(err.message);
+          opts?.onError?.(err);
+          return;
+        }
+        toast.info(online ? `Saved: “${call.label}” syncs after the changes waiting before it.` : `Offline: “${call.label}” is saved on this phone and will sync when you're back online.`);
+        // The queued change has its own key (its item id); the form's next send starts afresh
+        keeper.done();
+        opts?.onQueued?.();
+        if (online) void syncOutbox();
+      })();
     },
   };
 }

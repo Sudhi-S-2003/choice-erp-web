@@ -17,6 +17,7 @@ import { download, request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
 import { PageMetaSchema } from './paging';
 import { isRealDate } from '../lib/time';
+import { TallyAlterShape } from './tallyRequests';
 
 const text = z.string().nullish();
 const n = z.number();
@@ -28,7 +29,15 @@ const EInvoiceRowSchema = z.object({
   orderId: text,
   /** INV, or CRN for a credit note (which shares its invoice's orderId). */
   docType: z.string(),
-  docNo: z.string(),
+  /** Null while the number is pending from Tally (0.2.0 step 4-1): no print, IRN or e-Way Bill until it comes. */
+  docNo: text,
+  /** 0.2.0 step 4-1: what the document is comes from its series (CW, CR, CLU, FW, FR, FLU, CN), never from its number's prefix. */
+  seriesKey: text,
+  /** The sales channel of an invoice series (INSTITUTIONAL, RETAIL or LULU); null for a credit note. */
+  seriesChannel: text,
+  numberPending: z.boolean().nullish(),
+  /** D2-40: CHOICE_ERP made in the app, TALLY typed in Tally and brought in (the "From Tally" badge). */
+  origin: text,
   status: z.enum(['NOT_APPLICABLE', 'PENDING_RETRY', 'GENERATED', 'DEAD_LETTER', 'CANCELLED']),
   buyerName: text,
   buyerGstin: text,
@@ -37,6 +46,10 @@ const EInvoiceRowSchema = z.object({
   /** P9: the moment the invoice was issued (RFC 3339). */
   invoicedAt: z.string(),
   invoiceValue: n,
+  /** Issued as a Bill of Supply (every line 0%, no taxable charge; D2-52, piece 9e): no IRN. The server's flag, never recomputed. */
+  billOfSupply: z.boolean().nullish(),
+  /** Freight's taxable value (SAC 9965, 18%), already inside taxableValue; its tax is inside cgst/sgst/igst. */
+  freightValue: n.nullish(),
   /** 64 hex characters once registered. */
   irn: text,
   ackNo: text,
@@ -47,6 +60,8 @@ const EInvoiceRowSchema = z.object({
   cancelledAt: text,
   isSandbox: z.boolean(),
   documentNotice: text,
+  // 0.2.0 piece 13a: the sale's voucher in Tally altered after the portal act (REQUESTED, DONE or REFUSED with its reason)
+  ...TallyAlterShape,
 });
 const EInvoicePageSchema = z.object({ items: z.array(EInvoiceRowSchema), pagination: z.object({ totalItems: n.nullish(), limit: n }), nextCursor: text });
 
@@ -77,18 +92,15 @@ export const retryEInvoice = (id: string) => request(pathOf(ENDPOINTS.documents.
  */
 export const getEInvoiceJson = (orderId: string) => request(pathOf(ENDPOINTS.documents.einvoiceJson, { orderId }), { schema: z.record(z.string(), z.unknown()) });
 
-/** GET /compliance/invoices/:id/pdf (billing:invoices:read): the tax invoice (any order, B2C too), ORIGINAL, DUPLICATE and TRIPLICATE. */
-export const downloadTaxInvoicePdf = (orderId: string) => download(pathOf(ENDPOINTS.documents.invoicePdf, { id: orderId }), { query: { download: 'true', copy: 'ALL' } });
-
-/** GET /compliance/einvoices/:id/pdf (billing:invoices:read): the e-Invoice with its QR (needs the IRN). */
-export const downloadEInvoicePdf = (einvoiceId: string) => download(pathOf(ENDPOINTS.documents.einvoicePdf, { id: einvoiceId }), { query: { download: 'true' } });
-
 // ---------------------------------------------------------------- e-Way Bill
 
 const EwayBillSchema = z.object({
   id: z.string(),
   orderId: text,
-  docNo: z.string(),
+  /** Null while the invoice's number is pending from Tally (0.2.0 step 4-1). */
+  docNo: text,
+  /** NUMBER or IRN while the bill waits for its invoice's number from Tally or (B2B) its IRN; null when due, tried or done. */
+  waitingFor: z.enum(['NUMBER', 'IRN']).nullish(),
   status: z.enum(['PENDING_RETRY', 'PART_A', 'ACTIVE', 'EXPIRED', 'DEAD_LETTER', 'CANCELLED']),
   /** 12 digits once generated. */
   ewbNo: text,
@@ -101,6 +113,8 @@ const EwayBillSchema = z.object({
   nextAttemptAt: text,
   isSandbox: z.boolean(),
   documentNotice: text,
+  // 0.2.0 piece 13a: the sale's voucher in Tally altered after the portal act (REQUESTED, DONE or REFUSED with its reason)
+  ...TallyAlterShape,
 });
 export type ApiEwayBill = z.infer<typeof EwayBillSchema>;
 const EwayPageSchema = z.object({ items: z.array(EwayBillSchema), pagination: z.object({ totalItems: n.nullish(), limit: n }), nextCursor: text });
@@ -114,9 +128,6 @@ export async function findOrderEwayBill(orderId: string, signal?: AbortSignal): 
 /** POST /compliance/eway-bills/:id/retry (compliance:eway_bill): a failed e-Way Bill tried again. */
 export const retryEwayBill = (id: string) => request(pathOf(ENDPOINTS.documents.ewayRetry, { id }), { method: 'POST', schema: EwayBillSchema });
 
-/** GET /compliance/eway-bills/:id/pdf (billing:invoices:read): the e-Way Bill (needs its number). */
-export const downloadEwayBillPdf = (ewayBillId: string) => download(pathOf(ENDPOINTS.documents.ewayPdf, { id: ewayBillId }), { query: { download: 'true' } });
-
 // ---------------------------------------------------------------- GST returns
 
 const TaxBlockSchema = z.object({ invoiceCount: n, taxable: n, cgst: n, sgst: n, igst: n, tax: n, invoiceValue: n });
@@ -129,7 +140,11 @@ const Gstr1Schema = z.object({
   hsn: z.array(z.object({ supplyType: z.string(), hsnCode: z.string(), uqc: z.string(), gstRate: n, quantity: n, taxable: n, totalTax: n, value: n })),
   totals: TaxBlockSchema,
   creditNotes: z.object({ totals: NoteBlockSchema, irnRefused: n, irnPending: n }),
-  checks: z.object({ hsnTaxableMatchesInvoices: z.boolean(), linesWithoutHsn: n, unitsReportedAsOther: z.array(z.string()).nullish(), cancelledInvoicesExcluded: n }),
+  // Table 8 (D2-52, piece 9e): the nil-rated values, by registered or not and within or across states; bills of supply
+  // are only here, not in B2B or B2C. Absent from an older answer
+  nilRated: z.object({ interRegistered: n, intraRegistered: n, interUnregistered: n, intraUnregistered: n, total: n, billsOfSupply: n }).nullish(),
+  // numberPendingExcluded (0.2.0 step 4-1): documents still waiting for their number from Tally, left out until numbered
+  checks: z.object({ hsnTaxableMatchesInvoices: z.boolean(), linesWithoutHsn: n, unitsReportedAsOther: z.array(z.string()).nullish(), cancelledInvoicesExcluded: n, numberPendingExcluded: n.nullish() }),
   notCovered: z.array(z.string()),
 });
 export type ApiGstr1 = z.infer<typeof Gstr1Schema>;
@@ -142,6 +157,8 @@ const MoneyPairSchema = z.object({ taxable: n.nullable(), tax: n.nullable() }).n
 const Gstr2bSchema = z.object({
   items: z.array(
     z.object({
+      // 0.2.0 step 5-15: each match line has its own id (the stored match); an older service gave none
+      id: text,
       status: MatchStatusSchema,
       supplierGstin: z.string(),
       supplierName: text,
@@ -157,13 +174,19 @@ const Gstr2bSchema = z.object({
   period: z.string(),
   imported: z.boolean(),
   importedAt: text,
+  // When the match was worked out against the purchase bills (0.2.0 step 5-15); Match again works it out anew (rematchGstr2b)
+  matchedAt: text,
+  // Past the first 1,000 lines the page is read by this cursor (api/paging.ts, through client.ts)
+  nextCursor: text,
   summary: z.record(z.string(), z.object({ count: n, taxable: n, tax: n })),
   notCovered: z.array(z.string()),
 });
 export type ApiGstr2b = z.infer<typeof Gstr2bSchema>;
 
-/** GET /compliance/gst/gstr-2b/match?period= (reports:statutory_tax): the imported 2B against the purchase bills, 100 rows. */
-/** GET /compliance/gst/gstr-2b/match: one page of the match (numbered pages only, `limit` at most 100); the summary covers every row. */
+/**
+ * GET /compliance/gst/gstr-2b/match: one page of the stored match (`limit` at most 100; past the first 1,000 lines by cursor, which
+ * api/paging.ts follows for the page bar); the summary covers every row.
+ */
 export const getGstr2bMatch = (period: string, signal?: AbortSignal, paging: { page: number; limit: number } = { page: 1, limit: 100 }, filters: { status?: string; search?: string } = {}) =>
   request(ENDPOINTS.documents.gstr2bMatch, {
     query: { period, page: paging.page, limit: Math.min(paging.limit, 100), status: filters.status || undefined, search: filters.search?.trim() || undefined },
@@ -190,6 +213,9 @@ export type ApiEInvoiceRow = z.infer<typeof EInvoiceListRowSchema>;
 const EInvoiceListSchema = z.object({ items: z.array(EInvoiceListRowSchema), pagination: PageMetaSchema, nextCursor: text });
 export type ApiEInvoicePage = z.infer<typeof EInvoiceListSchema>;
 
+/** A Ship to or a godown on an issued document (0.2.0 D2-52). */
+const PlaceSchema = z.object({ name: z.string(), gstin: text, address: text, city: text, pincode: text, stateCode: text, state: text });
+
 const EInvoiceDetailSchema = EInvoiceListRowSchema.extend({
   signedQr: text,
   cancelReasonCode: text,
@@ -200,6 +226,9 @@ const EInvoiceDetailSchema = EInvoiceListRowSchema.extend({
   refDocNo: text,
   placeOfSupply: text,
   isInterState: z.boolean().nullish(),
+  // Where the goods went and left from, as issued (0.2.0 D2-52): the bill's Ship to (null without one) and the dispatching godown
+  shipTo: PlaceSchema.nullish(),
+  dispatchFrom: PlaceSchema.nullish(),
 });
 export type ApiEInvoiceDetail = z.infer<typeof EInvoiceDetailSchema>;
 
@@ -215,6 +244,8 @@ export interface Paging {
   page: number;
   limit: number;
 }
+// No `sortBy` ever (0.2.0 step 5-15): each list and queue keeps the service's own order for its filters (a narrowed queue reads by
+// invoice date), so no refused sort and filter pair is sent; if one were, 400 SORT_NOT_SUPPORTED reads in plain words (errors.ts)
 const docQuery = (f: DocFilters, p: Paging) => ({
   page: p.page,
   limit: Math.min(p.limit, 100),
@@ -245,6 +276,8 @@ export const cancelEInvoice = (id: string, body: { reasonCode: string; remark: s
 const EwayPartASchema = z.object({
   supplierGstin: text,
   fromGodownId: text,
+  // A godown transfer's receiving godown (0.2.0 D2-52, D5)
+  toGodownId: text,
   buyerName: text,
   buyerGstin: text,
   fromPincode: text,
@@ -257,9 +290,19 @@ const EwayPartASchema = z.object({
 });
 const EwayRowSchema = z.object({
   id: z.string(),
+  // SALE: an invoice's; TRANSFER: a godown transfer's, outward for own use (0.2.0 D2-52, D5). Absent from an older answer
+  kind: z.enum(['SALE', 'TRANSFER']).nullish(),
+  transferId: text,
+  // "Tax Invoice", "Bill of Supply" or "Delivery Challan"
+  docTypeLabel: text,
+  billOfSupply: z.boolean().nullish(),
   orderId: text,
   docType: text,
-  docNo: z.string(),
+  /** Null while the invoice's number is pending from Tally (0.2.0 step 4-1). */
+  docNo: text,
+  numberPending: z.boolean().nullish(),
+  /** NUMBER or IRN while the bill waits for its invoice's number from Tally or (B2B) its IRN; null when due, tried or done. */
+  waitingFor: z.enum(['NUMBER', 'IRN']).nullish(),
   status: z.enum(['PENDING_RETRY', 'PART_A', 'ACTIVE', 'EXPIRED', 'DEAD_LETTER', 'CANCELLED']),
   ewbNo: text,
   channel: text,
@@ -278,6 +321,8 @@ const EwayRowSchema = z.object({
   nextAttemptAt: text,
   isSandbox: z.boolean(),
   documentNotice: text,
+  // 0.2.0 piece 13a: the sale's voucher in Tally altered after the portal act (REQUESTED, DONE or REFUSED with its reason)
+  ...TallyAlterShape,
 });
 export type ApiEwayRow = z.infer<typeof EwayRowSchema>;
 const EwayListSchema = z.object({ items: z.array(EwayRowSchema), pagination: PageMetaSchema, nextCursor: text });
@@ -285,7 +330,6 @@ export type ApiEwayPage = z.infer<typeof EwayListSchema>;
 
 /** One Part B change as the service keeps it (newest last). `by` is a staff id. */
 const VehicleChangeSchema = z.object({ vehicleNo: text, previousVehicleNo: text, reasonCode: text, remark: text, by: text, at: text });
-export type ApiVehicleChange = z.infer<typeof VehicleChangeSchema>;
 const EwayDetailSchema = EwayRowSchema.extend({
   // A JSON list on the service (default []): read as none when missing
   vehicleHistory: z.array(VehicleChangeSchema).nullish(),
@@ -349,7 +393,7 @@ const Gstr3bSchema = z.object({
   itcAsPerBooks: Gst3Schema.extend({ billCount: n, total: n }),
   itcAsPer2b: Gst3Schema.extend({ imported: z.boolean(), rowCount: n, total: n }),
   indicativeCash: Gst3Schema,
-  checks: z.object({ cancelledInvoicesExcluded: n }),
+  checks: z.object({ cancelledInvoicesExcluded: n, numberPendingExcluded: n.nullish() }),
   notCovered: z.array(z.string()),
 });
 export type ApiGstr3b = z.infer<typeof Gstr3bSchema>;
@@ -381,10 +425,18 @@ export interface Gstr2bRowInput {
   itcAvailable?: boolean;
 }
 const Gstr2bImportSchema = z.object({ importId: z.string(), period: z.string(), receivedRows: n, storedInvoices: n, importedAt: z.string() });
-export type ApiGstr2bImport = z.infer<typeof Gstr2bImportSchema>;
 
 /**
  * POST /compliance/gst/gstr-2b/import (reports:statutory_export): the month's 2B invoices (1 to 20,000 rows), replacing any
  * import of that month. The rows come from the portal's JSON, read in the browser (domain/statutory.ts readGstr2bFile).
  */
 export const importGstr2b = (period: string, rows: readonly Gstr2bRowInput[]) => request(ENDPOINTS.statutory.gstr2bImport, { method: 'POST', body: { period, rows }, schema: Gstr2bImportSchema });
+
+const Gstr2bRematchSchema = z.object({ period: z.string(), matchedAt: z.string(), summary: z.record(z.string(), z.object({ count: n, taxable: n, tax: n })) });
+export type ApiGstr2bRematch = z.infer<typeof Gstr2bRematchSchema>;
+/**
+ * POST /compliance/gst/gstr-2b/rematch { period } (reports:statutory_export, 0.2.0 step 5-15): the month's stored match worked out
+ * again against the purchase bills as they are now; the portal rows stay as imported. 404 GSTR2B_NOT_IMPORTED when the month has
+ * no import; 409 GSTR2B_IMPORT_REPLACED when it was imported again meanwhile (its match is new already: read it again).
+ */
+export const rematchGstr2b = (period: string) => request(ENDPOINTS.statutory.gstr2bRematch, { method: 'POST', body: { period }, schema: Gstr2bRematchSchema });

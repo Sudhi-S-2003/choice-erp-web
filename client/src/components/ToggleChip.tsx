@@ -13,7 +13,8 @@ export function ToggleChip({ on, onClick, title, children }: { on: boolean; onCl
       title={title}
       onClick={onClick}
       className={cx(
-        'min-h-[36px] cursor-pointer rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset [@media(pointer:coarse)]:min-h-[44px]',
+        // 44 px both ways on touch (13 Dec 2026, UI audit: "All" was 39 px wide on 28 screens)
+        'min-h-[36px] cursor-pointer rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]',
         on ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-slate-700 ring-slate-200 hover:ring-slate-300',
       )}
     >

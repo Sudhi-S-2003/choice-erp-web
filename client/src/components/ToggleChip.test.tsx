@@ -20,5 +20,6 @@ describe('ToggleChip', () => {
     expect(off).toContain('title="Price changes from a rule"');
     expect(off).toContain('bg-white text-slate-700 ring-slate-200 hover:ring-slate-300');
     expect(off).toContain('[@media(pointer:coarse)]:min-h-[44px]');
+    expect(off).toContain('[@media(pointer:coarse)]:min-w-[44px]');
   });
 });

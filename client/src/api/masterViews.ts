@@ -11,9 +11,7 @@
 import type { CustomerView, ItemView } from '../domain/views';
 import type { EditableSeries } from '../domain/schemas';
 import type { Channel, ChannelSource, Company, CompanyCode, CustomerType, Godown, GodownTallyPosting, ItemBatch, WmLink } from '../types';
-import { isExpired } from '../lib/time';
-import { listAllBatches } from './inventory';
-import { getCompanies, getCurrentCompany, getCustomer, getItem, getNumbering, listCustomers, listGodowns, listItems, listItemStockPage, PICKER_PAGE, searchCustomers } from './masters';
+import { getCompanies, getCurrentCompany, getCustomer, getItem, getNumbering, listGodowns, listItemStockPage, PICKER_PAGE, searchCustomers } from './masters';
 import type { LiveCompany, LiveCustomer, LiveGodown, LiveItem, LiveItemDetail, LiveNumbering, LivePrintedCompany } from './masters';
 
 /** One numbering series as the settings screens and order entry read it. */
@@ -25,7 +23,20 @@ export interface NumberingRow {
   preview: string;
   highestUsed: number;
   lastUsed: string | null;
+  /**
+   * Whether the screen may set the series (0.2.0 step 4-1): false for a series Tally numbers, or whose numbering is not known
+   * yet. An older service that does not say is taken as settable (it numbers every series itself).
+   */
+  editable: boolean;
+  /** Who numbers it: TALLY, ERP or UNKNOWN; null from an older service. */
+  numberedBy: 'TALLY' | 'ERP' | 'UNKNOWN' | null;
+  tallyVoucherType: string | null;
+  /** The last number Tally gave on the series, and its voucher date (YYYY-MM-DD). */
+  lastInTally: string | null;
+  lastInTallyDate: string | null;
 }
+
+const NUMBERED_BY = ['TALLY', 'ERP', 'UNKNOWN'] as const;
 
 /** `value` when it is one of `allowed`, else `fallback`: an unknown code from the API never breaks a screen's types. */
 function oneOf<T extends string>(allowed: readonly T[], value: string | null | undefined, fallback: T): T {
@@ -84,7 +95,8 @@ export function toCustomerView(c: LiveCustomer): CustomerView {
       : null,
     availableCredit: c.availableCredit,
     isOverdue: c.isOverdue,
-    standing: { ...c.standing, bills: c.standing.bills.map((b) => ({ ...b, customerId: c.id, orderId: b.orderId ?? null })) },
+    // A list row carries no bills (A1, step 2a-2): one customer's are its view's, a credit check's or GET /customers/:id/open-bills
+    standing: { ...c.standing, bills: (c.standing.bills ?? []).map((b) => ({ ...b, ref: b.ref ?? null, customerId: c.id, orderId: b.orderId ?? null })) },
   };
 }
 
@@ -199,7 +211,20 @@ export function toNumberingRows(n: LiveNumbering): NumberingRow[] {
   for (const s of n.series) {
     const key = INVOICE_SERIES[s.key] ?? oneOf<EditableSeries | 'NONE'>(SAME_SERIES, s.key, 'NONE');
     if (key === 'NONE') continue;
-    rows.push({ key, prefix: s.prefix, label: s.label, next: s.next, preview: s.preview, highestUsed: s.highestUsed, lastUsed: s.lastUsed ?? null });
+    rows.push({
+      key,
+      prefix: s.prefix,
+      label: s.label,
+      next: s.next,
+      preview: s.preview,
+      highestUsed: s.highestUsed,
+      lastUsed: s.lastUsed ?? null,
+      editable: s.editable ?? s.internal !== true,
+      numberedBy: s.numberedBy != null && (NUMBERED_BY as readonly string[]).includes(s.numberedBy) ? (s.numberedBy as NumberingRow['numberedBy']) : null,
+      tallyVoucherType: s.tallyVoucherType ?? null,
+      lastInTally: s.lastInTally ?? null,
+      lastInTallyDate: s.lastInTallyDate ?? null,
+    });
   }
   return rows;
 }
@@ -207,28 +232,9 @@ export function toNumberingRows(n: LiveNumbering): NumberingRow[] {
 // ---------------------------------------------------------------- the calls, as the screens read them
 
 export const liveMasters = {
-  // The directory that names documents: deactivated customers too (M3), so their old orders and invoices keep the details
-  customers: async (search: string, signal?: AbortSignal) => (await listCustomers(search, signal, { includeInactive: true })).map(toCustomerView),
   customer: async (customerId: string, signal?: AbortSignal) => toCustomerView(await getCustomer(customerId, signal)),
-  // The list carries no batches: they come from GET /inventory/batches (every batch with stock), so the batch pickers
-  // (damage, stock documents, transfers) and the near-expiry chips work. `withBatches` is false for a role that may not
-  // read them (useItems checks the route's permission), so no refused call is made and items have none (U19). A 403 all
-  // the same (the role changed on the server) still gives items without batches.
-  items: async (search: string, signal?: AbortSignal, withBatches = true) => {
-    const batchRows = withBatches ? listAllBatches(signal).catch((e: { status?: number }) => (e?.status === 403 ? [] : Promise.reject(e))) : Promise.resolve([]);
-    const [items, batches] = await Promise.all([listItems(search, signal), batchRows]);
-    const byItem = new Map<string, ItemBatch[]>();
-    for (const b of batches) {
-      const row: ItemBatch = { id: b.id, itemId: b.item.id, godownId: b.godown.id, batchNumber: b.batchNumber, lot: b.lot, expiryDate: b.expiryDate, qtyPhysical: b.physical, qtyReservedInProgress: b.reserved, qtyQuarantinedDamaged: b.quarantined };
-      byItem.set(row.itemId, [...(byItem.get(row.itemId) ?? []), row]);
-    }
-    return items.map((i) => {
-      const own = byItem.get(i.id) ?? [];
-      // Where the next pick goes: free stock in a batch that has not expired (an expired batch is never allocated)
-      const selling = own.filter((b) => b.qtyPhysical - b.qtyReservedInProgress - b.qtyQuarantinedDamaged > 0 && !isExpired(b.expiryDate)).sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
-      return { ...toItemView(i), batches: own, nextExpiry: selling[0]?.expiryDate ?? null };
-    });
-  },
+  // Customers and items are never read whole (0.2.0 step 2a-2): a page of rows names them by id (hooks/useNames.ts), a
+  // picker searches one page (below), and an item's batches are read for that item (hooks/useGodownPages.ts)
   item: async (itemId: string, signal?: AbortSignal) => toItemView(await getItem(itemId, signal)),
   // Searchable pickers in the screens' shapes: one page of matches per term (billing's order entry, credit notes)
   customerPicker: async (search: string, signal?: AbortSignal) => {

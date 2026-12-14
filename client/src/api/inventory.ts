@@ -86,7 +86,8 @@ const PickQueueSchema = z.object({ items: z.array(PickTaskSchema), pagination: P
 /** A verified card on GET /inventory/picked: the queue's card with the picker's name (null when the directory cannot say). */
 export const PickedTaskSchema = PickTaskSchema.extend({ verifiedByName: text });
 export type ApiPickedTask = z.infer<typeof PickedTaskSchema>;
-const PickedPageSchema = z.object({ items: z.array(PickedTaskSchema), pagination: PageMetaSchema });
+const PickedPageSchema = z.object({ items: z.array(PickedTaskSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullish() });
+export type ApiPickedPage = z.infer<typeof PickedPageSchema>;
 
 const VerifyResultSchema = z.object({
   orderId: z.string(),
@@ -138,6 +139,7 @@ const DamageRowSchema = z.object({
 });
 export type ApiDamageRow = z.infer<typeof DamageRowSchema>;
 const DamagePageSchema = z.object({ items: z.array(DamageRowSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullable() });
+export type ApiDamagePage = z.infer<typeof DamagePageSchema>;
 const DamageResultSchema = z.object({ id: z.string(), godownId: z.string(), batchId: z.string(), category: z.string(), quarantinedQty: z.number(), loggedBy: z.string(), loggedAt: z.string(), message: z.string() });
 
 export interface LogDamageBody {
@@ -248,10 +250,9 @@ const CountLineSchema = z.object({
   /** Why the variance could not go into stock (only=HELD). */
   heldReason: text,
 });
-export type ApiCountLine = z.infer<typeof CountLineSchema>;
 
 /** The ADJ- documents an approved count posted: the latest approval's first, at most 500 lines each. */
-const CountAdjustmentSchema = z.object({ docId: z.string(), docNo: z.string(), run: z.number().nullable(), lines: z.number().nullable() });
+const CountAdjustmentSchema = z.object({ docId: z.string(), docNo: z.string().nullish(), run: z.number().nullable(), lines: z.number().nullable() });
 /** How far an approved count's posting is; stopped: it waits for a person (Jobs). */
 const CountProgressSchema = z.object({ toPost: z.number(), posted: z.number(), held: z.number(), stopped: z.boolean() });
 
@@ -287,7 +288,6 @@ export const CountHeadSchema = z.object({
   progress: CountProgressSchema.nullish(),
   adjustments: z.array(CountAdjustmentSchema).optional(),
 });
-export type ApiCountHead = z.infer<typeof CountHeadSchema>;
 
 /** A count and one page of its sheet. */
 export const CountSheetSchema = CountHeadSchema.extend({ lines: z.array(CountLineSchema), pagination: PageMetaSchema, nextCursor: z.string().nullable() });
@@ -328,7 +328,7 @@ const ReturnLineSchema = z.object({
 export const ReturnInspectionSchema = z.object({
   id: z.string(),
   creditNoteId: z.string(),
-  cnNo: z.string(),
+  cnNo: text,
   status: z.enum(['AWAITING_INSPECTION', 'INSPECTED', 'REVERSED']),
   customer: z.object({ id: z.string(), name: z.string() }),
   orderId: text,
@@ -349,7 +349,8 @@ export const ReturnInspectionSchema = z.object({
   lines: z.array(ReturnLineSchema),
 });
 export type ApiReturnInspection = z.infer<typeof ReturnInspectionSchema>;
-const ReturnPageSchema = z.object({ items: z.array(ReturnInspectionSchema), pagination: PageMetaSchema });
+const ReturnPageSchema = z.object({ items: z.array(ReturnInspectionSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullish() });
+export type ApiReturnPage = z.infer<typeof ReturnPageSchema>;
 
 export interface InspectReturnBody {
   lines: {
@@ -392,10 +393,12 @@ const StockDocLineSchema = z.object({
 
 export const StockDocSchema = z.object({
   id: z.string(),
-  docNo: z.string(),
+  // Null while the number is pending from Tally (0.2.0 step 4-3); origin TALLY: brought in from Tally (D2-40)
+  docNo: text,
+  origin: text,
   kind: z.enum(['ADJUSTMENT', 'WRITE_OFF', 'RELEASE']),
   kindLabel: z.string(),
-  source: z.enum(['PICK_SHORTAGE', 'STOCK_COUNT', 'MANUAL']),
+  source: z.enum(['PICK_SHORTAGE', 'STOCK_COUNT', 'MANUAL', 'COUNTER_SALE']),
   sourceLabel: z.string(),
   status: z.enum(['AWAITING_APPROVAL', 'POSTED', 'REJECTED']),
   statusLabel: z.string(),
@@ -421,6 +424,7 @@ export const StockDocSchema = z.object({
 });
 export type ApiStockDoc = z.infer<typeof StockDocSchema>;
 const StockDocPageSchema = z.object({ items: z.array(StockDocSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullable() });
+export type ApiStockDocPage = z.infer<typeof StockDocPageSchema>;
 
 export interface RaiseStockDocBody {
   kind: 'ADJUSTMENT' | 'WRITE_OFF' | 'RELEASE';
@@ -446,6 +450,12 @@ const TransferLineSchema = z.object({
   toBatchId: text,
 });
 
+/**
+ * A transfer's e-Way Bill, compliance's (0.2.0 D2-52, D5): read live from compliance by inventory, over what the dispatch stored.
+ * PENDING: asked, compliance not answered yet. Every field nullish: an answer from before 9e had inventory's own number only.
+ */
+const TransferEwayBillSchema = z.object({ ewayBillId: text, ewbNo: text, status: text, docNo: text, generatedAt: text, validUpto: text, vehicleNo: text });
+
 export const TransferSchema = z.object({
   id: z.string(),
   challanNo: z.string(),
@@ -459,7 +469,7 @@ export const TransferSchema = z.object({
   distanceKm: z.number(),
   totalValue: z.number().optional(),
   status: z.enum(['IN_TRANSIT', 'RECEIVED']),
-  ewayBill: z.object({ ewbNo: z.string(), generatedAt: z.string(), validUpto: z.string(), distanceKm: z.number(), vehicleNo: z.string() }).nullish(),
+  ewayBill: TransferEwayBillSchema.nullish(),
   notes: text,
   takenFromYardId: text,
   takenFromYard: text,
@@ -491,6 +501,8 @@ const TransferListItemSchema = z.object({
   parkedAtYard: text,
   status: z.enum(['IN_TRANSIT', 'RECEIVED']),
   linesCount: z.number(),
+  // Its e-Way Bill (0.2.0 D2-52, D5), live from compliance; absent from an older answer
+  ewayBill: TransferEwayBillSchema.nullish(),
   totalValue: z.number().optional(),
   createdBy: z.string(),
   createdAt: z.string(),
@@ -501,6 +513,7 @@ const TransferListItemSchema = z.object({
 });
 export type ApiTransferListItem = z.infer<typeof TransferListItemSchema>;
 const TransferPageSchema = z.object({ items: z.array(TransferListItemSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullable() });
+export type ApiTransferPage = z.infer<typeof TransferPageSchema>;
 
 export interface CreateTransferBody {
   fromGodownId: string;
@@ -577,7 +590,8 @@ export async function countPickingQueue(q: Omit<PickingQueueQuery, 'page' | 'lim
 
 /** What GET /inventory/picked filters on (PickedQueryDto); `from` / `to` are business days on verifiedAt. */
 export interface PickedQuery {
-  page: number;
+  /** The page before's `nextCursor`; none on page 1 (never sent with a page number: 0.2.0 step 2a-2). The route has one order, newest pick first. */
+  cursor?: string;
   limit: number;
   godownId?: string;
   itemId?: string;
@@ -596,7 +610,7 @@ export interface PickedQuery {
 export const listPicked = (q: PickedQuery, signal?: AbortSignal) =>
   request(ENDPOINTS.inventory.picked, {
     query: {
-      page: q.page,
+      cursor: q.cursor || undefined,
       limit: Math.min(Math.max(1, q.limit), 100),
       godownId: q.godownId || undefined,
       itemId: q.itemId || undefined,
@@ -623,9 +637,6 @@ export const listDamage = (params: Query = {}, signal?: AbortSignal) =>
 /** POST /inventory/damage-log (inventory:damage_log): quarantines the quantity (it stays physical, leaves available). */
 export const logDamage = (body: LogDamageBody, sourceRequestId: string) =>
   request(ENDPOINTS.inventory.damageLog, { body: { ...body, sourceRequestId }, schema: DamageResultSchema });
-
-/** GET /inventory/alerts (inventory:stock_read): low stock and near expiry (no reorder bucket). */
-export const getAlerts = (signal?: AbortSignal) => request(ENDPOINTS.inventory.alerts, { query: { limit: 100 }, signal, schema: AlertsSchema });
 
 /** One page of one alerts list, and what it is narrowed by (AlertsQueryDto). `itemId` is new in the 19 Nov 2026 update. */
 export interface AlertsPageQuery {
@@ -684,16 +695,8 @@ export const LINE_BATCH_LIMIT = 100;
 export const listItemBatches = (q: { itemId: string; godownId?: string }, signal?: AbortSignal) =>
   request(ENDPOINTS.inventory.batches, { query: { itemId: q.itemId, godownId: q.godownId || undefined, page: 1, limit: LINE_BATCH_LIMIT }, signal, schema: BatchPageSchema });
 
-/** GET /inventory/batches: every batch with stock, page after page (first expiry first). */
-export async function listAllBatches(signal?: AbortSignal): Promise<ApiBatchRow[]> {
-  const out: ApiBatchRow[] = [];
-  for (let page = 1; page <= 50; page++) {
-    const res = await request(ENDPOINTS.inventory.batches, { query: { page, limit: 100 }, signal, schema: BatchPageSchema });
-    out.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return out;
-}
+/** GET /inventory/batches?estimated=true: one lot the opening import posted as estimated, if any (0.2.0 B5; the stock screen's note). */
+export const listEstimatedBatches = (signal?: AbortSignal) => request(ENDPOINTS.inventory.batches, { query: { estimated: true, limit: 1 }, signal, schema: BatchPageSchema });
 
 /** GET /inventory/stocktake/counts-due (inventory:stocktake or _approve): schedules due and counts in progress, mine. */
 export const getCountsDue = (signal?: AbortSignal) => request(ENDPOINTS.inventory.countsDue, { query: { mine: true }, signal, schema: CountsDueSchema });

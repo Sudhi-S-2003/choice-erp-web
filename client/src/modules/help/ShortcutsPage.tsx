@@ -29,7 +29,7 @@ export function ShortcutsPage() {
     <div className="print-page">
       <PageHeader
         title="Keyboard shortcuts"
-        subtitle="Every key the app answers. Where TallyPrime has the same key, it means the same here."
+        subtitle="Every key the app answers. A line starting with In Tally says what the same key does there."
         actions={
           <Button variant="secondary" onClick={() => window.print()} offline="ok" className="no-print">
             <Printer className="h-4 w-4" /> Print <kbd className="kbd ml-1">Ctrl+P</kbd>

@@ -34,6 +34,7 @@ import { useKeys } from '../../keyboard/useKeys';
 import { scrollIntoViewSmart } from '../../lib/scroll';
 import { formatInstant } from '../../lib/time';
 import { askNote } from '../../store/noteDialog';
+import { confirmDelete, type DeleteRequest } from '../../store/confirm';
 import { toast } from '../../store/toast';
 import { BlockList } from './BlockForms';
 import { EmailPreview } from './EmailFrame';
@@ -247,12 +248,9 @@ function Editor({ template: t, draft, catalog, reloadDraft }: { template: ApiTem
   const resume = useAction(() => email.updateTemplate(t.key, { resume: true }));
   const remove = useAction(() => email.deleteTemplate(t.key), (e) => emailRefusal(e));
   const doRemove = async () => {
-    const ok = await confirm({
-      title: `Delete ${t.name}?`,
-      message: 'A template something was sent from is archived instead, so the outbox keeps its history: it stops sending and can still be read. One never sent is deleted.',
-      confirmLabel: 'Delete template',
-      tone: 'danger',
-    });
+    // D2-50: a published template may have sent e-mails, and then it is archived (Deactivate) so the outbox keeps its
+    // history; one never published has sent nothing and is deleted
+    const ok = await confirmDelete(templateDeleteWords(t.name, t.liveVersion !== null));
     if (!ok) return;
     remove.mutate(undefined, {
       onSuccess: (r) => {
@@ -694,3 +692,13 @@ function DetailsDialog({ t, onClose }: { t: ApiTemplate; onClose: () => void }) 
     </Dialog>
   );
 }
+
+/** The delete question for an e-mail template (D2-50): published ones are archived, never-published ones deleted. */
+export const templateDeleteWords = (name: string, published: boolean): DeleteRequest => ({
+  what: 'e-mail template',
+  name,
+  referenced: published,
+  effect: published
+    ? 'If anything was sent from it, it is archived so the outbox keeps its history: it stops sending and can still be read. If nothing was, it is deleted.'
+    : 'It was never published, so nothing was sent from it: it is deleted.',
+});

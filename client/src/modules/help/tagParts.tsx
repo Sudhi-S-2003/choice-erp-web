@@ -1,7 +1,7 @@
 // Tags on the readers' side (contract section 12): the chips on a card and at the top of a guide (each opens the list filtered
 // by it, `?tag=`), the guides list's tag filter (searched on the server, several at once, as chips, in the address) and the
 // tag suggestions under the search box while typing (the same settled text as the search: one request per term).
-import { Tag, X } from 'lucide-react';
+import { Tag } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { SLUG_RULE } from '../../domain/guides';
@@ -44,23 +44,6 @@ export const TagChips = memo(function TagChips({ tags }: { tags: readonly { slug
     </ul>
   );
 });
-
-/** The tags chosen as filters, each with its remove button. */
-export function TagFilterChips({ tags, names, onRemove }: { tags: readonly string[]; names: ReadonlyMap<string, string>; onRemove: (slug: string) => void }) {
-  if (!tags.length) return null;
-  return (
-    <ul className="flex flex-wrap items-center gap-1.5" aria-label="Tags filtering the list">
-      {tags.map((s) => (
-        <li key={s} className={CHIP}>
-          <Tag className="h-3 w-3" aria-hidden="true" /> {names.get(s) ?? slugWords(s)}
-          <button type="button" onClick={() => onRemove(s)} aria-label={`Stop filtering by ${names.get(s) ?? slugWords(s)}`} className="-mr-1 inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-violet-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9">
-            <X className="h-3 w-3" aria-hidden="true" />
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 /** Add a tag to the filter: searched on the server (2+ letters), the ones chosen left out. */
 export function TagFilterPicker({ id, chosen, onAdd, disabled }: { id: string; chosen: readonly string[]; onAdd: (tag: ApiTag) => void; disabled?: boolean }) {

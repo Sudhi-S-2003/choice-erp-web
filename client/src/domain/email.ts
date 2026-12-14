@@ -14,7 +14,7 @@ export const SECURITY_CATEGORY: TemplateCategory = 'SECURITY';
 export const isSecurityCategory = (category: string | null | undefined): boolean => category === SECURITY_CATEGORY;
 
 /** A message's status (the service's EmailStatus). A status not listed shows in its own words (lookOf). */
-export const EMAIL_STATUSES = ['QUEUED', 'SENDING', 'SENT', 'DELIVERED', 'NOT_SENT', 'FAILED', 'SKIPPED', 'DELAYED', 'HELD', 'DELIVERY_FAILED', 'BOUNCED', 'CANCELLED'] as const;
+export const EMAIL_STATUSES = ['QUEUED', 'SENDING', 'SENT', 'DELIVERED', 'NOT_SENT', 'FAILED', 'SKIPPED', 'DELAYED', 'HELD_AT_PROVIDER', 'DELIVERY_FAILED', 'BOUNCED', 'CANCELLED'] as const;
 export type EmailStatus = (typeof EMAIL_STATUSES)[number];
 
 export const EMAIL_STATUS_LABEL: Record<EmailStatus, string> = {
@@ -26,7 +26,7 @@ export const EMAIL_STATUS_LABEL: Record<EmailStatus, string> = {
   FAILED: 'Failed',
   SKIPPED: 'Skipped',
   DELAYED: 'Delayed',
-  HELD: 'Held',
+  HELD_AT_PROVIDER: 'Held by the mail server',
   DELIVERY_FAILED: 'Delivery failed',
   BOUNCED: 'Bounced',
   CANCELLED: 'Cancelled',
@@ -37,7 +37,12 @@ export const MOVING_STATUSES: readonly string[] = ['QUEUED', 'SENDING'];
 /** A message that can be queued again: refused, given up on, bounced, undelivered, cancelled or skipped (email-admin.service.ts requeue). */
 export const REQUEUABLE_STATUSES: readonly string[] = ['NOT_SENT', 'FAILED', 'SKIPPED', 'BOUNCED', 'DELIVERY_FAILED', 'CANCELLED'];
 /** A message that went out and can be sent again as a new copy (email-messages.service.ts RESENDABLE). */
-export const RESENDABLE_STATUSES: readonly string[] = ['SENT', 'DELIVERED', 'DELAYED', 'HELD'];
+export const RESENDABLE_STATUSES: readonly string[] = ['SENT', 'DELIVERED', 'DELAYED', 'HELD_AT_PROVIDER'];
+/**
+ * Held by Postal (its send limit, or a hold rule: 0.2.0 D2-45): Postal deletes held mail after 7 days unless it is released on the
+ * Postal server. The outbox and the message say so in these words.
+ */
+export const HELD_AT_PROVIDER_NOTE = 'The mail server (Postal) is holding this e-mail. Postal deletes held e-mail after 7 days unless it is released on the Postal server.';
 /** A message that can still be stopped. */
 export const CANCELLABLE_STATUSES: readonly string[] = ['QUEUED'];
 
@@ -139,16 +144,6 @@ export const FORMAT_LABEL: Readonly<Record<string, string>> = {
   month: 'October 2026',
   date: 'The date only',
   time: 'The time only',
-};
-
-/** A system value's root, in words, for the variable picker (section 6.2). */
-export const ROOT_LABEL: Readonly<Record<string, string>> = {
-  company: 'The company',
-  recipient: 'Who receives it',
-  customer: 'The customer',
-  staff: 'The member of staff',
-  app: 'The app',
-  message: 'This e-mail',
 };
 
 /** Why a template's issue is listed, in plain words, by its rule; the service's own sentence follows it. */

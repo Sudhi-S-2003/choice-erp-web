@@ -5,6 +5,8 @@
 // few seconds.
 import type {
   ApiDraft,
+  ApiCopies,
+  ApiCopiesPage,
   ApiEmailSettings,
   ApiLayout,
   ApiLayoutPage,
@@ -13,8 +15,10 @@ import type {
   ApiMessagePage,
   ApiNoticePage,
   ApiNoticePreview,
+  ApiOptOut,
   ApiOptOutPage,
   ApiPreview,
+  ApiSuppression,
   ApiSuppressionPage,
   ApiTemplate,
   ApiTemplatePage,
@@ -47,6 +51,7 @@ import {
 } from '../api/emailViews';
 import { MOVING_STATUSES } from '../domain/email';
 import { useSourced } from './useApi';
+import { cursorPageOf, type CursorPageOf, type ServerListQuery } from './useServerList';
 import { totalOf } from '../api/paging';
 
 const loadEmail = () => import('../api/email');
@@ -54,12 +59,15 @@ const same = <T,>(x: T) => x;
 
 // ---------------------------------------------------------------- the outbox
 
-/** GET /email/messages (email:outbox_view): one page, newest first, with the filtered total. */
-export const useEmailMessages = (filters: MessageFilters, page: number, limit: number) =>
+/**
+ * GET /email/messages (email:outbox_view): one page of the outbox by cursor (0.2.0 step 2a-2: page 1 neither a page nor a cursor, a
+ * later page its cursor only), by the time made, newest first unless asked.
+ */
+export const useEmailMessages = (filters: MessageFilters, q: ServerListQuery<'createdAt'>) =>
   useSourced<MessagePageView, ApiMessagePage>({
     route: 'GET /email/messages',
-    key: ['email-messages', filters, page, limit],
-    live: async (_b, signal) => (await loadEmail()).listMessages(filters, page, limit, signal),
+    key: ['email-messages', filters, q.sortOrder, q.cursor ?? '', q.limit],
+    live: async (_b, signal) => (await loadEmail()).listMessages(filters, { cursor: q.cursor, limit: q.limit, sortOrder: q.sortOrder }, signal),
     adapt: toMessagePage,
     keepPrevious: true,
     poll: { ms: 5000, while: (p) => p.items.some((m) => MOVING_STATUSES.includes(m.status)) },
@@ -73,7 +81,7 @@ export const useEmailStatusCounts = (enabled = true) =>
   useSourced<{ counts: Record<string, number>; all: number; allCapped: boolean; sender: EmailSenderView }, ApiMessagePage>({
     route: 'GET /email/messages',
     key: ['email-message-counts'],
-    live: async (_b, signal) => (await loadEmail()).listMessages({}, 1, 1, signal),
+    live: async (_b, signal) => (await loadEmail()).listMessages({}, { limit: 1 }, signal),
     adapt: (p) => ({ counts: p.counts ?? {}, all: p.allMessages ?? p.pagination.totalItems ?? 0, allCapped: p.allMessagesCapped === true, sender: toSenderView(p.sender) }),
     enabled,
   });
@@ -105,11 +113,11 @@ export const useMessageTodayPreview = (templateKey: string | undefined, messageI
   });
 
 /** GET /email/customers-without-email (email:outbox_view): one page of the book's customers with no address. */
-export const useCustomersWithoutEmail = (page: number, limit: number, enabled = true) =>
-  useSourced<{ rows: WithoutEmailRow[]; total: number; capped?: boolean }, ApiWithoutEmailPage>({
+export const useCustomersWithoutEmail = (q: { cursor?: string; limit: number }, enabled = true) =>
+  useSourced<CursorPageOf<WithoutEmailRow>, ApiWithoutEmailPage>({
     route: 'GET /email/customers-without-email',
-    key: ['customers-without-email', page, limit],
-    live: async (_b, signal) => (await loadEmail()).listCustomersWithoutEmail(page, limit, signal),
+    key: ['customers-without-email', q.cursor ?? '', q.limit],
+    live: async (_b, signal) => (await loadEmail()).listCustomersWithoutEmail({ cursor: q.cursor, limit: q.limit }, signal),
     adapt: toWithoutEmailPage,
     keepPrevious: true,
     enabled,
@@ -235,26 +243,39 @@ export const useLayoutPreview = (key: string | undefined, content: LayoutContent
     noRetry: true,
   });
 
+// ---------------------------------------------------------------- copies (0.2.0 step 5-12)
+
+/** GET /email/copies (email:settings_manage): the book's CC and BCC by message type, by cursor. */
+export const useEmailCopies = (q: { cursor?: string; limit: number }, enabled = true) =>
+  useSourced<CursorPageOf<ApiCopies>, ApiCopiesPage>({
+    route: 'GET /email/copies',
+    key: ['email-copies', q.cursor ?? '', q.limit],
+    live: async (_b, signal) => (await loadEmail()).listCopies({ cursor: q.cursor, limit: q.limit }, signal),
+    adapt: (p) => cursorPageOf(p, same),
+    keepPrevious: true,
+    enabled,
+  });
+
 // ---------------------------------------------------------------- who does not get e-mail
 
 /** GET /email/suppressions (email:outbox_view or email:outbox_manage): newest first. */
-export const useEmailSuppressions = (filters: SuppressionFilters, page: number, limit: number, enabled = true) =>
-  useSourced<ApiSuppressionPage, ApiSuppressionPage>({
+export const useEmailSuppressions = (filters: SuppressionFilters, q: { cursor?: string; limit: number }, enabled = true) =>
+  useSourced<CursorPageOf<ApiSuppression>, ApiSuppressionPage>({
     route: 'GET /email/suppressions',
-    key: ['email-suppressions', filters, page, limit],
-    live: async (_b, signal) => (await loadEmail()).listSuppressions(filters, page, limit, signal),
-    adapt: same,
+    key: ['email-suppressions', filters, q.cursor ?? '', q.limit],
+    live: async (_b, signal) => (await loadEmail()).listSuppressions(filters, { cursor: q.cursor, limit: q.limit }, signal),
+    adapt: (p) => cursorPageOf(p, same),
     keepPrevious: true,
     enabled,
   });
 
 /** GET /email/opt-outs (customer:manage or email:outbox_manage): newest change first. */
-export const useEmailOptOuts = (optedOut: boolean | undefined, page: number, limit: number, enabled = true, changed: { from: string; to: string } = { from: '', to: '' }) =>
-  useSourced<ApiOptOutPage, ApiOptOutPage>({
+export const useEmailOptOuts = (optedOut: boolean | undefined, q: { cursor?: string; limit: number }, enabled = true, changed: { from: string; to: string } = { from: '', to: '' }) =>
+  useSourced<CursorPageOf<ApiOptOut>, ApiOptOutPage>({
     route: 'GET /email/opt-outs',
-    key: ['email-opt-outs', optedOut ?? 'all', changed.from, changed.to, page, limit],
-    live: async (_b, signal) => (await loadEmail()).listOptOuts(optedOut, page, limit, signal, changed),
-    adapt: same,
+    key: ['email-opt-outs', optedOut ?? 'all', changed.from, changed.to, q.cursor ?? '', q.limit],
+    live: async (_b, signal) => (await loadEmail()).listOptOuts(optedOut, { cursor: q.cursor, limit: q.limit }, signal, changed),
+    adapt: (p) => cursorPageOf(p, same),
     keepPrevious: true,
     enabled,
   });

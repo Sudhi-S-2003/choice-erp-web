@@ -29,23 +29,25 @@ import {
   THead,
   TR,
 } from '../../components/ui';
-import { EMAIL_STATUSES, EMAIL_STATUS_LABEL, SYSTEM_TEMPLATE_NAMES, templateLabel } from '../../domain/email';
+import { EMAIL_STATUSES, EMAIL_STATUS_LABEL, HELD_AT_PROVIDER_NOTE, SYSTEM_TEMPLATE_NAMES, templateLabel } from '../../domain/email';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useCustomerSearch } from '../../hooks/useApi';
 import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useEmailMessages, useEmailStatusCounts, useEmailTemplates } from '../../hooks/useEmail';
 import { useEmailActions } from '../../hooks/useEmailActions';
-import { usePageState } from '../../hooks/usePager';
+import { id, oneOf, range, text } from '../../hooks/useListFilters';
+import { useServerList } from '../../hooks/useServerList';
 import { countOf, countText } from '../../lib/format';
 import { businessToday, formatInstant } from '../../lib/time';
 import { toast } from '../../store/toast';
-import { clearOutboxFilters, outboxFiltered, outboxFiltersOf, withOutboxFilter, type OutboxFilterKey } from './outboxFilters';
+import { outboxFiltered, outboxFiltersOf } from './outboxFilters';
 import { BlockedAddresses, CustomersWithoutEmail, NoticeOptOuts } from './OutboxLists';
 import Notices from './Notices';
 import { DeliveryBanner, EmailAreaNav, MessageStatusBadge, outboxBase } from './shared';
+import { OUTBOX_TABS, type OutboxTab } from './emailSections';
 import { growingSearch, SEARCH_SHORT_WORDS, searchTooShort } from '../../lib/search';
 
-export type OutboxTab = 'messages' | 'missing' | 'blocked' | 'opt-outs' | 'notices';
+export type { OutboxTab };
 
 export default function Outbox() {
   const { pathname } = useLocation();
@@ -55,17 +57,8 @@ export default function Outbox() {
   const email = useEmailActions();
   const [params] = useSearchParams();
   const readsOutbox = actor.can(DESK_ACCESS.emailOutbox);
-  const tabs = useMemo(
-    () =>
-      [
-        { value: 'messages' as const, label: 'E-mails', show: readsOutbox },
-        { value: 'missing' as const, label: 'Customers without e-mail', show: readsOutbox },
-        { value: 'blocked' as const, label: 'Blocked addresses', show: actor.can(DESK_ACCESS.emailSuppressionsView) },
-        { value: 'opt-outs' as const, label: 'Notice opt-outs', show: actor.can(DESK_ACCESS.emailOptOuts) },
-        { value: 'notices' as const, label: 'Notices', show: actor.can(DESK_ACCESS.noticesView) },
-      ].filter((t) => t.show),
-    [actor, readsOutbox],
-  );
+  // The parts: ./emailSections.ts, which the screen search reads too
+  const tabs = useMemo(() => OUTBOX_TABS.filter((t) => actor.can(t.need)), [actor]);
   const tab: OutboxTab | undefined = tabs.find((t) => t.value === params.get('tab'))?.value ?? tabs[0]?.value;
   const status = useEmailStatusCounts(readsOutbox);
   const run = useAction(() => email.runScheduled());
@@ -161,8 +154,16 @@ export function outboxSections(base: string, tabs: readonly { value: OutboxTab; 
   return tabs.map((t, n) => ({ to: n === 0 ? base : `${base}?tab=${t.value}`, label: t.value === 'messages' && allMail ? `${t.label} (${allMail})` : t.label }));
 }
 
+/**
+ * The outbox's filters for the server list (the same address keys as outboxFilters.ts, which still reads and checks them: a
+ * template key with its dots, a last day before the first dropped); any change drops the cursor. One order: newest first.
+ */
+const MESSAGE_FILTERS = { q: text('q', 100), status: oneOf(EMAIL_STATUSES, 'status'), template: text('template', 64), customer: id('customer'), made: range('from', 'to') };
+const MESSAGE_SORTS = ['createdAt'] as const;
+type MessageFilterName = 'q' | 'status' | 'template' | 'customer';
+
 function Messages({ base, counts, all, allCapped }: { base: string; counts: Record<string, number> | null; all: number | null; allCapped: boolean }) {
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
   const actor = useActor();
@@ -170,13 +171,16 @@ function Messages({ base, counts, all, allCapped }: { base: string; counts: Reco
   // The subject words go to the server once typing pauses, not on every key
   const search = useDebouncedValue(filters.search ?? '');
   const asked = useMemo(() => ({ ...filters, search: growingSearch(search) }), [JSON.stringify({ ...filters, search })]); // eslint-disable-line react-hooks/exhaustive-deps
-  const pages = usePageState(JSON.stringify(asked));
-  const { data, isLoading, isFetching, error, refetch } = useEmailMessages(asked, pages.page, pages.pageSize);
+  // 0.2.0 step 2a-2: paged by cursor (useServerList: the cursor and size in the address, no page number kept here)
+  const list = useServerList({ filters: MESSAGE_FILTERS, sorts: MESSAGE_SORTS, sort: { by: 'createdAt', order: 'desc' } });
+  const { data, isLoading, isFetching, error, refetch } = useEmailMessages(asked, list.query);
   const rows = data?.rows ?? [];
+  const counted = list.count(data);
   const refreshing = isFetching && !isLoading;
   const filtered = outboxFiltered(filters);
-  const setFilter = (key: OutboxFilterKey, value: string | null) => setParams((p) => withOutboxFilter(p, key, value), { replace: true });
-  const clear = () => setParams((p) => clearOutboxFilters(p), { replace: true });
+  const setList = list.set;
+  const setFilter = (key: MessageFilterName, value: string | null) => setList(key, (value ?? '') as never);
+  const clear = list.clear;
   const [today] = useState(() => businessToday());
 
   // The customer filter searches the server as you type, never the whole directory: one of the bar's filters (29 Nov 2026: a
@@ -218,7 +222,7 @@ function Messages({ base, counts, all, allCapped }: { base: string; counts: Reco
         options: templateOptions,
         allLabel: 'All templates',
         inline: true,
-        onChange: (v) => setParams((p) => withOutboxFilter(p, 'template', v || null), { replace: true }),
+        onChange: (v) => setList('template', v),
         search: { placeholder: 'Template name', onSearch: setTemplateText, loading: templateSearch.isFetching, total: moreTemplates, selectedName: templateName },
       },
       {
@@ -227,11 +231,11 @@ function Messages({ base, counts, all, allCapped }: { base: string; counts: Reco
         value: customerId,
         options: customerOptions,
         allLabel: 'All customers',
-        onChange: (v) => setParams((p) => withOutboxFilter(p, 'customer', v || null), { replace: true }),
+        onChange: (v) => setList('customer', v),
         search: { placeholder: 'Name, code, phone or GSTIN', onSearch: setCustomerText, loading: customerSearch.isFetching, total: customerSearch.data?.total, capped: customerSearch.data?.capped, selectedName: customerId ? (chosenCustomer ?? 'one customer') : null },
       },
     ],
-    [template, templateOptions, templateSearch.isFetching, moreTemplates, templateName, customerId, customerOptions, customerSearch.isFetching, customerSearch.data, chosenCustomer, setParams],
+    [template, templateOptions, templateSearch.isFetching, moreTemplates, templateName, customerId, customerOptions, customerSearch.isFetching, customerSearch.data, chosenCustomer, setList],
   );
   const open = (m: MessageRowView) => navigate(`${base}/${encodeURIComponent(m.id)}`, { state: { back: `${location.pathname}${location.search}` } });
 
@@ -243,13 +247,19 @@ function Messages({ base, counts, all, allCapped }: { base: string; counts: Reco
         <SearchFilterBar
           search={{ value: filters.search ?? '', onChange: (v) => setFilter('q', v.slice(0, 100) || null), placeholder: 'Words in the subject', label: 'Search the e-mails by subject' }}
           filters={facets}
-          dates={[{ id: 'made', label: 'Made', placeholder: 'Made any day', value: { from: filters.from ?? '', to: filters.to ?? '' }, max: today, onChange: (r) => setParams((p) => withOutboxFilter(withOutboxFilter(p, 'from', r.from || null), 'to', r.to || null), { replace: true }) }]}
+          dates={[{ id: 'made', label: 'Made', placeholder: 'Made any day', value: { from: filters.from ?? '', to: filters.to ?? '' }, max: today, onChange: (r) => setList('made', { from: r.from, to: r.to }) }]}
           chips={{ id: 'status', label: 'Status (counts are the whole book)', value: filters.statuses?.[0] ?? '', options: statusChips, onChange: (s) => setFilter('status', s || null) }}
-          count={data ? { total: data.total, capped: data.capped, noun: ['e-mail', 'e-mails'] } : undefined}
+          count={data ? { total: counted.total, capped: counted.capped, noun: ['e-mail', 'e-mails'] } : undefined}
           onClear={clear}
           keysName="E-mail outbox"
         />
         {searchTooShort(filters.search) && <p className="text-xs text-slate-600">{SEARCH_SHORT_WORDS}</p>}
+        {/* D2-45: mail Postal holds is deleted there after 7 days unless released, so the screen says so wherever held mail shows */}
+        {(filters.statuses?.includes('HELD_AT_PROVIDER') || (counts?.HELD_AT_PROVIDER ?? 0) > 0) && (
+          <p className="text-xs text-amber-800" role="note">
+            {HELD_AT_PROVIDER_NOTE}
+          </p>
+        )}
       </div>
 
       {/* The results keep their place while the search and filters change: a shorter answer never pulls them up */}
@@ -273,8 +283,8 @@ function Messages({ base, counts, all, allCapped }: { base: string; counts: Reco
           <div className="relative">
             <PageLoadingIndicator active={refreshing} />
             <MessageRows rows={rows} onOpen={open} />
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data.total} more={data.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="e-mails" loading={refreshing} />
-            {all !== null && filtered && <p className="mt-2 text-xs text-slate-600">{countOf(data.total, 'e-mail', 'e-mails', data.capped)} of {countText(all, allCapped)} in the book match.</p>}
+            <Pagination {...list.bar(data, refreshing)} noun="e-mails" />
+            {all !== null && filtered && counted.total !== null && <p className="mt-2 text-xs text-slate-600">{countOf(counted.total, 'e-mail', 'e-mails', counted.capped)} of {countText(all, allCapped)} in the book match.</p>}
           </div>
         )}
       </ResultsRegion>

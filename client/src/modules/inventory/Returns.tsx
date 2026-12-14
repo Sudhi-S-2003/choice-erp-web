@@ -1,10 +1,13 @@
 // A4: returned goods on the godown phone. A credit note with goods opens an inspection here: the godown records what actually came back
 // per line. Good goes back to stock in the chosen batch, damaged to quarantine, not received is flagged to billing and the supervisor.
 // Stock moves only at this sign-off (the customer's credit does not wait for it). It can wait offline like any godown work.
+// 0.2.0 step 2a-2: the waiting returns and the signed-off history each page by cursor (useServerList; the waiting list's keys ?waiting.cursor=).
 import { CheckCircle2, ChevronRight, PackageOpen, Undo2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SyncChip } from '../../components/Offline';
+import { DocNo } from '../../components/DocNo';
+import { namedDoc, numberOr } from '../../lib/docNo';
 import { Badge, HeroStat, Button, DateField, EmptyState, NumberInput, cx } from '../../components/ui';
 import { PageLoadingIndicator } from '../../components/LoadingStates';
 import { Pagination } from '../../components/Pagination';
@@ -12,35 +15,41 @@ import { DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useGodowns, useReturnInspection } from '../../hooks/useApi';
 import { useReturnPage } from '../../hooks/usePagedLists';
-import { usePageState } from '../../hooks/usePager';
+import { useServerList } from '../../hooks/useServerList';
 import { round3 } from '../../lib/calc';
 import { countText, formatQty } from '../../lib/format';
 import { businessToday, formatExpiry, formatInstant } from '../../lib/time';
 import { DateRangeField, isRangeSet } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
-import { range, useListFilters } from '../../hooks/useListFilters';
+import { range } from '../../hooks/useListFilters';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import type { ReturnView } from '../../domain/creditNotes';
+import { confirmFinal } from '../../store/confirm';
 import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
+import { returnSignOffReview } from './finalReviewsStock';
 import { PhoneCardsSkeleton, PhoneReadProblem, PhoneSheetSkeleton, readProblem } from './PhoneSkeletons';
 import { batchLabel } from '../../domain/inventory';
 
 export default function Returns() {
   const navigate = useNavigate();
-  // Waiting, and signed off (the history): each a page at a time from the server
-  const pager = usePageState('', 10);
-  const queue = useReturnPage({ page: pager.page, limit: pager.pageSize, status: 'AWAITING_INSPECTION' });
+  // Waiting, and signed off (the history): each a page at a time from the server by cursor, newest first (the route takes the
+  // order only); the waiting list keeps its own keys in the address (?waiting.cursor=, ?waiting.size=)
+  const waitingList = useServerList({ filters: {}, sorts: ['createdAt'] as const, sort: { by: 'createdAt', order: 'desc' }, prefix: 'waiting', defaultSize: 10 });
+  const queue = useReturnPage({ ...waitingList.query, status: 'AWAITING_INSPECTION' });
   const waiting = queue.data?.rows ?? [];
-  const toCheck = queue.data?.total ?? waiting.length;
+  const toCheckCount = waitingList.count(queue.data);
+  const toCheck = toCheckCount.total ?? waiting.length;
+  // The whole waiting list on this one page: the history's bar may take the [ ] keys
+  const waitingWhole = !waitingList.cursor && !queue.data?.nextCursor;
   // The history between two business days (the day the credit note sent the goods back), asked of the server
-  // In the address (27 Nov 2026: lost on refresh and Back before)
-  const f = useListFilters({ credited: range('creditedFrom', 'creditedTo') });
+  // In the address (27 Nov 2026: lost on refresh and Back before), with its cursor and size
+  const f = useServerList({ filters: { credited: range('creditedFrom', 'creditedTo') }, sorts: ['createdAt'] as const, sort: { by: 'createdAt', order: 'desc' }, defaultSize: 10 });
   const credited = f.values.credited;
   const dated = isRangeSet(credited);
-  const hist = usePageState(`${credited.from}~${credited.to}`, 10);
-  const history = useReturnPage({ page: hist.page, limit: hist.pageSize, status: 'INSPECTED', from: credited.from, to: credited.to });
+  const history = useReturnPage({ ...f.query, status: 'INSPECTED', from: credited.from, to: credited.to });
   const done = history.data?.rows ?? [];
+  const doneCount = f.count(history.data);
   const historyRefreshing = history.isFetching && !history.isLoading;
   const queueProblem = readProblem(queue);
   const historyProblem = readProblem(history);
@@ -50,7 +59,7 @@ export default function Returns() {
         subtitle="Godown · returns"
         title="Returned goods"
         right={
-          <HeroStat label="to check" value={queue.isLoading ? '–' : countText(toCheck, queue.data?.capped)} />
+          <HeroStat label="to check" value={queue.isLoading ? '–' : countText(toCheck, toCheckCount.capped)} />
         }
       />
       <MobileSheet wide>
@@ -71,7 +80,7 @@ export default function Returns() {
               <li key={r.id}>
                 <button type="button" onClick={() => navigate(`/inventory/returns/${r.id}`)} className="card tint-trip flex min-h-[96px] w-full items-center gap-3 p-4 text-left transition active:scale-[0.99]">
                   <div className="min-w-0 flex-1">
-                    <div className="font-mono text-sm font-bold">{r.cnNo}</div>
+                    <div className="text-sm font-bold"><DocNo no={r.cnNo} /></div>
                     <div className="mt-0.5 break-words font-semibold leading-snug text-slate-900">{r.customer.name}</div>
                     <div className="text-xs text-slate-600">
                       {r.invoiceNo ? `Invoice ${r.invoiceNo} · ` : ''}
@@ -85,7 +94,7 @@ export default function Returns() {
             ))}
           </ul>
           {/* The signed-off bar below takes the [ ] keys only when this list fits on one page */}
-          <Pagination page={pager.page} pageSize={pager.pageSize} total={toCheck} more={queue.data?.capped} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} noun="returns waiting" loading={queue.isFetching} />
+          <Pagination {...waitingList.bar(queue.data, queue.isFetching)} noun="returns waiting" />
           </div>
         )}
         {history.isLoading ? (
@@ -96,7 +105,7 @@ export default function Returns() {
         ) : (done.length > 0 || dated) && (
           <section className="mt-5">
             <h2 className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-slate-700">
-              Signed off <Badge tone="emerald">{(history.data?.total ?? done.length).toLocaleString('en-IN')}</Badge>
+              Signed off <Badge tone="emerald">{countText(doneCount.total ?? done.length, doneCount.capped)}</Badge>
             </h2>
             <DateRangeField label="Credited" placeholder="Credited any day" value={credited} onChange={(r) => f.set('credited', r)} max={businessToday()} large className="mb-3" />
             {dated && done.length === 0 && (
@@ -110,7 +119,7 @@ export default function Returns() {
               {done.map((r) => (
                 <li key={r.id} className="card px-4 py-3 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-bold">{r.cnNo}</span>
+                    <span className="text-xs font-bold"><DocNo no={r.cnNo} /></span>
                     {r.notReceivedQty > 0 ? <Badge tone="rose">{r.notReceivedQty} not received</Badge> : <Badge tone="emerald">All back</Badge>}
                   </div>
                   <div className="break-words text-slate-700">{r.customer.name}</div>
@@ -120,16 +129,7 @@ export default function Returns() {
                 </li>
               ))}
             </ul>
-            <Pagination
-              page={hist.page}
-              pageSize={hist.pageSize}
-              total={history.data?.total ?? 0} more={history.data?.capped}
-              onPageChange={hist.setPage}
-              onPageSizeChange={hist.setPageSize}
-              noun="inspected returns"
-              loading={historyRefreshing}
-              keyboard={toCheck <= pager.pageSize}
-            />
+            <Pagination {...f.bar(history.data, historyRefreshing)} noun="inspected returns" keyboard={waitingWhole} />
             </div>
           </section>
         )}
@@ -196,7 +196,7 @@ export function InspectReturn() {
         },
         actor.id,
       ],
-      `Sign off return ${r?.cnNo ?? ''}`,
+      `Sign off the return on ${namedDoc('credit note', r?.cnNo)}`,
       [`return:${id}`],
     ),
   );
@@ -227,7 +227,7 @@ export function InspectReturn() {
     return (
       <div className="mx-auto mt-10 max-w-md px-3">
         <div className="card space-y-2 p-6 text-center">
-          <p className="font-semibold">{r.cnNo}</p>
+          <p className="font-semibold"><DocNo no={r.cnNo} /></p>
           <SyncChip refKey={`return:${r.id}`} op="inspectReturn" />
           <p className="text-sm text-slate-600">Sign-off saved on this phone. Stock moves when it syncs.</p>
           <Link to="/inventory/returns" className="inline-flex min-h-[48px] items-center font-semibold text-brand-700">
@@ -252,10 +252,32 @@ export function InspectReturn() {
   };
   const ready = canInspect && !done && r.lines.every((l) => !lineError(l));
   const total = (key: 'good' | 'damaged' | 'missing') => round3(r.lines.reduce((s, l) => s + (Number(checks[l.id]?.[key]) || 0), 0));
+  // D2-50: every line checked first, then the review (the credit note in Tally is altered with what came back). An outbox
+  // write: the screen's own button shows it sending
+  const signOff = async () => {
+    if (!ready) return;
+    const review = returnSignOffReview(
+      { cnNo: r.cnNo, customer: r.customer.name },
+      r.lines.map((l) => {
+        const c = checks[l.id];
+        return { name: l.item.name, precision: l.item.uomPrecision, uom: l.item.primaryUom, good: Number(c.good) || 0, damaged: Number(c.damaged) || 0, missing: Number(c.missing) || 0, godown: godowns.find((g) => g.id === c.godownId)?.name ?? '' };
+      }),
+    );
+    if (!(await confirmFinal(review))) return;
+    inspect.mutate(undefined, {
+      // Kept on the phone: the outbox says it is saved and will sync; sent: the message below
+      onQueued: () => navigate('/inventory/returns'),
+      onSuccess: (done_) => {
+        if (done_.notReceivedQty > 0) toast.warning(`${numberOr(done_.cnNo, 'The return')} signed off. ${done_.notReceivedQty} not received: flagged to billing and the supervisor.`);
+        else toast.success(`${numberOr(done_.cnNo, 'The return')} signed off; stock updated.`);
+        navigate('/inventory/returns');
+      },
+    });
+  };
 
   return (
     <>
-      <MobileHeader subtitle={`Godown · returned goods`} title={r.cnNo} />
+      <MobileHeader subtitle={`Godown · returned goods`} title={numberOr(r.cnNo, 'Return')} />
       <MobileSheet wide>
         <div className="space-y-4">
           <section className="card p-4 text-sm">
@@ -385,17 +407,7 @@ export function InspectReturn() {
                 disabled={!ready}
                 busy={inspect.isPending}
                 busyLabel="Signing off…"
-                onClick={() =>
-                  inspect.mutate(undefined, {
-                    // Kept on the phone: the outbox says it is saved and will sync; sent: the message below
-                    onQueued: () => navigate('/inventory/returns'),
-                    onSuccess: (done_) => {
-                      if (done_.notReceivedQty > 0) toast.warning(`${done_.cnNo} signed off. ${done_.notReceivedQty} not received: flagged to billing and the supervisor.`);
-                      else toast.success(`${done_.cnNo} signed off; stock updated.`);
-                      navigate('/inventory/returns');
-                    },
-                  })
-                }
+                onClick={() => void signOff()}
               >
                 <Undo2 className="h-5 w-5" /> Sign off the return
               </Button>

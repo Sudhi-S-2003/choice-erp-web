@@ -93,7 +93,7 @@ describe('Background jobs: the service as chips', () => {
   });
 });
 
-describe('Tally jobs: the four lists as chips', () => {
+describe('Tally jobs: the lists as chips', () => {
   const data = (more = false) =>
     ({
       needsPerson: [{}, {}],
@@ -111,8 +111,13 @@ describe('Tally jobs: the four lists as chips', () => {
       ['queue', 1],
       ['not-checked', 0],
       ['recent', null],
+      ['numbers-waiting', null],
     ]);
     expect(jobListChips(data(true), 'needs-person', false, false, noop).allCount).toBeNull();
+    // 0.2.0 step 4-5: the numbers waiting for Tally carry the console's own count, none once it stopped at its cap
+    const waiting = (atLeast: boolean) => ({ ...data(), numbersWaiting: { count: 3, atLeast, oldestAgeMs: 60_000 } }) as TallyConsoleView;
+    expect(jobListChips(waiting(false), 'queue', false, false, noop).options.find((o) => o.value === 'numbers-waiting')?.count).toBe(3);
+    expect(jobListChips(waiting(true), 'queue', false, false, noop).options.find((o) => o.value === 'numbers-waiting')?.count).toBeNull();
   });
 
   it('no figures with document dates; while searching no list is on (the search spans them all)', () => {
@@ -122,7 +127,7 @@ describe('Tally jobs: the four lists as chips', () => {
   });
 });
 
-describe('the blog tags and reader groups: Active, Inactive, All as chips', () => {
+describe('the blog tags and staff groups: Active, Inactive, All as chips', () => {
   it('opens on Active (not a filter), All shows every row; the address drops show=active', () => {
     const shown: string[] = [];
     const c = showChips('active', (v) => shown.push(v));

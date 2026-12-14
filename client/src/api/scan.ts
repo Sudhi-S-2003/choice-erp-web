@@ -20,6 +20,10 @@ import { ENDPOINTS, pathOf } from './endpoints';
 import { PageMetaSchema, totalOf } from './paging';
 import { OPEN_STATUSES } from './scanViews';
 import type { CostRule } from './procurement';
+import type { ProductRequestStatus } from '../types';
+
+/** A product request's states; WITHDRAWN: the requester took it back while it waited (0.2.0 piece 9d). */
+export const PRODUCT_REQUEST_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'WITHDRAWN'] as const satisfies readonly ProductRequestStatus[];
 
 const text = z.string().nullish();
 const amount = z.number().nullish();
@@ -66,12 +70,13 @@ export type ApiDocumentRow = z.infer<typeof DocumentRowSchema>;
 
 const DocumentPageSchema = z.object({
   items: z.array(DocumentRowSchema),
-  pagination: PageMetaSchema,
+  // Page 1 numbered (the count); a page read by cursor has no total (0.2.0 step 2a-2)
+  pagination: z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null(), totalCapped: z.boolean().optional() })]),
   nextCursor: text,
 });
 
 /**
- * GET /documents (document:scan_view), one numbered page (Stage 8): the desk's documents newest first, `statuses`
+ * GET /documents (document:scan_view), one page by cursor (Stage 8; cursor since 0.2.0 step 2a-2): the desk's documents newest first, `statuses`
  * narrowing (null: all). Each open row is analysed on the server for its review state, so pages stay small (25).
  */
 /** A scan list's date ranges: scanned (`from`, `to`, createdAt) and the document's own date (`invoiceFrom`, `invoiceTo`). */
@@ -82,17 +87,24 @@ export interface ScanDates {
   invoiceTo?: string;
 }
 
+/** One page asked by cursor: page 1 sends neither a page nor a cursor, a later page the cursor it was given only. */
+export interface ScanListAsk {
+  cursor?: string;
+  limit: number;
+}
+
 // The document's own dates alone make the service list by that date; no sort is sent, so it always picks the one it can serve
-export async function listDocuments(type: ApiDeskType, statuses: readonly ApiDocumentStatus[] | null, page = 1, limit = 25, signal?: AbortSignal, dates: ScanDates = {}): Promise<{ rows: ApiDocumentRow[]; total: number; capped: boolean; more: boolean }> {
-  const size = Math.min(Math.max(1, limit), 100);
-  const res = await request(ENDPOINTS.scan.documents, { query: { documentType: type, status: statuses?.length ? statuses.join(',') : undefined, page, limit: size, from: dates.from || undefined, to: dates.to || undefined, invoiceFrom: dates.invoiceFrom || undefined, invoiceTo: dates.invoiceTo || undefined }, signal, schema: DocumentPageSchema });
-  return { rows: res.items, ...totalOf(res.pagination), more: res.pagination.hasNextPage };
+// (0.2.0 step 2a-2: by cursor, the page number gone)
+export async function listDocuments(type: ApiDeskType, statuses: readonly ApiDocumentStatus[] | null, p: ScanListAsk, signal?: AbortSignal, dates: ScanDates = {}): Promise<{ rows: ApiDocumentRow[]; total: number | null; capped: boolean; nextCursor: string | null }> {
+  const size = Math.min(Math.max(1, p.limit), 100);
+  const res = await request(ENDPOINTS.scan.documents, { query: { documentType: type, status: statuses?.length ? statuses.join(',') : undefined, ...(p.cursor && { cursor: p.cursor }), limit: size, from: dates.from || undefined, to: dates.to || undefined, invoiceFrom: dates.invoiceFrom || undefined, invoiceTo: dates.invoiceTo || undefined }, signal, schema: DocumentPageSchema });
+  return { rows: res.items, total: res.pagination.totalItems, capped: res.pagination.totalCapped === true, nextCursor: res.nextCursor ?? null };
 }
 
 /** How many of the desk's documents are still open (the badge and the "to confirm" count). */
 export async function countOpenDocuments(type: ApiDeskType, signal?: AbortSignal): Promise<number> {
   const res = await request(ENDPOINTS.scan.documents, { query: { documentType: type, status: OPEN_STATUSES.join(','), page: 1, limit: 1 }, signal, schema: DocumentPageSchema });
-  return res.pagination.totalItems;
+  return res.pagination.totalItems ?? 0;
 }
 
 // ---------------------------------------------------------------- one document
@@ -193,7 +205,7 @@ const LineAnalysisSchema = z.object({
   expectedQty: amount,
   expectedRate: amount,
   godownId: text,
-  request: z.object({ id: z.string(), requestNo: z.string(), status: z.enum(['PENDING', 'APPROVED', 'REJECTED']), decisionNote: text }).nullish(),
+  request: z.object({ id: z.string(), requestNo: z.string(), status: z.enum(PRODUCT_REQUEST_STATUSES), decisionNote: text }).nullish(),
   suggestion: z
     .object({
       name: z.string(),
@@ -316,9 +328,9 @@ export interface ConvertBillBody {
 }
 
 /** POST /documents/:id/convert-bill (purchase:bill_match_3way, pricing:cost_view): the supplier bill, through the 3-way check. */
-export async function convertToBill(id: string, body: ConvertBillBody): Promise<{ billId: string; billRef: string; billStatus: string }> {
-  const res = await request(pathOf(ENDPOINTS.scan.convertBill, { id }), { body, schema: z.object({ createdBillId: z.string(), billRef: z.string(), billStatus: z.string() }) });
-  return { billId: res.createdBillId, billRef: res.billRef, billStatus: res.billStatus };
+export async function convertToBill(id: string, body: ConvertBillBody): Promise<{ billId: string; billRef: string | null; billStatus: string }> {
+  const res = await request(pathOf(ENDPOINTS.scan.convertBill, { id }), { body, schema: z.object({ createdBillId: z.string(), billRef: z.string().nullish(), billStatus: z.string() }) });
+  return { billId: res.createdBillId, billRef: res.billRef ?? null, billStatus: res.billStatus };
 }
 
 // ---------------------------------------------------------------- new products
@@ -326,8 +338,10 @@ export async function convertToBill(id: string, body: ConvertBillBody): Promise<
 const ProductRequestSchema = z.object({
   id: z.string(),
   requestNo: z.string(),
-  status: z.enum(['PENDING', 'APPROVED', 'REJECTED']),
+  status: z.enum(PRODUCT_REQUEST_STATUSES),
   name: z.string(),
+  /** The unit of inventory's list it was asked for in (for the requester's correction). */
+  unitId: text,
   primaryUom: z.string(),
   uomPrecision: z.number(),
   gstRate: z.number(),
@@ -363,7 +377,7 @@ const ProductRequestPageSchema = z.object({
 
 /** GET /products/requests, one page, newest first, with one status (ListProductRequestsQueryDto: status, page, limit) and the total. */
 // `from`, `to`: business days it was asked for (requestedAt, the one sort)
-export async function listProductRequestPage(q: { page: number; limit: number; status?: 'PENDING' | 'APPROVED' | 'REJECTED'; from?: string; to?: string }, signal?: AbortSignal) {
+export async function listProductRequestPage(q: { page: number; limit: number; status?: ProductRequestStatus; from?: string; to?: string }, signal?: AbortSignal) {
   const res = await request(ENDPOINTS.scan.productRequests, { query: { page: q.page, limit: q.limit, status: q.status, sortOrder: 'desc', from: q.from || undefined, to: q.to || undefined }, signal, schema: ProductRequestPageSchema });
   return { items: res.items, ...totalOf(res.pagination) };
 }
@@ -396,6 +410,8 @@ export interface ProductRequestBody {
   newGroup?: string;
   purchaseRate: number | null;
   sellingPrice: number | null;
+  /** A correction sends the MRP back as it was (the form does not ask for it). */
+  mrp?: number | null;
   source: { documentId: string; lineNo: number };
 }
 
@@ -410,6 +426,19 @@ export function requestProduct(body: ProductRequestBody) {
  */
 export function approveProduct(id: string, body: { purchaseRate: number; sellingPrice: number; mrp: number | null; groupId?: string; note?: string }) {
   return request(pathOf(ENDPOINTS.scan.productApprove, { id }), { body, schema: ProductRequestSchema });
+}
+
+/**
+ * PUT /products/requests/:id (document:scan_upload, the requester only, while it waits): the same fields as asking for it,
+ * without the scanned line, which stays. 403 NOT_YOUR_REQUEST for anyone else's, 409 INVALID_REQUEST_STATE once decided.
+ */
+export function updateProductRequest(id: string, body: Omit<ProductRequestBody, 'source'>) {
+  return request(pathOf(ENDPOINTS.scan.productRequest, { id }), { method: 'PUT', body, schema: ProductRequestSchema });
+}
+
+/** POST /products/requests/:id/withdraw (the requester only, while it waits): the line is free to be asked for again. */
+export function withdrawProductRequest(id: string, note?: string) {
+  return request(pathOf(ENDPOINTS.scan.productWithdraw, { id }), { body: note?.trim() ? { note: note.trim() } : {}, schema: ProductRequestSchema });
 }
 
 /** POST /products/requests/:id/reject (product:approval_manage): with a note of 3 to 500 characters. */

@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type { ApiRemoveStopResult, CreateTripBody } from '../api/logistics';
 import type { GeneratedInvoice } from '../domain/dispatch';
-import { LIVE } from './useApi';
+import { liveRefresh, type LiveRefresh, type LiveScope } from './liveCache';
 
 const loadLive = () => import('../api/billingLive');
 type Live = Awaited<ReturnType<typeof loadLive>>;
@@ -20,34 +20,48 @@ export const tripBody = (b: CreateTripBody): CreateTripBody => ({
   stops: b.stops.map((s) => ({ orderId: s.orderId, priority: s.priority, ...(s.extraCharges ? { extraCharges: s.extraCharges } : {}) })),
 });
 
-function liveActions(refresh: () => void): LogisticsActions {
-  const write = async <T>(run: (b: Live) => Promise<T>): Promise<T> => {
+// What each trip write changes (liveCache.ts, 0.2.0 step 5-20a C3): the trips and the orders on them; a release, a stop added on
+// the road or a revoke also the invoices and the stock; a vehicle moved, the fleet. Never every live query, never a directory
+const TRIP: readonly LiveScope[] = ['trips'];
+const TRIP_PAPERS: readonly LiveScope[] = ['trips', 'invoices'];
+const TRIP_INVOICED: readonly LiveScope[] = ['trips', 'invoices', 'stock'];
+const VEHICLE_YARD: readonly LiveScope[] = ['vehicles'];
+
+function liveActions(refresh: LiveRefresh): LogisticsActions {
+  const write = async <T>(scopes: readonly LiveScope[], run: (b: Live) => Promise<T>): Promise<T> => {
     const result = await run(await loadLive());
-    refresh();
+    refresh(scopes);
     return result;
   };
   return {
     assignTrip: (body: unknown, _actorId: string) =>
-      write(async (b) => {
+      write(TRIP, async (b) => {
         const t = await b.createTrip(tripBody(body as CreateTripBody));
         return { tripId: t.tripId, tripNumber: t.tripNumber, vehicleReg: t.vehicleReg, stops: t.stops };
       }),
     releaseTrip: (id: string, _actorId: string) =>
-      write(async (b) => {
+      write(TRIP_INVOICED, async (b) => {
         const r = await b.releaseTrip(id);
-        const generatedInvoices: GeneratedInvoice[] = r.generatedInvoices.map((g) => ({ orderId: g.orderId, invoiceNo: g.invoiceNo, irn: g.irn ?? null, ewbNo: g.ewbNo ?? null, ...(g.reused ? { reused: true as const } : {}) }));
+        const generatedInvoices: GeneratedInvoice[] = r.generatedInvoices.map((g) => ({
+          orderId: g.orderId,
+          invoiceNo: g.invoiceNo ?? null,
+          irn: g.irn ?? null,
+          ewbNo: g.ewbNo ?? null,
+          ...(g.reused ? { reused: true as const } : {}),
+          ...(g.earlierAttempt ? { earlierAttempt: true as const } : {}),
+        }));
         return { tripId: r.tripId, tripNumber: r.tripNumber, vehicleReg: r.vehicleReg, generatedInvoices };
       }),
-    revokeFromTrip: (orderId: string, reason: string, _actorId: string) => write(async (b) => b.revokeFromTrip(orderId, reason)),
-    setVehicleYard: (vehicleId: string, yardId: string, reason: string, _actorId: string) => write(async (b) => b.setVehicleYard(vehicleId, yardId, reason)),
+    revokeFromTrip: (orderId: string, reason: string, _actorId: string) => write(TRIP_INVOICED, async (b) => b.revokeFromTrip(orderId, reason)),
+    setVehicleYard: (vehicleId: string, yardId: string, reason: string, _actorId: string) => write(VEHICLE_YARD, async (b) => b.setVehicleYard(vehicleId, yardId, reason)),
     // The supervisor's overrides on a trip on the road (dispatch:trip_override), each with a reason
     addStop: (tripId: string, body: AddStopBody, _actorId: string) =>
-      write(async (b) => {
+      write(TRIP_INVOICED, async (b) => {
         const r = await b.addStop(tripId, body);
-        return { tripNumber: r.tripNumber, orderNo: r.orderNo, stop: r.stop, invoiceNo: r.invoiceNo ?? null, ewbNo: r.ewbNo ?? null, irn: r.irn ?? null, reused: r.reused };
+        return { tripNumber: r.tripNumber, orderNo: r.orderNo, stop: r.stop, invoiceNo: r.invoiceNo ?? null, ewbNo: r.ewbNo ?? null, irn: r.irn ?? null, reused: r.reused, ewayBillTallyAlter: r.ewayBillTallyAlter ?? null };
       }),
-    moveStop: (orderId: string, toTripId: string, reason: string, _actorId: string) => write(async (b) => b.moveStop(orderId, toTripId, reason)),
-    removeStop: (orderId: string, reason: string, _actorId: string) => write(async (b) => b.removeStop(orderId, reason)),
+    moveStop: (orderId: string, toTripId: string, reason: string, _actorId: string) => write(TRIP_PAPERS, async (b) => b.moveStop(orderId, toTripId, reason)),
+    removeStop: (orderId: string, reason: string, _actorId: string) => write(TRIP_PAPERS, async (b) => b.removeStop(orderId, reason)),
   };
 }
 
@@ -67,6 +81,8 @@ export interface StopAdded {
   ewbNo: string | null;
   irn: string | null;
   reused: boolean;
+  /** 0.2.0 piece 13a: REQUESTED when the e-Way Bill's change waits for Tally (the sale's voucher altered next). */
+  ewayBillTallyAlter?: string | null;
 }
 
 export interface LogisticsActions {
@@ -75,12 +91,12 @@ export interface LogisticsActions {
   revokeFromTrip: (orderId: string, reason: string, actorId: string) => Promise<unknown>;
   setVehicleYard: (vehicleId: string, yardId: string, reason: string, actorId: string) => Promise<unknown>;
   addStop: (tripId: string, body: AddStopBody, actorId: string) => Promise<StopAdded>;
-  moveStop: (orderId: string, toTripId: string, reason: string, actorId: string) => Promise<{ orderNo: string; fromTrip: string; toTrip: string; stop: number; status: string }>;
+  moveStop: (orderId: string, toTripId: string, reason: string, actorId: string) => Promise<{ orderNo: string; fromTrip: string; toTrip: string; stop: number; status: string; ewayBillTallyAlter?: string | null }>;
   removeStop: (orderId: string, reason: string, actorId: string) => Promise<ApiRemoveStopResult>;
 }
 
 /** Trip and yard writes for the desk on screen. */
 export function useLogisticsActions(): LogisticsActions {
   const qc = useQueryClient();
-  return useMemo(() => liveActions(() => void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE })), [qc]);
+  return useMemo(() => liveActions(liveRefresh(qc)), [qc]);
 }

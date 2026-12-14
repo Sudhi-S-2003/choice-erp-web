@@ -20,3 +20,29 @@ export interface TransferView extends Omit<StockTransfer, 'lines'> {
   parkedAtYard: string | null;
   lines: TransferLineView[];
 }
+
+/**
+ * A transfer's e-Way Bill in words (0.2.0 D2-52, D5): compliance's real number and its state, or why there is none yet. Never a
+ * number of inventory's own: it mints none. `ready` is when the e-Way Bill PDF can be opened (a number, not cancelled).
+ */
+export function transferEwayWords(ewb: StockTransfer['ewayBill']): { text: string; tone: 'emerald' | 'amber' | 'rose' | 'slate'; ready: boolean } {
+  if (!ewb) return { text: 'e-Way Bill pending', tone: 'amber', ready: false };
+  const no = ewb.ewbNo ? groupNo(ewb.ewbNo) : null;
+  switch (ewb.status) {
+    case 'ACTIVE':
+      return { text: `e-Way Bill ${no}`, tone: 'emerald', ready: !!no };
+    case 'PART_A':
+      return { text: `e-Way Bill ${no} · Part B to enter`, tone: 'amber', ready: !!no };
+    case 'EXPIRED':
+      return { text: `e-Way Bill ${no} · expired`, tone: 'rose', ready: !!no };
+    case 'CANCELLED':
+      return { text: `e-Way Bill ${no ?? ''} cancelled`.replace('  ', ' '), tone: 'rose', ready: false };
+    case 'DEAD_LETTER':
+      return { text: 'e-Way Bill refused by the portal: the office looks into it', tone: 'rose', ready: false };
+    default:
+      // PENDING (compliance not answered yet) and PENDING_RETRY (the portal not answered yet)
+      return no ? { text: `e-Way Bill ${no}`, tone: 'emerald', ready: true } : { text: 'e-Way Bill pending', tone: 'amber', ready: false };
+  }
+}
+
+const groupNo = (n: string) => n.replace(/(\d{4})(?=\d)/g, '$1 ');

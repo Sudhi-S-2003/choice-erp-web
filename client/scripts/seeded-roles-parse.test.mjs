@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parseDefaultRolePermissions, renderSeededRolesModule } from './permissions-parse.mjs';
 
-const catalogue = ['order:create', 'order:read', 'staff:crew_view', 'admin:users:manage', 'tally_agent:jobs'].map((code) => ({ code }));
-const noRole = { externalOnly: ['tally_agent:jobs'], serviceOnly: [] };
+const catalogue = ['order:create', 'order:read', 'staff:crew_view', 'admin:users:manage', 'tally_connector:jobs'].map((code) => ({ code }));
+const noRole = { externalOnly: ['tally_connector:jobs'], serviceOnly: [] };
 
 const FIXTURE = `
 export const PERMISSIONS = { ADMIN_USERS_MANAGE: 'admin:users:manage', STAFF_CREW_VIEW: 'staff:crew_view' } as const;
@@ -37,7 +37,7 @@ describe('parseDefaultRolePermissions', () => {
   });
 
   it('refuses a code no role may hold', () => {
-    expect(() => parseDefaultRolePermissions(FIXTURE.replace("'order:create'", "'tally_agent:jobs'"), catalogue, noRole)).toThrow(/no role may hold/);
+    expect(() => parseDefaultRolePermissions(FIXTURE.replace("'order:create'", "'tally_connector:jobs'"), catalogue, noRole)).toThrow(/no role may hold/);
   });
 
   it('refuses a code listed twice in a role, and a role listed twice', () => {

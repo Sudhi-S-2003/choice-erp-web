@@ -1,21 +1,8 @@
-// Billing review fixes of 19 Nov 2026 on paper and in forms: the invoice's seller foot prints only what the book's profile
-// holds (B18), and the customer form asks before closing when any field changed (B19).
+// Billing review fixes of 19 Nov 2026 in forms: the customer form asks before closing when any field changed (B19). The
+// invoice foot test (B18) went with the web invoice sheet: the invoice is compliance's PDF since 0.2.0 D2-48.
 import { describe, expect, it } from 'vitest';
 import type { Customer } from '../../types';
 import { customerFormChanged, customerFormValues } from './CustomerMaster';
-import { sellerFootParts } from './shared';
-
-describe('the invoice foot (seller PAN and bank)', () => {
-  it('prints every part the profile holds', () => {
-    const parts = sellerFootParts({ pan: 'AACCC9988L', bankName: 'HDFC Bank', bankBranch: 'Chackai', bankAccount: '50200012345678', bankIfsc: 'HDFC0000043' });
-    expect(parts.map((p) => `${p.label} ${p.value}`)).toEqual(['PAN AACCC9988L', 'Bank: HDFC Bank, Chackai', 'A/c 50200012345678', 'IFSC HDFC0000043']);
-  });
-
-  it('prints nothing until the profile loads, never "Bank: ," with blanks', () => {
-    expect(sellerFootParts({ pan: '', bankName: '', bankBranch: '', bankAccount: '', bankIfsc: '' })).toEqual([]);
-    expect(sellerFootParts({ pan: '', bankName: 'HDFC Bank', bankBranch: '', bankAccount: '', bankIfsc: '' })).toEqual([{ label: 'Bank:', value: 'HDFC Bank' }]);
-  });
-});
 
 describe('the customer form’s unsaved-changes check', () => {
   const customer = {

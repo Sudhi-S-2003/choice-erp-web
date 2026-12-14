@@ -15,6 +15,7 @@ import { useTallyActions } from '../../../hooks/useTallyActions';
 import { formatINR } from '../../../lib/format';
 import { businessToday, formatBusinessDate, formatInstant } from '../../../lib/time';
 import { isRangeSet } from '../../../components/DateRangeField';
+import { confirmFinal, type FinalRequest } from '../../../store/confirm';
 import { askNote } from '../../../store/noteDialog';
 import { toast } from '../../../store/toast';
 import { CursorBar, FieldsTable, pageOf, Panel, Plain, SUMMARY, useCursorList } from './parts';
@@ -58,16 +59,20 @@ export function DifferenceCard({ d, canRun }: { d: TallyDifferenceView; canRun: 
     },
   );
   const busyOn = settle.isPending ? settle.variables?.choice : undefined;
+  // Deleted in Tally: what is shown is the voucher as it was, never as still there
+  const gone = d.kind === 'DELETED';
 
   const choose = async (choice: string, does: string) => {
-    if (choice === 'resend' || choice === 'bring-in') return settle.mutate({ id: d.id, choice }, { onSuccess: (r) => (r.warn ? toast.warning(r.text) : toast.success(r.text)) });
+    const review = differenceReview(d, choice, does);
+    if (choice === 'resend' || choice === 'bring-in')
+      return void confirmFinal({ ...review, send: () => settle.mutateAsync({ id: d.id, choice }, { onSuccess: (r) => (r.warn ? toast.warning(r.text) : toast.success(r.text)) }) });
     const ask =
       choice === 'accept'
         ? { title: 'Accept Tally’s version?', label: 'Why is Tally’s version accepted?', confirmLabel: 'Accept' }
         : choice === 'removed'
           ? { title: 'Removed in Tally?', label: 'Who removed it, and why?', confirmLabel: 'Removed' }
           : { title: 'Resolve with a note?', label: 'What was decided?', confirmLabel: 'Resolve' };
-    const note = await askNote({ ...ask, message: choice === 'removed' ? `${does} It is only recorded here: nothing is deleted in Tally from the app.` : does });
+    const note = await askNote({ ...ask, message: choice === 'removed' ? `${does} It is only recorded here: nothing is deleted in Tally from the app.` : does, review });
     if (note) settle.mutate({ id: d.id, choice, note }, { onSuccess: (r) => toast.success(r.text) });
   };
 
@@ -110,6 +115,8 @@ export function DifferenceCard({ d, canRun }: { d: TallyDifferenceView; canRun: 
           <FieldsTable rows={d.statutory} label="IRN and e-way bill in the app and in Tally" />
         </div>
       )}
+      {/* 18 Dec 2026: the two totals sat in two small headings far apart; the gap is said once, above both versions */}
+      {totalsGap(d) && <p className="mt-2 text-sm font-semibold text-amber-800">{totalsGap(d)}</p>}
       <div className={cx('mt-3 grid grid-cols-1 gap-4', d.appLines ? 'md:grid-cols-2' : '')}>
         {d.appLines && (
           <div className="min-w-0">
@@ -122,9 +129,9 @@ export function DifferenceCard({ d, canRun }: { d: TallyDifferenceView; canRun: 
         )}
         <div className="min-w-0">
           <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Tally version{d.open ? '' : ' when found'}
+            {gone ? 'Last seen in Tally' : `Tally version${d.open ? '' : ' when found'}`}
             {d.tallyTotal != null && ` · ${formatINR(d.tallyTotal)}`}
-            {d.tallyReadAt && <span className="font-medium normal-case tracking-normal"> · read {formatInstant(d.tallyReadAt)}</span>}
+            {d.tallyReadAt && !gone && <span className="font-medium normal-case tracking-normal"> · read {formatInstant(d.tallyReadAt)}</span>}
           </div>
           {d.tallyLines.length ? <Plain rows={d.tallyLines} /> : <p className="text-sm text-slate-500">Tally does not hold it.</p>}
         </div>
@@ -224,4 +231,31 @@ export function DifferencesPanel({ canRun }: { canRun: boolean }) {
       </ResultsRegion>
     </Panel>
   );
+}
+
+/**
+ * The review before a difference is settled (D2-50): the document, the party, both totals and what the choice does. Only a
+ * re-send goes to Tally; the others change the app's record only (a bring-in marks the entry as already in Tally).
+ */
+/** The two versions' totals compared in words, when both are known and not equal: "The app ₹304.00, Tally ₹293.79: ₹10.21 apart." */
+export function totalsGap(d: Pick<TallyDifferenceView, 'appTotal' | 'tallyTotal' | 'appLines' | 'kind'>): string | null {
+  if (d.kind === 'DELETED' || !d.appLines || d.appTotal == null || d.tallyTotal == null) return null;
+  const apart = Math.round(Math.abs(d.appTotal - d.tallyTotal) * 100) / 100;
+  if (apart === 0) return null;
+  return `The app ${formatINR(d.appTotal)}, Tally ${formatINR(d.tallyTotal)}: ${formatINR(apart)} apart.`;
+}
+
+export function differenceReview(d: Pick<TallyDifferenceView, 'kind' | 'docNo' | 'number' | 'voucherType' | 'party' | 'appTotal' | 'tallyTotal'>, choice: string, does: string): FinalRequest {
+  return {
+    title: `${CHOICE_LABEL[choice] ?? choice}?`,
+    document: [d.voucherType, d.docNo ?? d.number ?? 'No number in Tally'].filter(Boolean).join(' '),
+    party: d.party ?? undefined,
+    figures: [
+      ...(d.appTotal != null ? [{ label: 'In the app', value: formatINR(d.appTotal) }] : []),
+      ...(d.tallyTotal != null ? [{ label: 'In Tally', value: d.kind === 'DELETED' ? 'No longer there' : formatINR(d.tallyTotal) }] : []),
+      { label: 'Does', value: does },
+    ],
+    tally: choice === 'resend',
+    confirmLabel: CHOICE_LABEL[choice] ?? choice,
+  };
 }

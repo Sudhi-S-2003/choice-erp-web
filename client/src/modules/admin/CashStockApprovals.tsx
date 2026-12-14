@@ -1,7 +1,7 @@
 // A4: the supervisor's queue for credit notes above the limit and cash refunds, petty cash above the limit, and manual stock documents
 // (adjustments, write-offs, releases), plus goods credited but not received. The MD reads it, and every stock document shows on their dashboard.
 // The waiting notes and documents are asked of the server by status, a page at a time, so none hides behind the newest 100.
-import { AlertTriangle, CheckCircle2, ClipboardCheck, ShieldAlert, XCircle } from 'lucide-react';
+import { CheckCircle2, ClipboardCheck, ShieldAlert, XCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { LoadFailed, Notice } from '../../components/messages';
 import { Badge, Button, EmptyState, PageHeader, Pagination, SectionTitle } from '../../components/ui';
@@ -13,11 +13,16 @@ import { useStockDocPage } from '../../hooks/useSupervisorPages';
 import { formatINR, formatQty, countText } from '../../lib/format';
 import { formatInstant } from '../../lib/time';
 import { useAdminActions } from '../../hooks/useAdminActions';
+import type { FinalReview } from '../../store/confirm';
 import { askNote } from '../../store/noteDialog';
+import { creditNoteApprovalReview, pettyApprovalReview, stockDocApprovalReview } from '../inventory/finalReviewsStock';
 import { toast } from '../../store/toast';
-import { CreditNoteLines } from '../billing/CreditNotes';
-import { QUEUE_PAGE_SIZES, queueRead, useQueuePage } from './queue';
+import { CreditNoteLinesOnDemand, NotReceivedLines } from '../billing/CreditNotes';
+import { QUEUE_PAGE_SIZES, queueRead } from './queue';
+import { useServerList } from '../../hooks/useServerList';
 import { batchLabel } from '../../domain/inventory';
+import { DocNo } from '../../components/DocNo';
+import { docNoText, namedDoc, numberOr } from '../../lib/docNo';
 
 /** A decision on its way: which card it is for, so only that card's button spins. */
 interface Pending {
@@ -39,6 +44,7 @@ function Decide({
   locked,
   approveHint,
   rejectHint,
+  review,
 }: {
   what: string;
   onApprove: (note: string) => void;
@@ -48,6 +54,8 @@ function Decide({
   locked: boolean;
   approveHint: string;
   rejectHint: string;
+  /** D2-50: what the approval posts to Tally, shown above the optional note (Enter in it moves to Cancel, never approves). */
+  review: FinalReview;
 }) {
   return (
     <div className="mt-4 flex justify-end gap-2">
@@ -72,7 +80,7 @@ function Decide({
         busy={approving}
         busyLabel="Approving…"
         onClick={async () => {
-          const note = await askNote({ title: `Approve ${what}?`, message: approveHint, label: 'Approval note', required: false, confirmLabel: 'Approve', tone: 'success' });
+          const note = await askNote({ title: `Approve ${what}?`, message: approveHint, label: 'Approval note', required: false, confirmLabel: 'Approve', tone: 'success', review });
           if (note !== null) onApprove(note);
         }}
       >
@@ -92,23 +100,26 @@ export default function CashStockApprovals() {
   const acksFlags = decidesNotes && actor.can(DESK_ACCESS.returnFlagAck);
   const decidesDocs = actor.can(DESK_ACCESS.stockDocDecide);
   const decidesPetty = actor.can(DESK_ACCESS.pettyDecide);
-  const notePage = useQueuePage();
-  const docPage = useQueuePage();
-  const flagPage = useQueuePage();
-  const notesQuery = useCreditNotePage({ page: notePage.page, limit: notePage.size, status: 'AWAITING_APPROVAL' });
-  const docsQuery = useStockDocPage({ page: docPage.page, limit: docPage.size, status: 'AWAITING_APPROVAL', actorId: actor.id });
+  const noteList = useServerList({ filters: {}, sorts: ['createdAt'] as const, sort: { by: 'createdAt', order: 'desc' }, prefix: 'notes', pageSizes: QUEUE_PAGE_SIZES, defaultSize: QUEUE_PAGE_SIZES[0] });
+  // The stock documents page by cursor with their own keys in the address (?docs.cursor=, ?docs.size=), newest first
+  const docList = useServerList({ filters: {}, sorts: ['createdAt'] as const, sort: { by: 'createdAt', order: 'desc' }, prefix: 'docs', pageSizes: QUEUE_PAGE_SIZES, defaultSize: QUEUE_PAGE_SIZES[0] });
+  const flagList = useServerList({ filters: {}, sorts: ['createdAt'] as const, sort: { by: 'createdAt', order: 'desc' }, prefix: 'flags', pageSizes: QUEUE_PAGE_SIZES, defaultSize: QUEUE_PAGE_SIZES[0] });
+  const notesQuery = useCreditNotePage({ ...noteList.query, status: 'AWAITING_APPROVAL' });
+  const docsQuery = useStockDocPage({ ...docList.query, status: 'AWAITING_APPROVAL', actorId: actor.id });
   // A1: goods credited but neither received nor acknowledged, filtered and paged on the server (flag=OPEN)
-  const flagQuery = useCreditNotePage({ page: flagPage.page, limit: flagPage.size, flag: 'OPEN' });
+  const flagQuery = useCreditNotePage({ ...flagList.query, flag: 'OPEN' });
   const cashQuery = useOfficeCash();
   const cash = cashQuery.data;
   const waitingNotes = notesQuery.data?.rows ?? [];
-  const notesTotal = notesQuery.data?.total ?? 0;
+  const notesCount = noteList.count(notesQuery.data);
   const flags = flagQuery.data?.rows ?? [];
-  const flagsTotal = flagQuery.data?.total ?? 0;
+  const flagsCount = flagList.count(flagQuery.data);
+  // Shown while a flag waits, or on a later page of them (a cursor page counts nothing)
+  const flagsShown = flags.length > 0 || !!flagList.cursor;
   // An older receivables service does not know the flag filter yet
   const flagsUnsupported = flagQuery.data?.unsupported === true;
   const waitingDocs = docsQuery.data?.rows ?? [];
-  const docsTotal = docsQuery.data?.total ?? 0;
+  const docsCount = docList.count(docsQuery.data);
   const petty = cash?.pettyWaiting ?? [];
 
   const approveNote = useAction(({ id, note }: { id: string; note: string }) => admin.approveCreditNote(id, note, actor.id));
@@ -124,9 +135,9 @@ export default function CashStockApprovals() {
       <PageHeader eyebrow="Supervisor" title="Cash & stock approvals" subtitle="Credit notes above the limit and cash refunds, petty cash above the limit, and every manual stock adjustment, write-off and release." />
 
       <section>
-        <SectionTitle>Credit notes{notesQuery.data ? ` · ${countText(notesTotal, notesQuery.data?.capped)}` : ''}</SectionTitle>
+        <SectionTitle>Credit notes{notesCount.total !== null ? ` · ${countText(notesCount.total, notesCount.capped)}` : ''}</SectionTitle>
         {queueRead(notesQuery, 'the credit notes waiting') ??
-          (notesTotal === 0 ? (
+          (waitingNotes.length === 0 && !noteList.cursor ? (
             <EmptyState icon={<ClipboardCheck className="h-7 w-7" />} title="No credit note is waiting" />
           ) : (
             <div className="space-y-3">
@@ -155,7 +166,7 @@ export default function CashStockApprovals() {
                       </div>
                     </div>
                     <div className="mt-3">
-                      <CreditNoteLines note={n} />
+                      <CreditNoteLinesOnDemand note={n} />
                     </div>
                     {decidesNotes && (
                       <Decide
@@ -165,14 +176,15 @@ export default function CashStockApprovals() {
                         locked={approveNote.isPending || rejectNote.isPending}
                         approveHint={n.refundCash ? 'It takes its number and IRN, and the cash goes back from office cash.' : 'It takes its number and IRN, and the credit reaches the customer.'}
                         rejectHint="No number, no credit and no stock movement."
-                        onApprove={(note) => approveNote.mutate({ id: n.id, note }, { onSuccess: (r) => toast.success(r.cnNo ? `Credit note ${r.cnNo} issued to ${n.customer.name}.` : `Credit note for ${n.customer.name} approved.`) })}
+                        review={creditNoteApprovalReview({ customer: n.customer.name, kindLabel: n.kindLabel, invoiceNo: n.invoiceNo, total: n.total, refundCash: Boolean(n.refundCash) })}
+                        onApprove={(note) => approveNote.mutate({ id: n.id, note }, { onSuccess: (r) => toast.success(r.cnNo ? `Credit note ${r.cnNo} issued to ${n.customer.name}.` : `Credit note for ${n.customer.name} approved; its number comes from Tally.`) })}
                         onReject={(note) => rejectNote.mutate({ id: n.id, note }, { onSuccess: () => toast.warning(`Credit note for ${n.customer.name} rejected; no credit given.`) })}
                       />
                     )}
                   </div>
                 ))}
               </div>
-              <Pagination page={notePage.page} pageSize={notePage.size} total={notesTotal} more={notesQuery.data?.capped} onPageChange={notePage.setPage} onPageSizeChange={notePage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={notesQuery.isFetching} noun="credit notes" keyboard={false} />
+              <Pagination {...noteList.bar(notesQuery.data, notesQuery.isFetching)} noun="credit notes" keyboard={false} />
             </div>
           ))}
       </section>
@@ -189,26 +201,18 @@ export default function CashStockApprovals() {
           <Notice>This list comes with the next update of the receivables service. Until then open such a note from the credit notes register.</Notice>
         </section>
       )}
-      {flagsTotal > 0 && (
+      {flagsShown && (
         <section>
-          <SectionTitle>Goods credited but not received · {countText(flagsTotal, flagQuery.data?.capped)}</SectionTitle>
+          <SectionTitle>Goods credited but not received{flagsCount.total !== null ? ` · ${countText(flagsCount.total, flagsCount.capped)}` : ''}</SectionTitle>
           <div className="space-y-3">
           <div className="grid gap-4 lg:grid-cols-2">
             {flags.map((n) => (
               <div key={n.id} className="card tint-alert p-5">
                 <button type="button" onClick={() => navigate(`/billing/credit-notes?note=${n.id}`)} className="font-mono text-sm font-semibold text-brand-700 hover:underline">
-                  {n.cnNo}
+                  {docNoText(n.cnNo)}
                 </button>
                 <div className="font-medium text-slate-900">{n.customer.name}</div>
-                <ul className="mt-2 space-y-1 text-sm text-rose-800">
-                  {n.lines
-                    .filter((l) => (l.notReceivedQty ?? 0) > 0)
-                    .map((l) => (
-                      <li key={l.id} className="flex gap-1.5">
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {l.notReceivedQty} {l.item.primaryUom} {l.item.name} not received, signed off by {n.inspectedByName}
-                      </li>
-                    ))}
-                </ul>
+                <NotReceivedLines note={n} />
                 {acksFlags && n.inspection && (
                   <div className="mt-3 flex justify-end">
                     <Button
@@ -218,8 +222,8 @@ export default function CashStockApprovals() {
                       busy={pendingFor(ack, n.inspection!.id)}
                       busyLabel="Saving…"
                       onClick={async () => {
-                        const note = await askNote({ title: `Goods not received on ${n.cnNo}`, message: 'The credit stands. Note what was done about the goods.', label: 'What was done?', confirmLabel: 'Acknowledge', tone: 'warning' });
-                        if (note) ack.mutate({ id: n.inspection!.id, note }, { onSuccess: () => toast.success(`${n.cnNo}: goods not received acknowledged.`) });
+                        const note = await askNote({ title: `Goods not received on ${numberOr(n.cnNo, 'the credit note')}`, message: 'The credit stands. Note what was done about the goods.', label: 'What was done?', confirmLabel: 'Acknowledge', tone: 'warning' });
+                        if (note) ack.mutate({ id: n.inspection!.id, note }, { onSuccess: () => toast.success(`${numberOr(n.cnNo, 'Credit note')}: goods not received acknowledged.`) });
                       }}
                     >
                       <ShieldAlert className="h-4 w-4" /> Acknowledge
@@ -229,15 +233,15 @@ export default function CashStockApprovals() {
               </div>
             ))}
           </div>
-          <Pagination page={flagPage.page} pageSize={flagPage.size} total={flagsTotal} more={flagQuery.data?.capped} onPageChange={flagPage.setPage} onPageSizeChange={flagPage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={flagQuery.isFetching} noun="credit notes" keyboard={false} />
+          <Pagination {...flagList.bar(flagQuery.data, flagQuery.isFetching)} noun="credit notes" keyboard={false} />
           </div>
         </section>
       )}
 
       <section>
-        <SectionTitle>Stock adjustments, write-offs & releases{docsQuery.data ? ` · ${countText(docsTotal, docsQuery.data?.capped)}` : ''}</SectionTitle>
+        <SectionTitle>Stock adjustments, write-offs & releases{docsCount.total !== null ? ` · ${countText(docsCount.total, docsCount.capped)}` : ''}</SectionTitle>
         {queueRead(docsQuery, 'the stock documents waiting') ??
-          (docsTotal === 0 ? (
+          (waitingDocs.length === 0 && !docList.cursor ? (
             <EmptyState icon={<ClipboardCheck className="h-7 w-7" />} title="No stock document is waiting" />
           ) : (
             <div className="space-y-3">
@@ -246,7 +250,7 @@ export default function CashStockApprovals() {
                   <div key={d.id} className="card tint-alert p-5">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="font-mono text-sm font-semibold">{d.docNo}</div>
+                        <div className="text-sm font-semibold"><DocNo no={d.docNo} origin={d.origin} /></div>
                         <div className="font-medium text-slate-900">{d.kindLabel}</div>
                         <div className="text-xs text-slate-500">
                           {d.godownName} · raised by {d.createdByName} · {formatInstant(d.createdAt)}
@@ -277,20 +281,21 @@ export default function CashStockApprovals() {
                     </ul>
                     {decidesDocs && (
                       <Decide
-                        what={d.docNo}
+                        what={d.docNo ?? d.kindLabel}
                         approving={pendingFor(approveDoc, d.id)}
                         rejecting={pendingFor(rejectDoc, d.id)}
                         locked={approveDoc.isPending || rejectDoc.isPending}
                         approveHint="Stock moves now, and it shows on the MD dashboard."
                         rejectHint="Stock stays as it is."
-                        onApprove={(note) => approveDoc.mutate({ id: d.id, note }, { onSuccess: (r) => toast.success(`${r.docNo} posted.`) })}
-                        onReject={(note) => rejectDoc.mutate({ id: d.id, note }, { onSuccess: (r) => toast.warning(`${r.docNo} rejected; stock unchanged.`) })}
+                        review={stockDocApprovalReview({ ...d, lines: d.lines.map((l) => ({ itemName: l.itemName, batch: batchLabel(l), qty: l.qty, precision: l.precision, uom: l.uom, adjustment: d.kind === 'ADJUSTMENT' })) })}
+                        onApprove={(note) => approveDoc.mutate({ id: d.id, note }, { onSuccess: (r) => toast.success(`${namedDoc(d.kindLabel, r.docNo ?? d.docNo)} posted.`) })}
+                        onReject={(note) => rejectDoc.mutate({ id: d.id, note }, { onSuccess: (r) => toast.warning(`${namedDoc(d.kindLabel, r.docNo ?? d.docNo)} rejected; stock unchanged.`) })}
                       />
                     )}
                   </div>
                 ))}
               </div>
-              <Pagination page={docPage.page} pageSize={docPage.size} total={docsTotal} more={docsQuery.data?.capped} onPageChange={docPage.setPage} onPageSizeChange={docPage.setSize} pageSizeOptions={QUEUE_PAGE_SIZES} loading={docsQuery.isFetching} noun="stock documents" keyboard={false} />
+              <Pagination {...docList.bar(docsQuery.data, docsQuery.isFetching)} noun="stock documents" keyboard={false} />
             </div>
           ))}
       </section>
@@ -306,7 +311,7 @@ export default function CashStockApprovals() {
                 <div key={v.id} className="card tint-cash p-5">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="font-mono text-sm font-semibold">{v.voucherNo}</div>
+                      <div className="text-sm font-semibold"><DocNo no={v.voucherNo} origin={v.origin} /></div>
                       <div className="font-medium text-slate-900">{v.head.name}</div>
                       <div className="text-xs text-slate-500">
                         Paid to {v.paidTo} · raised by {v.createdByName} · {formatInstant(v.createdAt)}
@@ -320,14 +325,15 @@ export default function CashStockApprovals() {
                   </div>
                   {decidesPetty && (
                     <Decide
-                      what={v.voucherNo}
+                      what={v.voucherNo ?? 'Petty cash voucher'}
                       approving={pendingFor(approvePetty, v.id)}
                       rejecting={pendingFor(rejectPetty, v.id)}
                       locked={approvePetty.isPending || rejectPetty.isPending}
                       approveHint="The cash is paid from office cash."
                       rejectHint="No cash is paid."
-                      onApprove={(note) => approvePetty.mutate({ id: v.id, note }, { onSuccess: (r) => toast.success(`${r.voucherNo} paid.`) })}
-                      onReject={(note) => rejectPetty.mutate({ id: v.id, note }, { onSuccess: (r) => toast.warning(`${r.voucherNo} rejected.`) })}
+                      review={pettyApprovalReview({ voucherNo: v.voucherNo, head: v.head.name, paidTo: v.paidTo, amount: v.amount })}
+                      onApprove={(note) => approvePetty.mutate({ id: v.id, note }, { onSuccess: (r) => toast.success(`${namedDoc('Petty cash', r.voucherNo ?? v.voucherNo)} paid.`) })}
+                      onReject={(note) => rejectPetty.mutate({ id: v.id, note }, { onSuccess: (r) => toast.warning(`${namedDoc('Petty cash', r.voucherNo ?? v.voucherNo)} rejected.`) })}
                     />
                   )}
                 </div>

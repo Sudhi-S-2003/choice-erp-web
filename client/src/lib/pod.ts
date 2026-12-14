@@ -57,8 +57,11 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-/** Downscales a camera photo to ≤1024px, burns in the timestamp/GPS strip, returns a JPEG data URL. */
-export const processPodPhoto = (file: File, invoiceNo: string | null, geo: string | null) => processPhoto(file, `POD ${invoiceNo ?? ''}`, geo);
+/**
+ * Downscales a camera photo to ≤1024px, burns in the timestamp/GPS strip, returns a JPEG data URL. The strip names the stop by
+ * `ref`: its invoice number, or its order number while the invoice's number has not come from Tally (0.2.0 step 4-5).
+ */
+export const processPodPhoto = (file: File, ref: string | null, geo: string | null) => processPhoto(file, ref?.trim() ? `POD ${ref.trim()}` : 'POD', geo);
 
 /** C1: the driver's cheque photo, with the same compression and stamp as the POD. */
 export const processChequePhoto = (file: File, chequeNo: string, geo: string | null) => processPhoto(file, `CHEQUE ${chequeNo}`, geo);

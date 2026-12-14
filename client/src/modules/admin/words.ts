@@ -27,7 +27,58 @@ const WORDS: Record<string, string> = {
   ROLE_WILDCARD_LOCKED: "The supervisor's role holds every permission and can't be changed.",
   INVALID_PERMISSION_CODES: 'Some of those permissions no longer exist, or no role may hold them. Reload and choose again.',
   AUTH_INVALID_CREDENTIALS: 'Your current password is wrong.',
+  // 0.2.0 part 8: the staff record (phone, e-mail, staff number, contact via) and employment
+  INVALID_PHONE: 'Enter a 10-digit mobile number starting 6 to 9 (+91 or 0 in front is fine), or leave it empty.',
+  PHONE_TAKEN: 'That phone number is already on another staff member.',
+  EMPLOYEE_CODE_TAKEN: 'That staff number is already on another staff member.',
+  EMAIL_REQUIRED: 'An e-mailed code needs an e-mail address. Add one, or untick the e-mail and use a temporary password.',
+  NO_EMAIL: 'This person has no e-mail address. Reset with a temporary password instead.',
+  CONTACT_IS_SELF: 'A person cannot be their own contact. Choose a colleague.',
+  CONTACT_NOT_FOUND: 'That contact is not a staff member any more. Choose another colleague.',
+  CONTACT_HAS_LEFT: 'That colleague has left the company. Choose a colleague who works here.',
+  DESIGNATION_INACTIVE: 'That designation is no longer in use. Choose another, or bring it back on the Designations screen.',
+  INVALID_JOINING_DATE: 'The joining date is not a real day, or too far ahead.',
+  LEAVING_BLOCKED: 'This person still drives a trip on the road or holds cash not handed over. Finish or hand it over first.',
+  ALREADY_LEFT: 'This person has already left. Reload the page.',
+  JOINED_ON_REQUIRED: 'Give the joining date too: none is recorded for this person.',
+  LEFT_ON_FUTURE: 'The last working day cannot be after today.',
+  LEFT_BEFORE_JOINED: 'The last working day cannot be before the joining date.',
+  LEAVING_REASON_INACTIVE: 'That reason is no longer in use. Choose another, or bring it back on the Leaving reasons screen.',
+  NOT_LEFT: 'This person works here: there is nothing to rejoin. Reload the page.',
+  EMPLOYMENT_OVERLAP: 'The rejoining date must be after the last working day of the earlier period.',
+  EMPLOYMENT_RECORDED: 'A joining date is already recorded. Correct it in the employment history instead.',
+  PERIOD_OPEN: 'This period has not ended: record a leaving instead of a leaving date.',
+  STAFF_LEFT: 'This person has left the company. Record their rejoining first, then enable the account.',
+  DESIGNATION_TAKEN: 'A designation with that name already exists.',
+  LEAVING_REASON_TAKEN: 'A leaving reason with that name already exists.',
+  DESIGNATION_IN_USE: 'Someone holds this designation, so it cannot be deleted. Deactivate it instead.',
+  LEAVING_REASON_IN_USE: 'A recorded leaving names this reason, so it cannot be deleted. Deactivate it instead.',
+  VERSION_CONFLICT: 'Someone changed this just now. The list is read again: check it and try once more.',
+  NAME_REQUIRED: 'Give it a name with at least one letter or digit.',
 };
+
+/** The refusals shown on a field of the staff forms, by the field they belong to. */
+export const FIELD_OF_CODE: Readonly<Record<string, 'phone' | 'email' | 'employeeCode' | 'username' | 'contactVia' | 'designation' | 'joinedOn'>> = {
+  INVALID_PHONE: 'phone',
+  PHONE_TAKEN: 'phone',
+  EMAIL_TAKEN: 'email',
+  EMAIL_REQUIRED: 'email',
+  EMPLOYEE_CODE_TAKEN: 'employeeCode',
+  USERNAME_TAKEN: 'username',
+  CONTACT_IS_SELF: 'contactVia',
+  CONTACT_NOT_FOUND: 'contactVia',
+  CONTACT_HAS_LEFT: 'contactVia',
+  DESIGNATION_INACTIVE: 'designation',
+  INVALID_JOINING_DATE: 'joinedOn',
+};
+
+/** A refusal's words for the field it belongs to; undefined when it belongs to another field or to the form as a whole. */
+export function fieldProblem(err: unknown, field: (typeof FIELD_OF_CODE)[string]): string | undefined {
+  return isApiError(err) && FIELD_OF_CODE[err.code] === field ? staffWords(err) : undefined;
+}
+
+/** A refusal that belongs to no field: for the box under the form. */
+export const formProblem = <E,>(err: E): E | null => (err && !(isApiError(err) && FIELD_OF_CODE[err.code]) ? err : null);
 
 /** A sentence for a refusal from the staff and role routes. */
 export function staffWords(err: unknown): string {

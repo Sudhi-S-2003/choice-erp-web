@@ -62,6 +62,8 @@ export interface ProductRequestView {
   requestNo: string;
   status: ProductRequestStatus;
   name: string;
+  /** The unit of the list it was asked for in; null from an older service. */
+  unitId: string | null;
   primaryUom: string;
   uomPrecision: number;
   gstRate: number;
@@ -267,6 +269,7 @@ export const toProductRequest = (r: ApiProductRequest): ProductRequestView => ({
   requestNo: r.requestNo,
   status: r.status,
   name: r.name,
+  unitId: r.unitId ?? null,
   primaryUom: r.primaryUom,
   uomPrecision: r.uomPrecision,
   gstRate: r.gstRate,

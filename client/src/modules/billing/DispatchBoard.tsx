@@ -1,17 +1,20 @@
 // Screen B.3: Dispatch Assignment & Consolidated Manifest (prd-requirements.md §2, frontend-ui-spec.md §4.3)
 // C1: assign → security load check (security app) → release. Documents are minted only at release.
 import { useQueryClient } from '@tanstack/react-query';
-import { FileText, PackageCheck, Printer, QrCode, ShieldCheck, Truck, Undo2, Zap } from 'lucide-react';
+import { CalendarClock, FileText, PackageCheck, QrCode, ShieldCheck, Truck, Undo2, Zap } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { freightWithGst } from '../../lib/calc';
 import { andList, countOf, shortName } from '../../lib/format';
 import { Badge, Button, EmptyState, Modal, NumberInput, PageHeader, PriorityBadge, SkeletonRows, StatusBadge, TripBadge, cx, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
 import { SkeletonTable } from '../../components/LoadingStates';
 import { moreMatches, SearchSelect } from '../../components/SearchSelect';
 import { Pagination } from '../../components/Pagination';
 import { DESK_ACCESS } from '../../auth/deskAccess';
-import { LoadFailed } from '../../components/messages';
+import { LoadFailed, Notice } from '../../components/messages';
+import { DocumentPdfView } from '../../components/DocumentPdfView';
+import { manifestDoc } from '../../lib/documentRefs';
 import { useActor } from '../../hooks/useActor';
-import { LIVE, useAction, useDispatchStaging, useFleet, useTrips } from '../../hooks/useApi';
+import { LIVE, useAction, useDispatchStaging, useFleet, useTrip, useTripBoard } from '../../hooks/useApi';
 import { usePager } from '../../hooks/usePager';
 import { useLogisticsActions } from '../../hooks/useLogisticsActions';
 import { formatINR, formatQty } from '../../lib/format';
@@ -19,19 +22,25 @@ import { businessToday, formatBusinessDate } from '../../lib/time';
 import { unitsSummary } from '../../lib/units';
 import type { OrderView, TripView } from '../../domain/views';
 import { toast } from '../../store/toast';
-import { TripDocuments } from '../documents/Downloads';
-import { ManifestSheet } from '../documents/Sheets';
+import { TripDocuments } from '../documents/TripDocuments';
 import { askNote } from '../../store/noteDialog';
-import { confirm } from '../../store/confirm';
+import { confirm, confirmFinal } from '../../store/confirm';
+import { tripReleaseReview } from './cashReviews';
+import { expiredPapersQuestion, papersOut } from './dispatchQuestions';
 import { PAPER_LABEL, type PaperKind } from '../../api/vehicles';
 import { TripsOnRoad } from './TripOverrides';
 import { StopOrderButton } from './StopOrder';
-import { ManifestPdfButton } from './ManifestPdf';
-import { tripDocumentCounts } from '../../api/logisticsViews';
+import { boardLoad, tripDocumentCounts, type TripBoardView } from '../../api/logisticsViews';
 import { useStagingBays } from '../../hooks/useYards';
+import { DocNo } from '../../components/DocNo';
+import { HistoryPanel } from '../../components/HistoryPanel';
+import { docNoText, isInvoiced } from '../../lib/docNo';
+import { EwayBillDialog, useRouteCan } from '../documents/StatutoryDialogs';
+import { expiredOnStops, extendWords, keptInvoices, keptInvoiceWords, releasedWords, releaseHeldWords, revokeRefusalWords, revokeWords, tripReleaseWords } from '../../domain/tripRelease';
 
 /** "Pollution (PUC) and Insurance": the vehicle's papers that have run out, in words. */
-const papersOut = (papers: readonly { kind: string }[]) => andList(papers.map((p) => PAPER_LABEL[p.kind as PaperKind] ?? p.kind));
+
+const NO_TRIPS: TripBoardView[] = [];
 
 interface Selection {
   priority: string;
@@ -42,7 +51,10 @@ export default function DispatchBoard() {
   const actor = useActor();
   const { data: staging = [], isLoading: stagingLoading, error: stagingError, refetch: refetchStaging } = useDispatchStaging();
   const { data: fleet } = useFleet();
-  const { data: trips = [], isLoading: tripsLoading, error: tripsError, refetch: refetchTrips } = useTrips();
+  // One read for the whole board (0.2.0 A6): the open trips with their stops summarised and the last closed ones; a trip's lines
+  // and documents are read when its manifest is opened (useTrip below)
+  const { data: board, isLoading: tripsLoading, error: tripsError, refetch: refetchTrips } = useTripBoard();
+  const trips = board?.trips ?? NO_TRIPS;
   // Each write shows to those its route lets through (POST /dispatch/trips)
   const canAssign = actor.can(DESK_ACCESS.tripAssign);
   // The loading bay: trips still loading or load-checked (billing reads them from the trips list, not the gate's queue)
@@ -62,6 +74,8 @@ export default function DispatchBoard() {
   const [routeName, setRouteName] = useState('');
   const [routeTouched, setRouteTouched] = useState(false);
   const [manifestTrip, setManifestTrip] = useState<string | null>(null);
+  // The trip whose manifest is open, read whole (its lines, documents and e-Way Bill states): only that one
+  const { data: manifest } = useTrip(manifestTrip ?? undefined);
 
   const chosen = staging.filter((o) => selected[o.id]).sort((a, b) => Number(selected[a.id].priority) - Number(selected[b.id].priority));
 
@@ -82,7 +96,7 @@ export default function DispatchBoard() {
   const priorities = chosen.map((o) => Number(selected[o.id].priority));
   const priorityError = priorities.some((p) => !Number.isInteger(p) || p < 1) ? 'Priorities must be whole numbers from 1.' : new Set(priorities).size !== priorities.length ? 'Each stop needs a unique priority.' : null;
   const vehicle = fleet?.vehicles.find((v) => v.id === vehicleId);
-  const collectable = chosen.reduce((s, o) => s + (o.paymentMode === 'CREDIT' ? 0 : o.status === 'RETURNED_TO_DEPOT' ? o.collectable : o.grandTotal + (Number(selected[o.id].extraCharges) || 0)), 0);
+  const collectable = chosen.reduce((s, o) => s + (o.paymentMode === 'CREDIT' ? 0 : o.status === 'RETURNED_TO_DEPOT' ? o.collectable : o.grandTotal + freightWithGst(Number(selected[o.id].extraCharges) || 0, o.isInterState)), 0);
   // D: orders returned to the depot are already invoiced; they keep their documents (only Part B changes).
   const fresh = chosen.filter((o) => o.status !== 'RETURNED_TO_DEPOT');
 
@@ -101,14 +115,10 @@ export default function DispatchBoard() {
   );
 
   const generate = async () => {
-    // Papers that have run out do not stop the trip (the road is the driver's and the owner's call), but nobody assigns one unasked
+    // Papers that have run out do not stop the trip (the road is the driver's and the owner's call), but nobody assigns one unasked:
+    // a danger question, Cancel focused (0.2.0 9d)
     if (vehicle && vehicle.expiredPapers.length > 0) {
-      const ok = await confirm({
-        title: `Send the trip on ${vehicle.regNumber}?`,
-        message: `Its ${papersOut(vehicle.expiredPapers)} ran out. On the road without ${vehicle.expiredPapers.length === 1 ? 'it' : 'them'} the vehicle can be stopped and fined.`,
-        confirmLabel: 'Assign anyway',
-        tone: 'warning',
-      });
+      const ok = await confirm(expiredPapersQuestion(vehicle));
       if (!ok) return;
     }
     create.mutate(undefined, {
@@ -175,7 +185,7 @@ export default function DispatchBoard() {
                         <PriorityBadge priority={o.priority} />
                         {o.status === 'RETURNED_TO_DEPOT' && (
                           <Badge tone="amber">
-                            Returned to depot · {o.invoiceNo}
+                            Returned to depot · {docNoText(o.invoiceNo)}
                           </Badge>
                         )}
                         <Badge tone={o.paymentMode === 'CREDIT' ? 'blue' : 'amber'}>{o.paymentMode === 'CREDIT' ? 'Credit' : `COD ${o.paymentMode}`}</Badge>
@@ -201,7 +211,7 @@ export default function DispatchBoard() {
                         </label>
                         {o.status !== 'RETURNED_TO_DEPOT' && (
                         <label className="text-xs text-slate-500">
-                          Freight ₹
+                          Freight ₹ (+18% GST)
                           <NumberInput
                             min={0}
                             className="ml-1 inline-block w-20 text-right"
@@ -395,6 +405,11 @@ export default function DispatchBoard() {
           <h2 className="text-sm font-semibold text-slate-900">Trips</h2>
           {!tripsLoading && trips.length > 0 && <span className="text-xs text-slate-500">{countOf(trips.length, 'trip')}, open ones and the latest closed</span>}
         </div>
+        {board?.truncated && (
+          <p role="status" className="mb-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">
+            More trips are open than this board holds (the newest 200 show). Close or release the older ones to see the rest.
+          </p>
+        )}
         {tripsLoading ? (
           <SkeletonTable columns={7} rows={5} widths={[1.2, 1.8, 1.8, 1.2, 1, 0.9, 1.1]} label="Loading trips…" />
         ) : tripsError && trips.length === 0 ? (
@@ -421,7 +436,7 @@ export default function DispatchBoard() {
                 <div className="break-words text-xs text-slate-500">{t.routeName}</div>
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-slate-600">
-                    {t.orders.filter((o) => o.status === 'DELIVERED').length}/{t.orders.length} delivered{t.totalDistance != null ? ` · ${t.totalDistance} km` : ''}
+                    {t.orders.filter((o) => o.status === 'DELIVERED').length}/{t.stopCount} delivered{t.totalDistance != null ? ` · ${t.totalDistance} km` : ''}
                     <DocumentCounts trip={t} />
                   </span>
                   <Button size="lg" variant="secondary" offline="ok" aria-label={`Documents for ${t.tripNumber}`} onClick={() => setManifestTrip(t.id)}>
@@ -454,7 +469,7 @@ export default function DispatchBoard() {
                     <TD className="min-w-[12rem] max-w-[28rem] break-words">{t.routeName}</TD>
                     <TD>
                       <span className="whitespace-nowrap">
-                        {t.orders.filter((o) => o.status === 'DELIVERED').length}/{t.orders.length} delivered
+                        {t.orders.filter((o) => o.status === 'DELIVERED').length}/{t.stopCount} delivered
                       </span>
                       <DocumentCounts trip={t} />
                     </TD>
@@ -478,24 +493,41 @@ export default function DispatchBoard() {
         )}
       </section>
 
-      <ManifestModal trip={trips.find((t) => t.id === manifestTrip) ?? null} onClose={() => setManifestTrip(null)} />
+      <ManifestModal trip={manifest && manifest.id === manifestTrip ? manifest : null} onClose={() => setManifestTrip(null)} />
     </div>
   );
 }
 
 /** C1: trips assigned but not released — security's progress, revoke, and the one-click release. */
-function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tripId: string) => void }) {
+function LoadingBay({ trips, onReleased }: { trips: TripBoardView[]; onReleased: (tripId: string) => void }) {
   const actor = useActor();
   const logistics = useLogisticsActions();
   const qc = useQueryClient();
   // The release waits for the trips list to read the trip back as released, so the manifest that opens next shows its
   // invoices and e-Way Bills rather than the loading list it had a moment ago (the button stays busy meanwhile)
-  const release = useAction(async (tripId: string) => {
-    const r = await logistics.releaseTrip(tripId, actor.id);
-    await qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE && q.queryKey[2] === 'trips' }, { cancelRefetch: false });
-    return r;
-  });
-  const revoke = useAction((v: { orderId: string; reason: string }) => logistics.revokeFromTrip(v.orderId, v.reason, actor.id));
+  const reloadTrips = () => qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE && q.queryKey[2] === 'trips' }, { cancelRefetch: false });
+  // A refused release (an expired e-Way Bill, 0.2.0 step 5-11b) reads in words, in one toast per trip (its key replaces a repeat),
+  // and the board is read again so the stop shows why
+  const release = useAction(
+    async (tripId: string) => {
+      try {
+        const r = await logistics.releaseTrip(tripId, actor.id);
+        await reloadTrips();
+        return r;
+      } catch (e) {
+        void reloadTrips();
+        throw e;
+      }
+    },
+    tripReleaseWords,
+    (tripId) => `release:${tripId}`,
+  );
+  const revoke = useAction((v: { orderId: string; reason: string }) => logistics.revokeFromTrip(v.orderId, v.reason, actor.id), revokeRefusalWords, (v) => `revoke:${v.orderId}`);
+  // Extend on the stop opens the bill (StatutoryDialogs), where Extend asks the distance left and the reason; the board is read
+  // again when it closes
+  const can = useRouteCan();
+  const canExtend = can('POST /compliance/eway-bills/:id/extend') && can('GET /compliance/eway-bills/:id');
+  const [ewayOpen, setEwayOpen] = useState<string | null>(null);
   // The button of the trip or order on its way turns; the others wait
   const releasing = release.isPending ? release.variables : null;
   const revoking = revoke.isPending ? revoke.variables?.orderId : null;
@@ -504,10 +536,12 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
   const canRelease = actor.can(DESK_ACCESS.tripRelease);
   if (trips.length === 0) return null;
 
+  // An invoiced order (returned earlier, or invoiced by a release that did not finish) goes back to the depot with its invoice
   const onRevoke = async (o: OrderView) => {
-    const reason = await askNote({ title: `Revoke ${o.orderNo} from the truck?`, message: `${o.customer.name}. It goes back to dispatch staging.`, label: 'Reason', required: false, confirmLabel: 'Revoke', tone: 'warning' });
+    const words = revokeWords({ id: o.id, orderNo: o.orderNo, invoiceNo: o.invoiceNo, customerName: o.customer.name }, isInvoiced(o));
+    const reason = await askNote({ title: `Revoke ${o.orderNo} from the truck?`, message: words.message, label: 'Reason', required: false, confirmLabel: 'Revoke', tone: 'warning' });
     if (reason === null) return;
-    revoke.mutate({ orderId: o.id, reason }, { onSuccess: () => toast.info(`${o.orderNo} revoked from the truck; back in dispatch staging.`) });
+    revoke.mutate({ orderId: o.id, reason }, { onSuccess: () => toast.info(words.done, { key: `revoke:${o.id}` }), onError: () => void reloadTrips() });
   };
 
   return (
@@ -518,8 +552,12 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         {trips.map((t) => {
-          const lines = t.orders.flatMap((o) => o.items);
-          const ticked = lines.filter((l) => l.loaded).length;
+          // The board counts each stop's lines (0.2.0 A6): those on the truck, and how many are ticked
+          const { ticked, lines } = boardLoad(t);
+          // 0.2.0 step 5-11b: a stop going out on an expired e-Way Bill holds the release, with the way out on the stop
+          const expired = expiredOnStops(t.orders, t.stopDocuments);
+          const held = releaseHeldWords(expired);
+          const kept = keptInvoices(t.orders, t.stopDocuments, isInvoiced);
           return (
             <div key={t.id} className={cx('card overflow-hidden border-trip-200', t.status === 'LOAD_CHECKED' && 'ring-1 ring-violet-200')}>
               <div className="flex flex-wrap items-start justify-between gap-2 border-b border-trip-200 bg-trip-50 px-4 py-3">
@@ -539,7 +577,7 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
                     </span>
                   ) : (
                     <span>
-                      Security: {ticked}/{countOf(lines.length, 'line')} ticked
+                      Security: {ticked}/{countOf(lines, 'line')} ticked
                     </span>
                   )}
                   <div className="mt-1.5 empty:hidden">
@@ -556,12 +594,27 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
                         <span className="font-mono text-xs font-semibold">{o.orderNo}</span>
                         <span className="font-medium">{o.customer.name}</span>
                         <StatusBadge status={o.status} />
+                        {expired.some((x) => x.orderId === o.id) && <Badge tone="rose">e-Way Bill expired</Badge>}
                       </div>
                       <div className="text-xs text-slate-500">
-                        {unitsSummary([o])} · {formatINR(o.grandTotal)}
+                        {countOf(o.itemCount ?? 0, 'line')} · {formatINR(o.grandTotal)}
                         {o.status === 'RECHECK' && o.recheckReason && <span className="text-rose-700"> · {o.recheckReason}</span>}
                       </div>
+                      {expired
+                        .filter((x) => x.orderId === o.id)
+                        .map((x) => (
+                          <div key={x.orderId} className="text-xs font-medium text-rose-700">
+                            {extendWords(x)}
+                          </div>
+                        ))}
                     </div>
+                    {expired
+                      .filter((x) => x.orderId === o.id && x.canExtend && x.ewayBillId && canExtend)
+                      .map((x) => (
+                        <Button key={x.orderId} size="sm" variant="secondary" offline="pause" className="[@media(pointer:coarse)]:min-h-[48px]" onClick={() => setEwayOpen(x.ewayBillId)}>
+                          <CalendarClock className="h-3.5 w-3.5" /> Extend
+                        </Button>
+                      ))}
                     {canRevoke && (
                     <Button
                       size="sm"
@@ -581,34 +634,41 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
               </ul>
               <div className="border-t border-slate-100 bg-slate-50/60 px-4 py-3">
                 <div className="mb-2 text-[11px] text-slate-500">
-                  Release mints {countOf(t.orders.filter((o) => !o.invoiceNo).length, 'tax invoice')} in stop order, {countOf(t.orders.filter((o) => !o.invoiceNo && o.customer.gstin).length, 'e-Invoice')} and an e-Way Bill wherever the value needs one, with Part B{' '}
-                  <b className="font-mono">{t.vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b>; credit orders are charged to account.
-                  {t.orders.some((o) => o.invoiceNo) && ` ${countOf(t.orders.filter((o) => o.invoiceNo).length, 'returned order')} keep their invoice; their e-Way Bill Part B moves to this vehicle.`}
+                  Release mints {countOf(t.orders.filter((o) => !isInvoiced(o)).length, 'tax invoice')} in stop order, {countOf(t.orders.filter((o) => !isInvoiced(o) && o.customer.gstin).length, 'e-Invoice')} and an e-Way Bill wherever the value needs one, with Part B{' '}
+                  <b className="font-mono">{t.vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b>; credit orders are charged to account. Where Tally numbers the series, each invoice&apos;s number comes from Tally and its e-Invoice and e-Way Bill follow once it has.
+                  {keptInvoiceWords(kept) && ` ${keptInvoiceWords(kept)}`}
                 </div>
+                {held && (
+                  <div role="status" className="mb-2 rounded border border-rose-200 bg-rose-50 px-2 py-1.5 text-xs text-rose-800">
+                    {held}
+                  </div>
+                )}
                 {canRelease && (
                 <Button
                   variant="success"
                   size="lg"
                   className="w-full py-2 text-sm !whitespace-normal"
-                  disabled={t.status !== 'LOAD_CHECKED' || (release.isPending && releasing !== t.id)}
+                  disabled={t.status !== 'LOAD_CHECKED' || !!held || release.isPending}
                   busy={releasing === t.id}
                   busyLabel="Releasing: minting the documents…"
-                  onClick={() =>
-                    release.mutate(t.id, {
-                      onSuccess: (r) => {
-                        const minted = r.generatedInvoices.filter((g) => !g.reused);
-                        const reused = r.generatedInvoices.length - minted.length;
-                        const irns = minted.filter((g) => g.irn).length;
-                        const ewb = minted.filter((g) => g.ewbNo).length;
-                        toast.success(
-                          `${r.tripNumber} released on ${r.vehicleReg}: ${countOf(minted.length, 'invoice')}, ${countOf(irns, 'e-Invoice')}, ${countOf(ewb, 'e-Way Bill')}${reused ? `; ${countOf(reused, 'returned order')} keep their invoice, e-Way Bill Part B updated` : ''}. The driver can start.`,
-                        );
-                        onReleased(r.tripId);
-                      },
-                    })
-                  }
+                  onClick={() => {
+                    // One release at a time: a click while one is on its way, or with a bill expired, sends nothing (0.2.0 step 5-11b)
+                    if (t.status !== 'LOAD_CHECKED' || held || release.isPending) return;
+                    // D2-50: the release mints invoices, e-Invoices and e-Way Bills that go to Tally: reviewed first. The
+                    // release route takes no request key; a repeat is refused by the trip's state
+                    void confirmFinal({
+                      ...tripReleaseReview(t),
+                      send: () =>
+                        release.mutateAsync(t.id, {
+                          onSuccess: (r) => {
+                            toast.success(releasedWords(r), { key: `release:${t.id}` });
+                            onReleased(r.tripId);
+                          },
+                        }),
+                    });
+                  }}
                 >
-                  <Zap className="h-4 w-4" /> {t.status === 'LOAD_CHECKED' ? 'Release trip: invoices, e-Invoices & e-Way Bills' : 'Release after the security load check'}
+                  <Zap className="h-4 w-4" /> {held ? 'Release held: an e-Way Bill expired' : t.status === 'LOAD_CHECKED' ? 'Release trip: invoices, e-Invoices & e-Way Bills' : 'Release after the security load check'}
                 </Button>
                 )}
               </div>
@@ -616,11 +676,19 @@ function LoadingBay({ trips, onReleased }: { trips: TripView[]; onReleased: (tri
           );
         })}
       </div>
+      <EwayBillDialog
+        id={ewayOpen}
+        onClose={() => {
+          setEwayOpen(null);
+          void reloadTrips();
+        }}
+      />
     </section>
   );
 }
 
 export function ManifestModal({ trip, onClose }: { trip: TripView | null; onClose: () => void }) {
+  const actor = useActor();
   // Opened by a release, its button has left the loading bay: focus goes back to the trip's Documents button (the one on
   // screen: the card below 768 px, the table row above)
   const tripButton = () =>
@@ -637,21 +705,15 @@ export function ManifestModal({ trip, onClose }: { trip: TripView | null; onClos
         </span>
       }
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Close
-          </Button>
-          {trip && trip.status !== 'CANCELLED' && <ManifestPdfButton tripId={trip.id} tripNumber={trip.tripNumber} />}
-          <Button offline="ok" onClick={() => window.print()}>
-            <Printer className="h-4 w-4" /> Print manifest
-          </Button>
-        </>
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
       }
     >
       {trip && (
         <div className="space-y-4">
           {trip.status === 'LOADING' || trip.status === 'LOAD_CHECKED' || trip.status === 'CANCELLED' ? (
-            <div className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-inset ring-amber-200 no-print">
+            <div className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-inset ring-amber-200">
               {trip.status === 'CANCELLED'
                 ? 'This trip was cancelled before release; it has no documents.'
                 : 'Loading list. Invoices, e-Invoices and e-Way Bills are created when billing releases the trip after the security load check.'}
@@ -662,9 +724,15 @@ export function ManifestModal({ trip, onClose }: { trip: TripView | null; onClos
               <StopDocumentStates trip={trip} />
             </>
           )}
-          <div className="print-area">
-            <ManifestSheet trip={trip} />
-          </div>
+          {/* The manifest (the loading list before release) is logistics' one PDF (0.2.0 D2-48), with Download and Print */}
+          {trip.status !== 'CANCELLED' &&
+            (actor.can(DESK_ACCESS.tripManifestPdf) ? (
+              <DocumentPdfView doc={manifestDoc(trip.id)} title={`Manifest ${trip.tripNumber}`} height="60vh" />
+            ) : (
+              <Notice tone="neutral">Opening the manifest needs the dispatch access.</Notice>
+            ))}
+          {/* 0.2.0 part 5-20b: the trip's trail (made, loaded, checked, released, moved, delivered), with the trip read permission */}
+          <HistoryPanel of={{ kind: 'trip', id: trip.id }} className="rounded-xl p-3 ring-1 ring-inset ring-slate-200 no-print" />
         </div>
       )}
     </Modal>
@@ -688,7 +756,7 @@ function DocumentCounts({ trip }: { trip: TripView }) {
 
 /** B10: each stop's e-Invoice and e-Way Bill state on a released trip, from the trip detail. */
 function StopDocumentStates({ trip }: { trip: TripView }) {
-  const stops = trip.orders.filter((o) => o.invoiceNo || trip.stopDocuments[o.id]?.invoiceNo);
+  const stops = trip.orders.filter((o) => isInvoiced(o) || isInvoiced(trip.stopDocuments[o.id] ?? {}));
   if (stops.length === 0) return null;
   return (
     <div className="rounded-xl p-3 ring-1 ring-inset ring-slate-200 no-print">
@@ -700,7 +768,7 @@ function StopDocumentStates({ trip }: { trip: TripView }) {
           const ewb = d?.ewbNo ?? null;
           return (
             <li key={o.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-1.5">
-              <span className="font-mono font-semibold text-slate-900">{d?.invoiceNo ?? o.invoiceNo}</span>
+              <span className="font-semibold text-slate-900"><DocNo no={d?.invoiceNo ?? o.invoiceNo} short /></span>
               <span className="min-w-0 flex-1 break-words text-slate-700">{o.customer.name}</span>
               <span className={irn ? 'text-emerald-700' : 'text-slate-500'}>{irn ? `e-Invoice IRN …${irn.slice(-6)}` : 'No e-Invoice'}</span>
               <span className={ewb ? 'text-emerald-700' : d?.ewayBillNeeded ? 'font-semibold text-amber-700' : 'text-slate-500'}>

@@ -36,8 +36,31 @@ export const ENDPOINTS = {
     userResetPassword: '/staff/users/:id/reset-password',
     userRoles: '/staff/users/:id/roles',
     userCompanies: '/staff/users/:id/companies',
+    // 0.2.0 part 8 (staff records): employment periods, and the two managed lists (admin:users:manage)
+    userLeavingCheck: '/staff/users/:id/leaving-check',
+    userLeave: '/staff/users/:id/leave',
+    userRejoin: '/staff/users/:id/rejoin',
+    userEmployment: '/staff/users/:id/employment',
+    userEmploymentPeriod: '/staff/users/:id/employment/:periodId',
+    designations: '/staff/designations',
+    designation: '/staff/designations/:id',
+    designationDeactivate: '/staff/designations/:id/deactivate',
+    designationReactivate: '/staff/designations/:id/reactivate',
+    leavingReasons: '/staff/leaving-reasons',
+    leavingReason: '/staff/leaving-reasons/:id',
+    leavingReasonDeactivate: '/staff/leaving-reasons/:id/deactivate',
+    leavingReasonReactivate: '/staff/leaving-reasons/:id/reactivate',
+    // 0.2.0 part 3 (staff groups): managed with staff:group_manage; the list and one group also open to staff:crew_view (pickers)
+    staffGroups: '/staff/groups',
+    staffGroup: '/staff/groups/:id',
+    staffGroupDeactivate: '/staff/groups/:id/deactivate',
+    staffGroupReactivate: '/staff/groups/:id/reactivate',
+    staffGroupMembers: '/staff/groups/:id/members',
+    staffGroupMembersRemove: '/staff/groups/:id/members/remove',
     // Duties, handovers and the crew board (Stage 9)
     crewBoard: '/staff/crew-board',
+    /** 0.2.0 A5: one board order's lines, read when the order is opened (staff:crew_view). */
+    crewBoardOrderLines: '/staff/crew-board/orders/:id/lines',
     dutyClaim: '/staff/duty/claim',
     handovers: '/staff/handovers',
     myHandovers: '/staff/handovers/my',
@@ -60,6 +83,8 @@ export const ENDPOINTS = {
     list: '/customers',
     detail: '/customers/:id',
     ledger: '/customers/:id/ledger',
+    /** 0.2.0 A3: a customer's open bills, paged by cursor (customer:ledger_view): the allocation picker and "see all". */
+    openBills: '/customers/:id/open-bills',
     creditCheck: '/customers/:id/credit-check',
     prices: '/customers/:id/prices',
     products: '/customers/:id/products',
@@ -90,13 +115,25 @@ export const ENDPOINTS = {
     sampleCsv: '/customers/sample.csv',
     importPreview: '/customers/import/preview',
     import: '/customers/import',
-    openingStatus: '/customers/opening/status',
     openingSample: '/customers/opening/sample.csv',
     openingPreview: '/customers/opening/preview',
     openingPost: '/customers/opening/post',
     openingCashBankSample: '/customers/opening/cash-bank/sample.csv',
     openingCashBankPreview: '/customers/opening/cash-bank/preview',
     openingCashBankPost: '/customers/opening/cash-bank/post',
+    /**
+     * 0.2.0 step 5-11: customer groups, named sets of this book's customers a notice or a statement goes to. The list and one
+     * group: customer:group_manage or customer:read; the members and every write: customer:group_manage (api/customerGroups.ts).
+     */
+    groups: '/customers/groups',
+    group: '/customers/groups/:id',
+    groupDeactivate: '/customers/groups/:id/deactivate',
+    groupReactivate: '/customers/groups/:id/reactivate',
+    groupMembers: '/customers/groups/:id/members',
+    groupMembersRemove: '/customers/groups/:id/members/remove',
+    groupMembersFromFilters: '/customers/groups/:id/members/from-filters',
+    /** 0.2.0 step 5-16: the customer's trail, newest first by cursor (customer:ledger_view or customer:manage); components/HistoryPanel.tsx. */
+    history: '/customers/:id/history',
   },
   /** order-sales-service (port 4003): the billing desk's orders. */
   orders: {
@@ -111,7 +148,6 @@ export const ENDPOINTS = {
     pricePreview: '/orders/price-preview',
     counterSale: '/orders/counter-sale',
     counterComplete: '/orders/:id/counter-complete',
-    receipts: '/orders/receipts',
     priceSettings: '/orders/price-settings',
     /** 0.1.0 (S2): the supervisor's credit allowances, page by page (order:credit_override or order:credit_allowance_view). */
     creditAllowances: '/orders/credit-allowances',
@@ -141,6 +177,8 @@ export const ENDPOINTS = {
     creditNotes: '/receivables/credit-notes',
     creditNote: '/receivables/credit-notes/:id',
     creditNoteInvoices: '/receivables/credit-notes/invoices',
+    /** 0.2.0 A8: one creditable invoice with its lines (customer:credit_note_view); the list's rows carry `lineCount` only. */
+    creditNoteInvoice: '/receivables/credit-notes/invoices/:orderId',
     creditNotePreview: '/receivables/credit-notes/preview',
     creditNoteSetOff: '/receivables/credit-notes/:id/set-off',
   },
@@ -162,6 +200,8 @@ export const ENDPOINTS = {
     heads: '/office-cash/heads',
     contra: '/office-cash/contra',
     petty: '/office-cash/petty',
+    /** 0.2.0 badges: how many petty-cash vouchers wait for a decision, { count, capped } (office_cash:view). */
+    pettyWaitingCount: '/office-cash/petty/waiting-count',
     cashToMd: '/office-cash/cash-to-md',
   },
   /** inventory-godown-service (port 4004): the item master and godowns. */
@@ -181,7 +221,6 @@ export const ENDPOINTS = {
     worldMarketConfirm: '/inventory/items/:id/world-market/confirm',
     worldMarketLink: '/inventory/items/:id/world-market/link',
     worldMarketUnlink: '/inventory/items/:id/world-market/unlink',
-    stock: '/inventory/stock',
     openingStatus: '/inventory/opening/status',
     openingSample: '/inventory/opening/sample.csv',
     openingImport: '/inventory/opening/import',
@@ -195,6 +234,8 @@ export const ENDPOINTS = {
     binReactivate: '/inventory/bins/:id/reactivate',
     batches: '/inventory/batches',
     alerts: '/inventory/alerts',
+    /** 0.2.0 badges: low-stock and near-expiry alerts counted, { count, capped } (inventory:stock_read). */
+    alertsCount: '/inventory/alerts/count',
     damageLog: '/inventory/damage-log',
     queue: '/inventory/queue',
     /** Picked, not yet released (inventory:pick_view): verified cards still waiting for their invoice, paged (review P5). */
@@ -264,6 +305,9 @@ export const ENDPOINTS = {
     vehicleReinstate: '/fleet/vehicles/:id/reinstate',
     vehicleMaintenance: '/fleet/vehicles/:id/maintenance',
     vehicleMaintenanceEnd: '/fleet/vehicles/:id/maintenance/end',
+    /** An open stay: PUT corrects the work, workshop and expected return; POST .../cancel (a reason) frees the vehicle. */
+    vehicleMaintenanceStay: '/fleet/vehicles/:id/maintenance/:stayId',
+    vehicleMaintenanceCancel: '/fleet/vehicles/:id/maintenance/:stayId/cancel',
     vehicleDocuments: '/fleet/vehicles/:id/documents',
     vehicleDocument: '/fleet/vehicles/:id/documents/:documentId',
     vehicleDocumentRemove: '/fleet/vehicles/:id/documents/:documentId/remove',
@@ -272,6 +316,8 @@ export const ENDPOINTS = {
   /** logistics-dispatch-service: staging, trips and their release (billing). */
   dispatch: {
     staging: '/dispatch/staging',
+    /** 0.2.0 A6: the open trips with their first live stops in one read (no request per trip); `closed` adds the latest closed ones. */
+    board: '/dispatch/board',
     counterPickups: '/dispatch/counter-pickups',
     trips: '/dispatch/trips',
     trip: '/dispatch/trips/:id',
@@ -280,11 +326,17 @@ export const ENDPOINTS = {
     addStop: '/dispatch/trips/:id/add-stop',
     moveStop: '/dispatch/orders/:id/move-stop',
     removeStop: '/dispatch/orders/:id/remove-stop',
+    /** 0.2.0 step 5-15: one trip's dispatch trail, and the book's or one order's (`?orderId=`), newest first by cursor. */
+    tripHistory: '/dispatch/trips/:id/history',
+    history: '/dispatch/history',
   },
   /** logistics-dispatch-service: the security gate's load check. */
   security: {
     loadingTrips: '/security/loading-trips',
-    claim: '/security/trips/:id/claim',
+    /** 0.2.0 A6: the trips at the gate with their stops in one read (dispatch:gate_check). */
+    loadingBoard: '/security/loading-board',
+    /** 0.2.0 badges: the trips waiting at the gate, counted, { count, capped } (dispatch:gate_check). */
+    loadingTripsCount: '/security/loading-trips/count',
     load: '/security/orders/:id/load',
     flag: '/security/orders/:id/flag',
     signoff: '/security/trips/:id/signoff',
@@ -305,6 +357,8 @@ export const ENDPOINTS = {
     company: '/compliance/companies/:id',
     numbering: '/compliance/numbering',
     settings: '/compliance/settings',
+    /** 0.2.0 step 5-15: the book's statutory trail (documents, the GSTR-2B import, numbering, settings), newest first (admin:settings:view). */
+    history: '/compliance/history',
   },
   /** inventory-godown-service: low stock to reorder, and a reorder preview for chosen items. */
   reorder: {
@@ -341,10 +395,12 @@ export const ENDPOINTS = {
     supplierImport: '/purchase/suppliers/import',
     supplierLedger: '/purchase/suppliers/:id/ledger',
     unbilledGrns: '/purchase/suppliers/:id/unbilled-grns',
-    openingStatus: '/purchase/suppliers/opening/status',
     openingSample: '/purchase/suppliers/opening/sample.csv',
     openingPreview: '/purchase/suppliers/opening/preview',
     openingPost: '/purchase/suppliers/opening/post',
+    /** 0.2.0 step 5-16: a PO's and a receiving note's trail, newest first by cursor; amounts read "[amount hidden]" without the rates. */
+    orderHistory: '/purchase/orders/:id/history',
+    receivingHistory: '/purchase/receiving/:id/history',
   },
   /** procurement-payables-service: supplier bills (the 3-way check) and supplier payments. */
   payables: {
@@ -357,6 +413,8 @@ export const ENDPOINTS = {
     payments: '/payables/payments',
     /** One payment: the payments screen's ?pay= link. */
     payment: '/payables/payments/:id',
+    /** 0.2.0 step 5-16: a bill's trail, newest first by cursor; amounts read "[amount hidden]" without the bill's rates. */
+    billHistory: '/payables/bills/:id/history',
   },
   /** The supervisor's approvals across the services (Stage 6). */
   approvals: {
@@ -399,6 +457,8 @@ export const ENDPOINTS = {
     priceImportPreview: '/inventory/price-lists/import/preview',
     priceImport: '/inventory/price-lists/import',
     owners: '/owners',
+    /** 0.2.0 9c: "Receivables by collection owner", every owner with the list's totals, built by the server. */
+    ownersCsv: '/owners/export.csv',
     /** 0.1.0 (M1): PUT name, title and Tally group; deactivated and back with a reason. */
     owner: '/owners/:id',
     ownerDeactivate: '/owners/:id/deactivate',
@@ -408,8 +468,8 @@ export const ENDPOINTS = {
   /**
    * notification-email-service (port 4009), the e-mail template engine (P8, release 0.1.0): the outbox of frozen messages,
    * templates with their drafts and versions, layouts, the settings, suppressed addresses, notice opt-outs and notices. A
-   * customer's own address is on customer-receivables-service. The send API (POST /email/messages, its dry run) and a
-   * version's JSON Schema are for services, not screens.
+   * customer's own address is on customer-receivables-service. (The services' send API, POST /email/messages with its dry
+   * run, and a version's JSON Schema were removed in 0.2.0 step 5-14: no service called them.)
    */
   email: {
     messages: '/email/messages',
@@ -422,6 +482,9 @@ export const ENDPOINTS = {
     settings: '/email/settings',
     settingsPause: '/email/settings/pause',
     settingsResume: '/email/settings/resume',
+    /** 0.2.0 step 5-12: CC and BCC copies per message type (email:settings_manage), listed by cursor; delete takes ?version= */
+    copies: '/email/copies',
+    copy: '/email/copies/:id',
     templates: '/email/templates',
     /** 0.1.0: the services a custom template may name as its senders, for the form. */
     templateCallers: '/email/template-callers',
@@ -448,6 +511,8 @@ export const ENDPOINTS = {
     notices: '/notices',
     noticePreview: '/notices/preview',
     noticeResume: '/notices/:id/resume',
+    /** 0.2.0 step 5-11: each customer of a customer group gets its statement of a finished month (email:notice_send). */
+    noticeStatements: '/notices/statements',
     customerEmail: '/customers/:id/email',
   },
   /**
@@ -499,6 +564,9 @@ export const ENDPOINTS = {
     productRequests: '/products/requests',
     productApprove: '/products/requests/:id/approve',
     productReject: '/products/requests/:id/reject',
+    /** The requester's own waiting request: PUT corrects it, POST .../withdraw takes it back (document_scan:upload). */
+    productRequest: '/products/requests/:id',
+    productWithdraw: '/products/requests/:id/withdraw',
   },
   /** tally-sync-service (port 4011): the sync console and the supervisor's actions on it (Stage 7). */
   tally: {
@@ -520,6 +588,11 @@ export const ENDPOINTS = {
     connectionRelease: '/tally/connections/:id/release',
     connectionDisable: '/tally/connections/:id/disable',
     connectionMode: '/tally/connections/:id/mode',
+    /** 0.2.0 step 3-4: the guided setup of a Tally PC (?clientId= before pairing), and reading Tally's lists again for its checks. */
+    setup: '/tally/setup',
+    setupCheck: '/tally/setup/check',
+    /** 0.2.0 part 5-8c: your connector's version, the latest, the required minimum and every connector release (tally:manage). */
+    connectorVersions: '/tally/connector/versions',
     console: '/tally/console',
     sister: '/tally/sister',
     search: '/tally/search',
@@ -537,7 +610,16 @@ export const ENDPOINTS = {
     bringIn: '/tally/differences/:id/bring-in',
     nightly: '/tally/nightly',
     syncStart: '/tally/sync-start',
+    syncStartPreview: '/tally/sync-start/preview',
     tenderBank: '/tally/tender-banks/:mode',
+    /** 0.2.0 step 4-4: the opening-bills read at cut-over, and "look again" at a number gap the nightly check found. */
+    openingBills: '/tally/opening-bills',
+    openingBillsRead: '/tally/opening-bills/read',
+    numberGaps: '/tally/number-gaps',
+    numberGapLookAgain: '/tally/number-gaps/:id/look-again',
+    /** 0.2.0 step 5-4: each kind of read sent to Tally (cost class, times, suspect), and turning a suspect one back on. */
+    readTemplates: '/tally/read-templates',
+    readTemplateRelease: '/tally/read-templates/:kind/release',
   },
   /** auth-staff-service: the external apps (P6b), the Tally connector of each Tally PC. */
   externalClients: {
@@ -548,7 +630,11 @@ export const ENDPOINTS = {
     revokeTokens: '/auth/external-clients/:id/revoke-tokens',
     retireKey: '/auth/external-clients/:id/keys/:kid/retire',
   },
-  /** compliance-einvoice-service: an order's e-Invoice and e-Way Bill, the document PDFs and the GST returns (Stage 7). */
+  /**
+   * compliance-einvoice-service: an order's e-Invoice and e-Way Bill, the document PDFs and the GST returns (Stage 7). 0.2.0 9c
+   * (D2-48): every printed document's one PDF, from the service that owns it (drawn by document-render-service). The web
+   * shows, prints and saves these files and draws no document of its own (lib/documentRefs.ts). Each takes ?download=true.
+   */
   documents: {
     einvoices: '/compliance/einvoices',
     einvoice: '/compliance/einvoices/:id',
@@ -561,6 +647,18 @@ export const ENDPOINTS = {
     ewayRetry: '/compliance/eway-bills/:id/retry',
     gstr1: '/compliance/gst/gstr-1/summary',
     gstr2bMatch: '/compliance/gst/gstr-2b/match',
+    // customer-receivables-service: a receipt (counter, delivery, collection), a customer's statement (?kind=ACCOUNT&from&to,
+    // or kind=OPEN_BILLS) and an office cash voucher (:kind is petty, cash-to-md, contra or refund)
+    receiptPdf: '/receivables/receipts/:id/pdf',
+    statementPdf: '/customers/:id/statement/pdf',
+    officeCashVoucherPdf: '/office-cash/vouchers/:kind/:id/pdf',
+    // procurement-payables-service: the purchase order (its prices need pricing:cost_view) and the supplier payment voucher
+    purchaseOrderPdf: '/purchase/orders/:id/pdf',
+    supplierPaymentPdf: '/payables/payments/:id/pdf',
+    // inventory-godown-service: a stock transfer's delivery challan (?copy=ORIGINAL|DUPLICATE|TRIPLICATE|ALL)
+    transferChallanPdf: '/inventory/transfers/:id/challan/pdf',
+    // logistics-dispatch-service: the trip manifest (the loading list before release); the trip bundle went with pdfkit
+    tripManifestPdf: '/logistics/trips/:id/manifest/pdf',
   },
   /**
    * compliance-einvoice-service, web 0.1.0 (26 Nov 2026): the statutory documents' registers and actions (billing >
@@ -579,12 +677,17 @@ export const ENDPOINTS = {
     gstr3bExport: '/compliance/gst/gstr-3b/export',
     gstr2bExport: '/compliance/gst/gstr-2b/export',
     gstr2bImport: '/compliance/gst/gstr-2b/import',
+    /** 0.2.0 step 5-15 (Q13): the stored match worked out again against the purchase bills as they are now; the portal rows stay. */
+    gstr2bRematch: '/compliance/gst/gstr-2b/rematch',
+    /** 0.2.0 step 5-15: one e-Invoice's and one e-Way Bill's trail, newest first by cursor (no actor name: the panel names them). */
+    einvoiceHistory: '/compliance/einvoices/:id/history',
+    ewayHistory: '/compliance/eway-bills/:id/history',
   },
   /**
    * Web 0.1.0 (26 Nov 2026, the remaining screens): auth's staff audit log and account security; analytics' area catalogue
    * and day-end figures; office cash reversal and the price jobs (customer-receivables); the licence job's resume and a real
    * recipient's system values (notification); scan review's verify and link; the pick discrepancy log and the code lookup
-   * (inventory); a vehicle's history, the stop order and the manifest PDF (logistics).
+   * (inventory); a vehicle's history and the stop order (logistics; the manifest PDF is under `documents`).
    */
   screens010: {
     staffAudit: '/staff/audit',
@@ -603,13 +706,12 @@ export const ENDPOINTS = {
     itemLookup: '/inventory/items/lookup',
     vehicleHistory: '/fleet/vehicles/:id/history',
     tripSequence: '/dispatch/trips/:id/sequence',
-    tripManifestPdf: '/logistics/trips/:id/manifest/pdf',
   },
   /**
    * support-service (port 4012, web 0.1.0, 26 Nov 2026; plans/0.1.0/SUPPORT-SERVICE-CONTRACT.md): the guides (blogs). Readers:
    * the published guides (signed in: every visibility the person may read; `public`: published PUBLIC guides, no session).
-   * Managers (blog:post_manage): every article, drafts, publish and unpublish, the revisions, the audience of a guide for
-   * chosen readers, and the reader groups with their members.
+   * Managers (blog:post_manage): every article, drafts, publish and unpublish, the revisions, and the audience of a guide for
+   * chosen readers (people and auth's staff groups, 0.2.0: staff.staffGroups).
    */
   blogs: {
     list: '/blogs',
@@ -622,12 +724,6 @@ export const ENDPOINTS = {
     unpublish: '/blogs/manage/:id/unpublish',
     revisions: '/blogs/manage/:id/revisions',
     audience: '/blogs/manage/:id/audience',
-    groups: '/blogs/groups',
-    group: '/blogs/groups/:id',
-    groupDeactivate: '/blogs/groups/:id/deactivate',
-    groupReactivate: '/blogs/groups/:id/reactivate',
-    groupMembers: '/blogs/groups/:id/members',
-    groupMembersRemove: '/blogs/groups/:id/members/remove',
     // Contract section 11: screenshots, helpful-or-not, and one earlier version to restore
     image: '/blogs/images/:id',
     publicImage: '/blogs/public/images/:id',
@@ -657,6 +753,82 @@ export const ENDPOINTS = {
     // Contract section 16.6: a guide's audience changed in steps (add or remove), not sent back whole
     audienceAdd: '/blogs/manage/:id/audience/add',
     audienceRemove: '/blogs/manage/:id/audience/remove',
+    // 0.2.0 part 5-8e (D2-59): related guides by shared tags, a guide's old addresses, the posts linking to it, the audit trail,
+    // and one published version's words
+    related: '/blogs/:slug/related',
+    publicRelated: '/blogs/public/:slug/related',
+    oldSlug: '/blogs/manage/:id/old-slugs/:slug',
+    linkedFrom: '/blogs/manage/:id/linked-from',
+    history: '/blogs/manage/history',
+    revisionSections: '/blogs/manage/:id/revisions/:version/sections',
+    // 0.2.0 step 5-17 (D2-59 B12): a reader's search followed to a guide (fire and forget), and the managers' searches that found nothing
+    searchClick: '/blogs/searches/:id/click',
+    searchMisses: '/blogs/manage/search-misses',
+  },
+  /**
+   * 0.2.0 piece 9d (M1, N1's screen): each Kafka-consuming service's parked messages, the same shared controller under its own
+   * prefix (infrastructure/messaging/parked-events.controller.ts): the list, one message, replay and dismiss (with a reason).
+   * Read with admin:settings:view or :manage, replayed and dismissed with :manage. api/parkedMessages.ts maps a service to its four.
+   */
+  failedEvents: {
+    analytics: '/analytics/failed-events',
+    analyticsOne: '/analytics/failed-events/:id',
+    analyticsReplay: '/analytics/failed-events/:id/replay',
+    analyticsDismiss: '/analytics/failed-events/:id/dismiss',
+    auth: '/auth/failed-events',
+    authOne: '/auth/failed-events/:id',
+    authReplay: '/auth/failed-events/:id/replay',
+    authDismiss: '/auth/failed-events/:id/dismiss',
+    compliance: '/compliance/failed-events',
+    complianceOne: '/compliance/failed-events/:id',
+    complianceReplay: '/compliance/failed-events/:id/replay',
+    complianceDismiss: '/compliance/failed-events/:id/dismiss',
+    documents: '/documents/failed-events',
+    documentsOne: '/documents/failed-events/:id',
+    documentsReplay: '/documents/failed-events/:id/replay',
+    documentsDismiss: '/documents/failed-events/:id/dismiss',
+    inventory: '/inventory/failed-events',
+    inventoryOne: '/inventory/failed-events/:id',
+    inventoryReplay: '/inventory/failed-events/:id/replay',
+    inventoryDismiss: '/inventory/failed-events/:id/dismiss',
+    logistics: '/logistics/failed-events',
+    logisticsOne: '/logistics/failed-events/:id',
+    logisticsReplay: '/logistics/failed-events/:id/replay',
+    logisticsDismiss: '/logistics/failed-events/:id/dismiss',
+    notifications: '/notifications/failed-events',
+    notificationsOne: '/notifications/failed-events/:id',
+    notificationsReplay: '/notifications/failed-events/:id/replay',
+    notificationsDismiss: '/notifications/failed-events/:id/dismiss',
+    orders: '/orders/failed-events',
+    ordersOne: '/orders/failed-events/:id',
+    ordersReplay: '/orders/failed-events/:id/replay',
+    ordersDismiss: '/orders/failed-events/:id/dismiss',
+    payables: '/payables/failed-events',
+    payablesOne: '/payables/failed-events/:id',
+    payablesReplay: '/payables/failed-events/:id/replay',
+    payablesDismiss: '/payables/failed-events/:id/dismiss',
+    receivables: '/receivables/failed-events',
+    receivablesOne: '/receivables/failed-events/:id',
+    receivablesReplay: '/receivables/failed-events/:id/replay',
+    receivablesDismiss: '/receivables/failed-events/:id/dismiss',
+    tally: '/tally/failed-events',
+    tallyOne: '/tally/failed-events/:id',
+    tallyReplay: '/tally/failed-events/:id/replay',
+    tallyDismiss: '/tally/failed-events/:id/dismiss',
+  },
+  /**
+   * 0.2.0 piece 13a (D2-49 amended): a cancel or change of a document that may be in Tally is recorded as requested and applied
+   * only on Tally's confirmed outcome. The receipt and supplier payment undo (customer-receivables, procurement-payables), and
+   * the withdraw of a request not yet handed to Tally, one per document kind.
+   */
+  tallyRequests: {
+    receiptReverse: '/receivables/receipts/:id/reverse',
+    receiptWithdraw: '/receivables/receipts/:id/tally-request/withdraw',
+    officeCashWithdraw: '/office-cash/:id/tally-request/withdraw',
+    creditNoteWithdraw: '/receivables/credit-notes/:id/tally-request/withdraw',
+    paymentReverse: '/payables/payments/:id/reverse',
+    paymentWithdraw: '/payables/payments/:id/tally-request/withdraw',
+    billWithdraw: '/payables/bills/:id/tally-request/withdraw',
   },
 } as const;
 

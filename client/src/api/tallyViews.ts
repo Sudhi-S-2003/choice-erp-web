@@ -32,9 +32,17 @@ export interface TallyJobRowView {
   heldReason: string | null;
   errorText: string | null;
   howToFix: string | null;
-  problem: { id: string; kind: string; name: string } | null;
+  problem: { id: string; kind: string; name: string; tallyName?: string | null } | null;
   errorCode: string | null;
   syncedAt: string | null;
+  /** The document's own date (a business date); masters have none. 18 Dec 2026: sent by the service, dropped here before. */
+  docDate: string | null;
+  /** Tally's voucher type it goes in as; masters have none. */
+  voucherType: string | null;
+  /** When the job was made: a waiting job has waited since then. */
+  createdAt: string;
+  /** How many times it was sent to Tally. */
+  attempts: number;
   /** Confirmed, then Tally stopped, and not read again since. */
   notChecked: string | null;
   /** What Tally has been working on for a while. */
@@ -44,12 +52,10 @@ export interface TallyJobRowView {
 }
 
 export interface TallyJobDetailView extends TallyJobRowView {
-  voucherType: string | null;
-  docDate: string | null;
   tallyId: number | null;
   plain: PlainLine[];
   /** `missing`: what it waits for has no job at all, so it never goes by itself. */
-  dependsOn: { docNo: string; stateLabel: string; missing: boolean }[];
+  dependsOn: { docNo: string; state: string | null; stateLabel: string; missing: boolean }[];
   /** It may be closed with a note from here: failed, or held for a missing parent or never built. */
   mayResolve: boolean;
   broughtIn: string | null;
@@ -97,9 +103,10 @@ export interface TallyDifferenceView {
 
 export interface NightlyRunView {
   id: string;
-  /** Live: a run waits for the agent's exports from Tally, then is DONE or FAILED. */
+  /** Live: a run waits for the connector's exports from Tally, then is DONE or FAILED. */
   state: 'WAITING_FOR_TALLY' | 'DONE' | 'FAILED';
   at: string;
+  finishedAt: string | null;
   clean: boolean;
   compared: { voucherBuckets: number | null; customers: number | null; suppliers: number | null; items: number | null; tallyVouchers: number | null };
   /** What Tally listed that could not be read, or was not asked for, when said in figures. */
@@ -122,10 +129,10 @@ export interface TallyConsoleView {
   tallyCompany: string;
   mode: string;
   health: {
-    /** The agent on the Tally PC said hello in the last 2 minutes. */
-    agent: boolean;
-    agentLabel: string;
-    agentVersion: string | null;
+    /** The connector on the Tally PC said hello in the last 2 minutes. */
+    connector: boolean;
+    connectorLabel: string;
+    connectorVersion: string | null;
     lastHelloAt: string | null;
     reachable: boolean;
     companyOpen: boolean;
@@ -144,6 +151,8 @@ export interface TallyConsoleView {
   lanes: { MASTER: number; VOUCHER: number };
   oldestAgeMs: number | null;
   averageDelayMs: number | null;
+  /** The app's vouchers still waiting for Tally's number (0.2.0 step 3-3); null from an older service. */
+  numbersWaiting: { count: number; atLeast: boolean; oldestAgeMs: number | null } | null;
   /** In Tally: sent (synced and verified); `direct` (entered straight into Tally) is always null. */
   inTally: { sent: number; direct: number | null };
   needsPerson: TallyJobRowView[];
@@ -183,6 +192,10 @@ export const toJobRow = (j: ApiTallyJobRow): TallyJobRowView => ({
   problem: j.problem ?? null,
   errorCode: j.errorCode ?? null,
   syncedAt: j.syncedAt ?? null,
+  docDate: j.docDate ?? null,
+  voucherType: j.voucherType ?? null,
+  createdAt: j.createdAt,
+  attempts: j.attempts,
   notChecked: j.notChecked?.text ?? null,
   working: j.working?.text ?? null,
   masterFields: (j.masterFields ?? []).map((f) => ({ label: f.label || f.tag, app: said(f.app), tally: said(f.tally) })),
@@ -203,7 +216,7 @@ export const toJobDetail = (j: ApiTallyJob): TallyJobDetailView => ({
   docDate: j.docDate ?? null,
   tallyId: j.tallyIds?.masterId ?? null,
   plain: j.plain.map(plain),
-  dependsOn: j.dependsOn.map((d) => ({ docNo: d.docNo, stateLabel: d.stateLabel, missing: d.id == null })),
+  dependsOn: j.dependsOn.map((d) => ({ docNo: d.docNo, state: d.state ?? null, stateLabel: d.stateLabel, missing: d.id == null })),
   mayResolve: mayResolveJob(j),
   broughtIn: j.broughtIn ? `Brought in from Tally on ${formatInstant(j.broughtIn.at)}${j.broughtIn.byName ? ` by ${j.broughtIn.byName}` : ''}.` : null,
   history: j.history.map((h) => ({ at: h.at, text: h.text ?? h.outcome ?? h.code ?? '', byName: h.byName ?? null })),
@@ -254,10 +267,22 @@ const leftOutOf = (c: ApiNightlyRun['compared']) => {
   return parts.length ? parts.join(', ') : null;
 };
 
+/**
+ * When a finished night check's result is from: the time it finished (its figures are read then), not the time it started. A run
+ * waits for Tally's lists, so one started by day may finish the next morning (started 18 Dec 11:54 am, finished 19 Dec 7:11 am, shown
+ * as 18 Dec before: 19 Dec 2026). `startedAt` only when it started in another minute, so a quick run shows one time.
+ */
+export function nightlyWhen(run: Pick<NightlyRunView, 'at' | 'finishedAt'>): { at: string; startedAt: string | null } {
+  if (!run.finishedAt) return { at: run.at, startedAt: null };
+  const minute = (iso: string) => Math.floor(Date.parse(iso) / 60_000);
+  return { at: run.finishedAt, startedAt: minute(run.finishedAt) === minute(run.at) ? null : run.at };
+}
+
 export const toNightly = (r: ApiNightlyRun): NightlyRunView => ({
   id: r.id,
   state: r.state,
   at: r.at,
+  finishedAt: r.finishedAt ?? null,
   clean: r.clean,
   compared: { voucherBuckets: r.compared.voucherBuckets ?? null, customers: r.compared.customers ?? null, suppliers: r.compared.suppliers ?? null, items: r.compared.items ?? null, tallyVouchers: r.compared.tallyVouchers ?? null },
   leftOut: leftOutOf(r.compared),
@@ -293,9 +318,9 @@ export function toConsoleView(c: ApiTallyConsole): TallyConsoleView {
     tallyCompany: c.tallyCompany,
     mode: c.mode,
     health: {
-      agent: c.health.agent,
-      agentLabel: c.health.agent ? `Connector connected${c.health.agentVersion ? ` (v${c.health.agentVersion})` : ''}` : 'Connector not connected',
-      agentVersion: c.health.agentVersion ?? null,
+      connector: c.health.connector,
+      connectorLabel: c.health.connector ? `Connector connected${c.health.connectorVersion ? ` (v${c.health.connectorVersion})` : ''}` : 'Connector not connected',
+      connectorVersion: c.health.connectorVersion ?? null,
       lastHelloAt: c.health.lastHelloAt ?? null,
       reachable: c.health.reachable,
       companyOpen: c.health.companyOpen,
@@ -312,6 +337,7 @@ export function toConsoleView(c: ApiTallyConsole): TallyConsoleView {
     lanes: c.lanes,
     oldestAgeMs: c.oldestAgeMs ?? null,
     averageDelayMs: c.averageDelayMs ?? null,
+    numbersWaiting: c.numbersWaiting ? { count: c.numbersWaiting.count, atLeast: !!c.numbersWaiting.atLeast, oldestAgeMs: c.numbersWaiting.oldestAgeMs ?? null } : null,
     inTally: { sent: counts.SYNCED + counts.VERIFIED, direct: null },
     needsPerson: c.needsPerson.map(toJobRow),
     notChecked: (c.notChecked ?? []).map(toJobRow),

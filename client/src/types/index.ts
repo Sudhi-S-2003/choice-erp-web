@@ -1,3 +1,4 @@
+import type { ShipTo } from '../domain/shipTo';
 // Domain types mirror the Prisma schema in database-and-seed.md, plus the Phase-1 MVP
 // additions listed in its §3 (bill-wise ageing, settings, receipts, priority, IGST).
 // Prisma `Decimal` columns are plain `number` here; ISO strings stand in for DateTime.
@@ -245,7 +246,8 @@ export interface Customer {
 export interface CustomerBill {
   id: string;
   customerId: string;
-  ref: string;
+  /** Null while its invoice's number is pending from Tally (0.2.0 step 4-3). */
+  ref: string | null;
   billDate: string;
   dueDate: string;
   amount: number;
@@ -433,6 +435,8 @@ export interface PriceApproval {
 export interface SalesOrder {
   /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
   tallyOrigin?: TallyOriginRef | null;
+  /** D2-40 (0.2.0 step 4-4): TALLY when typed in Tally and brought in (the "From Tally" badge), CHOICE_ERP when made in the app. */
+  origin?: string | null;
   id: string;
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
@@ -452,11 +456,20 @@ export interface SalesOrder {
   /** GST state code of the buyer; differs from the company's → IGST. */
   placeOfSupply: string;
   isInterState: boolean;
+  /** Ship to (0.2.0 D2-52, D8): where the goods go when not the customer's address; null without one */
+  shipTo?: ShipTo | null;
+  /** Third party delivery: the place of supply stays the customer's state (IGST Act section 10(1)(b)) */
+  thirdPartyDelivery?: boolean;
   subtotal: number;
   cgstAmount: number;
   sgstAmount: number;
   igstAmount: number;
+  /** Freight's taxable value: taxed at 18% (SAC 9965) as its own line, its GST in freightCgst/Sgst/Igst (D2-52, piece 9e). */
   extraCharges: number;
+  /** Freight's GST as order-sales worked it out (0 with no freight); cgstAmount and the others are the goods' tax only. */
+  freightCgst?: number;
+  freightSgst?: number;
+  freightIgst?: number;
   roundOff: number;
   grandTotal: number;
   paymentMode: PaymentMode | null;
@@ -540,17 +553,19 @@ export interface ChequeDetails {
 /** Part of a collection receipt settled against one bill-wise entry. */
 export interface BillAllocation {
   billId: string;
-  ref: string;
+  ref: string | null;
   amount: number;
 }
 
 export interface Receipt {
   /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
   tallyOrigin?: TallyOriginRef | null;
+  /** D2-40 (0.2.0 step 4-4): TALLY when typed in Tally and brought in (the "From Tally" badge), CHOICE_ERP when made in the app. */
+  origin?: string | null;
   id: string;
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
-  receiptNo: string;
+  receiptNo: string | null;
   /** Null for collections against old bills (Module H), which settle bills instead of one invoice. */
   orderId: string | null;
   customerId: string;
@@ -648,11 +663,25 @@ export interface EwayBillInfo {
   /** Midnight at the end of the last valid day (1 day per 200 km or part of it). */
   validUpto: string;
   docType: 'INV' | 'CHL';
-  docNo: string;
+  docNo: string | null;
   fromGodownId: string;
   distanceKm: number;
   vehicleNo: string;
   partBUpdatedAt: string;
+}
+
+/**
+ * A godown transfer's e-Way Bill, compliance's (0.2.0 D2-52, D5): its id and number, its status (PENDING: asked, compliance not
+ * answered yet; then PENDING_RETRY while the portal has not, PART_A, ACTIVE, EXPIRED, DEAD_LETTER, CANCELLED), its validity and vehicle.
+ */
+export interface TransferEwayBill {
+  ewayBillId: string | null;
+  ewbNo: string | null;
+  status: string;
+  docNo: string;
+  generatedAt: string | null;
+  validUpto: string | null;
+  vehicleNo: string | null;
 }
 
 export type TransferStatus = 'IN_TRANSIT' | 'RECEIVED';
@@ -681,7 +710,7 @@ export interface StockTransfer {
   totalValue: number;
   notes: string | null;
   status: TransferStatus;
-  ewayBill: EwayBillInfo | null;
+  ewayBill: TransferEwayBill | null;
   createdBy: string;
   createdAt: string;
   receivedBy: string | null;
@@ -1153,11 +1182,13 @@ export type PurchaseBillStatus = 'OPENING' | 'MATCHED' | 'NOTED' | 'AWAITING_ACC
 export interface PurchaseBill {
   /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
   tallyOrigin?: TallyOriginRef | null;
+  /** D2-40 (0.2.0 step 4-4): TALLY when typed in Tally and brought in (the "From Tally" badge), CHOICE_ERP when made in the app. */
+  origin?: string | null;
   id: string;
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
   /** Internal reference PB-00001/26-27 (OPENING/<supplier code> for an opening balance). */
-  billRef: string;
+  billRef: string | null;
   supplierId: string;
   supplierBillNo: string;
   billDate: string;
@@ -1190,10 +1221,12 @@ export type SupplierPayMode = 'CASH' | 'BANK' | 'CHEQUE';
 export interface SupplierPayment {
   /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
   tallyOrigin?: TallyOriginRef | null;
+  /** D2-40 (0.2.0 step 4-4): TALLY when typed in Tally and brought in (the "From Tally" badge), CHOICE_ERP when made in the app. */
+  origin?: string | null;
   id: string;
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
-  voucherNo: string;
+  voucherNo: string | null;
   supplierId: string;
   mode: SupplierPayMode;
   amount: number;
@@ -1203,7 +1236,7 @@ export interface SupplierPayment {
   chequeDate: string | null;
   /** Cash is paid from the billing counter drawer and lowers that day's expected collected cash. */
   fromCounter: boolean;
-  allocations: { billId: string; ref: string; amount: number }[];
+  allocations: { billId: string; ref: string | null; amount: number }[];
   note: string | null;
   createdBy: string;
   createdAt: string;
@@ -1409,6 +1442,8 @@ export interface CreditNoteLine {
 export interface CreditNote {
   /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
   tallyOrigin?: TallyOriginRef | null;
+  /** D2-40 (0.2.0 step 4-4): TALLY when typed in Tally and brought in (the "From Tally" badge), CHOICE_ERP when made in the app. */
+  origin?: string | null;
   id: string;
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
@@ -1475,7 +1510,7 @@ export interface ReturnInspection {
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
   creditNoteId: string;
-  cnNo: string;
+  cnNo: string | null;
   customerId: string;
   status: 'AWAITING_INSPECTION' | 'INSPECTED';
   lines: ReturnInspectionLine[];
@@ -1491,10 +1526,10 @@ export interface ReturnInspection {
 
 /** ADJUSTMENT moves physical stock; WRITE_OFF clears quarantined stock (physical and quarantined fall); RELEASE returns it to sale. */
 export type StockDocKind = 'ADJUSTMENT' | 'WRITE_OFF' | 'RELEASE';
-/** PICK_SHORTAGE and STOCK_COUNT are automatic and already checked; MANUAL waits for the supervisor. */
-export type StockDocSource = 'PICK_SHORTAGE' | 'STOCK_COUNT' | 'MANUAL';
+/** PICK_SHORTAGE, STOCK_COUNT and COUNTER_SALE are automatic and already checked; MANUAL waits for the supervisor. */
+export type StockDocSource = 'PICK_SHORTAGE' | 'STOCK_COUNT' | 'MANUAL' | 'COUNTER_SALE';
 export type StockDocStatus = 'AWAITING_APPROVAL' | 'POSTED' | 'REJECTED';
-export type StockDocReason = 'PICK_SHORTAGE' | 'COUNT_VARIANCE' | 'SHORT_FOUND' | 'EXCESS_FOUND' | 'BATCH_CORRECTION' | 'DAMAGED' | 'EXPIRED' | 'PEST' | 'WRONGLY_QUARANTINED' | 'REPACKED' | 'OTHER';
+export type StockDocReason = 'PICK_SHORTAGE' | 'COUNT_VARIANCE' | 'COUNTER_SHORTFALL' | 'SHORT_FOUND' | 'EXCESS_FOUND' | 'BATCH_CORRECTION' | 'DAMAGED' | 'EXPIRED' | 'PEST' | 'WRONGLY_QUARANTINED' | 'REPACKED' | 'OTHER';
 
 export interface StockDocLine {
   id: string;
@@ -1518,11 +1553,13 @@ export interface StockDocLine {
 export interface StockDoc {
   /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
   tallyOrigin?: TallyOriginRef | null;
+  /** D2-40 (0.2.0 step 4-4): TALLY when typed in Tally and brought in (the "From Tally" badge), CHOICE_ERP when made in the app. */
+  origin?: string | null;
   id: string;
   /** A1: the company (book) the document belongs to, stamped when it is saved. */
   companyCode?: CompanyCode;
   /** ADJ-00001/26-27, WO-00001/26-27, REL-00001/26-27. */
-  docNo: string;
+  docNo: string | null;
   kind: StockDocKind;
   source: StockDocSource;
   status: StockDocStatus;
@@ -1553,7 +1590,7 @@ export interface OfficeCashEntry {
   date: string;
   kind: OfficeCashKind;
   /** The document: the closing's date, a voucher number, a credit note number. */
-  ref: string;
+  ref: string | null;
   cashIn: number;
   cashOut: number;
   narration: string;
@@ -1567,9 +1604,11 @@ export interface OfficeCashEntry {
 export interface MdCashVoucher {
   /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
   tallyOrigin?: TallyOriginRef | null;
+  /** D2-40 (0.2.0 step 4-4): TALLY when typed in Tally and brought in (the "From Tally" badge), CHOICE_ERP when made in the app. */
+  origin?: string | null;
   id: string;
   companyCode?: CompanyCode;
-  voucherNo: string;
+  voucherNo: string | null;
   amount: number;
   note: string | null;
   debitLedger: string;
@@ -1584,9 +1623,11 @@ export type ContraType = 'DEPOSIT' | 'WITHDRAWAL' | 'BANK_TO_BANK';
 export interface ContraVoucher {
   /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
   tallyOrigin?: TallyOriginRef | null;
+  /** D2-40 (0.2.0 step 4-4): TALLY when typed in Tally and brought in (the "From Tally" badge), CHOICE_ERP when made in the app. */
+  origin?: string | null;
   id: string;
   companyCode?: CompanyCode;
-  voucherNo: string;
+  voucherNo: string | null;
   type: ContraType;
   fromBankId: string | null;
   toBankId: string | null;
@@ -1603,9 +1644,11 @@ export type PettyVoucherStatus = 'AWAITING_APPROVAL' | 'PAID' | 'REJECTED';
 export interface PettyVoucher {
   /** A5: brought in from an entry made directly in Tally: already there, so it is never queued back. */
   tallyOrigin?: TallyOriginRef | null;
+  /** D2-40 (0.2.0 step 4-4): TALLY when typed in Tally and brought in (the "From Tally" badge), CHOICE_ERP when made in the app. */
+  origin?: string | null;
   id: string;
   companyCode?: CompanyCode;
-  voucherNo: string;
+  voucherNo: string | null;
   headId: string;
   paidTo: string;
   amount: number;
@@ -1726,7 +1769,7 @@ export interface ScannedDocument {
   discardReason: string | null;
 }
 
-export type ProductRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+export type ProductRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN';
 
 /** An unmatched scanned line asked to become a product. Nothing exists until purchase or the supervisor approves it. */
 export interface ProductRequest {
@@ -1830,13 +1873,22 @@ export type TallyLane = 'MASTER' | 'VOUCHER';
 export type TallyJobState = 'QUEUED' | 'HELD' | 'SENDING' | 'SYNCED' | 'VERIFIED' | 'FAILED' | 'DLQ' | 'DRIFT' | 'SUPERSEDED' | 'RESOLVED' | 'WITHDRAWN';
 export type TallyErrorCode =
   | 'TALLY_DOWN' | 'COMPANY_NOT_OPEN' | 'NO_REPLY' | 'UNKNOWN_LEDGER' | 'UNKNOWN_ITEM' | 'DATE_LOCKED' | 'DUPLICATE_NUMBER' | 'DUPLICATE_LEFT_OUT'
-  | 'NO_TALLY_NAME' | 'UNKNOWN_UNIT' | 'AMOUNT_MISMATCH' | 'BUILD_FAILED' | 'VOUCHER_MISSING';
+  | 'NO_TALLY_NAME' | 'UNKNOWN_UNIT' | 'AMOUNT_MISMATCH' | 'BUILD_FAILED' | 'VOUCHER_MISSING'
+  // 0.1.0 to 0.2.0 step 4 (tally-sync domain/types.ts); their words are domain/tallyCodes.ts
+  | 'REFUSED_BY_CONNECTOR' | 'TALLY_ERROR' | 'WRONG_COMPANY' | 'EXPORT_TOO_LARGE' | 'TALLY_STOPPED_ON_IT' | 'CHANGED_IN_TALLY' | 'VOUCHER_TYPE_UNSAFE'
+  | 'IDENTITY_MISMATCH' | 'EXPORT_SHAPE' | 'WRONG_ACTION' | 'NOT_APPLIED' | 'MASTER_CHANGED' | 'MASTER_DIFFERS' | 'PERIOD_NOT_SHOWN' | 'MOVED' | 'CANCEL_FINAL'
+  | 'CANCEL_NOT_CONFIRMED' | 'SET_AGAINST' | 'MASTER_NAME_TAKEN' | 'BILL_NOT_IN_TALLY' | 'VOUCHER_TYPE_NOT_READ' | 'TALLY_EXCEPTION' | 'DIRECT_ENTRY_NOT_PROVED'
+  | 'MASTER_RENAMED_IN_TALLY' | 'MASTER_NOT_IN_TALLY'
+  // 0.2.0 step 5-6: the voucher type is not active in Tally (held until a types read shows it active)
+  | 'VOUCHER_TYPE_INACTIVE';
 
 /** What needs a Tally name, for Fix mapping and retry. RENAMED: Tally refused this name; `id` holds the name. */
 export interface TallyProblemSubject {
   kind: 'CUSTOMER' | 'SUPPLIER' | 'ITEM' | 'BANK' | 'HEAD' | 'TENDER' | 'LEDGER_SETTING' | 'RENAMED';
   id: string;
   name: string;
+  /** The name Tally holds now, when the ledger or item was renamed there. */
+  tallyName?: string | null;
 }
 
 /** One try at sending a job: the document's whole history on the console. */

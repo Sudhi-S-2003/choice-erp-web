@@ -1,7 +1,7 @@
 // D (offline mode): the phone apps' outbox — order, persistence, failed items kept with their error,
 // Retry / Discard, and no item replayed twice.
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createOutbox, type KeyValueStore, type NewOutboxItem, type OutboxItem } from './outbox';
+import { createOutbox, OutboxStorageFull, type KeyValueStore, type NewOutboxItem, type OutboxItem } from './outbox';
 
 function memoryStorage(): KeyValueStore & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -128,5 +128,68 @@ describe('D: the outbox', () => {
     online = true;
     expect(await box.replay()).toMatchObject({ synced: 0, remaining: 0 });
     expect(ran).toEqual([]);
+  });
+});
+
+// 0.2.0 F3: a change is saved for real or not at all, and its photos wait outside localStorage
+describe('F3: a queued delivery never vanishes', () => {
+  const photo = `data:image/jpeg;base64,${'A'.repeat(2048)}`;
+  const memoryMedia = () => {
+    const data = new Map<string, string>();
+    return { data, put: async (k: string, v: string) => void data.set(k, v), get: async (k: string) => data.get(k) ?? null, remove: async (k: string) => void data.delete(k) };
+  };
+
+  it('refuses (OutboxStorageFull) when the phone cannot save it, and keeps what was already queued', () => {
+    const data = new Map<string, string>();
+    let full = false;
+    const storage: KeyValueStore = { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => { if (full) throw new Error('QuotaExceededError'); data.set(k, v); } };
+    const box = createOutbox({ storage, key: 'obx', run: async () => undefined, canRun: () => false });
+    box.enqueue(item('startTrip'));
+    full = true;
+    expect(() => box.enqueue(item('deliverOrder', 'A'))).toThrow(OutboxStorageFull);
+    expect(box.items().map((i) => i.op)).toEqual(['startTrip']);
+    expect(JSON.parse(data.get('obx')!).map((i: OutboxItem) => i.op)).toEqual(['startTrip']);
+  });
+
+  it('keeps photos in the media store, puts them back on replay, and drops them once synced', async () => {
+    const media = memoryMedia();
+    const storage = memoryStorage();
+    const sent: unknown[][] = [];
+    let online = false;
+    const box = createOutbox({ storage, key: 'obx', media, run: async (i) => void sent.push(i.args), canRun: () => online });
+    const stashed = await box.stash(['ord-1', { podPhotoUrl: photo, cheques: [{ photoUrl: photo }] }]);
+    box.enqueue({ ...item('deliverOrder'), args: stashed.args });
+    expect(storage.data.get('obx')!.includes('base64')).toBe(false);
+    expect(media.data.size).toBe(2);
+    online = true;
+    expect(await box.replay()).toMatchObject({ synced: 1, remaining: 0 });
+    expect(sent[0]).toEqual(['ord-1', { podPhotoUrl: photo, cheques: [{ photoUrl: photo }] }]);
+    expect(media.data.size).toBe(0);
+  });
+
+  it('a photo gone from the phone fails the item with words to act on; discarding it drops its photos', async () => {
+    const media = memoryMedia();
+    const box = createOutbox({ storage: memoryStorage(), key: 'obx', media, run: async () => undefined, canRun: () => true });
+    const first = await box.stash([{ podPhotoUrl: photo }]);
+    const a = box.enqueue({ ...item('deliverOrder', 'A'), args: first.args });
+    media.data.clear();
+    const r = await box.replay();
+    expect(r.failed?.error).toMatch(/no longer on this phone/);
+    const second = await box.stash([{ podPhotoUrl: photo }]);
+    box.enqueue({ ...item('deliverOrder', 'B'), args: second.args });
+    // Discarding A drops its photo; the queue then carries on and B syncs, which drops B's
+    await box.discard(a.id);
+    await new Promise((r2) => setTimeout(r2, 0));
+    expect(box.items()).toEqual([]);
+    expect(media.data.size).toBe(0);
+  });
+
+  it('a media store that is full refuses the stash, and leaves nothing behind', async () => {
+    const media = memoryMedia();
+    let puts = 0;
+    const tight = { ...media, put: async (k: string, v: string) => { if (++puts > 1) throw new Error('QuotaExceededError'); await media.put(k, v); } };
+    const box = createOutbox({ storage: memoryStorage(), key: 'obx', media: tight, run: async () => undefined });
+    await expect(box.stash([{ a: photo, b: photo }])).rejects.toBeInstanceOf(OutboxStorageFull);
+    expect(media.data.size).toBe(0);
   });
 });

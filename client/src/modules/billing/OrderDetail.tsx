@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { shortName } from '../../lib/format';
 import { Badge, Button, CodeChip, CreditStatusBadge, Menu, Modal, OFFLINE_PAUSED_TITLE, PriorityBadge, StatusBadge, TripBadge, cx, Table, TableScroll, TBody, TD, TH, THead, TR, type MenuItem } from '../../components/ui';
 import { useWritesPaused } from '../../store/network';
+import { HistoryPanel } from '../../components/HistoryPanel';
 import { splitPhoneActions, type RankedAction } from './footerActions';
 import { BILLING_STAGES } from '../../domain/duties';
 import { HandoverButton } from '../staff/Handover';
@@ -31,9 +32,14 @@ import { CHANNEL_LABEL, channelOf } from '../../domain/channels';
 import { termsOf } from '../../domain/creditTerms';
 import { DISCOUNT_REASON_LABEL, RATE_REASON_LABEL } from '../../domain/pricing';
 import { askNote } from '../../store/noteDialog';
+import { confirmFinal } from '../../store/confirm';
+import { counterCompleteReview } from './finalReviews';
 import { TallyChip } from '../../components/TallyChip';
 import { StatutoryDocs } from '../documents/StatutoryDocs';
 import { useLevelName } from '../../hooks/usePriceLevels';
+import { shipToDraftOf, shipToLine } from '../../domain/shipTo';
+import { FromTallyBadge, NumberPendingChip } from '../../components/DocNo';
+import { docNoText, hasNumber, isInvoiced } from '../../lib/docNo';
 
 /** One footer action: a button from 640 px, and below it a button or an item under More (`splitPhoneActions`). */
 interface FooterAction extends RankedAction {
@@ -88,6 +94,9 @@ export function loadDraftIntoEntry(o: OrderView, mainGodown = '') {
     discountAmount: o.discountAmount ? String(o.discountAmount) : '',
     discountReason: o.discountReason ?? null,
     discountNote: o.discountNote ?? '',
+    // 0.2.0 D2-52 (D8): the Ship to and the tick, so an edit sends them again (none sent clears it)
+    shipTo: shipToDraftOf(o.shipTo),
+    thirdPartyDelivery: !!o.thirdPartyDelivery,
   });
 }
 
@@ -184,9 +193,9 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
       actions.push({ key: 'collect', rank: 1, label: 'Collect payment & invoice', icon: <Banknote className="h-4 w-4" />, onSelect: () => setPayOpen(true), variant: 'success', pausable: true });
     // The e-Invoice JSON is downloaded from the statutory documents below (GET /compliance/orders/:orderId/einvoice.json)
     // A4: a delivered invoice or a counter sale can take a credit note.
-    if (order.invoiceNo && (order.status === 'DELIVERED' || order.status === 'COMPLETED_COUNTER') && actor.canByName(DESK_BY_NAME.creditNoteRaise))
-      actions.push({ key: 'creditNote', rank: 5, label: 'Credit note', icon: <FileMinus2 className="h-4 w-4" />, onSelect: () => navigate(`/billing/credit-notes/new?order=${order.id}&invoice=${encodeURIComponent(order.invoiceNo!)}`), variant: 'ghost' });
-    if (order.invoiceNo) actions.push({ key: 'invoice', rank: 3, label: 'Invoice & receipts', icon: <FileText className="h-4 w-4" />, onSelect: () => setInvoice(order), variant: 'secondary' });
+    if (isInvoiced(order) && (order.status === 'DELIVERED' || order.status === 'COMPLETED_COUNTER') && actor.canByName(DESK_BY_NAME.creditNoteRaise))
+      actions.push({ key: 'creditNote', rank: 5, label: 'Credit note', icon: <FileMinus2 className="h-4 w-4" />, onSelect: () => navigate(`/billing/credit-notes/new?order=${order.id}`), variant: 'ghost' });
+    if (isInvoiced(order)) actions.push({ key: 'invoice', rank: 3, label: 'Invoice & receipts', icon: <FileText className="h-4 w-4" />, onSelect: () => setInvoice(order), variant: 'secondary' });
   }
   const phone = splitPhoneActions(actions);
 
@@ -203,7 +212,8 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
               <StatusBadge status={order.status} />
               <PriorityBadge priority={order.priority} />
               <CreditStatusBadge status={order.creditStatus} />
-              {order.invoiceNo && <Badge tone="emerald">{order.invoiceNo}</Badge>}
+              {isInvoiced(order) && (hasNumber(order.invoiceNo) ? <Badge tone="emerald">{order.invoiceNo}</Badge> : <NumberPendingChip />)}
+              <FromTallyBadge origin={order.origin} />
               <TallyChip kind="SALES" docId={order.id} />
             </span>
           ) : (
@@ -269,6 +279,17 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                   {order.customer.address} · {order.customer.phone}
                 </div>
                 <div className="mt-1 text-xs">GSTIN {order.customer.gstin ?? 'Unregistered'}</div>
+                {/* 0.2.0 D2-52 (D8): where the goods go when not the customer's address */}
+                {order.shipTo && (
+                  <div className="mt-2 border-t border-slate-100 pt-2 text-xs">
+                    <div className="flex items-center gap-1 font-semibold text-slate-700">
+                      <MapPin className="h-3.5 w-3.5" /> Ship to
+                    </div>
+                    <div className="break-words text-slate-700">{shipToLine(order.shipTo)}</div>
+                    {order.shipTo.gstin && <div>GSTIN {order.shipTo.gstin}</div>}
+                    {order.thirdPartyDelivery && <div className="text-amber-800">Third party delivery: GST follows the customer's own state</div>}
+                  </div>
+                )}
               </Panel>
               <Panel title="Terms">
                 <div>
@@ -321,7 +342,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 </div>
               </Panel>
             </div>
-            {order.invoiceNo && <StatutoryDocs orderId={order.id} invoiceNo={order.invoiceNo} />}
+            {isInvoiced(order) && <StatutoryDocs orderId={order.id} invoiceNo={order.invoiceNo ?? null} />}
             {/* 0.1.0 (A10): the claim tag on the whole sale (each line's is with the line) */}
             <OrderClaimPanel order={order} />
 
@@ -334,9 +355,9 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 </span>
               </div>
             )}
-            {!order.editable && order.deliveryRequired && order.invoiceNo && (
+            {!order.editable && order.deliveryRequired && isInvoiced(order) && (
               <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-600 ring-1 ring-inset ring-slate-200">
-                <Lock className="h-3.5 w-3.5" /> Released with invoice {order.invoiceNo}: the order can no longer be edited, rechecked or revoked.
+                <Lock className="h-3.5 w-3.5" /> Released with {hasNumber(order.invoiceNo) ? `invoice ${order.invoiceNo}` : 'its invoice (number pending from Tally)'}: the order can no longer be edited, rechecked or revoked.
               </div>
             )}
             {(order.creditReasons.length > 0 || order.creditRequestNote || order.creditOverrideNote) && (
@@ -446,11 +467,11 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
 
             <div className="grid gap-4 md:grid-cols-[1fr_auto]">
               <Panel title="Payment">
-                {order.receipts.length === 0 && order.creditAmount === 0 && <div className="text-slate-500">{order.invoiceNo ? '—' : 'Not invoiced yet.'}</div>}
+                {order.receipts.length === 0 && order.creditAmount === 0 && <div className="text-slate-500">{isInvoiced(order) ? '—' : 'Not invoiced yet.'}</div>}
                 {order.receipts.map((r) => (
                   <div key={r.id} className="mb-1">
                     <div className="text-xs font-semibold text-slate-500">
-                      {r.receiptNo} · {r.context === 'DELIVERY' ? 'on delivery' : r.context === 'COLLECTION' ? 'against bills' : 'at counter'} · {formatInstant(r.createdAt)}
+                      {docNoText(r.receiptNo)} · {r.context === 'DELIVERY' ? 'on delivery' : r.context === 'COLLECTION' ? 'against bills' : 'at counter'} · {formatInstant(r.createdAt)}
                     </div>
                     {r.components.map((c, i) => (
                       <div key={i} className="flex justify-between tabular-nums">
@@ -535,6 +556,8 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 </ol>
               </div>
             )}
+            {/* 0.2.0 part 5-20b: the order's dispatch trail (put on a trip, moved, taken off, delivered), with the dispatch book's permission */}
+            <HistoryPanel of={{ kind: 'orderDispatch', id: order.id }} title="Dispatch history" className="rounded-xl border border-slate-200 p-3" />
           </div>
         )}
       </Modal>
@@ -545,20 +568,27 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
         creditAvailable={customerView?.availableCredit ?? 0}
         busy={counter.isPending}
         onClose={() => setPayOpen(false)}
+        // D2-50: the payment checked by the dialog, then the review; only its Confirm settles the pickup. The service takes no
+        // request key here: a repeat is refused by the order's state
         onConfirm={(p) =>
-          counter.mutate(p, {
-            onSuccess: async (r) => {
-              setPayOpen(false);
-              toast.success(`${r.invoiceNo ?? orderNo}: payment recorded; the invoice is ready to print.`);
-              // The change due comes from the API's answer, not from the order
-              if (r.changeDue > 0) toast.info(`Return change: ${formatINR(r.changeDue)}`);
-              // The paid order read again, for the invoice to print
-              try {
-                setInvoice(await billing.order(r.id));
-              } catch (e) {
-                toast.error(e);
-              }
-            },
+          void confirmFinal({
+            ...counterCompleteReview({ orderNo, customer: order?.customer.name ?? '', total: order?.grandTotal ?? 0, payment: p }),
+            send: () =>
+              counter.mutateAsync(p, {
+                onSuccess: async (r) => {
+                  setPayOpen(false);
+                  // 0.2.0 step 4-5: the sale completes at once; the invoice prints once Tally gives its number (the dialog waits for it)
+                  toast.success(hasNumber(r.invoiceNo) ? `${r.invoiceNo}: payment recorded; the invoice is ready to print.` : `${orderNo}: payment recorded and invoiced. The invoice opens for printing as soon as Tally gives its number.`);
+                  // The change due comes from the API's answer, not from the order
+                  if (r.changeDue > 0) toast.info(`Return change: ${formatINR(r.changeDue)}`);
+                  // The paid order read again, for the invoice to print
+                  try {
+                    setInvoice(await billing.order(r.id));
+                  } catch (e) {
+                    toast.error(e);
+                  }
+                },
+              }),
           })
         }
       />

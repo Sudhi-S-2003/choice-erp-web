@@ -8,8 +8,8 @@ import { creditTermsRefusal, deactivateCustomer, reactivateCustomer, setCreditTe
 import { listMessages } from './email';
 import { toMessagePage } from './emailViews';
 import { ApiError } from './errors';
-import { getCustomer, listCustomers, searchCustomers } from './masters';
-import { liveMasters, toCustomerView } from './masterViews';
+import { customersByIds, getCustomer, searchCustomers } from './masters';
+import { toCustomerView } from './masterViews';
 import { customerInactiveMessage, customerInactiveWords } from './orders';
 import { listReceivablesPage, receivablesPageQuery } from './receivables';
 import { SYSTEM_TEMPLATE_NAMES } from '../domain/email';
@@ -104,17 +104,14 @@ describe('deactivate and reactivate (M3)', () => {
     expect(r.active).toBe(true);
   });
 
-  it('pickers ask as the service answers (inactive left out); the directory that names old documents asks for them too', async () => {
+  it('pickers ask as the service answers (inactive left out); the names of old documents, read by id, ask for them too', async () => {
     answer({ items: [customer], pagination: meta(1) });
     await searchCustomers('abc');
     expect(urlOf().searchParams.get('includeInactive')).toBeNull();
-    answer({ items: [customer], pagination: meta(1) });
-    await listCustomers('');
-    expect(urlOf(1).searchParams.get('includeInactive')).toBeNull();
     answer({ items: [{ ...customer, active: false }], pagination: meta(1) });
-    const all = await liveMasters.customers('');
-    expect(urlOf(2).searchParams.get('includeInactive')).toBe('true');
-    expect(all[0].active).toBe(false);
+    const named = await customersByIds([customer.id]);
+    expect(urlOf(1).searchParams.get('includeInactive')).toBe('true');
+    expect(named[0].active).toBe(false);
   });
 });
 
@@ -151,7 +148,7 @@ describe('the payment-day e-mail (the payment.day template since P8)', () => {
       triggeredBy: 'SYSTEM', createdAt: '2026-11-22T03:45:00.000Z', customerName: 'ABC Food Services', triggeredByName: 'System (scheduled)',
     };
     answer({ items: [row], pagination: { totalItems: 1, totalPages: 1, currentPage: 1, limit: 25, hasNextPage: false, hasPrevPage: false }, nextCursor: null, counts: { SENT: 1 }, allMessages: 1, sender: { name: 'postal', configured: true } });
-    const o = toMessagePage(await listMessages({ template: 'payment.day' }, 1, 25));
+    const o = toMessagePage(await listMessages({ template: 'payment.day' }, { limit: 25 }));
     expect(urlOf(0).searchParams.get('template')).toBe('payment.day');
     expect(o.rows[0].templateKey).toBe('payment.day');
     expect(o.rows[0].templateName).toBe('Payment-day reminder');

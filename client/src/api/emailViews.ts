@@ -3,7 +3,6 @@
 // service does not keep (a notice author's name, every recipient of a preview) is null or partial here, never made up.
 import { templateLabel } from '../domain/email';
 import type { ApiCustomerWithoutEmail, ApiEmailSender, ApiMessage, ApiMessagePage, ApiMessageRow, ApiNotice, ApiNoticePreview, ApiWithoutEmailPage } from './email';
-import { totalOf } from './paging';
 
 export interface EmailSenderView {
   /** postal, smtp or none. */
@@ -56,9 +55,11 @@ export const toMessageRow = (r: ApiMessageRow): MessageRowView => ({
 
 export interface MessagePageView {
   rows: MessageRowView[];
-  /** The messages the filters match, across every page. */
-  total: number;
+  /** The messages the filters match, across every page, as page 1 counted them; null on a page read by cursor (0.2.0 step 2a-2). */
+  total: number | null;
   capped: boolean;
+  /** The next page's cursor; null at the end. */
+  nextCursor: string | null;
   /** Page 1 only: every message of the book per status, filters ignored. */
   counts: Record<string, number> | null;
   /** Page 1 only: every message of the book. */
@@ -68,7 +69,9 @@ export interface MessagePageView {
 
 export const toMessagePage = (p: ApiMessagePage): MessagePageView => ({
   rows: p.items.map(toMessageRow),
-  ...totalOf(p.pagination),
+  total: p.pagination.totalItems,
+  capped: p.pagination.totalCapped === true,
+  nextCursor: p.nextCursor ?? null,
   counts: p.counts ?? null,
   allMessages: p.allMessages ?? null,
   sender: toSenderView(p.sender),
@@ -105,6 +108,9 @@ export interface MessageView extends MessageRowView {
   fromName: string;
   fromAddress: string;
   replyTo: string | null;
+  /** The copies it was frozen with (0.2.0 step 5-12): empty when none. */
+  cc: string[];
+  bcc: string[];
   preheader: string;
   /**
    * Where the HTML exactly as it went out is shown: the sandboxed frame's path (5 minutes). Null when the body was removed
@@ -141,6 +147,8 @@ export function toMessageView(m: ApiMessage): MessageView {
     fromAddress: m.fromAddress,
     replyTo: m.replyTo || null,
     preheader: m.preheader,
+    cc: m.cc ?? [],
+    bcc: m.bcc ?? [],
     frameUrl: m.frameUrl ?? null,
     text: m.text ?? null,
     prunedAt: m.bodiesPrunedAt ?? null,
@@ -175,15 +183,19 @@ export interface WithoutEmailRow {
 }
 
 export const toWithoutEmailRow = (c: ApiCustomerWithoutEmail): WithoutEmailRow => ({ id: c.customerId, code: c.code, name: c.name, customerType: c.customerType ?? null, phone: c.phone ?? null, skipped: c.skipped, skippedCapped: c.skippedCapped === true });
-export const toWithoutEmailPage = (p: ApiWithoutEmailPage) => ({ rows: p.items.map(toWithoutEmailRow), ...totalOf(p.pagination) });
+/** One page by cursor (0.2.0 step 2a-2): page 1's count, null on a later page. */
+export const toWithoutEmailPage = (p: ApiWithoutEmailPage) => ({ rows: p.items.map(toWithoutEmailRow), total: p.pagination.totalItems, capped: p.pagination.totalCapped === true, nextCursor: p.nextCursor ?? null });
 
 export interface NoticeView {
   id: string;
   noticeNo: string;
   title: string;
   body: string;
-  /** Who it went to, in words. */
-  audience: { kind: 'ALL' | 'TYPES' | 'CUSTOMERS'; types: string[]; customers: number };
+  /** Who it went to, in words; a customer group by its name when sent (0.2.0 step 5-11). */
+  audience: { kind: 'ALL' | 'TYPES' | 'CUSTOMERS' | 'GROUP'; types: string[]; customers: number; groupName: string | null };
+  /** A notice, or a customer group's statements of a month (`month`, YYYY-MM). */
+  kind: 'NOTICE' | 'STATEMENT';
+  month: string | null;
   status: ApiNotice['status'];
   recipients: number;
   queued: number;
@@ -197,8 +209,10 @@ export const toNoticeView = (n: ApiNotice): NoticeView => ({
   id: n.id,
   noticeNo: n.noticeNo,
   title: n.title,
-  body: n.body,
-  audience: { kind: n.audience.kind, types: n.audience.types ?? [], customers: n.audience.customerIds?.length ?? 0 },
+  body: n.body ?? '',
+  audience: { kind: n.audience.kind, types: n.audience.types ?? [], customers: n.audience.customerIds?.length ?? 0, groupName: n.audience.groupName ?? null },
+  kind: n.kind ?? 'NOTICE',
+  month: n.month ?? null,
   status: n.status,
   recipients: n.recipients,
   queued: n.queued,
@@ -220,6 +234,13 @@ export interface NoticePreviewView {
   /** Customers with no address among a sample of 20 (`skippedPartial` when more customers match than the sample holds). */
   skippedNames: string[];
   skippedPartial: boolean;
+  /** A customer group's audience: the group as it is now. */
+  group: { id: string; name: string; memberCount: number } | null;
+  /** 0.2.0 part 5-20b: a count that stopped at the service's cap (said "or more"). */
+  totalCapped: boolean;
+  withEmailCapped: boolean;
+  /** False when the unsubscribe link is not set up: the service refuses the send, so Send is held. An older service: true. */
+  sendable: boolean;
 }
 
 export const toNoticePreview = (p: ApiNoticePreview): NoticePreviewView => ({
@@ -232,4 +253,11 @@ export const toNoticePreview = (p: ApiNoticePreview): NoticePreviewView => ({
   withEmail: p.withEmailCount,
   skippedNames: p.sample.filter((s) => !s.hasEmail).map((s) => s.name),
   skippedPartial: p.matchingCustomerCount > p.sample.length,
+  group: p.group ?? null,
+  totalCapped: p.matchingCustomerCountCapped === true,
+  withEmailCapped: p.withEmailCountCapped === true,
+  sendable: p.sendable !== false,
 });
+
+/** 0.2.0 part 5-20b: why Send is held when the service says the notice is not sendable (no unsubscribe link set up). */
+export const NOTICE_NOT_SENDABLE = 'Notices cannot go out yet: the unsubscribe link is not set up on the e-mail service. Ask the administrator to set it up.';

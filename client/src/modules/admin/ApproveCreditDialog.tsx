@@ -5,7 +5,7 @@
 // it was, and is the allowance's reason too.
 //
 // Keys: the first choice has the focus; Up and Down (or Left and Right) move between the choices, as in any group of radio
-// buttons; Tab goes on to the amount and the last day; Enter approves (from a choice too); Esc cancels, and asks first when
+// buttons; Tab goes on to the amount and the last day; Enter opens the review before approving (from a choice too; F there approves, D2-50); Esc cancels, and asks first when
 // an amount or a last day was typed. The service's NO_CREDIT_FACILITY and ALLOWANCE_TOO_SMALL show inside the dialog in
 // plain words; any other refusal with the service's own sentence.
 import { ShieldCheck } from 'lucide-react';
@@ -31,6 +31,7 @@ import { useAllowanceLeft } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { businessToday } from '../../lib/time';
 import { formatINR } from '../../lib/format';
+import { confirmFinal, type FinalRequest } from '../../store/confirm';
 
 export type CreditApproved = Awaited<ReturnType<AdminActions['approveCredit']>>;
 
@@ -80,7 +81,11 @@ export function ApproveCreditDialog({ orderId, orderNo, customerId, customerName
     e?.preventDefault();
     setTried(true);
     if (!valid || approve.isPending) return;
-    approve.mutate();
+    // D2-50: validated, then the review; Enter here opens it, F in it approves
+    void confirmFinal({
+      ...holdDecisionReview({ hold: 'credit', decision: 'approve', orderNo, customer: customerName, amount: orderAmount, note, covers: preview ? `${APPROVAL_CHOICE_LABEL[f.choice]}: ${preview}` : APPROVAL_CHOICE_LABEL[f.choice] }),
+      send: () => approve.mutateAsync(),
+    });
   };
   // Enter on a choice approves, as Enter in a field does (a radio button has no Enter of its own)
   const enterOnChoice = (e: KeyboardEvent<HTMLFormElement>) => {
@@ -111,7 +116,7 @@ export function ApproveCreditDialog({ orderId, orderNo, customerId, customerName
             Cancel
           </Button>
           <Button type="submit" form={`${ids}-form`} variant="success" busy={approve.isPending} busyLabel="Approving…">
-            <ShieldCheck className="h-4 w-4" /> Approve <ButtonKey>Enter</ButtonKey>
+            <ShieldCheck className="h-4 w-4" /> Approve… <ButtonKey>Enter</ButtonKey>
           </Button>
         </>
       }
@@ -194,4 +199,26 @@ export function ApproveCreditDialog({ orderId, orderNo, customerId, customerName
       </form>
     </Dialog>
   );
+}
+
+/**
+ * The review before a price or credit hold is decided (D2-50; used by this dialog, CreditOverrides and PriceApprovals): the
+ * order, the customer, its value, what the approval covers and the note. The order is not in Tally yet (its invoice goes at
+ * trip release), so the fixed line is the local one.
+ */
+export function holdDecisionReview(a: { hold: 'price' | 'credit'; decision: 'approve' | 'reject'; orderNo: string; customer: string; amount: number; note: string; covers?: string }): FinalRequest {
+  const approve = a.decision === 'approve';
+  return {
+    title: approve ? (a.hold === 'price' ? `Approve the prices on ${a.orderNo}?` : `Approve credit for ${a.orderNo}?`) : `Reject ${a.orderNo} back to draft?`,
+    document: `Order ${a.orderNo}`,
+    party: a.customer,
+    figures: [
+      { label: 'Order value', value: formatINR(a.amount) },
+      ...(a.covers ? [{ label: 'Approval covers', value: a.covers }] : []),
+      { label: approve ? 'Then' : 'Effect', value: approve ? (a.hold === 'price' ? 'The credit check runs next' : 'Released to the godown queue') : 'Back to billing as a draft; its stock released' },
+      { label: 'Decision note', value: a.note.trim() },
+    ],
+    tally: false,
+    confirmLabel: approve ? (a.hold === 'price' ? 'Approve prices' : 'Approve credit') : 'Reject to draft',
+  };
 }

@@ -42,7 +42,7 @@ export function allocatePayment(
   if (pay <= 0) throw badRequest('NO_AMOUNT', 'Enter the amount received.');
   const targets = bills
     .filter((b) => b.pending > 0 && (!billIds || billIds.includes(b.id)))
-    .sort((a, b) => a.billDate.localeCompare(b.billDate) || a.ref.localeCompare(b.ref));
+    .sort((a, b) => a.billDate.localeCompare(b.billDate) || (a.ref ?? '').localeCompare(b.ref ?? ''));
   if (billIds && targets.length !== billIds.length) throw badRequest('BILL_NOT_OPEN', 'One of the selected bills is not open any more.');
   const owed = round2(targets.reduce((s, b) => s + b.pending, 0));
   if (pay > owed + 0.004) {
@@ -69,7 +69,7 @@ export interface LedgerEntry {
   date: string;
   /** A4: a credit note (credit) and its cash refund (debit: the credit went back in cash, so the balance is unchanged). */
   kind: 'OPENING_BILL' | 'INVOICE' | 'RECEIPT' | 'CREDIT_NOTE' | 'CASH_REFUND';
-  ref: string;
+  ref: string | null;
   detail: string;
   debit: number;
   credit: number;
@@ -86,7 +86,7 @@ export interface OpenBill extends AgedBill {
 /** A credit note with credit left on account (New Ref), to be set against bills. */
 export interface LedgerCredit {
   id: string;
-  cnNo: string;
+  cnNo: string | null;
   issuedAt: string;
   total: number;
   onAccount: number;
@@ -95,7 +95,7 @@ export interface LedgerCredit {
 /** A cash-on-delivery invoice still with the driver: not on account yet. */
 export interface AwaitingCollection {
   orderId: string;
-  invoiceNo: string;
+  invoiceNo: string | null;
   amount: number;
   status: OrderStatus;
 }

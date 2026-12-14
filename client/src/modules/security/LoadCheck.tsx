@@ -23,6 +23,8 @@ import { toast } from '../../store/toast';
 import { ExpiryBadge } from '../inventory/PickVerify';
 import { PhoneReadProblem, PhoneSheetSkeleton, readProblem } from '../inventory/PhoneSkeletons';
 import { askNote } from '../../store/noteDialog';
+import { confirmFinal } from '../../store/confirm';
+import { loadSignOffReview } from '../driver/driverReviews';
 import { batchLabel } from '../../domain/inventory';
 
 const NO_ORDERS: OrderView[] = [];
@@ -401,7 +403,12 @@ export default function LoadCheck() {
               disabled={!ready}
               busy={signOff.isPending}
               busyLabel="Signing off…"
-              onClick={() => signOff.mutate(undefined, { onSuccess: () => toast.success(`${trip.tripNumber} load checked. Billing can release it now.`) })}
+              // D2-50: reviewed first; it may be kept on the phone (offline), so it is confirmed, then queued or sent as before
+              onClick={async () => {
+                if (!ready) return;
+                const ok = await confirmFinal(loadSignOffReview({ tripNumber: trip.tripNumber, regNumber: trip.vehicle.regNumber, orders: onTruckOrders.length, lines: p.ticked }));
+                if (ok) signOff.mutate(undefined, { onSuccess: () => toast.success(`${trip.tripNumber} load checked. Billing can release it now.`) });
+              }}
             >
               <ShieldCheck className="h-5 w-5" /> Sign off load check
             </Button>

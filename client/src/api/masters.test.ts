@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
 import { configureClient } from './client';
-import { getNumbering, listCustomers, listGodowns, listItems, type LiveCustomer, type LiveItem } from './masters';
+import { customersByIds, getNumbering, itemsByIds, listGodowns, LiveCustomerSchema, type LiveCustomer, type LiveItem } from './masters';
 import { liveMasters, toCustomerView, toItemView, toNumberingRows } from './masterViews';
 
 const ok = (data: unknown) =>
@@ -126,38 +126,51 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('listCustomers', () => {
-  it('reads every page, in the open book, 100 at a time', async () => {
-    fetchMock.mockResolvedValueOnce(ok(page([customer('cust-002'), customer('cust-003')], 1, true))).mockResolvedValueOnce(ok(page([customer('cust-004')], 2, false)));
-    const rows = await listCustomers();
-    expect(rows.map((r) => r.id)).toEqual(['cust-002', 'cust-003', 'cust-004']);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+// 0.2.0 step 2a-2 (B2): no directory is read whole; the names beside a page of rows are read by id
+describe('customers and items by id', () => {
+  it('reads the customers asked for in one read, deactivated ones too, in the open book, with no page number', async () => {
+    fetchMock.mockResolvedValueOnce(ok(page([customer('cust-002'), customer('cust-003')], 1, false)));
+    const rows = await customersByIds(['cust-002', 'cust-003']);
+    expect(rows.map((r) => r.id)).toEqual(['cust-002', 'cust-003']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(urlOf(0).pathname).toBe('/api/customers');
+    expect(urlOf(0).searchParams.get('ids')).toBe('cust-002,cust-003');
+    expect(urlOf(0).searchParams.get('includeInactive')).toBe('true');
     expect(urlOf(0).searchParams.get('limit')).toBe('100');
-    expect(urlOf(1).searchParams.get('page')).toBe('2');
-    expect(urlOf(0).searchParams.has('search')).toBe(false);
+    expect(urlOf(0).searchParams.has('page')).toBe(false);
     expect(headersOf(0)['X-Company-Id']).toBe('CTL');
   });
 
-  it('sends the search, trimmed', async () => {
-    fetchMock.mockResolvedValueOnce(ok(page([], 1, false)));
-    await listCustomers('  API Test ');
-    expect(urlOf(0).searchParams.get('search')).toBe('API Test');
+  it('asks nothing for no ids', async () => {
+    expect(await customersByIds([])).toEqual([]);
+    expect(await itemsByIds([])).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('refuses an answer that is not a customer page', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     fetchMock.mockResolvedValueOnce(ok({ items: [{ id: 1 }], pagination: {} }));
-    await expect(listCustomers()).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
+    await expect(customersByIds(['cust-002'])).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
+  });
+});
+
+describe('a customer who owes money with no credit limit (16 Dec 2026: the whole list failed to load on staging)', () => {
+  it('is read with no percentage, beside the others', async () => {
+    const base = customer('cust-1');
+    const noLimit = customer('cust-2', { creditLimit: 0, availableCredit: -3000, standing: { ...base.standing, applies: false, limit: 0, available: -3000, utilisationPct: null } });
+    expect(LiveCustomerSchema.parse(noLimit).standing.utilisationPct).toBeNull();
+    expect(toCustomerView(noLimit).standing.utilisationPct).toBeNull();
+    expect(LiveCustomerSchema.parse(base).standing.utilisationPct).toBe(98.6);
   });
 });
 
 describe('items, godowns and numbering', () => {
-  it('asks for dormant items too, and inactive godowns', async () => {
+  it('asks for dormant items too (by id), and inactive godowns', async () => {
     fetchMock.mockResolvedValueOnce(ok(page([item], 1, false))).mockResolvedValueOnce(ok(page([], 1, false)));
-    await listItems();
+    await itemsByIds([item.id]);
     await listGodowns();
     expect(urlOf(0).pathname).toBe('/api/inventory/items');
+    expect(urlOf(0).searchParams.get('ids')).toBe(item.id);
     expect(urlOf(0).searchParams.get('showDormant')).toBe('true');
     expect(urlOf(1).pathname).toBe('/api/inventory/godowns');
     expect(urlOf(1).searchParams.get('includeInactive')).toBe('true');
@@ -229,41 +242,6 @@ describe('items, godowns and numbering', () => {
     await liveMasters.item('a/b');
     expect(fetchMock.mock.calls[0][0]).toBe('/api/inventory/items/a%2Fb');
   });
-
-  // U19 (19 Nov 2026): Purchase reads items but not batches, and every load made one refused GET /inventory/batches
-  const pathsAsked = () => fetchMock.mock.calls.map((_, i) => urlOf(i).pathname);
-  it('asks for no batches for a role that may not read them', async () => {
-    fetchMock.mockImplementation(async () => ok(page([item], 1, false)));
-    const rows = await liveMasters.items('', undefined, false);
-    expect(pathsAsked()).toEqual(['/api/inventory/items']);
-    expect(rows.map((r) => [r.id, r.batches])).toEqual([[item.id, []]]);
-  });
-
-  it('asks for the batches, and hangs them on their items, for a role that may read them', async () => {
-    const batch = { id: 'bat-1', item: { id: item.id }, godown: { id: 'gdn-chk' }, batchNumber: 'B1', expiryDate: '2027-01-31', physical: 5, reserved: 1, quarantined: 0, available: 4 };
-    fetchMock.mockImplementation(async (url: string) => (String(url).includes('/inventory/batches') ? ok(page([batch], 1, false)) : ok(page([item], 1, false))));
-    const rows = await liveMasters.items('');
-    expect(pathsAsked().sort()).toEqual(['/api/inventory/batches', '/api/inventory/items']);
-    expect(rows[0].batches.map((b) => b.batchNumber)).toEqual(['B1']);
-    expect(rows[0].nextExpiry).toBe('2027-01-31');
-  });
-
-  // 0.1.0: a batch is expired from its expiry date (today's date in India), and allocation never takes it
-  it('the next expiry skips a batch expiring today and shows the one expiring tomorrow', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    // 22 Nov 2026 00:00 in India, still 21 Nov in UTC
-    vi.setSystemTime(new Date('2026-11-21T18:30:00.000Z'));
-    try {
-      const today = { id: 'bat-t', item: { id: item.id }, godown: { id: 'gdn-chk' }, batchNumber: 'T', expiryDate: '2026-11-22', physical: 5, reserved: 0, quarantined: 0, available: 5 };
-      const tomorrow = { ...today, id: 'bat-n', batchNumber: 'N', expiryDate: '2026-11-23' };
-      fetchMock.mockImplementation(async (url: string) => (String(url).includes('/inventory/batches') ? ok(page([today, tomorrow], 1, false)) : ok(page([item], 1, false))));
-      const rows = await liveMasters.items('');
-      expect(rows[0].batches.map((b) => b.batchNumber)).toEqual(['T', 'N']);
-      expect(rows[0].nextExpiry).toBe('2026-11-23');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
 });
 
 describe('the views the desk screens read', () => {
@@ -301,5 +279,24 @@ describe('the views the desk screens read', () => {
     });
     expect(rows.map((r) => r.key)).toEqual(['INST', 'RET', 'LULU', 'PO']);
     expect(rows[0]).toMatchObject({ prefix: 'FW', next: 10189, lastUsed: 'FW-10188/26-27' });
+  });
+
+  it('numbering (0.2.0 step 4-1): a series Tally numbers, or not known yet, is read only, with the last number in Tally', () => {
+    const rows = toNumberingRows({
+      companyId: 'CTL',
+      fy: '26-27',
+      counters: {},
+      series: [
+        { ...series('CR', 'CR', 'Retail invoices'), editable: false, numberedBy: 'TALLY', tallyVoucherType: 'Retail Sales', lastInTally: 'CR-00412/26-27', lastInTallyDate: '2026-12-07' },
+        { ...series('CN', 'CTL/CN', 'Credit notes'), editable: false, numberedBy: 'UNKNOWN', tallyVoucherType: null, lastInTally: null, lastInTallyDate: null },
+        { ...series('DC', 'DC', 'Delivery challans'), editable: true, numberedBy: 'ERP' },
+        // An older service says nothing: settable, as before
+        { ...series('PO', 'PO', 'Purchase orders'), editable: undefined },
+      ],
+    });
+    expect(rows[0]).toMatchObject({ key: 'RET', editable: false, numberedBy: 'TALLY', tallyVoucherType: 'Retail Sales', lastInTally: 'CR-00412/26-27', lastInTallyDate: '2026-12-07' });
+    expect(rows[1]).toMatchObject({ key: 'CN', editable: false, numberedBy: 'UNKNOWN', lastInTally: null });
+    expect(rows[2]).toMatchObject({ key: 'DC', editable: true, numberedBy: 'ERP' });
+    expect(rows[3]).toMatchObject({ key: 'PO', editable: true, numberedBy: null });
   });
 });
