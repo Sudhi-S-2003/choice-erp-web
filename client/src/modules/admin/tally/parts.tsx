@@ -209,7 +209,7 @@ export function JobDrawer({ id, actorId, canRun, onClose }: { id: string; actorI
                 <Button size="sm" variant="secondary" onClick={() => setShowXml((v) => !v)}>
                   <ChevronDown className={cx('h-4 w-4 transition-transform', showXml && 'rotate-180')} /> {showXml ? 'Hide' : 'Show'} the exact XML
                 </Button>
-                <Button size="sm" variant="secondary" offline="pause" onClick={() => void tally.saveJobXml(job.id).catch((e: Error) => toast.error(e.message))}>
+                <Button size="sm" variant="secondary" offline="pause" onClick={() => void tally.saveJobXml(job.id).catch((e: Error) => toast.error(e))}>
                   <Download className="h-4 w-4" /> Download XML
                 </Button>
               </div>
@@ -247,7 +247,20 @@ export function queueEmptyLine(needsPerson: number): string {
 /** A job's document as it shows in a list: its number, or the amber chip while Tally has not given one (0.2.0 step 4-5). */
 export function JobDocNo({ docNo }: { docNo: string }) {
   if (docNo === NUMBER_PENDING) return <NumberPendingChip short />;
-  return <span className="whitespace-nowrap font-mono text-[13px] font-semibold text-slate-900">{docNo}</span>;
+  // "CW-10171/26-27 (ORD-2026-0002)": the order goes on a line of its own where both do not fit, each whole (23 Dec 2026: it ran
+  // over the date beside it)
+  const [no, app] = docNo.split(/ (?=\()/);
+  return (
+    <span className="font-mono text-[13px] font-semibold text-slate-900">
+      <span className="inline-block max-w-full break-words">{no}</span>
+      {app && (
+        <>
+          {' '}
+          <span className="inline-block max-w-full break-words font-normal text-slate-600">{app}</span>
+        </>
+      )}
+    </span>
+  );
 }
 
 /** When, for a list: the time it reached Tally once it did, else how long it has waited since it was made (exact time on hover). */

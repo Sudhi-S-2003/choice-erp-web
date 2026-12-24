@@ -43,7 +43,6 @@ import {
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, usePriceHistory } from '../../hooks/useApi';
-import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useLevelName } from '../../hooks/usePriceLevels';
 import { usePriceListPage } from '../../hooks/useSupervisorPages';
 import { csvFileName, downloadCsv } from '../../lib/csv';
@@ -134,8 +133,7 @@ function LevelLists() {
   const f = list;
   const [, setParams] = useSearchParams();
   const search = f.values.q;
-  // One request when typing pauses, not one per key
-  const term = useDebouncedValue(search.trim());
+  const term = search.trim();
   const filter: ItemFilter = { brandId: f.values.brand || undefined, categoryId: f.values.category || undefined };
   const blankOn = f.values.blank as ListLevel | '';
   const query = { search: term, brandId: filter.brandId, categoryId: filter.categoryId, blankOn: blankOn || undefined };
@@ -230,25 +228,26 @@ function LevelLists() {
         ) : (
           <section className="card overflow-hidden">
             <TableScroll label="Price list items" floatingHeader>
-              {/* A book may have up to 20 lists: the table widens with them and scrolls */}
-              <Table style={{ minWidth: `${38 + levels.length * 8}rem` }}>
+              {/* A book may have up to 20 lists: the table widens with them and scrolls. Four lists and Edit fit beside the menu
+                  at 1276 px (24 Dec 2026: Edit was out of view there) */}
+              <Table>
                 <THead>
                   {/* The two orders the route serves: by SKU (unique) and by name */}
-                  <TH width="8rem" sort={list.sortOf('sku')} onSort={() => list.onSort('sku')}>
+                  <TH width="7rem" sort={list.sortOf('sku')} onSort={() => list.onSort('sku')}>
                     SKU
                   </TH>
                   <TH sort={list.sortOf('name')} onSort={() => list.onSort('name')}>
                     Item
                   </TH>
                   {levels.map((l) => (
-                    <TH key={l.code} numeric width="8rem">
+                    <TH key={l.code} align="right" className="break-words" width="7rem">
                       {l.name}
                     </TH>
                   ))}
-                  <TH numeric width="7rem">
+                  <TH numeric width="6rem">
                     MRP
                   </TH>
-                  <TH width="6.5rem" />
+                  <TH width="5.5rem" />
                 </THead>
                 <TBody>
                   {rows.map((r) => (

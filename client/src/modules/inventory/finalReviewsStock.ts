@@ -164,7 +164,7 @@ export function stockTakeReview(c: {
   };
 }
 
-/** Approving a credit note: it takes its number and IRN and goes to Tally (with the cash refund when it has one). */
+/** Approving a credit note: it takes its number (and its IRN, for a customer with a GSTIN) and goes to Tally (with the cash refund when it has one). */
 export function creditNoteApprovalReview(n: { customer: string; kindLabel: string; invoiceNo: string | null; total: number; refundCash: boolean }) {
   return {
     document: `${n.kindLabel}${n.invoiceNo ? ` against ${n.invoiceNo}` : ''}`,

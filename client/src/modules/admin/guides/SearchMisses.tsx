@@ -1,4 +1,4 @@
-// Blog > Searches that found nothing (/admin/blogs/search-misses; 0.2.0 part 5-20b, D2-59 B12, blog:post_manage): what readers
+// Blog > No-result searches (/admin/blogs/search-misses; 0.2.0 part 5-20b, D2-59 B12, blog:post_manage): what readers
 // searched for and did not find, so the next post answers it. Two lists: searches that found nothing (`none`, the default) and
 // searches that found posts no one opened (`no-click`). Newest first, part by part with "Load more" (no total: the service counts
 // none), filtered by IST days From and To. Each row: the words searched, when, how many posts it found, the searcher's staff
@@ -72,7 +72,7 @@ export default function SearchMisses() {
   if (!may) {
     return (
       <div className="space-y-4">
-        <PageHeader eyebrow="Blog" title="Searches that found nothing" />
+        <PageHeader eyebrow="Blog" title="No-result searches" />
         <Notice tone="neutral">Your role cannot see the blog's searches. Ask the supervisor if you need it.</Notice>
       </div>
     );
@@ -82,7 +82,7 @@ export default function SearchMisses() {
       <BackToPosts />
       <PageHeader
         eyebrow="Blog"
-        title="Searches that found nothing"
+        title="No-result searches"
         subtitle="What readers searched the blog for and did not find, newest first. Write the post they were looking for: it opens with their words as the title."
       />
       <div className="flex flex-wrap items-end gap-3">
@@ -98,7 +98,7 @@ export default function SearchMisses() {
           <EmptyState icon={SearchX} title={kind === 'none' ? 'Every search found something' : 'Every search led to a post'} description={from || to ? 'Nothing in these days. Try other days.' : 'Nothing to answer yet.'} />
         ) : (
           <>
-            <ol ref={box} className="card divide-y divide-slate-100" aria-label={kind === 'none' ? 'Searches that found nothing' : 'Searches that found posts no one opened'}>
+            <ol ref={box} className="card divide-y divide-slate-100" aria-label={kind === 'none' ? 'No-result searches' : 'Searches that found posts no one opened'}>
               <VirtualList rows={rows} scrollRef={box} estimate={64} getKey={keyOf} spacer={blockSpacer}>
                 {(r, measure) => <MissRow key={r.id} row={r} kind={kind} measure={measure} />}
               </VirtualList>

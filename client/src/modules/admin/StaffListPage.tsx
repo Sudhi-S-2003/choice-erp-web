@@ -17,7 +17,6 @@ import { licenceChip } from '../../domain/licence';
 import { listPhoneText } from '../../domain/staffRecord';
 import { formatDay } from '../../lib/time';
 import { ServiceBadge } from './ServiceBadge';
-import { useDebouncedValue } from '../../hooks/useDebounce';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
 import { CreateStaffDialog } from './CreateStaffDialog';
@@ -29,7 +28,7 @@ const PAGE_SIZE = 25;
 const rowKey = (r: StaffRow) => r.id;
 const isMuted = (r: StaffRow) => !r.isActive;
 /** The table's least width (KeyTable's `minWidth`): the fixed columns plus room for the name. */
-const STAFF_TABLE_MIN = '80rem';
+const STAFF_TABLE_MIN = '75rem';
 /** Working (the default, no key), left or everyone: `employment` in the address. */
 const EMPLOYMENT_FILTER = ['left', 'all'] as const;
 const EMPLOYMENT_SENT = { '': 'WORKING', left: 'LEFT', all: 'ALL' } as const;
@@ -98,8 +97,7 @@ export function StaffListPage() {
   const [creating, setCreating] = useState(false);
   const tableWrap = useRef<HTMLDivElement>(null);
 
-  // The server is asked once typing pauses (not on every key), and the old page shows meanwhile
-  const query = useDebouncedValue(search.trim());
+  const query = search.trim();
   const params = useMemo(
     () => ({ search: query || undefined, roleId: roleId || undefined, employment, isActive: status === 'active' ? true : status === 'disabled' ? false : undefined, page, limit: PAGE_SIZE }),
     [query, roleId, employment, status, page],
@@ -133,36 +131,36 @@ export function StaffListPage() {
         key: 'name',
         header: 'Name',
         cell: (r) => (
-          <span className="block break-words md:min-w-[12rem]">
+          <span className="block break-words">
             <span className="font-medium text-slate-900">{r.fullName}</span>
             <span className="ml-2 font-mono text-xs text-slate-500 [overflow-wrap:anywhere]">{r.username}</span>
             <ServiceBadge joinedOn={r.joinedOn} employment={r.employment} className="ml-2" />
           </span>
         ),
       },
-      { key: 'code', header: 'Staff no.', width: '7rem', cell: (r) => (r.employeeCode ? <span className="font-mono text-xs [overflow-wrap:anywhere]">{r.employeeCode}</span> : '—') },
-      { key: 'designation', header: 'Designation', width: '10rem', cell: (r) => <span className="block break-words">{r.designation ?? '—'}</span> },
+      { key: 'code', header: 'Staff no.', width: '6.5rem', cell: (r) => (r.employeeCode ? <span className="font-mono text-xs [overflow-wrap:anywhere]">{r.employeeCode}</span> : '—') },
+      { key: 'designation', header: 'Designation', width: '9rem', cell: (r) => <span className="block break-words">{r.designation ?? '—'}</span> },
       {
         key: 'role',
         header: 'Main role',
-        width: '13rem',
+        width: '10rem',
         cell: (r) => (
-          <span className="inline-flex flex-wrap items-center gap-1.5 break-words md:min-w-[10rem]">
+          <span className="inline-flex flex-wrap items-center gap-1.5 break-words">
             {r.role.name}
             {r.role.isCustom && <Badge tone="violet">Custom</Badge>}
             {r.roles.length > 1 && <span className="whitespace-nowrap text-xs text-slate-500">+{r.roles.length - 1} more</span>}
           </span>
         ),
       },
-      { key: 'books', header: 'Books', width: '8rem', cell: (r) => <span className="block break-words font-mono text-xs md:min-w-[6rem]">{r.companies.join(', ')}</span> },
+      { key: 'books', header: 'Books', width: '7rem', cell: (r) => <span className="block break-words font-mono text-xs">{r.companies.join(', ')}</span> },
       {
         key: 'phone',
         header: 'Phone',
-        width: '11rem',
+        width: '10rem',
         // Someone with no phone of their own: "via <colleague>" and the colleague's, never read as the person's own
         cell: (r) => <span className={r.phone ? 'whitespace-nowrap' : 'block break-words text-slate-600'}>{listPhoneText(r)}</span>,
       },
-      { key: 'joined', header: 'Joined', width: '7.5rem', className: 'whitespace-nowrap', cell: (r) => (r.joinedOn ? formatDay(r.joinedOn) : '—') },
+      { key: 'joined', header: 'Joined', width: '7rem', className: 'whitespace-nowrap', cell: (r) => (r.joinedOn ? formatDay(r.joinedOn) : '—') },
       {
         key: 'status',
         header: 'Status',

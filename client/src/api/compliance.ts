@@ -56,6 +56,8 @@ const EInvoiceRowSchema = z.object({
   ackDate: text,
   attempts: n,
   lastError: text,
+  /** Why, in plain words; null when nothing failed. */
+  errorText: text,
   nextAttemptAt: text,
   cancelledAt: text,
   isSandbox: z.boolean(),
@@ -74,17 +76,27 @@ const EInvoiceSchema = EInvoiceRowSchema.extend({
   ewbNo: text,
 });
 export type ApiEInvoice = z.infer<typeof EInvoiceSchema>;
+/** A retry's answer (0.3.0 D3-11): the details corrected before it was queued; null (or an older service) when sent as it was. */
+const Corrected = { corrected: z.array(z.string()).nullish() };
 
-/** GET /compliance/einvoices?orderId= (compliance:einvoice_view): the order's invoice row (credit notes share the orderId). */
-export async function findOrderEInvoice(orderId: string, signal?: AbortSignal): Promise<ApiEInvoice | null> {
+/** GET /compliance/einvoices?orderId= (compliance:einvoice_view): the order's invoice row (credit notes share the orderId), without its signed QR. */
+export async function findOrderEInvoiceRow(orderId: string, signal?: AbortSignal) {
   // NOT_APPLICABLE (B2C) is left out of the list unless asked for
   const res = await request(ENDPOINTS.documents.einvoices, { query: { orderId, status: 'NOT_APPLICABLE,PENDING_RETRY,GENERATED,DEAD_LETTER,CANCELLED', limit: 10 }, signal, schema: EInvoicePageSchema });
-  const inv = res.items.find((r) => r.docType === 'INV');
+  return res.items.find((r) => r.docType === 'INV') ?? null;
+}
+
+/** The same, then GET /compliance/einvoices/:id: with its signed QR. */
+export async function findOrderEInvoice(orderId: string, signal?: AbortSignal): Promise<ApiEInvoice | null> {
+  const inv = await findOrderEInvoiceRow(orderId, signal);
   return inv ? request(pathOf(ENDPOINTS.documents.einvoice, { id: inv.id }), { signal, schema: EInvoiceSchema }) : null;
 }
 
-/** POST /compliance/einvoices/:id/retry (compliance:einvoice_irn): a failed registration tried again (invoice under 30 days old). */
-export const retryEInvoice = (id: string) => request(pathOf(ENDPOINTS.documents.einvoiceRetry, { id }), { method: 'POST', schema: EInvoiceSchema });
+/**
+ * POST /compliance/einvoices/:id/retry (compliance:einvoice_irn): a failed registration tried again (invoice under 30 days old). One
+ * the portal refused is sent with today's customer, item and godown details (`corrected`).
+ */
+export const retryEInvoice = (id: string) => request(pathOf(ENDPOINTS.documents.einvoiceRetry, { id }), { method: 'POST', schema: EInvoiceSchema.extend(Corrected) });
 
 /**
  * GET /compliance/orders/:orderId/einvoice.json (compliance:einvoice_view): the INV-01 payload for registration (no IRN).
@@ -110,6 +122,8 @@ const EwayBillSchema = z.object({
   /** Null while only Part A is filed (no vehicle yet). */
   validUpto: text,
   lastError: text,
+  /** Why, in plain words; null when nothing failed. */
+  errorText: text,
   nextAttemptAt: text,
   isSandbox: z.boolean(),
   documentNotice: text,
@@ -125,8 +139,8 @@ export async function findOrderEwayBill(orderId: string, signal?: AbortSignal): 
   return res.items[0] ?? null;
 }
 
-/** POST /compliance/eway-bills/:id/retry (compliance:eway_bill): a failed e-Way Bill tried again. */
-export const retryEwayBill = (id: string) => request(pathOf(ENDPOINTS.documents.ewayRetry, { id }), { method: 'POST', schema: EwayBillSchema });
+/** POST /compliance/eway-bills/:id/retry (compliance:eway_bill): a failed e-Way Bill tried again, one refused with today's details. */
+export const retryEwayBill = (id: string) => request(pathOf(ENDPOINTS.documents.ewayRetry, { id }), { method: 'POST', schema: EwayBillSchema.extend(Corrected) });
 
 // ---------------------------------------------------------------- GST returns
 
@@ -317,6 +331,8 @@ const EwayRowSchema = z.object({
   cancelledAt: text,
   attempts: n,
   lastError: text,
+  /** Why, in plain words; null when nothing failed. */
+  errorText: text,
   lastAttemptAt: text,
   nextAttemptAt: text,
   isSandbox: z.boolean(),

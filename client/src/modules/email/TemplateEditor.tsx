@@ -18,7 +18,7 @@ import { emailRefusal, issuesOf, type ApiDraft, type ApiTemplate, type ApiVariab
 import { isApiError } from '../../api/errors';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { Menu } from '../../components/Menu';
-import { LoadFailed } from '../../components/messages';
+import { ErrorRef, LoadFailed } from '../../components/messages';
 import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { Badge, Button, ButtonKey, Dialog, EmptyState, ErrorBox, PageHeader, SkeletonForm, confirm, cx } from '../../components/ui';
 import { AUDIENCE_LABEL, CATEGORY_LABEL, ISSUE_RULE_LABEL, ORIGIN_LABEL } from '../../domain/email';
@@ -524,7 +524,7 @@ function Editor({ template: t, draft, catalog, reloadDraft }: { template: ApiTem
               errors={issues.errors}
               warnings={issues.warnings}
               checking={!settled || validation.isFetching || !validation.data}
-              failure={validation.error ? (emailRefusal(validation.error) ?? validation.error.message) : null}
+              failure={validation.error}
               where={(p) => issueWhere(p, state)}
               onGoTo={goTo}
             />
@@ -573,7 +573,7 @@ export function IssuesPanel({
   errors: readonly TemplateIssue[];
   warnings: readonly TemplateIssue[];
   checking: boolean;
-  failure: string | null;
+  failure: Error | null;
   where: (path: string) => string;
   onGoTo: (i: TemplateIssue) => void;
 }) {
@@ -596,7 +596,12 @@ export function IssuesPanel({
         <h2 className="text-title-sm font-semibold text-slate-900">Problems found</h2>
         <span className="text-xs text-slate-600">{checking ? 'Checking…' : errors.length || warnings.length ? `${errors.length} to fix, ${warnings.length} to look at` : 'None: it can be published.'}</span>
       </div>
-      {failure && <p className="text-sm text-rose-700">{failure}</p>}
+      {failure && (
+        <p className="text-sm text-rose-700">
+          {emailRefusal(failure) ?? failure.message}
+          <ErrorRef error={failure} />
+        </p>
+      )}
       {errors.length > 0 && (
         <div>
           <h3 className="mt-2 text-xs font-semibold uppercase tracking-wider text-rose-700">To fix before publishing</h3>

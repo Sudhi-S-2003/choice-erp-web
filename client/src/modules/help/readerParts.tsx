@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom';
 import { FEEDBACK_NOTE_MAX, guideRefusal, type ApiGuide, type ApiGuideRow } from '../../api/blogs';
 import { Button, cx } from '../../components/ui';
 import { TextArea } from '../../components/TextArea';
+import { ErrorRef } from '../../components/messages';
 import { useGuideActions, useGuideList, useRelatedGuides } from '../../hooks/useGuides';
 import { guidePath } from './guideParts';
 
@@ -36,7 +37,7 @@ export function HelpfulQuestion({ guide }: { guide: Pick<ApiGuide, 'slug' | 'myF
   const [answer, setAnswer] = useState<Answer>(() => (guide.myFeedback ? { helpful: guide.myFeedback.helpful, note: guide.myFeedback.note ?? '', noteSent: !!guide.myFeedback.note } : null));
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | null>(null);
   const send = async (next: { helpful: boolean; note: string }, noteSent: boolean) => {
     setBusy(true);
     setProblem(null);
@@ -45,7 +46,7 @@ export function HelpfulQuestion({ guide }: { guide: Pick<ApiGuide, 'slug' | 'myF
       setAnswer({ ...next, noteSent });
       setEditing(false);
     } catch (e) {
-      setProblem(guideRefusal(e) ?? (e as Error).message);
+      setProblem(e as Error);
     } finally {
       setBusy(false);
     }
@@ -95,7 +96,8 @@ export function HelpfulQuestion({ guide }: { guide: Pick<ApiGuide, 'slug' | 'myF
       </p>
       {problem && (
         <p className="mt-2 text-sm text-rose-700" role="alert">
-          Not sent: {problem}
+          Not sent: {guideRefusal(problem) ?? problem.message}
+          <ErrorRef error={problem} />
         </p>
       )}
     </section>

@@ -9,7 +9,7 @@ import { Link } from 'react-router-dom';
 import { noticeGroupRefusal } from '../../api/email';
 import { NOTICE_NOT_SENDABLE, type NoticeView } from '../../api/emailViews';
 import { DESK_ACCESS } from '../../auth/deskAccess';
-import { LoadFailed } from '../../components/messages';
+import { ErrorRef, LoadFailed } from '../../components/messages';
 import { moreMatches, SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { Button, MappedBadge, Pagination, Segmented, SkeletonTable, TextArea, confirm, cx, type StatusLook } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
@@ -260,6 +260,7 @@ export default function Notices({ base }: { base: string }) {
           {error && (
             <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700" role="alert">
               {noticeGroupRefusal(error) ?? error.message}
+              <ErrorRef error={error} />
             </p>
           )}
           <div className="flex flex-wrap items-center justify-end gap-2">

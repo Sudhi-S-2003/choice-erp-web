@@ -1,6 +1,6 @@
 // The about line: the copyright and the version of the web app that runs (APP_VERSION: package.json's, the image's tag; 0.2.0
 // part 11). 13 Dec 2026 (owner: "copyright version out box ... best ui"): it left the account menu, which holds actions, for
-// quiet footers: the foot of the main screens' sidebar and of a desk's sidebar on a large screen, the foot of My account
+// quiet footers: the foot of the menu on a large screen, the foot of My account
 // (reachable from the account menu on every desk and every phone), and the sign-in screens, the same line since 15 Dec 2026
 // (owner; they left the version out before). Plain small text in normal case: not a heading, not a Tab stop.
 import { APP_VERSION } from '../lib/appVersion';

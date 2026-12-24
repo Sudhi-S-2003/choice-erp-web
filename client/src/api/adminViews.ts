@@ -161,7 +161,7 @@ export const toStockTake = (t: ApiStockTake, lookups: OrderLookups = {}): StockT
 
 export interface ManageGodownsView {
   company: { code: CompanyCode; name: string };
-  godowns: { id: string; companyId: string; code: string; name: string; address: string; pincode: string; active: boolean; tallyPosting: 'MAIN_LOCATION' | 'WM_ITEMS'; movedTo?: CompanyCode | null; blockers: string[]; zones: Zone[]; binCount: number }[];
+  godowns: { id: string; companyId: string; code: string; name: string; address: string; pincode: string; city: string; active: boolean; tallyPosting: 'MAIN_LOCATION' | 'WM_ITEMS'; movedTo?: CompanyCode | null; blockers: string[]; zones: Zone[]; binCount: number }[];
 }
 export const toManageGodowns = (rows: ApiAdminGodown[], company: { code: CompanyCode; name: string }): ManageGodownsView => ({
   company,
@@ -172,6 +172,7 @@ export const toManageGodowns = (rows: ApiAdminGodown[], company: { code: Company
     name: g.name,
     address: g.address,
     pincode: g.pincode,
+    city: g.city ?? '',
     active: g.isActive,
     tallyPosting: g.tallyPosting,
     movedTo: g.movedTo ?? null,
@@ -313,6 +314,7 @@ export const toSettings = (s: ApiComplianceSettings & Partial<ApiPriceRules> & {
   pettyCashLimit: s.pettyCashLimit,
   officeCashLedger: s.officeCashLedger,
   mdCashLedger: s.mdCashLedger,
+  gstCallLimit: s.gstCallLimit ?? 1500,
 });
 
 // ---------------------------------------------------------------- World Market links

@@ -39,7 +39,6 @@ import { AUDIENCE_LABEL, CATEGORY_LABEL, ORIGIN_LABEL, RECORD_STATUS_LABEL } fro
 import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
-import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useEmailLayouts, useEmailTemplates } from '../../hooks/useEmail';
 import { useEmailActions } from '../../hooks/useEmailActions';
 import { usePageState } from '../../hooks/usePager';
@@ -81,7 +80,7 @@ export default function TemplateList() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const filters = templateFiltersOf(params);
-  const q = useDebouncedValue(filters.q ?? '');
+  const q = filters.q ?? '';
   const asked = useMemo(() => ({ ...filters, q: q || undefined }), [JSON.stringify({ ...filters, q })]); // eslint-disable-line react-hooks/exhaustive-deps
   const pages = usePageState(JSON.stringify(asked));
   const may = actor.can(DESK_ACCESS.emailTemplates);

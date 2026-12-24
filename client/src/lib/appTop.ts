@@ -1,4 +1,4 @@
-// How much of the window's top the app's own sticky bars cover: the main screens' header, the desks' 48 px top bar, and
+// How much of the window's top the app's own sticky bars cover: the 48 px top bar and
 // the desk menu strip under it below 1024 px. Each bar registers itself (`ref={useAppBar()}`), and the covered height is
 // kept on <html> as `--app-top` (px), so the page can work around it:
 // - `scroll-padding-top: var(--app-top)` on <html> (index.css): scrollIntoView, a #anchor and a focused field stop just

@@ -7,6 +7,7 @@ import { Download } from 'lucide-react';
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import { CUSTOMER_TYPE_LABEL, CUSTOMER_TYPES, type CustomerBody, type CustomerImportPreview, type CustomerType } from '../../api/customerMaster';
 import { Badge, Button, ButtonKey, Field, Dialog, FileButton, Select, Table, TableScroll, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
+import { ErrorBox } from '../../components/messages';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
@@ -282,7 +283,7 @@ export function ImportCustomers({ onClose }: { onClose: () => void }) {
   const [text, setText] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [preview, setPreview] = useState<CustomerImportPreview | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Error | null>(null);
   const [reading, setReading] = useState(false);
   const post = useAction(() => actions.importCsv(text!));
 
@@ -312,7 +313,7 @@ export function ImportCustomers({ onClose }: { onClose: () => void }) {
       setError(null);
     } catch (e) {
       setPreview(null);
-      setError((e as Error).message);
+      setError(e as Error);
     } finally {
       setReading(false);
     }
@@ -360,13 +361,13 @@ export function ImportCustomers({ onClose }: { onClose: () => void }) {
           </Button>
         </div>
         <p className="text-xs text-slate-600">
-          <b>Columns:</b> code, name, tally_name, customer_type (HORECA, RETAIL, SUPERMARKET, WALKIN), gstin, address, area, pincode, state_code, distance_km, phone, email, credit_limit, credit_days, price_level, active (yes or no: no deactivates the customer, yes brings it back), sister_company (shown only: the mark is set on the customer&apos;s page). A new customer
-          needs every one but tally_name, gstin, email, distance_km, price_level, credit_limit, credit_days, active and sister_company; with both credit cells blank it is a cash customer. Tally name, GSTIN and e-mail are cleared on the customer, not by the file.
+          <b>Columns:</b> code, name, tally_name, customer_type (HORECA, RETAIL, SUPERMARKET, WALKIN), gstin, address, area, pincode, state_code, distance_km, phone, email, credit_limit, credit_days, price_level, tally_group (the Tally group that already holds the ledger: a customer with no collection owner gets that group&apos;s owner; it never moves one), active (yes or no: no deactivates the customer, yes brings it back), sister_company (shown only: the mark is set on the customer&apos;s page). A new customer
+          needs every one but tally_name, gstin, email, distance_km, price_level, credit_limit, credit_days, tally_group, active and sister_company; with both credit cells blank it is a cash customer. Tally name, GSTIN and e-mail are cleared on the customer, not by the file.
           {terms
             ? ' The credit cycle is not in the file: set it under Credit terms on the customer’s page.'
             : ' Only someone allowed to manage credit terms may give credit or change a credit limit or credit days: leave those cells blank, or as downloaded.'}
         </p>
-        {error && <div className="rounded-xl bg-rose-50 px-3 py-2 text-rose-800" role="alert">{error}</div>}
+        <ErrorBox error={error} />
         {preview && (
           <>
             <div className="flex flex-wrap gap-2" role="status">

@@ -10,6 +10,7 @@ import { formatInstant } from '../lib/time';
 import { toast } from '../store/toast';
 import { Tooltip } from './Tooltip';
 import { cx } from './ui';
+import { ErrorRef } from './messages';
 import { listCount } from '../lib/format';
 
 const icon = 'h-4 w-4';
@@ -81,7 +82,7 @@ export function useOpenNotification(after?: () => void) {
   };
 }
 
-export function NotificationBell({ compact = false }: { compact?: boolean }) {
+export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const wrap = useRef<HTMLDivElement>(null);
@@ -134,7 +135,7 @@ export function NotificationBell({ compact = false }: { compact?: boolean }) {
   }, [open]);
 
   const rows = list.data?.items ?? [];
-  const size = compact ? 'h-8 w-8' : 'h-9 w-9';
+  const size = 'h-8 w-8';
   const label = unread > 0 ? `Notifications, ${listCount(unread)} unread` : 'Notifications';
 
   return (
@@ -209,6 +210,7 @@ export function NotificationBell({ compact = false }: { compact?: boolean }) {
                 <button type="button" onClick={() => void list.refetch()} className="font-semibold text-brand-700 hover:underline">
                   Try again
                 </button>
+                <ErrorRef error={list.error} />
               </div>
             ) : rows.length === 0 ? (
               <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">

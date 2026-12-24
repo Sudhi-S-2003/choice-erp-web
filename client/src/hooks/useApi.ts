@@ -28,7 +28,7 @@ import { toBillCheck, toBillView, toExpectedLine, toGrnView, toPaymentView, toPo
 import type { CrewBoardView, CrewOrderLines, DutyHandover, HandoverQuery, MyHandover } from '../api/staff';
 import type { ApiCreditOverride, ApiPriceReview, ApiStockTake, CreditOverridePageQuery } from '../api/approvals';
 import type { ApiAllowanceLeft } from '../api/creditAllowances';
-import type { AllSettings, ApiAdminGodown, ApiPriceHistory } from '../api/settings';
+import type { AllSettings, ApiAdminGodown, ApiGstStatus, ApiPriceHistory } from '../api/settings';
 import { toCreditHoldRow, toManageGodowns, toPriceHistory, toPriceReview, toSettings, toStockTake, type CreditHoldRow, type ManageGodownsView, type PriceHistoryView, type PriceReviewView, type StockTakeView } from '../api/adminViews';
 import type { ApiBoardVehicle, ApiDispatchFleet, ApiFleetBoard, ApiLocationRow, ApiOverrideOptions, ApiStagingRow, ApiTripBoard, ApiTripDetail, OverrideOptionsQuery } from '../api/logistics';
 import { stagingToOrderView, toBoardVehicle, toDispatchFleet, toFleetBoard, toLocationRow, toOverrideOptions, toTripBoard, toTripView, type DispatchFleetView, type FleetBoardView, type OverrideOptionsView, type TripBoardList } from '../api/logisticsViews';
@@ -508,10 +508,10 @@ export const useOpeningStatus = () =>
 
 /**
  * GET /customers/:id/credit-check (customer:read or order:create): the customer's standing with this order added, as the
- * API assesses it.
+ * API assesses it. A cash or UPI order never adds to what the customer owes, so it is asked with no amount.
  */
 export const useCreditCheck = (customerId: string | null | undefined, orderAmount: number, onCredit: boolean) => {
-  const amount = Math.max(0, Math.round(orderAmount * 100) / 100);
+  const amount = onCredit ? Math.max(0, Math.round(orderAmount * 100) / 100) : 0;
   return useSourced<CreditAssessment, ApiCustomerCreditCheck>({
     route: 'GET /customers/:id/credit-check',
     key: ['credit-check', customerId, amount, onCredit],
@@ -1211,6 +1211,16 @@ export const useSettings = () =>
     key: ['settings'],
     live: (b, signal) => b.getAllSettings(signal),
     adapt: toSettings,
+  });
+
+/** The connection to the government portals (0.3.0 E11), looked at again every minute. */
+export const useGstStatus = () =>
+  useSourced<ApiGstStatus, ApiGstStatus>({
+    route: 'GET /compliance/gst-status',
+    key: ['gst-status'],
+    live: (b, signal) => b.getGstStatus(signal),
+    adapt: (s) => s,
+    poll: { ms: 60_000, while: () => true },
   });
 
 /**

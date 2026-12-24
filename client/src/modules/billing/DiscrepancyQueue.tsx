@@ -10,7 +10,7 @@ import { useActor } from '../../hooks/useActor';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { LoadFailed, Notice } from '../../components/messages';
 import { useAction, useCreditCheck, useGodowns, useItemPicker, useItemViews, useOrder } from '../../hooks/useApi';
-import { useOrderQueuePage, useSettled } from '../../hooks/usePagedLists';
+import { useOrderQueuePage } from '../../hooks/usePagedLists';
 import { usePageState, useStayOnLastPage } from '../../hooks/usePager';
 import { text, useListFilters } from '../../hooks/useListFilters';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
@@ -87,7 +87,7 @@ const NO_ORDERS: OrderView[] = [];
  */
 function FlaggedOrders() {
   const f = useListFilters({ q: text() });
-  const search = useSettled(f.values.q.trim());
+  const search = f.values.q.trim();
   const pages = usePageState(search, FLAGGED_PAGE_SIZES[0]);
   const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderQueuePage({ page: pages.page, limit: pages.pageSize, status: 'DISCREPANCY_FLAGGED', search });
   const orders = data?.rows ?? NO_ORDERS;

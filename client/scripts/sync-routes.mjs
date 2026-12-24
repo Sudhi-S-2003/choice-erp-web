@@ -13,13 +13,14 @@ const target = fileURLToPath(new URL('../src/auth/routes.generated.ts', import.m
 const catalogue = parseSystemPermissions(readFileSync(path.join(servicesDir, 'auth-staff-service/src/common/constants/permissions.constant.ts'), 'utf8'));
 const known = new Set(catalogue.map((p) => p.code));
 
-// document-render-service answers the owner services alone, with their service tokens (0.2.0 D2-48): the gateway routes
-// nothing to it, so the app has no route of it to know
-const NOT_BEHIND_THE_GATEWAY = new Set(['document-render-service']);
+// eway-bill-service answers compliance alone, and document-render-service draws for the owner services alone: the gateway routes
+// only its public document check (0.3.0 part D), so the app has no other route of them to know
+const NOT_BEHIND_THE_GATEWAY = new Set(['eway-bill-service']);
+const behindTheGateway = (service, { key }) => service !== 'document-render-service' || key.startsWith('GET /document-check/');
 const services = readdirSync(servicesDir)
   .filter((name) => name.endsWith('-service') && !NOT_BEHIND_THE_GATEWAY.has(name) && statSync(path.join(servicesDir, name, 'src')).isDirectory())
   .sort();
-const byService = services.map((name) => [name, parseService(path.join(servicesDir, name))]);
+const byService = services.map((name) => [name, parseService(path.join(servicesDir, name)).filter((route) => behindTheGateway(name, route))]);
 writeFileSync(target, renderRoutesModule(byService, known));
 const total = byService.reduce((n, [, r]) => n + r.length, 0);
 console.log(`Read ${total} routes from ${services.length} services into src/auth/routes.generated.ts`);

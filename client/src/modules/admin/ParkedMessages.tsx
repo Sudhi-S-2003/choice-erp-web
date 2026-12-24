@@ -17,7 +17,7 @@ import { ROUTES } from '../../auth/routes.generated';
 import { Dialog } from '../../components/Dialog';
 import { DetailRow } from '../../components/DetailRow';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
-import { ErrorBox } from '../../components/messages';
+import { ErrorBox, ErrorRef } from '../../components/messages';
 import { SearchFilterBar, type ChipFacet } from '../../components/SearchFilterBar';
 import { Select } from '../../components/Select';
 import { Badge, Button, PageHeader, PageLoadingIndicator, Pagination, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, confirm, type Tone } from '../../components/ui';
@@ -36,7 +36,6 @@ import {
 } from '../../domain/parkedMessages';
 import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
-import { useDebouncedValue } from '../../hooks/useDebounce';
 import { keysetBar, useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { oneOf, text, useListFilters } from '../../hooks/useListFilters';
 import { parkedRoutes, useParkedActions, useParkedMessage, useParkedPage, type ParkedTarget } from '../../hooks/useParkedMessages';
@@ -82,8 +81,7 @@ export default function ParkedMessages() {
   const label = PARKED_SERVICE_LABEL[service];
   const f = useListFilters({ status: oneOf(PARKED_STATUS_FILTERS), topic: text('topic', 200) });
   const status = (f.values.status ? f.values.status.toUpperCase() : 'PARKED') as ParkedStatus;
-  // The topic is asked for once typing pauses, not on every key
-  const topic = useDebouncedValue(f.values.topic.trim());
+  const topic = f.values.topic.trim();
   const routes = parkedRoutes(service);
   const mayRead = actor.can(ROUTES[routes.list].anyOf);
   const mayManage = actor.can(DESK_ACCESS.parkedMessagesManage);
@@ -129,7 +127,7 @@ export default function ParkedMessages() {
               <ServerCrash className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
               <div className="min-w-0">
                 <p>{listProblem(label, page.error)}</p>
-                {isApiError(page.error) && page.error.requestId && <p className="mt-1 font-mono text-[11px] text-amber-800/70">Ref {page.error.requestId}</p>}
+                <ErrorRef error={page.error} />
                 <Button size="sm" variant="secondary" className="mt-2" offline="ok" onClick={() => (pages.page > 1 ? pages.setPage(1) : void page.refetch())}>
                   Try again
                 </Button>

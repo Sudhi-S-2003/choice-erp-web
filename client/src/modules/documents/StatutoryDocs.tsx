@@ -21,7 +21,7 @@ import { einvoiceDoc, ewayBillDoc, invoiceChoices } from '../../lib/documentRefs
 import { confirmFinal } from '../../store/confirm';
 import { NumberPendingChip } from '../../components/DocNo';
 import { hasNumber, namedDoc, numberOr, printWaitsText } from '../../lib/docNo';
-import { einvoiceLookOf, EWAY_LOOK, EInvoiceDialog, EwayBillDialog, ewayWaitsText, SignedQrImage, statutoryRetryReview } from './StatutoryDialogs';
+import { einvoiceLookOf, EWAY_LOOK, EInvoiceDialog, EwayBillDialog, ewayWaitsText, retryLabel, retryQueued, SignedQrImage, statutoryRetryReview } from './StatutoryDialogs';
 
 const loadLive = () => import('../../api/billingLive');
 
@@ -135,11 +135,11 @@ export function StatutoryDocs({ orderId, invoiceNo: given }: { orderId: string; 
                     {e.ackDate && ` · ${formatInstant(e.ackDate)}`}
                   </div>
                 )}
-                {e.lastError && (e.status === 'PENDING_RETRY' || e.status === 'DEAD_LETTER') && <div className="text-xs text-rose-700">Last attempt: {e.lastError}</div>}
+                {e.lastError && (e.status === 'PENDING_RETRY' || e.status === 'DEAD_LETTER') && <div className="text-xs text-rose-700">Last attempt: {e.errorText ?? e.lastError}</div>}
                 {e.status === 'PENDING_RETRY' && e.nextAttemptAt && <div className="text-xs text-slate-600">Next attempt {formatInstant(e.nextAttemptAt)}</div>}
                 {(e.status === 'PENDING_RETRY' || e.status === 'DEAD_LETTER') && can('POST /compliance/einvoices/:id/retry') && (
-                  <Button size="sm" variant="secondary" offline="pause" busy={retryInvoice.isPending} busyLabel="Queuing…" onClick={() => void confirmFinal({ ...statutoryRetryReview('einvoice', invoiceNo, e.lastError), send: () => retryInvoice.mutateAsync(undefined, { onSuccess: () => (toast.info(`e-Invoice for ${docName} queued to register again.`), refresh()) }) })}>
-                    <RefreshCw className="h-4 w-4" /> Try registering again
+                  <Button size="sm" variant="secondary" offline="pause" busy={retryInvoice.isPending} busyLabel="Queuing…" onClick={() => void confirmFinal({ ...statutoryRetryReview('einvoice', invoiceNo, e.errorText ?? e.lastError, e.status), send: () => retryInvoice.mutateAsync(undefined, { onSuccess: (r) => (toast.info(retryQueued('einvoice', docName, r.corrected)), refresh()) }) })}>
+                    <RefreshCw className="h-4 w-4" /> {retryLabel('einvoice', e.status)}
                   </Button>
                 )}
               </div>
@@ -167,10 +167,10 @@ export function StatutoryDocs({ orderId, invoiceNo: given }: { orderId: string; 
                 )}
                 {w.partB?.vehicleNo && <div className="text-xs text-slate-700">Vehicle {w.partB.vehicleNo}</div>}
                 {w.waitingFor && <div className="text-xs text-amber-800">{ewayWaitsText(w.waitingFor)}</div>}
-                {w.lastError && (w.status === 'PENDING_RETRY' || w.status === 'DEAD_LETTER') && <div className="text-xs text-rose-700">Last attempt: {w.lastError}</div>}
+                {w.lastError && (w.status === 'PENDING_RETRY' || w.status === 'DEAD_LETTER') && <div className="text-xs text-rose-700">Last attempt: {w.errorText ?? w.lastError}</div>}
                 {(w.status === 'PENDING_RETRY' || w.status === 'DEAD_LETTER') && can('POST /compliance/eway-bills/:id/retry') && (
-                  <Button size="sm" variant="secondary" offline="pause" busy={retryEway.isPending} busyLabel="Queuing…" onClick={() => void confirmFinal({ ...statutoryRetryReview('eway', invoiceNo, w.lastError), send: () => retryEway.mutateAsync(undefined, { onSuccess: () => (toast.info(`e-Way Bill for ${docName} queued to generate again.`), refresh()) }) })}>
-                    <RefreshCw className="h-4 w-4" /> Try generating again
+                  <Button size="sm" variant="secondary" offline="pause" busy={retryEway.isPending} busyLabel="Queuing…" onClick={() => void confirmFinal({ ...statutoryRetryReview('eway', invoiceNo, w.errorText ?? w.lastError, w.status), send: () => retryEway.mutateAsync(undefined, { onSuccess: (r) => (toast.info(retryQueued('eway', docName, r.corrected)), refresh()) }) })}>
+                    <RefreshCw className="h-4 w-4" /> {retryLabel('eway', w.status)}
                   </Button>
                 )}
               </div>

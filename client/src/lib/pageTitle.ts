@@ -26,9 +26,9 @@ export function focusMain(main: HTMLElement | null) {
   main.focus({ preventScroll: true });
 }
 
-/** Sets the tab's title while the page is open. A page that names itself more exactly (a blog post) sets its own. */
-export function usePageTitle(label?: string | null) {
+/** Sets the tab's title while the page is open: null for the app's name alone, undefined to leave it to a page that names itself. */
+export function usePageTitle(label: string | null | undefined) {
   useEffect(() => {
-    document.title = pageTitle(label);
+    if (label !== undefined) document.title = pageTitle(label);
   }, [label]);
 }

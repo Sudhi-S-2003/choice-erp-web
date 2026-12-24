@@ -19,7 +19,7 @@ import { Button, PageHeader, ResultsRegion, Table, TableScroll, TBody, TD, TH, T
 import { VirtualList, blockSpacer, tableSpacer } from '../../components/VirtualList';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { usePurchaseOrderCount, usePurchaseOrderPage, useSettled } from '../../hooks/usePagedLists';
+import { usePurchaseOrderCount, usePurchaseOrderPage } from '../../hooks/usePagedLists';
 import { useReorderCounted } from '../../hooks/usePurchaseLists';
 import { useServerList } from '../../hooks/useServerList';
 import { servedSort } from '../../hooks/servedSort';
@@ -32,7 +32,7 @@ import { shortGodown } from '../../lib/godown';
 import type { PoRowView } from '../../domain/purchase';
 import type { ReorderSuggestion } from '../../domain/reorder';
 import type { PoStatus } from '../../types';
-import { PoStatusBadge } from './shared';
+import { PO_STATUS_WIDTH, PoStatusBadge } from './shared';
 
 type Filter = 'OPEN' | 'APPROVAL' | 'DONE' | 'ALL';
 /** The status in the address: none is Open, the list's usual view. */
@@ -80,8 +80,8 @@ export default function PurchaseOrders() {
   const { raised, expected } = list.values;
   const tableBox = useRef<HTMLDivElement>(null);
   const cardBox = useRef<HTMLDivElement>(null);
-  // The search goes to the server once typing pauses; another filter, search, sort or size opens on page 1 (no cursor)
-  const settled = useSettled(search.trim());
+  // Another filter, search, sort or size opens on page 1 (no cursor)
+  const settled = search.trim();
   // Raised and expected delivery ranges go to the server (expected dates order the list there); they count in every chip
   const dates = { from: raised.from, to: raised.to, expectedFrom: expected.from, expectedTo: expected.to };
   const dated = isRangeSet(raised) || isRangeSet(expected);
@@ -117,7 +117,7 @@ export default function PurchaseOrders() {
       <SearchFilterBar onClear={list.clear} search={{ value: search, onChange: (v) => list.set('q', v), placeholder: 'PO number or supplier', label: 'Search purchase orders' }}
         dates={[
           { id: 'raised', label: 'Raised', placeholder: 'Raised any day', value: raised, onChange: (r) => list.set('raised', r), max: businessToday() },
-          { id: 'expected', label: 'Expected', value: expected, onChange: (r) => list.set('expected', r), lookAhead: true },
+          { id: 'expected', label: 'Expected', placeholder: 'Expected any day', value: expected, onChange: (r) => list.set('expected', r), lookAhead: true },
         ]}
         chips={{
           id: 'status',
@@ -209,7 +209,7 @@ export default function PurchaseOrders() {
                   <TH numeric width="7rem">
                     Pending qty
                   </TH>
-                  <TH width="10rem">Status</TH>
+                  <TH width={PO_STATUS_WIDTH}>Status</TH>
                   <TH width="2.75rem">
                     <span className="sr-only">Open</span>
                   </TH>

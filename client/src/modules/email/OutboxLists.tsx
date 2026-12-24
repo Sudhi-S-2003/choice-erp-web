@@ -39,7 +39,6 @@ import {
 import { useActor } from '../../hooks/useActor';
 import { useAction, useCustomerSearch } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
-import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useCustomersWithoutEmail, useEmailOptOuts, useEmailSuppressions } from '../../hooks/useEmail';
 import { useEmailActions } from '../../hooks/useEmailActions';
 import { useServerList } from '../../hooks/useServerList';
@@ -147,7 +146,7 @@ export function BlockedAddresses({ base }: { base: string }) {
   const f = useServerList({ filters: { q: text(undefined, 100), why: oneOf(REASONS, 'why'), blocked: range() }, sorts: BY_BLOCKED, sort: { by: 'at', order: 'desc' } });
   const reason = f.values.why || null;
   const typed = f.values.q;
-  const search = useDebouncedValue(typed.trim());
+  const search = typed.trim();
   const { from, to } = f.values.blocked;
   const [today] = useState(() => businessToday());
   const filters = useMemo(() => ({ reason: reason ?? undefined, search: growingSearch(search), from: from || undefined, to: to || undefined }), [reason, search, from, to]);
@@ -176,7 +175,7 @@ export function BlockedAddresses({ base }: { base: string }) {
       <div className="space-y-1">
         <SearchFilterBar
           search={{ value: typed, onChange: (v) => f.set('q', v.slice(0, 100)), placeholder: 'Part of the address', label: 'Search the blocked addresses' }}
-          dates={[{ id: 'blocked', label: 'Blocked', value: { from, to }, onChange: (r) => f.set('blocked', r), max: today }]}
+          dates={[{ id: 'blocked', label: 'Blocked', placeholder: 'Blocked any day', value: { from, to }, onChange: (r) => f.set('blocked', r), max: today }]}
           chips={{ id: 'why', label: 'Why', value: f.values.why, onChange: (v) => f.set('why', v as SuppressionReason | ''), options: REASONS.map((r) => ({ value: r, label: REASON_LABEL[r] })) }}
           count={data ? { total: counted.total, capped: counted.capped, noun: ['address', 'addresses'] } : undefined}
           onClear={f.clear}
@@ -284,7 +283,7 @@ export function NoticeOptOuts() {
       </p>
       {/* The shared filter bar (27 Nov 2026; a card of labelled fields before), the count under it */}
       <SearchFilterBar
-        dates={[{ id: 'changed', label: 'Changed', value: changed, onChange: (r) => f.set('changed', r), max: businessToday() }]}
+        dates={[{ id: 'changed', label: 'Changed', placeholder: 'Changed any day', value: changed, onChange: (r) => f.set('changed', r), max: businessToday() }]}
         chips={{
           id: 'show',
           label: 'Show',

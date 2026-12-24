@@ -221,6 +221,7 @@ export const ApiOrderSchema = z.object({
   podReceiverName: text,
   podPhotoUrl: text,
   podNotes: text,
+  podGeo: text,
   deliveredByDriverId: text,
   cancelReason: text,
   cancelledAt: text,

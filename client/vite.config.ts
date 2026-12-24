@@ -34,6 +34,8 @@ export default defineConfig({
     },
   },
   build: {
+    // A font is always a file of its own: a small one written into the CSS (data:) is refused by the site's font-src 'self' (sws.toml)
+    assetsInlineLimit: (file) => (/\.woff2?$/.test(file) ? false : undefined),
     rollupOptions: {
       output: {
         // The libraries change far less often than the app: in chunks of their own they stay cached across releases, and

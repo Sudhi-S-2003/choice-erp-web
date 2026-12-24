@@ -17,16 +17,18 @@ import { SearchedSelect } from '../../components/MasterPicker';
 import { moreMatches, SearchSelect } from '../../components/SearchSelect';
 import { rankedItemChoices } from '../../components/ItemSearchField';
 import { Badge, MappedBadge, Button, DateField, EmptyState, ErrorBox, Modal, NumberInput, PageHeader, Segmented, Select, SkeletonTable, Table, TBody, TD, TextArea, TH, THead, TR, cx, type Tone, TableScroll } from '../../components/ui';
+import { ErrorRef, LoadFailed } from '../../components/messages';
+import { AMONG_OTHERS, FilePreview } from '../../components/preview';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useBillPreview, useCustomer, useCustomerPicker, useGodowns, useItemPicker, useItemViews, useScan, type BillCheckView } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useDebouncedValue } from '../../hooks/useDebounce';
+import { useFetchedFile } from '../../hooks/useFetchedFile';
 import { useProductGroupOptions, useProductUnitOptions } from '../../hooks/useProductLists';
 import { useSupplierRecord, useSupplierSearch } from '../../hooks/usePurchaseLists';
 import { useScanActions } from '../../hooks/useScanActions';
 import { countOf, formatINR, formatQty } from '../../lib/format';
 import { formatRate, PURCHASE_RATE_STEP, purchaseRateOf, purchaseRateProblem, rateOf, rateProblem, RATE_STEP } from '../../lib/rate';
-import { isPhone } from '../../lib/documentPdf';
 import { formatBusinessDate, formatInstant } from '../../lib/time';
 import { shortGodown, usableGodowns } from '../../lib/godown';
 import { LINE_STATE_LABEL, SCAN_DESK, type LineAnalysis, type LineState, type ProductSuggestion, type ScanOverrides } from '../../domain/scan';
@@ -99,73 +101,18 @@ function ProductPicker({ line, value, name, onPick }: { line: LineAnalysis; valu
   );
 }
 
-/**
- * The original's address: the file is fetched with the book's header (an
- * <img> or <object> cannot send it, and the server forbids framing) and shown from a blob address, freed on leaving.
- */
-function useOriginalUrl(scan: ScanDetailView): { url: string | null; failed: string | null } {
-  const [state, setState] = useState<{ url: string | null; failed: string | null }>({ url: null, failed: null });
-  useEffect(() => {
-    const ctl = new AbortController();
-    let made: string | null = null;
-    void import('../../api/billingLive')
-      .then((m) => m.getDocumentFile(scan.id, ctl.signal))
-      .then(({ blob }) => {
-        made = URL.createObjectURL(blob);
-        setState({ url: made, failed: null });
-      })
-      .catch((e: Error) => {
-        if (!ctl.signal.aborted) setState({ url: null, failed: e.message });
-      });
-    return () => {
-      ctl.abort();
-      if (made) URL.revokeObjectURL(made);
-    };
-  }, [scan.id]);
-  return state;
-}
-
+/** The scanned original, fetched with the book's header, beside what was read from it. */
 function Original({ scan }: { scan: ScanDetailView }) {
-  const isPdf = scan.file.mimeType === 'application/pdf';
-  const { url, failed } = useOriginalUrl(scan);
-  const download = !!url && (url.startsWith('data:') || url.startsWith('blob:'));
+  const { file, error, retry } = useFetchedFile(scan.id, async (signal) => {
+    const { blob } = await (await import('../../api/billingLive')).getDocumentFile(scan.id, signal);
+    return { blob, fileName: scan.file.name };
+  });
   return (
     <div className="card overflow-hidden xl:sticky xl:top-20">
-      <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
-        <span className="text-sm font-semibold text-slate-900">Original</span>
-        {/* Browsers refuse to open a data URL in a new tab, so an uploaded original is downloaded instead. */}
-        {url && (
-          <a
-            href={url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px]"
-            download={download ? (url.startsWith('data:') ? scan.file.name.replace(/\.(png|webp)$/i, '.jpg') : scan.file.name) : undefined}
-          >
-            {download ? 'Download original' : 'Open full size'} <ExternalLink className="h-3.5 w-3.5" />
-          </a>
-        )}
+      <div className="border-b border-slate-100 px-4 py-2.5 text-sm font-semibold text-slate-900">Original</div>
+      <div className="p-2">
+        {error ? <LoadFailed error={error} onRetry={retry} what="the original" /> : <FilePreview file={file} title={`Scanned ${scan.fileName}`} height={AMONG_OTHERS} waiting="Loading the original…" />}
       </div>
-      {!url ? (
-        failed ? (
-          <p className="flex h-40 items-center justify-center bg-slate-50 px-4 text-center text-sm text-slate-600" role="alert">
-            The original could not be shown: {failed}
-          </p>
-        ) : (
-          <div role="status" className="h-64 animate-pulse bg-slate-100 motion-reduce:animate-none xl:h-[60vh]">
-            <span className="sr-only">Loading the original…</span>
-          </div>
-        )
-      ) : isPdf ? (
-        // A frame, not an <object>: the site's policy (sws.toml) allows no plug-in content
-        isPhone() ? (
-          <p className="p-4 text-sm text-slate-600">This browser can’t show the PDF here; download it.</p>
-        ) : (
-          <iframe title={scan.file.name} src={url} className="h-[70vh] w-full border-0" />
-        )
-      ) : (
-        <img src={url} alt={`Scanned ${scan.fileName}`} className="max-h-[50vh] w-full bg-slate-50 object-contain xl:max-h-[75vh]" />
-      )}
       <div className="border-t border-slate-100 px-4 py-2 text-xs text-slate-600 [overflow-wrap:anywhere]">
         {scan.fileName}
         {scan.extraction.reader.name && ` · read by ${scan.extraction.reader.name}`}
@@ -391,7 +338,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
   // the shell's F4 (Contra) here and an open dialog blocks it.
   useKeys('Scanned document', [{ id: 'scanConfirm', run: () => confirm() }]);
 
-  if (error && !scan) return <EmptyState icon={<Ban className="h-7 w-7" />} title="Scanned document not found" hint={error.message} action={<Link to={BASE[kind]}>Back to scans</Link>} />;
+  if (error && !scan) return <EmptyState icon={<Ban className="h-7 w-7" />} title="Scanned document not found" hint={<>{error.message}<ErrorRef error={error} /></>} action={<Link to={BASE[kind]}>Back to scans</Link>} />;
   if (!scan || !a || !head)
     return (
       <div className="space-y-5" role="status" aria-busy="true">
@@ -802,7 +749,7 @@ function BillCheck({
             </label>
           )}
           {error ? (
-            <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{costRuleRefusal(error) ?? error.message}</p>
+            <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{costRuleRefusal(error) ?? error.message}<ErrorRef error={error} /></p>
           ) : check && check.flags.length > 0 ? (
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <div className="flex items-center gap-2 font-semibold">

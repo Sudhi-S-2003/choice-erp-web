@@ -3,7 +3,11 @@
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup as render } from 'react-dom/server';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import type { TallyChipView } from '../domain/tally';
 import { DocNo, FromTallyBadge, NumberPendingChip } from './DocNo';
+
+const chip = vi.hoisted(() => ({ data: null as TallyChipView | null }));
+vi.mock('../hooks/useApi', () => ({ useTallyChip: () => chip }));
 
 const realError = console.error;
 const quiet = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
@@ -64,5 +68,23 @@ describe('DocNo', () => {
     expect(out).toContain('No number in Tally');
     expect(out).not.toContain('data-number-pending');
     expect(out).toContain('From Tally');
+  });
+});
+
+describe('a document that is not sent to Tally (0.3.0)', () => {
+  const tally = { kind: 'SALES', docId: 'o1' } as const;
+  it('says "No number", never pending', () => {
+    chip.data = { label: 'Not sent to Tally: before the sync start', tone: 'slate', notSent: true };
+    const out = html(<DocNo no={null} tally={tally} short />);
+    expect(out).toContain('No number');
+    expect(out).not.toContain('data-number-pending');
+  });
+
+  it('is pending while its chip is not read, or says it is on its way; and its number shows once it has one', () => {
+    for (const data of [null, { label: 'Queued', tone: 'slate' as const }]) {
+      chip.data = data;
+      expect(html(<DocNo no={null} tally={tally} short />)).toContain('data-number-pending');
+    }
+    expect(html(<DocNo no="CW-10171/26-27" tally={tally} />)).toContain('CW-10171/26-27');
   });
 });

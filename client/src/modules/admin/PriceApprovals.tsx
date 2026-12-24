@@ -14,7 +14,7 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { grossMargin } from '../../api/adminViews';
 import { useAction, useOrder, usePriceReview, useSettings } from '../../hooks/useApi';
-import { useOrderQueuePage, useSettled } from '../../hooks/usePagedLists';
+import { useOrderQueuePage } from '../../hooks/usePagedLists';
 import { text, useListFilters } from '../../hooks/useListFilters';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
@@ -39,7 +39,7 @@ const NO_ORDERS: OrderView[] = [];
 // whole, up to 1,000 orders, and paged here). A decided order leaves the queue and the page stays on the last one there is.
 export default function PriceApprovals() {
   const f = useListFilters({ q: text() });
-  const search = useSettled(f.values.q.trim());
+  const search = f.values.q.trim();
   const pages = usePageState(search, CARD_PAGE_SIZES[0]);
   const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderQueuePage({ page: pages.page, limit: pages.pageSize, status: 'PRICE_HOLD', search });
   const holds = data?.rows ?? NO_ORDERS;

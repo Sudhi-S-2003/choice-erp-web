@@ -24,7 +24,7 @@ import { useStaffOptions } from '../../hooks/useStaffPicker';
 import { useNamesById } from '../../hooks/useNames';
 import { id as idFilter, range, text } from '../../hooks/useListFilters';
 import { useActor } from '../../hooks/useActor';
-import { useActivityPage, useFirstPageOf, useSettled } from '../../hooks/usePagedLists';
+import { useActivityPage, useFirstPageOf } from '../../hooks/usePagedLists';
 import { useReceiptOpener } from '../../hooks/usePurchaseLists';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import type { Permission } from '../../auth/permissions.generated';
@@ -191,9 +191,7 @@ export default function ActivityLog() {
   // 0.2.0 step 2a-2: the filters, the cursor, the order and the size in the address (useServerList); any filter change starts
   // again on page 1. The service lists by the time, newest first unless asked (GET /activity sortOrder, keyset on at and id).
   const list = useServerList({ filters: ACTIVITY_FILTERS, sorts: ACTIVITY_SORTS, sort: { by: 'at', order: 'desc' }, pageSizes: PAGE_SIZES, defaultSize: 50 });
-  const typed = list.values.q || undefined;
-  // The search box's words, settled for a moment before they are asked (one call per pause, not per key)
-  const q = useSettled(typed, 350);
+  const q = list.values.q || undefined;
   const query = {
     q,
     userId: list.values.user || undefined,
@@ -211,7 +209,7 @@ export default function ActivityLog() {
   const kept = useFirstPageOf(isPlaceholderData ? undefined : firstPage, list.resetKey);
   const head = firstPage ?? kept;
   const counted = list.count(data ? { total: data.matched, capped: data.matchedCapped } : undefined);
-  // The person filter: searched on the server as it is typed (no staff directory), the chosen one named by id
+  // The person filter: searched on the server as it is q (no staff directory), the chosen one named by id
   const [userText, setUserText] = useState('');
   const staff = useStaffOptions(userText, { includeInactive: true });
   const chosen = useNamesById('users', query.userId ? [query.userId] : []);
@@ -250,7 +248,7 @@ export default function ActivityLog() {
     else receipts.open({ id: rec.id });
   };
 
-  const filtered = Object.values(query).some(Boolean) || !!typed;
+  const filtered = Object.values(query).some(Boolean) || !!q;
   const rows = data?.rows ?? [];
 
   const download = () =>
@@ -287,7 +285,7 @@ export default function ActivityLog() {
       {/* The shared filter bar (27 Nov 2026): it was a row of its own in a card, with "All areas" in one colour when chosen
           and every other area in another. The areas are chips with the book's counts; those at 0 fold under "More" */}
       <SearchFilterBar
-        search={{ value: typed ?? '', onChange: (v) => list.set('q', v.slice(0, 100)), placeholder: 'Order, invoice, receipt, trip, batch, customer or detail…', label: 'Search the activity log' }}
+        search={{ value: q ?? '', onChange: (v) => list.set('q', v.slice(0, 100)), placeholder: 'Order, invoice, receipt, trip, batch, customer or detail…', label: 'Search the activity log' }}
         filters={[
           {
             id: 'user',

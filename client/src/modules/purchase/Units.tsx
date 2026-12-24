@@ -14,7 +14,6 @@ import { Badge, Button, ButtonKey, Dialog, ErrorBox, Pagination, ResultsRegion, 
 import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
-import { useSettled } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
 import { decimalsWords, useUnitActions, useUnitPage, useUqcList } from '../../hooks/useUnits';
 import { keyHint } from '../../keyboard/keys';
@@ -33,7 +32,7 @@ export function Units() {
   // The search and the switch live in the address (?q=, ?inactive=1; 27 Nov 2026): a refresh or Back keeps them
   const f = useListFilters({ q: text(), includeInactive: flag('inactive') });
   const { q: search, includeInactive } = f.values;
-  const settled = useSettled(search.trim());
+  const settled = search.trim();
   const pages = usePageState(`${settled}|${includeInactive}`);
   const { data, isLoading, isFetching, error, refetch } = useUnitPage({ search: settled, includeInactive, page: pages.page, limit: pages.pageSize });
   const rows = data?.rows ?? [];

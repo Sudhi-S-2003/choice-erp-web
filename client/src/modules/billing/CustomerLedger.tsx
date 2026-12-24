@@ -119,7 +119,7 @@ export default function CustomerLedger() {
   // A receipt asked for and not found, or a failed read: said once, and the dialog does not open
   useEffect(() => {
     if (!receiptOf || receiptLoading) return;
-    if (receiptError) toast.error(`Could not open the receipt. ${receiptError.message}`);
+    if (receiptError) toast.error(receiptError, { prefix: 'Could not open the receipt' });
     else if (pickedReceipt === null) toast.error('That receipt is not in this book any more.');
     else return;
     setReceiptOf(null);

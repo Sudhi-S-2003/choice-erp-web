@@ -18,6 +18,8 @@ describe('Disclosure', () => {
     expect(html).toContain('inert=""');
     expect(html).toContain('invisible grid-rows-[0fr]');
     expect(html).toContain('Line 1'); // the content is kept, only hidden
+    // …and held by the box that clips it, hidden text for screen readers too: it stretched the page under a closed section
+    expect(html).toContain('<div class="relative min-h-0 overflow-hidden">');
   });
 
   it('opens at first with defaultOpen', () => {

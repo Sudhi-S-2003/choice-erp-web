@@ -41,6 +41,9 @@ export const creditNoteChoices = (creditNoteId: string): DocumentChoice[] => [
   { label: 'Duplicate', doc: { ...invoiceDoc(creditNoteId, 'DUPLICATE'), docKey: `credit-note:${creditNoteId}:DUPLICATE` } },
 ];
 
+/** A trip's whole set at once (0.3.0 part C): the government PDF only where it was opened before, else our own print, never a paid call. */
+export const withoutPaidCall = (doc: DocumentRef): DocumentRef => ({ ...doc, query: { ...doc.query, fetch: 'false' } });
+
 /** An e-Invoice with its QR (it needs the IRN): GET /compliance/einvoices/:id/pdf. */
 export const einvoiceDoc = (einvoiceId: string): DocumentRef => ({ path: pathOf(ENDPOINTS.documents.einvoicePdf, { id: einvoiceId }), docKey: `einvoice:${einvoiceId}` });
 

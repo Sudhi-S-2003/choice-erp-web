@@ -42,6 +42,7 @@ import { DocumentButton } from '../../components/DocumentButton';
 import { challanChoices, ewayBillDoc } from '../../lib/documentRefs';
 import { TallyChip } from '../../components/TallyChip';
 import { ANY_IN_TALLY, TALLY_OPTIONS, TALLY_STANDINGS, type TallyStanding } from '../../components/tallyFilter';
+import { ErrorRef } from '../../components/messages';
 import { batchLabel } from '../../domain/inventory';
 
 interface Line {
@@ -342,6 +343,7 @@ export default function Transfers() {
                 {vehicleList.isError ? (
                   <span className="mt-1 block text-xs text-red-700" role="alert">
                     The vehicle list did not load. Check the connection and try again.
+                    <ErrorRef error={vehicleList.error} />
                   </span>
                 ) : (
                   vehicleList.isSuccess &&

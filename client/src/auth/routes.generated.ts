@@ -82,6 +82,7 @@ export const ROUTES = {
   "GET /compliance/eway-bills/queue": { service: "compliance-einvoice-service", anyOf: ["compliance:eway_bill_view"] },
   "GET /compliance/failed-events": { service: "compliance-einvoice-service", anyOf: ["admin:settings:manage", "admin:settings:view"] },
   "GET /compliance/failed-events/:id": { service: "compliance-einvoice-service", anyOf: ["admin:settings:manage", "admin:settings:view"] },
+  "GET /compliance/gst-status": { service: "compliance-einvoice-service", anyOf: ["admin:settings:view"] },
   "GET /compliance/gst/gstr-1/export": { service: "compliance-einvoice-service", anyOf: ["reports:statutory_export"] },
   "GET /compliance/gst/gstr-1/summary": { service: "compliance-einvoice-service", anyOf: ["reports:statutory_tax"] },
   "GET /compliance/gst/gstr-2b/export": { service: "compliance-einvoice-service", anyOf: ["reports:statutory_export"] },
@@ -126,6 +127,8 @@ export const ROUTES = {
   "GET /dispatch/trips": { service: "logistics-dispatch-service", anyOf: ["dispatch:manifest_assign", "trip:read"] },
   "GET /dispatch/trips/:id": { service: "logistics-dispatch-service", anyOf: ["dispatch:manifest_assign", "trip:read"] },
   "GET /dispatch/trips/:id/history": { service: "logistics-dispatch-service", anyOf: ["dispatch:manifest_assign", "trip:read"] },
+  "GET /document-check/code/:code": { service: "document-render-service", public: true, anyOf: [] },
+  "GET /document-check/file/:sha256": { service: "document-render-service", public: true, anyOf: [] },
   "GET /documents": { service: "document-scan-service", anyOf: ["document:scan_view"] },
   "GET /documents/:id": { service: "document-scan-service", anyOf: ["document:scan_view"] },
   "GET /documents/:id/file": { service: "document-scan-service", anyOf: ["document:scan_view"] },
@@ -169,7 +172,7 @@ export const ROUTES = {
   "GET /inventory/discrepancies": { service: "inventory-godown-service", anyOf: ["inventory:pick_view", "inventory:discrepancy_flag"] },
   "GET /inventory/failed-events": { service: "inventory-godown-service", anyOf: ["admin:settings:manage", "admin:settings:view"] },
   "GET /inventory/failed-events/:id": { service: "inventory-godown-service", anyOf: ["admin:settings:manage", "admin:settings:view"] },
-  "GET /inventory/godowns": { service: "inventory-godown-service", anyOf: ["inventory:stock_read", "inventory:pick_view", "inventory:transfer", "purchase:po_create", "admin:settings:manage"] },
+  "GET /inventory/godowns": { service: "inventory-godown-service", anyOf: ["inventory:stock_read", "inventory:pick_view", "inventory:transfer", "purchase:po_create", "admin:settings:manage", "dispatch:gate_check"] },
   "GET /inventory/godowns/:id/bins": { service: "inventory-godown-service", anyOf: ["inventory:stock_read", "inventory:pick_view", "admin:settings:manage", "admin:settings:view"] },
   "GET /inventory/items": { service: "inventory-godown-service", anyOf: ["inventory:stock_read", "order:create", "purchase:po_create", "product:master_manage"] },
   "GET /inventory/items.csv": { service: "inventory-godown-service", anyOf: ["product:master_manage"] },
@@ -316,6 +319,7 @@ export const ROUTES = {
   "GET /tally/jobs/:id": { service: "tally-sync-service", anyOf: ["tally:view"] },
   "GET /tally/ledger-balances": { service: "tally-sync-service", anyOf: ["tally:view"] },
   "GET /tally/mapping": { service: "tally-sync-service", anyOf: ["tally:view"] },
+  "GET /tally/missing-ledgers": { service: "tally-sync-service", anyOf: ["tally:manage"] },
   "GET /tally/name-fixes": { service: "tally-sync-service", anyOf: ["tally:manage"] },
   "GET /tally/nightly": { service: "tally-sync-service", anyOf: ["tally:view"] },
   "GET /tally/not-yet": { service: "tally-sync-service", anyOf: ["tally:view"] },
@@ -679,6 +683,8 @@ export const ROUTES = {
   "POST /tally/jobs/:id/resolve": { service: "tally-sync-service", anyOf: ["tally:manage"] },
   "POST /tally/jobs/:id/retry": { service: "tally-sync-service", anyOf: ["tally:manage"] },
   "POST /tally/ledger-balances": { service: "tally-sync-service", anyOf: ["tally:manage"] },
+  "POST /tally/missing-ledgers/:kind/:id/make": { service: "tally-sync-service", anyOf: ["tally:manage"] },
+  "POST /tally/missing-ledgers/:kind/:id/name": { service: "tally-sync-service", anyOf: ["tally:manage"] },
   "POST /tally/nightly": { service: "tally-sync-service", anyOf: ["tally:manage"] },
   "POST /tally/number-gaps/:id/look-again": { service: "tally-sync-service", anyOf: ["tally:manage"] },
   "POST /tally/opening-bills/read": { service: "tally-sync-service", anyOf: ["tally:manage"] },
@@ -747,4 +753,4 @@ export const ROUTES = {
 
 export type RouteKey = keyof typeof ROUTES;
 
-export const ROUTE_COUNT = 733;
+export const ROUTE_COUNT = 739;

@@ -1,5 +1,5 @@
 // The blog managers' screens of 0.2.0 part 5-20b, rendered on the server (no DOM) with the signed-in person's permissions set
-// here and the reads' first parts put in the query cache: "Searches that found nothing" (gated by blog:post_manage, the kind and
+// here and the reads' first parts put in the query cache: "No-result searches" (gated by blog:post_manage, the kind and
 // the days in the address, the rows in words, "Write a post" with the words as the title), a version's words before it is
 // loaded, the old addresses with Remove (asked first, "Remove" never "Delete"), the posts linking to one in a dialog's line,
 // a new post started from a title, the readers' search extract bolding exact words only, and the search click fire and forget.

@@ -114,6 +114,8 @@ export interface TripCheque {
 }
 
 export interface TripView extends DeliveryTrip {
+  /** The company the trip is of (CTL or FS). */
+  companyId: string;
   vehicle: Vehicle;
   driver: User;
   orders: OrderView[];

@@ -10,7 +10,6 @@ import { Button, ResultsRegion, SkeletonTable } from '../../../components/ui';
 import { DateRangeField, EMPTY_RANGE, type DateRange } from '../../../components/DateRangeField';
 import { FilteredEmpty } from '../../../components/FilteredEmpty';
 import { useAction } from '../../../hooks/useApi';
-import { useDebouncedValue } from '../../../hooks/useDebounce';
 import { oneOf, range as rangeFilter, text, useListFilters } from '../../../hooks/useListFilters';
 import { useKeysetPages } from '../../../hooks/useKeysetPages';
 import { useTallyJobs } from '../../../hooks/useTally';
@@ -73,8 +72,7 @@ export function JobsPanel({ data, canRun, onOpen }: { data: TallyConsoleView; ca
   const f = useListFilters({ list: oneOf(LIST_VALUES, 'list'), q: text(), docDates: rangeFilter('docFrom', 'docTo') });
   const list: TallyJobList = f.values.list || FIRST;
   const q = f.values.q;
-  // The queue is searched once typing pauses, not on every key
-  const words = useDebouncedValue(q.trim());
+  const words = q.trim();
   // Document dates narrow the lists and the search on the server (newest document first then)
   const docDates = f.values.docDates;
   const pages = useKeysetPages(`${list}|${words}|${docDates.from}~${docDates.to}`);

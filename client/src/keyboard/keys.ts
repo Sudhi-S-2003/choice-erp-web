@@ -96,7 +96,7 @@ export const KEYS = {
 
   // Forms
   save: { keys: ['Ctrl+A'], does: "Save, in these forms: change password, add or edit a person, a person's roles and books, a leaving, a rejoining, a joining date or an employment period, a role you may edit, a vehicle, its papers, sending it to the workshop and back in service, an item, a customer, a customer's credit terms, a customer's minimum shelf life, a claim tag on a sale, a change to a credit allowance, an e-mail template's draft, its details, an e-mail layout, the e-mail settings and a post's draft (every other form: Tab to its save button and press Enter); in those fields select text with Shift+Home or Shift+End", tally: 'Accept', group: 'Forms', inFields: true },
-  nextField: { keys: ['Enter'], does: 'Next field: on a new order line (item, quantity, rate, then the next line), and in the sign-in, password and person forms, where Enter on the last field sends the form', tally: 'Next field; accept', group: 'Forms', inFields: true },
+  nextField: { keys: ['Enter'], does: 'Next field: on a new order line (item, quantity, rate, then the next line), at the billing counter from one note or coin count to the next, and in the sign-in, password and person forms, where Enter on the last field sends the form', tally: 'Next field; accept', group: 'Forms', inFields: true },
   oneLineSave: { keys: ['Enter'], does: "In a one-line form (a customer's e-mail address, a product code, a transfer line): add or save it", tally: 'Accept', group: 'Forms', inFields: true },
   clearField: { keys: ['Esc'], does: 'In a search box or a sign-in field: clear what you typed; in a type-ahead picker, close its list first (in an edit form, Esc asks before discarding)', tally: 'Remove what was typed', group: 'Forms', inFields: true },
 

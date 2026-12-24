@@ -24,7 +24,7 @@ import { jobLabel, jobServiceOf, JOB_SERVICE_LABEL } from '../domain/jobs';
 import { reverseRefusal } from '../modules/billing/OfficeCash';
 import { linkRefusal } from '../modules/scan/LinkExisting';
 import { canReorder } from '../modules/billing/StopOrder';
-import { rememberedForgottenMessage } from '../modules/account/AccountPage';
+import { rememberedForgottenMessage } from '../modules/account/deviceList';
 
 const JSON_TYPE = { 'Content-Type': 'application/json' };
 const answer = (data: unknown) => new Response(JSON.stringify({ success: true, data }), { status: 200, headers: JSON_TYPE });

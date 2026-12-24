@@ -3,18 +3,23 @@ import { ArrowLeft, Banknote, Camera, CheckCircle2, MapPin, Phone, QrCode, Refre
 import { useEffect, useState, type ChangeEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SyncChip } from '../../components/Offline';
+import { Photo } from '../../components/Photo';
+import { PictureButton } from '../../components/preview';
 import { Button, DateField, EmptyState, NumberInput, StatusBadge, cx } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useOrder } from '../../hooks/useApi';
+import { usePlace } from '../../hooks/usePlace';
 import { round2 } from '../../lib/calc';
 import { andList, formatINR, formatQty } from '../../lib/format';
 import { hasNumber } from '../../lib/docNo';
-import { getGeo, NO_LOCATION, processChequePhoto, processPodPhoto } from '../../lib/pod';
+import { bestGeo, type Place } from '../../lib/place';
+import { processChequePhoto, processPodPhoto } from '../../lib/pod';
 import { MobileSheet } from '../../layouts/Layouts';
 import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import { confirmFinal } from '../../store/confirm';
+import { PlaceLine } from './PlaceLine';
 import { DriverHeader, PaymentBadge, useActiveTrip } from './RunSheet';
 import { deliveryReview } from './driverReviews';
 import { PhoneReadProblem, PhoneSheetSkeleton, readProblem } from '../inventory/PhoneSkeletons';
@@ -77,7 +82,7 @@ export default function StopDelivery() {
   const navigate = useNavigate();
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [photo, setPhoto] = useState<string | null>(null);
-  const [geo, setGeo] = useState<string | null>(null);
+  const [onPhoto, setOnPhoto] = useState<Place | null>(null);
   const [busyPhoto, setBusyPhoto] = useState(false);
   const [receiver, setReceiver] = useState('');
   const [notes, setNotes] = useState('');
@@ -102,6 +107,10 @@ export default function StopDelivery() {
   // D: offline, the delivery (POD photo, payments, cheque photo) waits in the outbox and syncs later.
   const startQueued = useOutboxFor(order?.deliveryTripId ? `trip:${order.deliveryTripId}` : null, 'startTrip');
   const deliverQueued = useOutboxFor(id ? `order:${id}` : null, 'deliverOrder');
+  const onTheRoad = !!order && (order.status === 'OUT_FOR_DELIVERY' || (order.status === 'ASSIGNED_TO_VEHICLE' && !!startQueued));
+  const toDeliver = canDeliver && onTheRoad && !deliverQueued;
+  const { place, finder } = usePlace(toDeliver);
+
   const deliver = useQueuedAction(() =>
     queued(
       'deliverOrder',
@@ -112,7 +121,7 @@ export default function StopDelivery() {
         receiverName: receiver,
         notes,
         // No position from the phone: no geo is sent (it is optional), never a made-up one
-        geo: geo ?? undefined,
+        geo: bestGeo(onPhoto, finder.latest()),
         collection: [
           ...(canCash && Number(cash) > 0 ? [{ mode: 'CASH' as const, amount: Number(cash) }] : []),
           ...(canCash && Number(upi) > 0 ? [{ mode: 'UPI' as const, amount: Number(upi), reference: upiRef || undefined }] : []),
@@ -160,7 +169,6 @@ export default function StopDelivery() {
     </Link>
   );
 
-  const onTheRoad = order.status === 'OUT_FOR_DELIVERY' || (order.status === 'ASSIGNED_TO_VEHICLE' && !!startQueued);
   if (!onTheRoad || deliverQueued) {
     return (
       <>
@@ -175,7 +183,7 @@ export default function StopDelivery() {
             ) : (
               <StatusBadge status={order.status} />
             )}
-            {order.podPhotoUrl && <img src={order.podPhotoUrl} alt="Proof of delivery" className="mt-3 w-full rounded-xl" />}
+            {order.podPhotoUrl && <Photo src={order.podPhotoUrl} alt="Proof of delivery" className="mt-3 h-56 w-full" />}
           </div>
         </MobileSheet>
       </>
@@ -201,7 +209,7 @@ export default function StopDelivery() {
     if (!file) return;
     setBusyCheque(true);
     try {
-      setChqPhoto(await processChequePhoto(file, chqNo.trim(), await getGeo()));
+      setChqPhoto(await processChequePhoto(file, chqNo.trim(), await finder.settle()));
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -213,9 +221,9 @@ export default function StopDelivery() {
     if (!file) return;
     setBusyPhoto(true);
     try {
-      const g = await getGeo();
-      setGeo(g);
-      setPhoto(await processPodPhoto(file, hasNumber(order.invoiceNo) ? order.invoiceNo : order.orderNo, g));
+      const here = await finder.settle();
+      setPhoto(await processPodPhoto(file, hasNumber(order.invoiceNo) ? order.invoiceNo : order.orderNo, here));
+      setOnPhoto(here);
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -318,7 +326,7 @@ export default function StopDelivery() {
                   </label>
                   {chqPhoto ? (
                     <div>
-                      <img src={chqPhoto} alt="Cheque" className="w-full rounded-xl border border-slate-200" />
+                      <PictureButton url={chqPhoto} alt="Cheque" fit="contain" className="h-56 w-full" />
                       <PickPhoto input="cheque-camera" className="mt-1 inline-flex min-h-[48px] cursor-pointer items-center gap-1 text-sm font-semibold text-teal-700">
                         <RefreshCw className="h-4 w-4" /> Retake cheque photo
                       </PickPhoto>
@@ -345,7 +353,7 @@ export default function StopDelivery() {
           <Step n={++n} title="Photo of signed & stamped invoice" done={!!photo}>
             {photo ? (
               <div>
-                <img src={photo} alt="Proof of delivery preview" className="w-full rounded-xl border border-slate-200" />
+                <PictureButton url={photo} alt="Proof of delivery" fit="contain" className="h-72 w-full" />
                 <PickPhoto input="pod-camera" className="mt-2 inline-flex min-h-[48px] cursor-pointer items-center gap-1 text-sm font-semibold text-teal-700">
                   <RefreshCw className="h-4 w-4" /> Retake
                 </PickPhoto>
@@ -366,7 +374,7 @@ export default function StopDelivery() {
               </div>
             )}
             <input id="pod-camera" type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => void capture(takeFile(e))} />
-            {photo && !geo && <p className="mt-2 text-xs text-slate-600">{NO_LOCATION}: the phone gave no position, so the proof goes without one.</p>}
+            {toDeliver && <PlaceLine place={place} onPhoto={photo ? onPhoto : null} onFind={finder.find} />}
           </Step>
 
           <Step n={++n} title="Recipient" done={receiver.trim().length > 0}>

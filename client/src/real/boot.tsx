@@ -52,7 +52,11 @@ export async function bootReal() {
   // A data router, so a screen with unsaved typing can ask before the person leaves it (useBlocker). RealApp keeps its own
   // <Routes> inside, chosen by the session's state.
   // errorElement: a friendly page instead of the router's developer page if anything outside a screen breaks
-  const router = createBrowserRouter([{ path: '*', element: <RealApp />, errorElement: <RouteErrorScreen /> }]);
+  // The v7 ways this app does not feel: every link is absolute, and it uses no loaders, actions or fetchers. v7_startTransition is
+  // left out: it would hold the old page on screen while the next one loads.
+  const router = createBrowserRouter([{ path: '*', element: <RealApp />, errorElement: <RouteErrorScreen /> }], {
+    future: { v7_relativeSplatPath: true, v7_fetcherPersist: true, v7_normalizeFormMethod: true, v7_partialHydration: true, v7_skipActionErrorRevalidation: true },
+  });
 
   root.render(
     <StrictMode>

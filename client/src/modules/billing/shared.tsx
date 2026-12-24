@@ -1,18 +1,19 @@
 import { Banknote, Building2, ChevronDown, CreditCard, Landmark, Plus, Printer, QrCode, ScrollText, Trash2, Wallet } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { DocumentTotalsProps } from '../../components/DocumentTotals';
-import { DocumentPdfView } from '../../components/DocumentPdfView';
+import { DocumentCopies, DocumentPdfView } from '../../components/DocumentPdfView';
+import { fillsDialog, FOOTER_ROW, SWITCH_ROW } from '../../components/preview';
 import { MetricValue } from '../../components/MetricValue';
 import { Notice } from '../../components/messages';
-import { DocNo, FromTallyBadge, NumberPendingChip } from '../../components/DocNo';
-import { Badge, Button, CreditStageBadge, Modal, NumberInput, Segmented, Table, TableScroll, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
+import { DocNo, FromTallyBadge, NoNumberYet, type TallyDoc } from '../../components/DocNo';
+import { Badge, Button, CreditStageBadge, Modal, NumberInput, Table, TableScroll, TBody, TD, TH, THead, TR, cx } from '../../components/ui';
 import type { ApiAllowanceLeft } from '../../api/creditAllowances';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useAllowanceLeft, useGodowns, useOrder, useSettings } from '../../hooks/useApi';
+import { useAllowanceLeft, useGodowns, useOrder, useSettings, useTallyChip } from '../../hooks/useApi';
 import { FREIGHT_SAC, round2 } from '../../lib/calc';
 import { invoiceChoices, receiptDoc } from '../../lib/documentRefs';
-import { EMAIL_WAITS_FOR_NUMBER, hasNumber, isInvoiced, namedDoc, PRINT_WAITS_FOR_NUMBER } from '../../lib/docNo';
+import { EMAIL_WAITS_FOR_NUMBER, hasNumber, isInvoiced, namedDoc, PRINT_HAS_NO_NUMBER, PRINT_WAITS_FOR_NUMBER } from '../../lib/docNo';
 import { quickCashAmounts } from '../../lib/quickCash';
 import { formatINR, formatQty } from '../../lib/format';
 import { daysUntil, formatBusinessDate, formatExpiry } from '../../lib/time';
@@ -144,7 +145,7 @@ export function CreditPanel({ customer, credit, compact, allowance }: { customer
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-sm font-semibold text-slate-900">Credit position</span>
-          <CreditStageBadge stage={credit.stage} />
+          {credit.limit <= 0 && !credit.applies ? <Badge tone={credit.stage === 'GOOD' ? 'slate' : 'amber'}>Cash only</Badge> : <CreditStageBadge stage={credit.stage} />}
         </div>
         <span className="text-xs text-slate-500">
           {termsOf(customer)} · limit {formatINR(credit.limit)}
@@ -159,7 +160,7 @@ export function CreditPanel({ customer, credit, compact, allowance }: { customer
               <div className={cx('absolute inset-y-0 left-0 rounded-full', bar)} style={{ width: `${base}%` }} />
             </div>
           </div>
-          <div className={cx('mt-3 grid gap-x-4 gap-y-2', compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3')}>
+          <div className={cx('mt-3 grid gap-x-4 gap-y-2', compact ? 'grid-cols-2' : 'grid-cols-[repeat(auto-fit,minmax(7.25rem,1fr))]')}>
             <Figure label="Outstanding" value={`${formatINR(credit.outstanding)} Dr`} tone={base > 80 ? 'rose' : undefined} />
             <Figure label="Overdue" value={formatINR(credit.overdueAmount)} tone={credit.overdueAmount > 0 ? 'amber' : undefined} sub={credit.oldestOverdueDays ? `oldest ${credit.oldestOverdueDays}d past due` : 'none'} />
             <Figure label="Available now" value={formatINR(credit.available)} tone={credit.available < 0 ? 'rose' : 'emerald'} />
@@ -529,7 +530,7 @@ export function CollectionReceiptModal({ receipt, onClose }: { receipt: Pick<Rec
       size="xl"
       title={
         <span className="flex flex-wrap items-center gap-2">
-          Receipt <NumberBadge no={receipt?.receiptNo} />
+          Receipt <NumberBadge no={receipt?.receiptNo} tally={{ kind: 'RECEIPT', docId: receipt?.id }} />
         </span>
       }
     >
@@ -548,9 +549,9 @@ export function CollectionReceiptModal({ receipt, onClose }: { receipt: Pick<Rec
   );
 }
 
-/** A document's number in a dialog's title: the number in a green badge, or the amber chip while Tally has not given it. */
-function NumberBadge({ no }: { no: string | null | undefined }) {
-  return hasNumber(no) ? <Badge tone="emerald">{no}</Badge> : <NumberPendingChip />;
+/** A document's number in a dialog's title: the number in a green badge, or what stands in its place while there is none. */
+function NumberBadge({ no, tally }: { no: string | null | undefined; tally: TallyDoc }) {
+  return hasNumber(no) ? <Badge tone="emerald">{no}</Badge> : <NoNumberYet tally={tally} />;
 }
 
 /**
@@ -575,7 +576,9 @@ function InvoiceDocuments({ order: given, onClose, extra, openOn }: { order: Ord
   const actor = useActor();
   // Read live only while a number is still to come; the read stops itself once Tally's invoice number is there
   const [waiting] = useState(() => waitsForNumbers(given));
-  const live = useOrder(waiting ? given.id : undefined, { untilNumbered: true }).data;
+  // A sale that is not sent to Tally gets no number: nothing to wait for (0.3.0)
+  const notSent = useTallyChip('SALES', waiting ? given.id : null).data?.notSent === true;
+  const live = useOrder(waiting && !notSent ? given.id : undefined, { untilNumbered: true }).data;
   const order = live && live.id === given.id ? live : given;
   const mayInvoice = actor.can(DESK_ACCESS.taxInvoicePdf) && isInvoiced(order);
   const canInvoice = mayInvoice && hasNumber(order.invoiceNo);
@@ -583,10 +586,8 @@ function InvoiceDocuments({ order: given, onClose, extra, openOn }: { order: Ord
   const receipts = actor.can(DESK_ACCESS.receiptPdf) ? order.receipts : [];
   // An invoice still waiting for its number opens on itself, so it shows for printing the moment the number comes
   const [receiptId, setReceiptId] = useState<string | null>(() => (openOn && receipts.some((r) => r.id === openOn) ? openOn : mayInvoice ? null : (receipts[0]?.id ?? null)));
-  const [copy, setCopy] = useState('0');
   const receipt = receipts.find((r) => r.id === receiptId) ?? null;
-  const copies = invoiceChoices(order.id);
-  const picked = copies[Number(copy)] ?? copies[0];
+  const footer = receipts.length > 0 ? FOOTER_ROW : 0;
   return (
     <Modal
       open
@@ -594,13 +595,13 @@ function InvoiceDocuments({ order: given, onClose, extra, openOn }: { order: Ord
       size="xl"
       title={
         <span className="flex flex-wrap items-center gap-2">
-          {receipt ? 'Receipt' : 'Invoice'} <NumberBadge no={receipt ? receipt.receiptNo : order.invoiceNo} />
+          {receipt ? 'Receipt' : 'Invoice'} <NumberBadge no={receipt ? receipt.receiptNo : order.invoiceNo} tally={receipt ? { kind: 'RECEIPT', docId: receipt.id } : { kind: 'SALES', docId: order.id }} />
           {!receipt && <FromTallyBadge origin={order.origin} />}
         </span>
       }
       subtitle={extra}
       footer={
-        (receipts.length > 0 || receipt) && (
+        receipts.length > 0 && (
           <>
             {receipt && mayInvoice && (
               <Button variant="secondary" onClick={() => setReceiptId(null)}>
@@ -620,15 +621,14 @@ function InvoiceDocuments({ order: given, onClose, extra, openOn }: { order: Ord
     >
       {receipt ? (
         hasNumber(receipt.receiptNo) ? (
-          <DocumentPdfView doc={receiptDoc(receipt.id)} title={namedDoc('Receipt', receipt.receiptNo)} />
+          <DocumentPdfView doc={receiptDoc(receipt.id)} title={namedDoc('Receipt', receipt.receiptNo)} height={fillsDialog(footer)} />
         ) : (
           <Notice tone="neutral">{`The receipt is saved. ${PRINT_WAITS_FOR_NUMBER}`}</Notice>
         )
       ) : canInvoice ? (
-        <div className="space-y-3">
-          <Segmented ariaLabel="Copy" value={copy} options={copies.map((c, i) => ({ value: String(i), label: c.label }))} onChange={setCopy} />
-          <DocumentPdfView doc={picked.doc} title={`Invoice ${order.invoiceNo}, ${picked.label}`} />
-        </div>
+        <DocumentCopies choices={invoiceChoices(order.id)} title={`Invoice ${order.invoiceNo}`} height={fillsDialog(SWITCH_ROW + footer)} />
+      ) : invoicePending && notSent ? (
+        <Notice tone="neutral">The sale is invoiced. {PRINT_HAS_NO_NUMBER}</Notice>
       ) : invoicePending ? (
         <Notice tone="neutral">
           <span role="status">The sale is invoiced. {PRINT_WAITS_FOR_NUMBER} The invoice opens here for printing as soon as the number comes; nothing needs doing. {EMAIL_WAITS_FOR_NUMBER}</span>

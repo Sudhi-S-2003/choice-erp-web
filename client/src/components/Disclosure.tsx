@@ -78,7 +78,9 @@ export function Disclosure({ summary, children, defaultOpen = false, open, onOpe
         )}
       >
         {/* The spacing goes inside the clipped box: a margin or padding on it would still show when closed */}
-        <div className="min-h-0 overflow-hidden">
+        {/* relative: hidden text for screen readers inside is absolute, and only a positioned box clips it; without it a closed
+            section still stretched the page (24 Dec 2026, owner: empty page under the closed history) */}
+        <div className="relative min-h-0 overflow-hidden">
           <div className={panelClassName}>{children}</div>
         </div>
       </div>

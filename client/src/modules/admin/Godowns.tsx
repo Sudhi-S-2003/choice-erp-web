@@ -22,8 +22,8 @@ import type { CompanyCode, Godown } from '../../types';
 import { BIN_FILTER_KEYS, GodownBins } from './GodownBins';
 import { SettingsShell } from './SettingsPage';
 
-type Form = { name: string; code: string; address: string; pincode: string; tallyPosting: NonNullable<Godown['tallyPosting']>; zones: Zone[] };
-const BLANK: Form = { name: '', code: '', address: '', pincode: '', tallyPosting: 'MAIN_LOCATION', zones: ['DRY'] };
+type Form = { name: string; code: string; address: string; pincode: string; city: string; tallyPosting: NonNullable<Godown['tallyPosting']>; zones: Zone[] };
+const BLANK: Form = { name: '', code: '', address: '', pincode: '', city: '', tallyPosting: 'MAIN_LOCATION', zones: ['DRY'] };
 const SISTER: Record<CompanyCode, CompanyCode> = { CTL: 'FS', FS: 'CTL' };
 const POSTING_OPTIONS = Object.entries(TALLY_POSTING_LABEL).map(([value, label]) => ({ value, label }));
 
@@ -143,7 +143,8 @@ export default function Godowns() {
                     {g.active ? <Badge tone="emerald">Active</Badge> : <Badge tone="slate">{g.movedTo ? `Moved to ${g.movedTo}` : 'Inactive'}</Badge>}
                   </div>
                   <div className="mt-0.5 text-xs text-slate-600">
-                    {g.address} · {g.pincode}
+                    {g.address} · {g.city && `${g.city} `}
+                    {g.pincode}
                   </div>
                   <div className="mt-0.5 text-xs text-slate-500">
                     Company: <b className="text-slate-700">{data?.company.code}</b> · Tally: {TALLY_POSTING_LABEL[g.tallyPosting]}
@@ -166,7 +167,7 @@ export default function Godowns() {
                     size="sm"
                     variant="secondary"
                     offline="pause"
-                    onClick={() => (setErrors({}), setEditing({ id: g.id, form: { name: g.name, code: g.code, address: g.address, pincode: g.pincode, tallyPosting: g.tallyPosting, zones: g.zones } }))}
+                    onClick={() => (setErrors({}), setEditing({ id: g.id, form: { name: g.name, code: g.code, address: g.address, pincode: g.pincode, city: g.city, tallyPosting: g.tallyPosting, zones: g.zones } }))}
                   >
                     <Pencil className="h-3.5 w-3.5" /> Edit
                   </Button>
@@ -231,6 +232,7 @@ export default function Godowns() {
           {field('code', 'Code', { mono: true, hint: '2–8 letters or digits, with GDN- before them or not' })}
           {field('pincode', 'Pincode', { mono: true })}
           {field('address', 'Address (printed on e-Way Bills and challans)', { wide: true })}
+          {field('city', 'City or town', { wide: true, hint: 'Printed as the place on e-Way Bills. Empty: the company’s city.' })}
           {field('tallyPosting', 'Posts to Tally as', { wide: true, hint: 'World Market stock lives in WM- items in CTL’s Tally (tally-mapping.md §6).' })}
           {editing && (
             <fieldset className="sm:col-span-2">

@@ -23,7 +23,7 @@ import { useServerList } from '../../hooks/useServerList';
 import { id as idFilter, oneOf, range } from '../../hooks/useListFilters';
 import type { SortDirection } from '../../components/Table';
 import { useReceiptOpener } from '../../hooks/usePurchaseLists';
-import { LoadFailed } from '../../components/messages';
+import { ErrorRef, LoadFailed } from '../../components/messages';
 import { countOf, formatINR, formatQty, countText } from '../../lib/format';
 import { businessToday, formatBusinessDate, formatInstant, nowIso } from '../../lib/time';
 import { periodStart } from '../../domain/dashboard';
@@ -357,7 +357,11 @@ export default function Reports() {
       <ResultsRegion aria-busy={refreshing || undefined}>
         {error ? (
           <div className="flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
-            <AlertTriangle className="h-4 w-4 shrink-0" /> {error.message}
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span className="min-w-0">
+              {error.message}
+              <ErrorRef error={error} />
+            </span>
           </div>
         ) : report ? (
           <div className={cx('space-y-4 transition-opacity', stale && 'opacity-60')}>

@@ -1,6 +1,5 @@
-// What the main layout (AppShell) and the desks' top bar (Desks) share: the global keys of the plan's section 5, Go To,
-// the book and acting-role switches, sign-out, and the controls at the right of the top bar. One implementation, so a key or
-// a menu works the same on every screen.
+// The top bar's commands and controls (real/Workspace.tsx): the global keys of the plan's section 5, Go To, the book and
+// acting-role switches, sign-out, and the controls at the right of the bar.
 import { BookOpen, ChevronDown, KeyRound, LogOut, UserRound } from 'lucide-react';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -13,8 +12,8 @@ import { Tooltip } from '../components/Tooltip';
 import { Avatar, cx } from '../components/ui';
 import { FrameReads } from '../hooks/readScope';
 import { useScreenRefresh, type ScreenRefresh } from '../hooks/useScreenRefresh';
+import { useSignOut } from '../hooks/useSignOut';
 import { okToDiscardChanges } from '../hooks/useUnsavedGuard';
-import { okToSignOutWithUnsynced } from '../store/outbox';
 import { activeKeysSnapshot, type Binding } from '../keyboard/engine';
 import { KEYS, keyHint, type KeyId } from '../keyboard/keys';
 import { useKeys } from '../keyboard/useKeys';
@@ -45,7 +44,6 @@ export function useShellCommands(): ShellCommands {
   const activeCompany = useSession((s) => s.activeCompany);
   const setCompany = useSession((s) => s.setCompany);
   const setActingRole = useSession((s) => s.setActingRole);
-  const signOut = useSession((s) => s.signOut);
   const navigate = useNavigate();
   const screen = useScreenRefresh();
   const { offered: refreshOffered, refresh: refreshNow } = screen;
@@ -86,10 +84,7 @@ export function useShellCommands(): ShellCommands {
     [setActingRole, navigate],
   );
 
-  const signOutSafely = useCallback(async () => {
-    // Unsaved changes on screen, then changes on this phone not synced yet: both are the person's to decide on
-    if ((await okToDiscardChanges()) && (await okToSignOutWithUnsynced())) await signOut();
-  }, [signOut]);
+  const signOutSafely = useSignOut();
 
   const bindings = useMemo<Binding[]>(() => {
     // A voucher key opens its screen for a person both the key's own rule and the desk's gate let through
@@ -140,7 +135,7 @@ export function useShellCommands(): ShellCommands {
     // The main screens first, then the desks, then the desks' pages and (typed) their parts, as before
     const open = (to: string) => navigate(to, { replace });
     const items: PickItem[] = pickItemsOf(catalogue.filter((e) => e.kind === 'screen'), open);
-    for (const d of desks) items.push({ key: `desk-${d.key}`, label: d.label, group: 'Desk', keywords: 'desk', onSelect: () => navigate(entryOf(d), { replace, state: { desk: d.key } }) });
+    for (const d of desks) items.push({ key: `desk-${d.key}`, label: d.label, group: 'Desk', keywords: 'desk', onSelect: () => navigate(entryOf(d), { replace }) });
     // Before the desks' pages, so "refresh" and Enter does it (a part of Price lists answers to the word too)
     if (refreshOffered) items.push({ key: 'cmd-refresh', label: 'Refresh this screen', hint: keyHint('refresh'), group: 'Command', keywords: 'reload update read again latest', onSelect: () => void refreshNow() });
     items.push(...pickItemsOf(catalogue.filter((e) => e.kind !== 'screen'), open));
@@ -174,14 +169,14 @@ export function useShellCommands(): ShellCommands {
   return { openPicker: setPicker, switchRole, signOutSafely, screen, dialogs };
 }
 
-/** The right of the top bar: Refresh, the bell, the book (F3), the acting role, the account menu. `compact` for the desks' 48 px bar. */
-export function TopBarControls({ shell, compact = false }: { shell: ShellCommands; compact?: boolean }) {
+/** The right of the top bar: Refresh, the bell, the book (F3), the acting role, the account menu. */
+export function TopBarControls({ shell }: { shell: ShellCommands }) {
   const me = useSession((s) => s.me);
   const activeCompany = useSession((s) => s.activeCompany);
   const navigate = useNavigate();
   if (!me) return null;
   const acting = me.roles.find((r) => r.code === me.actingRole);
-  const h = compact ? 'h-8' : 'h-9';
+  const h = 'h-8';
 
   const roleItems: MenuItem[] = me.roles.map((r) => ({
     key: r.code,
@@ -207,9 +202,9 @@ export function TopBarControls({ shell, compact = false }: { shell: ShellCommand
 
   return (
     <div className="flex items-center gap-1 sm:gap-2">
-      <RefreshButton screen={shell.screen} compact={compact} />
+      <RefreshButton screen={shell.screen} />
       <FrameReads>
-        <NotificationBell compact={compact} />
+        <NotificationBell />
       </FrameReads>
       <Tooltip content={me.companies.length > 1 ? `Switch book (F3). Now: ${activeCompany ? companyName(activeCompany) : ''}` : activeCompany ? companyName(activeCompany) : null} side="bottom">
         <button
@@ -234,7 +229,7 @@ export function TopBarControls({ shell, compact = false }: { shell: ShellCommand
             )}
           >
             <span className="font-mono text-xs">{activeCompany}</span>
-            <span className={cx('hidden whitespace-nowrap font-normal text-slate-600', compact ? 'xl:inline' : 'md:inline')}>{activeCompany ? companyName(activeCompany) : ''}</span>
+            <span className="hidden whitespace-nowrap font-normal text-slate-600 xl:inline">{activeCompany ? companyName(activeCompany) : ''}</span>
             {me.companies.length > 1 && <kbd className="kbd hidden sm:inline">F3</kbd>}
           </span>
         </button>
@@ -244,8 +239,8 @@ export function TopBarControls({ shell, compact = false }: { shell: ShellCommand
         <Menu
           label={
             <span className="inline-flex items-center gap-1 whitespace-nowrap">
-              <span className={cx('hidden text-slate-500', compact ? 'xl:inline' : 'sm:inline')}>Acting as</span>
-              <span className={cx('truncate', compact && 'max-w-[9rem] lg:max-w-none')}>{acting?.name ?? me.actingRole}</span>
+              <span className="hidden text-slate-500 xl:inline">Acting as</span>
+              <span className="max-w-[9rem] truncate lg:max-w-none">{acting?.name ?? me.actingRole}</span>
               <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
             </span>
           }
@@ -260,12 +255,12 @@ export function TopBarControls({ shell, compact = false }: { shell: ShellCommand
         ariaLabel={`${me.fullName}: account menu`}
         label={
           <span className="inline-flex items-center gap-2">
-            <Avatar name={me.fullName} className={compact ? 'h-7 w-7' : 'h-8 w-8'} />
-            <span className={cx('hidden max-w-[10rem] truncate whitespace-nowrap text-sm font-medium text-slate-900', compact ? 'xl:inline' : 'md:inline')}>{me.fullName}</span>
+            <Avatar name={me.fullName} className="h-7 w-7" />
+            <span className="hidden max-w-[10rem] truncate whitespace-nowrap text-sm font-medium text-slate-900 xl:inline">{me.fullName}</span>
             <ChevronDown className="hidden h-4 w-4 text-slate-400 md:inline" />
           </span>
         }
-        buttonClassName={cx('inline-flex items-center justify-center rounded-xl px-1.5 hover:bg-slate-100 [@media(pointer:coarse)]:h-12 [@media(pointer:coarse)]:min-w-[48px]', compact ? 'h-9' : 'h-10')}
+        buttonClassName="inline-flex h-9 items-center justify-center rounded-xl px-1.5 hover:bg-slate-100 [@media(pointer:coarse)]:h-12 [@media(pointer:coarse)]:min-w-[48px]"
         items={profileItems}
       />
     </div>

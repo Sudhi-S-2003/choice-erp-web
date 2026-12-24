@@ -14,7 +14,6 @@ import { ACCESS } from '../../auth/access';
 import { useAllows } from '../../auth/useAccess';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { Badge, Button, ButtonKey, EmptyState, ErrorBox, PageHeader, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
-import { useDebouncedValue } from '../../hooks/useDebounce';
 import { oneOf, text, useListFilters } from '../../hooks/useListFilters';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
@@ -83,7 +82,7 @@ function StaffListScreen({ kind }: { kind: StaffListKind }) {
   const f = useListFilters({ q: text(undefined, 100), status: oneOf(['inactive', 'all'] as const, 'status') });
   const [page, setPage] = useState(1);
   const [busy, setBusy] = useState<string | null>(null);
-  const query = useDebouncedValue(f.values.q.trim());
+  const query = f.values.q.trim();
   const status = f.values.status === 'inactive' ? 'INACTIVE' : f.values.status === 'all' ? 'ALL' : 'ACTIVE';
   const params = { search: query || undefined, status, page, limit: PAGE_SIZE } as const;
   const list = useQuery({ queryKey: ['staff', 'lists', kind, 'page', params], queryFn: ({ signal }) => api.list(params, signal), placeholderData: keepPreviousData });

@@ -28,7 +28,7 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { CUSTOMER_OWNER_SCOPES, invalidateLive } from '../../hooks/liveCache';
 import { useMyOwner, useOwnerById, useOwnerPage, useOwnerSearch, type OwnerRow } from '../../hooks/useOwners';
-import { useReceivablesPage, useSettled } from '../../hooks/usePagedLists';
+import { useReceivablesPage } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useCustomerMasterActions } from '../../hooks/useCustomerMaster';
@@ -145,7 +145,7 @@ export default function Customers() {
   // The bulk assign searches the owners in use only
   const [assignText, setAssignText] = useState('');
   const search = f.values.q;
-  const settled = useSettled(search.trim());
+  const settled = search.trim();
   const pages = usePageState(`${settled}|${ownerId ?? ''}|${bucket ?? ''}|${overdueOnly}|${showInactive}`);
   const page = useReceivablesPage({
     page: pages.page,

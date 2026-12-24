@@ -20,6 +20,12 @@ describe('fitTabs', () => {
     expect(fitTabs([150, 150, 150], 200, 80, 2, 4)).toEqual([2]);
   });
 
+  it('keeps room for More when it is always there', () => {
+    // The three fit in 308 on their own, not beside More; in 392 they fit with it
+    expect(fitTabs([100, 100, 100], 308, 80, 0, 4, true)).toEqual([0, 1]);
+    expect(fitTabs([100, 100, 100], 392, 80, 0, 4, true)).toEqual([0, 1, 2]);
+  });
+
   it('works with no open tab', () => {
     expect(fitTabs([150, 150, 150], 300, 80, -1, 4)).toEqual([0]);
   });

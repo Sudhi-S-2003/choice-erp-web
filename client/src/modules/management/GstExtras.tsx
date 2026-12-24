@@ -15,6 +15,7 @@ import type { ApiGstr3b, Gstr1Section } from '../../api/compliance';
 import { useSession } from '../../auth/session';
 import { FileButton } from '../../components/FileButton';
 import { Badge, Button, Menu, Modal, SkeletonMetricGrid, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type MenuItem } from '../../components/ui';
+import { ErrorRef } from '../../components/messages';
 import { GSTR2B_MAX_ROWS, readGstr2bFile, skippedWords, type Gstr2bFile } from '../../domain/statutory';
 import { LIVE, useAction } from '../../hooks/useApi';
 import { invalidateLive } from '../../hooks/liveCache';
@@ -99,7 +100,11 @@ export function Gstr3bSection({ period, valid }: { period: string; valid: boolea
       <h3 className="text-title-sm font-semibold text-slate-900">GSTR-3B summary</h3>
       {q.error ? (
         <p className="flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
-          <AlertTriangle className="h-4 w-4 shrink-0" /> {q.error.message}
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span className="min-w-0">
+            {q.error.message}
+            <ErrorRef error={q.error} />
+          </span>
         </p>
       ) : !g ? (
         <SkeletonMetricGrid />

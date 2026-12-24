@@ -194,11 +194,19 @@ const ConnectorVersionsSchema = z.object({
   /** The same notice as the connection card and the setup (REQUIRED, AVAILABLE, CURRENT); null when nothing was heard. */
   update: UpdateSchema.nullish(),
   newer: n,
+  /** One page of them, newest first. */
   versions: z.array(ConnectorReleaseSchema),
+  nextCursor: z.string().nullish().transform((c) => c ?? null),
 });
 export type ApiConnectorVersions = z.infer<typeof ConnectorVersionsSchema>;
-/** GET /tally/connector/versions (tally:manage): your connector, the latest, the required minimum and every release, newest first. A small list from code: no paging. */
-export const getConnectorVersions = (signal?: AbortSignal) => request(ENDPOINTS.tally.connectorVersions, { signal, schema: ConnectorVersionsSchema });
+export const VERSION_FILTERS = ['NEWER', 'REQUIRED'] as const;
+export interface ConnectorVersionsQuery extends TallyPageQuery {
+  search?: string;
+  show?: (typeof VERSION_FILTERS)[number];
+}
+/** GET /tally/connector/versions (tally:manage): your connector, the latest, the required minimum and a page of the releases, newest first. */
+export const getConnectorVersions = (q: ConnectorVersionsQuery, signal?: AbortSignal) =>
+  request(ENDPOINTS.tally.connectorVersions, { query: { ...pageQuery(q), search: q.search?.trim().slice(0, 100) || undefined, show: q.show }, signal, schema: ConnectorVersionsSchema });
 
 /** POST /tally/setup/check (tally:manage): Tally's voucher types and master names read again (read only), at most one of each waiting. */
 export const checkTallySetup = () =>
@@ -286,6 +294,27 @@ export const listNameFixes = (q: TallyPageQuery & { kind?: NameFixKind; automati
   request(ENDPOINTS.tally.nameFixes, { query: { ...pageQuery(q), kind: q.kind, automatic: q.automatic, search: q.search?.trim().slice(0, 100) || undefined }, signal, schema: NameFixPageSchema });
 export const changeNameFix = (id: string, tallyName: string) => request(pathOf(ENDPOINTS.tally.nameFix, byId(id)), { method: 'PUT', body: { tallyName: tallyName.trim() }, schema: z.unknown() });
 export const removeNameFix = (id: string) => request(pathOf(ENDPOINTS.tally.nameFix, byId(id)), { method: 'DELETE', schema: z.unknown() });
+
+/** The customers and suppliers Tally has no ledger for (0.3.0 part E). `read` is false until Tally's whole ledger list was read. */
+export const PARTY_KINDS = ['CUSTOMER', 'SUPPLIER'] as const;
+export type PartyKind = (typeof PARTY_KINDS)[number];
+const MissingLedgerSchema = z.object({
+  kind: z.enum(PARTY_KINDS),
+  id: z.string(),
+  name: z.string(),
+  code: text,
+  /** The ledger its bills would name. */
+  ledger: z.string(),
+  /** The ERP sent this ledger once: gone from Tally since, so it is never made again, only named. */
+  madeBefore: z.boolean(),
+  nowInTally: text,
+});
+export type ApiMissingLedger = z.infer<typeof MissingLedgerSchema>;
+const MissingLedgerPageSchema = z.object({ read: z.boolean(), items: z.array(MissingLedgerSchema), nextCursor: z.string().nullish().transform((c) => c ?? null) });
+export type ApiMissingLedgerPage = z.infer<typeof MissingLedgerPageSchema>;
+export const listMissingLedgers = (kind: PartyKind, q: TallyPageQuery, signal?: AbortSignal) => request(ENDPOINTS.tally.missingLedgers, { query: { ...pageQuery(q), kind }, signal, schema: MissingLedgerPageSchema });
+export const nameMissingLedger = (kind: PartyKind, id: string, tallyName: string) => request(pathOf(ENDPOINTS.tally.missingLedgerName, { kind, id }), { body: { tallyName: tallyName.trim() }, schema: z.unknown() });
+export const makeMissingLedger = (kind: PartyKind, id: string) => request(pathOf(ENDPOINTS.tally.missingLedgerMake, { kind, id }), { method: 'POST', schema: z.unknown() });
 
 // ---------------------------------------------------------------- the opening-bills read and the number gaps (0.2.0 step 4-4)
 

@@ -14,7 +14,6 @@ import { Pagination } from '../../components/Pagination';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useYards } from '../../hooks/useApi';
-import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from '../../hooks/useDebounce';
 import { usePageState } from '../../hooks/usePager';
 import { useExpiringPapers, useVehicleActions, useVehiclePage } from '../../hooks/useVehicles';
 import { keyHint } from '../../keyboard/keys';
@@ -69,7 +68,7 @@ export default function Vehicles() {
   const show: Show = f.values.show || 'IN_SERVICE';
   const q = f.values.q;
   const tableWrap = useRef<HTMLDivElement>(null);
-  const search = useDebouncedValue(q.trim(), SEARCH_DEBOUNCE_MS);
+  const search = q.trim();
   const pages = usePageState(`${show}|${search}`);
   const paged = useVehiclePage({ page: pages.page, limit: pages.pageSize, search, ...SHOW[show] });
   const [adding, setAdding] = useState(false);

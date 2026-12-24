@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SyncChip } from '../../components/Offline';
 import { Badge, HeroStat, Button, EmptyState, NumberInput, PriorityBadge, StatusBadge, TextArea, cx } from '../../components/ui';
+import { ErrorRef } from '../../components/messages';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { ClaimBar } from '../staff/Handover';
 import { DESK_ACCESS } from '../../auth/deskAccess';
@@ -482,6 +483,7 @@ function WrongBatchChoice({ line, value, onChange }: { line: OrderLineView; valu
           <button type="button" className="min-h-[48px] font-semibold underline" onClick={() => void q.refetch()}>
             Try again
           </button>
+          <ErrorRef error={q.error} />
         </p>
       ) : others.length === 0 ? (
         <p className="text-sm text-slate-700">

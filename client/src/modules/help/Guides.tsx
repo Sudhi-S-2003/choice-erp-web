@@ -83,7 +83,7 @@ export default function Guides() {
   // The chosen tags' names, from the rows on screen (a tag only in the address shows its slug's words)
   const tagNames = useMemo(() => new Map(rows.flatMap((r) => (r.tags ?? []).map((t) => [t.slug, t.name] as const))), [rows]);
   const searchBox = useMemo(() => ({ value: typed, onChange: (v: string) => set('q', v), placeholder: 'Words in a post…', label: 'Search the posts' }), [typed, set]);
-  const dates = useMemo(() => [{ id: 'published', label: 'Published', value: { from, to }, onChange: setRange, max: businessToday() }], [from, to, setRange]);
+  const dates = useMemo(() => [{ id: 'published', label: 'Published', placeholder: 'Published any day', value: { from, to }, onChange: setRange, max: businessToday() }], [from, to, setRange]);
   const kindChips = useMemo(() => ({ id: 'kind', label: 'Category', value: kind, options: KIND_CHIPS, onChange: (v: string) => set('kind', v) }), [kind, set]);
   const tagPills = useMemo(() => tags.map((s) => ({ id: `tag-${s}`, text: `Tag: ${tagNames.get(s) ?? slugWords(s)}`, onRemove: () => removeTag(s) })), [tags, tagNames, removeTag]);
   const filtered = !!(typed || kind || tags.length || from || to);

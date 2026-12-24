@@ -11,7 +11,6 @@ import { oneOf, text, useListFilters } from '../../hooks/useListFilters';
 import { YARD_KIND_LABEL, YARD_KINDS, type YardKind, type YardMasterRow } from '../../domain/yards';
 import { useAction } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
-import { useSettled } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
 import { useYardActions, useYardPage } from '../../hooks/useYards';
 import { countOf } from '../../lib/format';
@@ -37,7 +36,7 @@ export function YardMaster() {
   const f = useListFilters({ q: text('yardQ'), kind: oneOf(YARD_KINDS, 'yardKind'), shown: oneOf(SHOWN, 'yards') });
   const { q: search, kind } = f.values;
   const shown: Shown = f.values.shown || 'true';
-  const settled = useSettled(search.trim());
+  const settled = search.trim();
   const pages = usePageState(`${kind}|${shown}|${settled}`);
   const { data, isLoading, isFetching, error, refetch } = useYardPage({ kind: kind || undefined, active: shown, search: settled, page: pages.page, limit: pages.pageSize });
   const rows = data?.rows ?? [];

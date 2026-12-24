@@ -14,7 +14,7 @@ const pick = (root: HTMLElement) => first(root, FIELDS) ?? first(root, CONTROLS)
  * keyboard user loses their place. This
  * puts it back: on the first field (else the first control) of the nearest form, section or card still on the screen,
  * else on the screen's content (`<main id="main" tabIndex={-1}>`). A dialog returns focus itself, and a new screen
- * focuses its content (real/AppShell.tsx, real/Desks.tsx), so neither is touched here. Used once in each frame.
+ * focuses its content (real/Workspace.tsx), so neither is touched here. Used once, there.
  */
 export function useFocusRecovery() {
   useEffect(() => {

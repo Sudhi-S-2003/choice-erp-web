@@ -1,6 +1,6 @@
-// The main frame's screens, for the sidebar and Go To. Each is shown only to a person holding one of its permissions
+// The main screens (real/mainRoutes.tsx), for Home, Go To and the check of an address. Each is shown only to a person holding one of its permissions
 // (rule.md, section 1: what a person may not do is not shown): the supervisor's staff and roles screens and everyone's
-// own account, notifications and shortcuts. The business desks open through real/Desks.tsx (auth/desks.ts lists them).
+// own account, notifications and shortcuts. The business desks are in auth/desks.ts.
 import { ACCESS, type Rule } from '../auth/access';
 import { allows } from '../auth/can';
 import { allowedDesk, deskOf } from '../auth/desks';
@@ -21,7 +21,7 @@ export interface Screen {
 }
 
 export const SCREENS: readonly Screen[] = [
-  { key: 'home', label: 'Overview', route: '/', group: 'You', keywords: 'home start desks' },
+  { key: 'home', label: 'Home', route: '/', group: 'You', keywords: 'overview start desks' },
   { key: 'staff', label: 'Staff', route: '/admin/staff', anyOf: ACCESS.staffScreen, group: 'Supervisor', keywords: 'people users accounts employees' },
   { key: 'roles', label: 'Roles and permissions', route: '/admin/roles', anyOf: ACCESS.rolesScreen, group: 'Supervisor', keywords: 'access rights permissions', children: [{ to: '/admin/roles/new', label: 'New role', keywords: 'make create', needs: [ACCESS.roleCreate] }] },
   // 0.2.0 part 8: the staff records' managed lists

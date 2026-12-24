@@ -1,5 +1,5 @@
-// A printed document's button (0.2.0 D2-48): it opens the owner service's one PDF in a dialog (components/DocumentPdfView.tsx:
-// the browser's own viewer on a computer, pdf.js pages on a phone), with Download and Print. Where a document has copies
+// A printed document's button (0.2.0 D2-48): it opens the owner service's one PDF in a dialog (components/DocumentPdfView.tsx),
+// with Download and Print. Where a document has copies
 // (a tax invoice's original, duplicate and triplicate) the dialog switches between them. The button shows only to those the
 // route lets through, so nobody is offered a document the server would refuse. Offline, a copy opened before on this device
 // is shown (lib/documentPdf.ts); with none, the dialog says it needs a connection the first time.
@@ -11,8 +11,8 @@ import { useActor } from '../hooks/useActor';
 import { loadDocumentPdf, printBlob, saveBlob, type DocumentRef, type LoadedPdf } from '../lib/documentPdf';
 import type { DocumentChoice } from '../lib/documentRefs';
 import { toast } from '../store/toast';
-import { DocumentPdfView } from './DocumentPdfView';
-import { Button, Modal, Segmented } from './ui';
+import { DocumentCopies } from './DocumentPdfView';
+import { Button, Modal } from './ui';
 
 /** Saves or prints a document's PDF without opening it (the kept copy offline), saying plainly what went wrong. */
 export function useDocumentFile() {
@@ -24,6 +24,7 @@ export function useDocumentFile() {
       const got = await loadDocumentPdf(doc, userId);
       if (how === 'save') saveBlob(got.blob, got.fileName);
       else printBlob(got.blob);
+      if (got.note) toast.info(got.note);
       return got;
     } catch (e) {
       toast.error(e);
@@ -36,28 +37,10 @@ export function useDocumentFile() {
 }
 
 /** The document in a dialog; with several choices (copies), a switch above it, the first chosen at the start. */
-export function DocumentDialog({ open, onClose, title, choices, choiceLabel = 'Copy', children }: { open: boolean; onClose: () => void; title: ReactNode; choices: DocumentChoice[]; choiceLabel?: string; children?: ReactNode }) {
-  const [picked, setPicked] = useState(0);
-  const at = Math.min(picked, choices.length - 1);
-  const choice = choices[at];
-  const text = typeof title === 'string' ? title : choice?.label ?? 'Document';
+export function DocumentDialog({ open, onClose, title, choices }: { open: boolean; onClose: () => void; title: string; choices: DocumentChoice[] }) {
   return (
-    <Modal
-      open={open && !!choice}
-      onClose={() => {
-        setPicked(0);
-        onClose();
-      }}
-      size="xl"
-      title={title}
-    >
-      {choice && (
-        <div className="space-y-3">
-          {children}
-          {choices.length > 1 && <Segmented ariaLabel={choiceLabel} value={String(at)} options={choices.map((c, i) => ({ value: String(i), label: c.label }))} onChange={(v) => setPicked(Number(v))} />}
-          <DocumentPdfView doc={choice.doc} title={choices.length > 1 ? `${text}, ${choice.label}` : text} />
-        </div>
-      )}
+    <Modal open={open && choices.length > 0} onClose={onClose} size="xl" title={title}>
+      <DocumentCopies choices={choices} title={title} />
     </Modal>
   );
 }

@@ -333,11 +333,11 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
         rank: 1,
         writes: true,
         variant: 'primary',
-        label: 'Try registering again',
+        label: retryLabel('einvoice', e.status),
         icon: <RefreshCw className="h-4 w-4" />,
         busy: retry.isPending,
         busyLabel: 'Queuing…',
-        onSelect: () => void confirmFinal({ ...statutoryRetryReview('einvoice', e.docNo, e.lastError), send: () => retry.mutateAsync(e.id, { onSuccess: () => (toast.info(`e-Invoice for ${docNoText(e.docNo)} queued to register again.`), done()) }) }),
+        onSelect: () => void confirmFinal({ ...statutoryRetryReview('einvoice', e.docNo, e.errorText ?? e.lastError, e.status), send: () => retry.mutateAsync(e.id, { onSuccess: (r) => (toast.info(retryQueued('einvoice', docNoText(e.docNo), r.corrected)), done()) }) }),
       });
     if (e.irn && can('GET /compliance/einvoices/:id/pdf'))
       actions.push({
@@ -393,7 +393,7 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
         footer={e ? <ActionFooter actions={actions} onClose={onClose} /> : undefined}
       >
         {error && !e ? (
-          <LoadFailed error={new Error(statutoryWords(error) ?? error.message)} onRetry={refetch} what="the e-Invoice" />
+          <LoadFailed error={error} words={statutoryWords(error) ?? undefined} onRetry={refetch} what="the e-Invoice" />
         ) : isLoading || !e ? (
           <DialogSkeleton />
         ) : (
@@ -459,7 +459,7 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
                 <Fact label="Last attempt">{e.lastAttemptAt ? formatInstant(e.lastAttemptAt) : null}</Fact>
                 <Fact label="Next attempt">{e.status === 'PENDING_RETRY' ? (e.nextAttemptAt ? formatInstant(e.nextAttemptAt) : 'Soon') : 'None: it waits for a person'}</Fact>
                 <Fact label="Last answer" wide>
-                  {e.lastError}
+                  {e.errorText ?? e.lastError}
                 </Fact>
               </Section>
             )}
@@ -592,11 +592,11 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
         rank: 1,
         writes: true,
         variant: 'primary',
-        label: 'Try generating again',
+        label: retryLabel('eway', w.status),
         icon: <RefreshCw className="h-4 w-4" />,
         busy: retry.isPending,
         busyLabel: 'Queuing…',
-        onSelect: () => void confirmFinal({ ...statutoryRetryReview('eway', w.docNo, w.lastError), send: () => retry.mutateAsync(w.id, { onSuccess: () => (toast.info(`e-Way Bill for ${docNoText(w.docNo)} queued to generate again.`), done()) }) }),
+        onSelect: () => void confirmFinal({ ...statutoryRetryReview('eway', w.docNo, w.errorText ?? w.lastError, w.status), send: () => retry.mutateAsync(w.id, { onSuccess: (r) => (toast.info(retryQueued('eway', docNoText(w.docNo), r.corrected)), done()) }) }),
       });
     if (updates) {
       const v = ewayVehicleState(w);
@@ -648,7 +648,7 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
         footer={w ? <ActionFooter actions={actions} onClose={onClose} /> : undefined}
       >
         {error && !w ? (
-          <LoadFailed error={new Error(statutoryWords(error) ?? error.message)} onRetry={refetch} what="the e-Way Bill" />
+          <LoadFailed error={error} words={statutoryWords(error) ?? undefined} onRetry={refetch} what="the e-Way Bill" />
         ) : isLoading || !w ? (
           <DialogSkeleton />
         ) : (
@@ -710,7 +710,7 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
                 <Fact label="Last attempt">{w.lastAttemptAt ? formatInstant(w.lastAttemptAt) : null}</Fact>
                 <Fact label="Next attempt">{w.status === 'PENDING_RETRY' ? (w.nextAttemptAt ? formatInstant(w.nextAttemptAt) : 'Soon') : 'None: it waits for a person'}</Fact>
                 <Fact label="Last answer" wide>
-                  {w.lastError}
+                  {w.errorText ?? w.lastError}
                 </Fact>
               </Section>
             )}
@@ -849,7 +849,7 @@ export function ewayWaitsText(waitingFor: 'NUMBER' | 'IRN'): string {
  * The review before a failed e-Invoice or e-Way Bill is tried again (D2-50; also StatutoryDocs.tsx). It goes to the
  * government portal, not to Tally, and a registered IRN or e-Way Bill is only undone by cancelling it within 24 hours.
  */
-export function statutoryRetryReview(kind: 'einvoice' | 'eway', docNo: string | null | undefined, lastError: string | null | undefined): FinalRequest {
+export function statutoryRetryReview(kind: 'einvoice' | 'eway', docNo: string | null | undefined, lastError: string | null | undefined, status?: string): FinalRequest {
   const einvoice = kind === 'einvoice';
   const doc = hasNumber(docNo) ? docNo : namedDoc('the invoice', null);
   return {
@@ -858,8 +858,20 @@ export function statutoryRetryReview(kind: 'einvoice' | 'eway', docNo: string | 
     figures: [
       { label: 'Does', value: einvoice ? 'Registers the invoice with the IRP' : 'Generates the e-Way Bill on the portal' },
       ...(lastError ? [{ label: 'Last attempt', value: lastError }] : []),
+      // A refused one takes the details as they are now (0.3.0 D3-11); its number, date and amounts never change
+      ...(status === 'DEAD_LETTER' ? [{ label: 'Uses', value: 'The customer, item and godown details as they are now: correct them first' }] : []),
     ],
     tally: false,
-    confirmLabel: einvoice ? 'Try registering again' : 'Try generating again',
+    confirmLabel: retryLabel(kind, status),
   };
+}
+
+export const retryLabel = (kind: 'einvoice' | 'eway', status?: string): string =>
+  status === 'DEAD_LETTER' ? 'Correct and try again' : kind === 'einvoice' ? 'Try registering again' : 'Try generating again';
+
+/** What the retry did, for the toast: the details corrected, or that a refused document went with nothing different. */
+export function retryQueued(kind: 'einvoice' | 'eway', doc: string, corrected: string[] | null | undefined): string {
+  const queued = `${kind === 'einvoice' ? 'e-Invoice' : 'e-Way Bill'} for ${doc} queued again`;
+  if (!corrected) return `${queued}.`;
+  return corrected.length ? `${queued}, with ${corrected.join(', ')} corrected.` : `${queued}. No detail was different, so it may be refused again.`;
 }

@@ -7,6 +7,7 @@ import { AlertTriangle, CheckCircle2, FileUp, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import type { ApiGstr1, ApiGstr2b } from '../../api/compliance';
 import { Badge, Button, MappedBadge, MonthField, Select, Pagination, ResultsRegion, SkeletonMetricGrid, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
+import { ErrorRef } from '../../components/messages';
 import { usePageState } from '../../hooks/usePager';
 import { useSession } from '../../auth/session';
 import { LIVE, useAction } from '../../hooks/useApi';
@@ -124,7 +125,11 @@ export function GstReturns() {
           <h3 className="text-title-sm font-semibold text-slate-900">GSTR-1 summary</h3>
           {gstr1.error ? (
             <p className="flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
-              <AlertTriangle className="h-4 w-4 shrink-0" /> {gstr1.error.message}
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span className="min-w-0">
+                {gstr1.error.message}
+                <ErrorRef error={gstr1.error} />
+              </span>
             </p>
           ) : !g ? (
             <SkeletonMetricGrid />
@@ -231,7 +236,11 @@ export function GstReturns() {
           </div>
           {gstr2b.error ? (
             <p className="flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
-              <AlertTriangle className="h-4 w-4 shrink-0" /> {gstr2b.error.message}
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span className="min-w-0">
+                {gstr2b.error.message}
+                <ErrorRef error={gstr2b.error} />
+              </span>
             </p>
           ) : !m ? (
             <SkeletonTable columns={6} rows={6} widths={[1.2, 2, 1.4, 1, 1, 1]} tableOnly label="Loading GSTR-2B…" />

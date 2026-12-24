@@ -437,7 +437,7 @@ export default function OfficeCash() {
               {petty.rows.map((v) => (
                 <TR key={v.id} hover={false}>
                   <TD nowrap className="font-mono text-xs font-semibold">
-                    <DocNo no={v.voucherNo} origin={v.origin} short />
+                    <DocNo no={v.voucherNo} origin={v.origin} tally={{ kind: 'PETTY_CASH', docId: v.id }} short />
                     <div>
                       <TallyChip kind="PETTY_CASH" docId={v.id} />
                       <VoucherReversalCell v={v} what={`Petty cash to ${v.paidTo}`} eligible={v.status === 'PAID'} reverser={reverser} />
@@ -486,7 +486,7 @@ export default function OfficeCash() {
               {md.rows.map((v) => (
                 <TR key={v.id} hover={false}>
                   <TD nowrap className="font-mono text-xs font-semibold">
-                    <DocNo no={v.voucherNo} origin={v.origin} short />
+                    <DocNo no={v.voucherNo} origin={v.origin} tally={{ kind: 'CASH_TO_MD', docId: v.id }} short />
                     <div>
                       <TallyChip kind="CASH_TO_MD" docId={v.id} />
                       <VoucherReversalCell v={v} what="Cash to the MD" eligible reverser={reverser} />
@@ -536,7 +536,7 @@ export default function OfficeCash() {
                 {contras.rows.map((v) => (
                   <TR key={v.id} hover={false}>
                     <TD nowrap className="font-mono text-xs font-semibold">
-                      <DocNo no={v.voucherNo} origin={v.origin} short />
+                      <DocNo no={v.voucherNo} origin={v.origin} tally={{ kind: 'CONTRA', docId: v.id }} short />
                       <div>
                         <TallyChip kind="CONTRA" docId={v.id} />
                         <VoucherReversalCell v={v} what={v.typeLabel} eligible reverser={reverser} />

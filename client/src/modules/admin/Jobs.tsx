@@ -15,6 +15,7 @@ import type { ResumeTarget } from '../../api/jobs';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { Badge, Button, PageHeader, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, confirm, cx, type Tone } from '../../components/ui';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { ErrorRef } from '../../components/messages';
 import { JOB_SERVICE_LABEL, JOB_SERVICES, jobLabel, jobServiceOf, jobStatusLabel, LAG_WARN_SECONDS, lagWords, type JobService } from '../../domain/jobs';
 import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
@@ -91,6 +92,7 @@ function ServiceJobs({ service }: { service: JobService }) {
             {isApiError(error) && error.isUnreachable
               ? `${label} cannot be reached just now, so its jobs cannot be shown. The other services are not affected. Try again in a minute.`
               : `${label}'s jobs could not be read. ${error.message}`}
+            <ErrorRef error={error} />
           </span>
         </div>
       ) : !data ? (

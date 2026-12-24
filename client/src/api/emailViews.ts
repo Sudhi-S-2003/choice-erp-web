@@ -2,6 +2,7 @@
 // frozen message with its values laid out to read, the sender's delivery state, the notices and their previews. What the
 // service does not keep (a notice author's name, every recipient of a preview) is null or partial here, never made up.
 import { templateLabel } from '../domain/email';
+import { storedPhoto } from './photos';
 import type { ApiCustomerWithoutEmail, ApiEmailSender, ApiMessage, ApiMessagePage, ApiMessageRow, ApiNotice, ApiNoticePreview, ApiWithoutEmailPage } from './email';
 
 export interface EmailSenderView {
@@ -100,8 +101,8 @@ export function valueRows(values: ApiMessage['values']): { data: ValueRow[]; sys
   return { data, system };
 }
 
-/** Only an address the browser can show by itself, as an image (a photo kept elsewhere is named, not shown broken). */
-const showable = (url: string | null | undefined) => (url && /^(https:|data:image\/|blob:)/.test(url) ? url : null);
+/** A photo the service keeps, or an address the browser can show by itself as an image; any other is not shown. */
+const showable = (url: string | null | undefined) => (url && (storedPhoto(url) || /^(https:|data:image\/|blob:)/.test(url)) ? url : null);
 
 export interface MessageView extends MessageRowView {
   category: string;

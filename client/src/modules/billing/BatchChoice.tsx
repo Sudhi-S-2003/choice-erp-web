@@ -13,6 +13,7 @@ import { useId, useMemo } from 'react';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { SearchSelect } from '../../components/SearchSelect';
 import { cx } from '../../components/ui';
+import { ErrorRef } from '../../components/messages';
 import { AUTOMATIC_BATCH, batchPickerOptions, dayWords, daysLeftWords, expiryBadge, isShortShelf, SHELF_NOTE_MIN, shelfNoteMissing, type ExpiryBadge } from '../../domain/batchChoice';
 import type { LineCheck } from '../../domain/pricing';
 import type { ItemView } from '../../domain/views';
@@ -134,6 +135,7 @@ function BatchChoiceField({ lineNo, itemId, godownId, uom, precision, minShelfLi
           <button type="button" className="font-semibold underline [@media(pointer:coarse)]:min-h-[44px]" onClick={() => void refetch()}>
             Try again
           </button>
+          <ErrorRef error={error} />
         </p>
       )}
       {data && data.items.length === 0 && !value && <p className="text-xs text-slate-500">No batch with free, unexpired stock at this godown: the line takes what allocation finds.</p>}

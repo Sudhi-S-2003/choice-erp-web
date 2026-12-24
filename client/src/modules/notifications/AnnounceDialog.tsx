@@ -11,6 +11,7 @@ import { IN_APP_PATH, recipientsOutsideBook } from '../../api/notifications';
 import { staffApi } from '../../api/staff';
 import { Dialog } from '../../components/Dialog';
 import { Button, ErrorBox, Segmented, TextArea, cx } from '../../components/ui';
+import { ErrorRef } from '../../components/messages';
 import { useNotificationActions } from '../../hooks/useNotifications';
 import { useSession } from '../../auth/session';
 import { confirm } from '../../store/confirm';
@@ -210,6 +211,7 @@ function AnnounceForm({ onClose, canPickStaff }: { onClose: () => void; canPickS
                 ) : staff.isError ? (
                   <p className="p-2 text-xs text-rose-700" role="alert">
                     {staff.error.message}
+                    <ErrorRef error={staff.error} />
                   </p>
                 ) : shownStaff.length === 0 ? (
                   <p className="p-2 text-xs text-slate-600">No one matches “{search.trim()}”.</p>

@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
 import { interruptedSale, orderBody, paymentBody, saleOrderOf, type OrderForm } from '../hooks/useBillingActions';
-import { levelOf, levelWords } from '../domain/priceLevels';
+import { levelWords, orderLevelOf } from '../domain/priceLevels';
 import { documentCustomer, invoiceSeries, summaryToOrderView, toCreditAssessment, toPriceCheck } from './billingViews';
 import { configureClient } from './client';
 import { createOrder, previewPrice, type ApiOrderSummary, type ApiPriceCheck } from './orders';
@@ -39,9 +39,9 @@ const form: OrderForm = {
 
 describe('price levels', () => {
   it('spells the screens’ levels as the API does, and back', () => {
-    // P6e: a level is its code; the channel's level stands in for a customer without one
-    expect(levelOf({ priceLevelCode: null }, 'RETAIL')).toBe('CASH_AND_CARRY');
-    expect(levelOf({ priceLevelCode: 'HOTEL_CHAIN' }, 'LULU')).toBe('HOTEL_CHAIN');
+    // P6e: a level is its code; New order starts a customer without one at Cash & Carry, and at Lulu's own on that channel
+    expect((['INSTITUTIONAL', 'RETAIL', 'LULU'] as const).map((c) => orderLevelOf({ priceLevelCode: null }, c))).toEqual(['CASH_AND_CARRY', 'CASH_AND_CARRY', 'LULU']);
+    expect(orderLevelOf({ priceLevelCode: 'HOTEL_CHAIN' }, 'LULU')).toBe('HOTEL_CHAIN');
     expect(levelWords('HOTEL_CHAIN')).toBe('Hotel chain');
   });
 
@@ -178,5 +178,18 @@ describe('answers in the screens’ shapes', () => {
     expect(onCredit.utilisationPct).toBeNull();
     expect(onCredit.bills[0].customerId).toBe('cust-002');
     expect(toCreditAssessment(check, false).applies).toBe(false);
+  });
+
+  it('a cash or UPI order is never shown as blocked: an old bill or a passed limit warns, a customer with no limit and nothing overdue is fine', () => {
+    const late = 'Bill CW-1 overdue 50 days (grace 30)';
+    const paidNow = (limit: number, overdueAmount: number, reasons: string[]) => {
+      const standing = { stage: 'BLOCK', reasons, applies: true, limit, outstanding: 900, overdueAmount, oldestOverdueDays: 50, available: limit - 900, orderAmount: 0, projected: 900, availableAfter: limit - 900, utilisationPct: null, bills: [] };
+      const c = toCreditAssessment({ customerId: 'cust-002', standing } as unknown as ApiCustomerCreditCheck, false);
+      return [c.stage, c.reasons];
+    };
+    expect(paidNow(5000, 900, [late])).toEqual(['WARN', [late]]);
+    expect(paidNow(500, 0, ['Exceeds credit limit by ₹400.00'])).toEqual(['WARN', ['Exceeds credit limit by ₹400.00']]);
+    expect(paidNow(0, 900, ['No credit facility on this account', late])).toEqual(['WARN', [late]]);
+    expect(paidNow(0, 0, ['No credit facility on this account'])).toEqual(['GOOD', []]);
   });
 });

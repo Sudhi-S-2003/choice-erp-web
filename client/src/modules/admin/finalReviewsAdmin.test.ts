@@ -2,7 +2,8 @@
 // the fixed line is the Tally one), and the delete words of each delete or deactivate (a referenced item is deactivated).
 import { describe, expect, it } from 'vitest';
 import { deleteWords } from '../../store/confirm';
-import { statutoryRetryReview } from '../documents/StatutoryDialogs';
+import { retryQueued, statutoryRetryReview } from '../documents/StatutoryDialogs';
+import { gstStatusLines } from './GstStatusCard';
 import { templateDeleteWords } from '../email/TemplateEditor';
 import { holdDecisionReview } from './ApproveCreditDialog';
 import { cashEntryDeleteWords } from './CashLists';
@@ -111,6 +112,27 @@ describe('statutory, numbering and opening balances: final, not Tally', () => {
     expect(r).toMatchObject({ document: 'e-Invoice for CW/26-27/0042', tally: false, confirmLabel: 'Try registering again' });
     expect(figure(r, 'Last attempt')).toBe('IRP timeout');
     expect(statutoryRetryReview('eway', 'X', null).figures).toHaveLength(1);
+  });
+
+  it('a refused one says it uses the details as they are now, and the answer names what was corrected (0.3.0 D3-11)', () => {
+    const r = statutoryRetryReview('einvoice', 'CW/26-27/0042', 'A PIN code does not exist', 'DEAD_LETTER');
+    expect(r.confirmLabel).toBe('Correct and try again');
+    expect(String(figure(r, 'Uses'))).toContain('as they are now');
+    expect(retryQueued('einvoice', 'X', null)).toBe('e-Invoice for X queued again.');
+    expect(retryQueued('eway', 'X', ["the customer's address", 'HSN codes'])).toBe("e-Way Bill for X queued again, with the customer's address, HSN codes corrected.");
+    expect(retryQueued('eway', 'X', [])).toContain('may be refused again');
+  });
+
+  it('the government portal status puts what needs a person first (0.3.0 E11)', () => {
+    const calm = { connection: 'LIVE' as const, today: { calls: 12, failed: 0, limit: 1500 }, monthCalls: 300, lastOkAt: '2026-12-23T05:00:00.000Z', lastFailedAt: '2026-12-22T05:00:00.000Z', lastFailure: 'x', waiting: { count: 0, oldestAt: null }, refused: 0 };
+    expect(gstStatusLines(calm).some((l) => l.alert)).toBe(false);
+    const lines = gstStatusLines({ ...calm, today: { calls: 1500, failed: 3, limit: 1500 }, lastFailedAt: '2026-12-23T06:00:00.000Z', lastFailure: 'The GST service cannot be reached', waiting: { count: 2, oldestAt: null }, refused: 1 });
+    expect(lines.filter((l) => l.alert).map((l) => l.text)).toEqual([
+      "Today's limit is reached: new documents wait for tomorrow.",
+      expect.stringContaining('The GST service cannot be reached.'),
+      '2 documents waiting for the portal.',
+      '1 document refused: correct and try again from e-Invoices & e-Way Bills.',
+    ]);
   });
 
   it('numbering lists each series moved, from and to', () => {

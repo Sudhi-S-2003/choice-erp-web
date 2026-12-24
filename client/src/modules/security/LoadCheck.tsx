@@ -254,6 +254,8 @@ export default function LoadCheck() {
                     const canTick = checkable && o.status === 'LOADING' && onTruck;
                     const loaded = isLoaded(l);
                     const ticking = mark.isPending && working === `tick:${l.id}`;
+                    // One item can be here twice, once a godown
+                    const lineName = [l.item.name, shortGodown(l.godown.name)].filter(Boolean).join(', ');
                     return (
                       <li key={l.id} className="px-3 py-2.5">
                         <div className="flex items-start gap-3">
@@ -268,7 +270,7 @@ export default function LoadCheck() {
                               mark.mutate({ orderId: o.id, lineIds: [l.id], loaded: !loaded });
                             }}
                             // Only the gate can tick; for anyone else the box just shows the state, and says so
-                            aria-label={canTick ? (loaded ? `Untick ${l.item.name}` : `Tick ${l.item.name} as loaded`) : `${l.item.name}: ${loaded ? "loaded" : "not loaded yet"}`}
+                            aria-label={canTick ? (loaded ? `Untick ${lineName}` : `Tick ${lineName} as loaded`) : `${lineName}: ${loaded ? 'loaded' : 'not loaded yet'}`}
                             aria-busy={ticking || undefined}
                             className={cx(
                               'flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border-2 transition-colors',

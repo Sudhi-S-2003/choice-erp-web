@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import { isApiError } from '../api/errors';
 import { countOf } from '../lib/format';
 import { Button } from './ui';
+import { ErrorRef } from './messages';
 
 export type LoadMoreState = 'more' | 'loading' | 'failed' | 'end';
 
@@ -91,6 +92,7 @@ export function LoadMore({ hasNextPage, isFetchingNextPage, isFetchNextPageError
       {state === 'failed' && (
         <p className="text-rose-700" role="alert">
           The next part did not load: {isApiError(error) ? error.message : 'the server could not be reached.'}
+          <ErrorRef error={error} />
         </p>
       )}
       {state !== 'end' && (

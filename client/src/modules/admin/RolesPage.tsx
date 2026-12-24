@@ -11,7 +11,6 @@ import { KeyTable, type Column } from '../../components/KeyTable';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { Badge, Button, ButtonKey, ErrorBox, PageHeader, ResultsRegion } from '../../components/ui';
-import { useDebouncedValue } from '../../hooks/useDebounce';
 import { flag, oneOf, text, useListFilters } from '../../hooks/useListFilters';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
@@ -33,8 +32,7 @@ export function RolesPage() {
   const status = f.values.all ? 'all' : 'active';
   const [page, setPage] = useState(1);
   const tableWrap = useRef<HTMLDivElement>(null);
-  // The server is asked once typing pauses (not on every key), and the old page shows meanwhile
-  const query = useDebouncedValue(search.trim());
+  const query = search.trim();
   const params = useMemo(() => ({ search: query || undefined, isCustom: kind === 'all' ? undefined : kind === 'custom', includeInactive: status === 'all' || undefined, page, limit: PAGE_SIZE }), [query, kind, status, page]);
   const list = useQuery({ queryKey: ['roles', 'list', params], queryFn: ({ signal }) => rolesApi.list(params, signal), placeholderData: keepPreviousData });
   const pagination = list.data?.pagination;

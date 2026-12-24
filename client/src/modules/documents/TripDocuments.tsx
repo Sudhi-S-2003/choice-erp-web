@@ -1,119 +1,240 @@
-// A released trip's statutory documents (Dispatch board, the manifest dialog): each stop's tax invoice (original, duplicate
-// and triplicate in one file), e-Invoice and e-Way Bill, as compliance-einvoice-service makes them, one file per stop. The
-// trip's stops carry no money, tax or e-Invoice details, so nothing is drawn here: the files are the server's (0.2.0 D2-48),
-// and each is kept on this device for an offline reprint (lib/documentPdf.ts). The manifest is its own PDF, shown in the
-// manifest dialog.
-import { FileText, QrCode, Truck } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+// A released trip's papers (Dispatch board, the manifest dialog): each stop's tax invoice (original, duplicate and triplicate
+// in one file), e-Invoice and e-Way Bill, as compliance-einvoice-service makes them, and logistics' manifest. One button per
+// kind opens every stop's pages in one preview, in stop order; "All documents" opens the manifest and then each stop's papers
+// (26 Dec 2026). A switch shows one stop's own. Print prints what is shown; Download saves everything as one PDF, or one
+// stop's original files, the ones the document check knows. Nothing is drawn here: the pages are the server's (0.2.0 D2-48), and each file is kept on this device
+// for an offline reprint (lib/documentPdf.ts).
+import { Files, FileText, QrCode, Truck, type LucideIcon } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useSession } from '../../auth/session';
-import { Button } from '../../components/ui';
+import { LoadFailed, Notice } from '../../components/messages';
+import { fillsDialog, PdfPreview, SWITCH_ROW } from '../../components/preview';
+import { SearchSelect } from '../../components/SearchSelect';
+import { Button, Modal, Segmented } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { loadDocumentPdf, saveBlob, type DocumentRef } from '../../lib/documentPdf';
-import { einvoiceDoc, ewayBillDoc, invoiceDoc } from '../../lib/documentRefs';
+import { joinPdfs, loadDocumentPdf, saveBlob, type DocumentRef, type LoadedPdf } from '../../lib/documentPdf';
+import { einvoiceDoc, ewayBillDoc, invoiceDoc, manifestDoc, withoutPaidCall } from '../../lib/documentRefs';
 import { countOf } from '../../lib/format';
 import { hasNumber, isInvoiced } from '../../lib/docNo';
 import type { OrderView, TripView } from '../../domain/views';
-import { toast } from '../../store/toast';
+import { readTripSet, type TripPaper, type TripSet } from './tripSet';
 
 const loadLive = () => import('../../api/billingLive');
-type Live = Awaited<ReturnType<typeof loadLive>>;
+
+interface TripKind {
+  title: string;
+  one: string;
+  /** Why a stop may have none */
+  missing: string;
+  icon: LucideIcon;
+  find: (o: OrderView) => Promise<DocumentRef | null>;
+}
 
 /** The three kinds of statutory PDF a trip's stops have on the server, and how to find each stop's (null: it has none). */
-const TRIP_KINDS = {
-  invoices: {
-    one: 'tax invoice',
-    missing: '',
-    find: async (_live: Live, o: OrderView): Promise<DocumentRef | null> => invoiceDoc(o.id, 'ALL'),
+const INVOICES: TripKind = {
+  title: 'Tax invoices',
+  one: 'tax invoice',
+  missing: '',
+  icon: FileText,
+  find: async (o) => invoiceDoc(o.id, 'ALL'),
+};
+const EINVOICES: TripKind = {
+  title: 'e-Invoices',
+  one: 'e-Invoice',
+  missing: 'no buyer GSTIN, or not registered yet',
+  icon: QrCode,
+  find: async (o) => {
+    const e = await (await loadLive()).findOrderEInvoiceRow(o.id);
+    return e?.irn ? withoutPaidCall(einvoiceDoc(e.id)) : null;
   },
-  einvoices: {
-    one: 'e-Invoice',
-    missing: 'no buyer GSTIN, or not registered yet',
-    find: async (live: Live, o: OrderView): Promise<DocumentRef | null> => {
-      const e = await live.findOrderEInvoice(o.id);
-      return e?.irn && e.signedQr ? einvoiceDoc(e.id) : null;
-    },
+};
+const EWAY_BILLS: TripKind = {
+  title: 'e-Way Bills',
+  one: 'e-Way Bill',
+  missing: 'under the value that needs one, or not generated yet',
+  icon: Truck,
+  find: async (o) => {
+    const w = await (await loadLive()).findOrderEwayBill(o.id);
+    return w?.ewbNo ? withoutPaidCall(ewayBillDoc(w.id)) : null;
   },
-  eway: {
-    one: 'e-Way Bill',
-    missing: 'under the value that needs one, or not generated yet',
-    find: async (live: Live, o: OrderView): Promise<DocumentRef | null> => {
-      const w = await live.findOrderEwayBill(o.id);
-      return w?.ewbNo ? ewayBillDoc(w.id) : null;
-    },
-  },
-} as const;
-type TripKind = keyof typeof TRIP_KINDS;
+};
 
-const ic = 'h-3.5 w-3.5';
+/** The switch's first choice: everything together */
+const ALL = 'all';
+
+/** What one button opens: its title, and the papers in the order they show and print. */
+interface Opened {
+  title: string;
+  papers: TripPaper[];
+}
+
+/** Every stop's papers of these kinds, stop by stop. */
+const stopPapers = (orders: OrderView[], kinds: TripKind[]): TripPaper[] =>
+  orders.flatMap((o) => kinds.map((k) => ({ group: o.id, label: o.invoiceNo ?? '', customer: o.customer.name, one: k.one, find: () => k.find(o) })));
+
+/** "2 stops have no e-Way Bill (…).": what the set does not hold, in words. */
+function missingWords(none: TripPaper[]): string {
+  return [INVOICES, EINVOICES, EWAY_BILLS]
+    .map((k) => ({ k, n: none.filter((p) => p.one === k.one).length }))
+    .filter(({ n }) => n > 0)
+    .map(({ k, n }) => `${countOf(n, 'stop')} ${n === 1 ? 'has' : 'have'} no ${k.one}${k.missing && ` (${k.missing})`}.`)
+    .join(' ');
+}
+
+/** Several files as one, each set joined once; null when they could not be (undefined while that is under way). */
+function useJoined(files: LoadedPdf[] | undefined, title: string): Blob | null | undefined {
+  const joins = useRef(new WeakMap<LoadedPdf[], Promise<Blob | null>>());
+  const [joined, setJoined] = useState<{ files: LoadedPdf[]; blob: Blob | null }>();
+  useEffect(() => {
+    if (!files?.length) return;
+    let open = true;
+    let joining = joins.current.get(files);
+    if (!joining) {
+      joining = joinPdfs(files.map((f) => f.blob), title).catch(() => null);
+      joins.current.set(files, joining);
+    }
+    void joining.then((blob) => open && setJoined({ files, blob }));
+    return () => {
+      open = false;
+    };
+  }, [files, title]);
+  return joined && joined.files === files ? joined.blob : undefined;
+}
+
+/** More choices than this are picked from a list with a search box, not from a row of buttons. */
+const SWITCH_MOST = 8;
+
+function TripSetDialog({ title, papers, waiting, read, onClose }: Opened & { waiting: string; read: (paper: TripPaper) => Promise<LoadedPdf | null>; onClose: () => void }) {
+  const [set, setSet] = useState<TripSet | null>(null);
+  const [done, setDone] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  const [picked, setPicked] = useState(ALL);
+
+  useEffect(() => {
+    let open = true;
+    setSet(null);
+    setDone(0);
+    void readTripSet(papers, {
+      read,
+      onPaper: (n) => {
+        if (open) setDone(n);
+        return open;
+      },
+    }).then((got) => open && setSet(got));
+    return () => {
+      open = false;
+    };
+  }, [papers, read, attempt]);
+
+  const groups = set?.groups ?? [];
+  const one = groups.find((g) => g.group === picked);
+  const files = one?.files ?? set?.files ?? [];
+  const shown = useJoined(one?.files ?? set?.files, title);
+  const notes = [...new Set(files.flatMap((f) => (f.note ? [f.note] : [])))].join(' ');
+  const words = set ? [missingWords(set.none), waiting].filter(Boolean).join(' ') : '';
+  // Everything together is one file; one stop's are the originals, which the document check knows
+  const together = shown ? { blob: shown, fileName: `${title.replace(/[^A-Za-z0-9-]+/g, '-')}.pdf` } : null;
+  const save = () => (!one && together && files.length > 1 ? [together] : files).forEach((f) => saveBlob(f.blob, f.fileName));
+  return (
+    <Modal open onClose={onClose} size="xl" title={title} subtitle={one?.customer}>
+      <div className="space-y-3">
+        {set && set.failed.length > 0 && (
+          <LoadFailed error={set.failed[0].error} onRetry={() => setAttempt((n) => n + 1)} what={set.failed.map(({ paper }) => `${paper.one} ${paper.label}`).join(', ')} />
+        )}
+        {words && <p className="text-xs text-slate-600">{words}</p>}
+        {groups.length > SWITCH_MOST ? (
+          <SearchSelect
+            ariaLabel="Show"
+            className="sm:max-w-md"
+            value={one?.group ?? ALL}
+            options={[{ value: ALL, label: 'All' }, ...groups.map((g) => ({ value: g.group, label: g.label, hint: g.customer }))]}
+            onChange={setPicked}
+          />
+        ) : (
+          groups.length > 1 && (
+            <Segmented ariaLabel="Show" value={one?.group ?? ALL} options={[{ value: ALL, label: 'All' }, ...groups.map((g) => ({ value: g.group, label: g.label }))]} onChange={setPicked} />
+          )
+        )}
+        {(!set || files.length > 0) && (
+          <PdfPreview
+            file={together}
+            title={one ? `${title}, ${one.label}` : title}
+            height={fillsDialog(SWITCH_ROW + (words ? 2 : 0))}
+            waiting={set ? 'Putting the pages together…' : papers.length > 1 ? `Preparing the PDFs: ${done} of ${papers.length}…` : undefined}
+            note={notes}
+            cannotShow={shown === null && 'These files could not be put together here; use Download to open them.'}
+            onDownload={save}
+            downloadHint={files.length === 1 ? undefined : one ? `Saves the ${files.length} original files` : 'Saves one PDF with everything. Choose a stop to save its original files.'}
+            printLabel={!one && groups.length > 1 ? 'Print all' : undefined}
+          />
+        )}
+        {set && files.length === 0 && set.failed.length === 0 && <Notice tone="neutral">There is no document here yet.</Notice>}
+      </div>
+    </Modal>
+  );
+}
 
 /** Each button shows only to those the routes let through (the find and the PDF). */
 export function TripDocuments({ trip }: { trip: TripView }) {
   const actor = useActor();
   const userId = useSession((s) => s.me?.id ?? '');
-  const [busy, setBusy] = useState<TripKind | null>(null);
-  // 0.2.0 step 4-5: a stop whose invoice number is still pending from Tally has no document to save yet (409 NUMBER_PENDING)
+  // The papers already read while this window is open: "Tax invoices" after "All documents" opens at once
+  const papersRead = useRef(new Map<string, Promise<LoadedPdf | null>>());
+  const read = useCallback(
+    (paper: TripPaper) => {
+      const key = `${paper.one}:${paper.group}`;
+      const known = papersRead.current.get(key);
+      if (known) return known;
+      const reading = paper.find().then((doc) => doc && loadDocumentPdf(doc, userId));
+      papersRead.current.set(key, reading);
+      // None yet, or failed: asked for again the next time
+      const forget = () => papersRead.current.delete(key);
+      reading.then((file) => file ?? forget(), forget);
+      return reading;
+    },
+    [userId],
+  );
+  const [opened, setOpened] = useState<Opened | null>(null);
+  // 0.2.0 step 4-5: a stop whose invoice number is still pending from Tally has no document to show yet (409 NUMBER_PENDING)
   const invoiced = trip.orders.filter((o) => hasNumber(o.invoiceNo));
   const waiting = trip.orders.filter((o) => isInvoiced(o) && !hasNumber(o.invoiceNo)).length;
-  const shows: Record<TripKind, boolean> = {
-    invoices: actor.can(DESK_ACCESS.taxInvoicePdf),
-    einvoices: actor.can(DESK_ACCESS.einvoiceView) && actor.can(DESK_ACCESS.einvoicePdf),
-    eway: actor.can(DESK_ACCESS.ewayView) && actor.can(DESK_ACCESS.ewayPdf),
-  };
-  const save = async (kind: TripKind) => {
-    const k = TRIP_KINDS[kind];
-    setBusy(kind);
-    let saved = 0;
-    let none = 0;
-    try {
-      const live = await loadLive();
-      for (const o of invoiced) {
-        const doc = await k.find(live, o);
-        if (!doc) {
-          none += 1;
-          continue;
-        }
-        const file = await loadDocumentPdf(doc, userId);
-        saveBlob(file.blob, file.fileName);
-        saved += 1;
-      }
-      const rest = `${none > 0 ? ` ${countOf(none, 'stop')} ${none === 1 ? 'has' : 'have'} none (${k.missing}).` : ''}${waiting > 0 ? ` ${countOf(waiting, 'stop')} ${waiting === 1 ? 'waits' : 'wait'} for the invoice number from Tally.` : ''}`;
-      if (saved > 0) toast.success(`Saved ${countOf(saved, k.one)} for ${trip.tripNumber}, one file per stop.${rest}`);
-      else toast.info(`No ${k.one} on ${trip.tripNumber} yet.${rest}`);
-    } catch (e) {
-      toast.error(e, saved > 0 ? { prefix: `Saved ${countOf(saved, k.one)}, then stopped` } : undefined);
-    } finally {
-      setBusy(null);
-    }
-  };
-  const serverButton = (kind: TripKind, label: string, icon: ReactNode) =>
-    shows[kind] && (
-      <Button
-        key={kind}
-        variant="secondary"
-        size="sm"
-        offline="pause"
-        disabled={busy !== null}
-        busy={busy === kind}
-        busyLabel="Downloading…"
-        tooltip={`Download each stop's ${TRIP_KINDS[kind].one} from the server`}
-        onClick={() => void save(kind)}
-      >
-        {icon} {label}
-      </Button>
-    );
-  if (invoiced.length === 0 || !(shows.invoices || shows.einvoices || shows.eway)) return null;
+  const waits = waiting > 0 ? `${countOf(waiting, 'stop')} ${waiting === 1 ? 'waits' : 'wait'} for the invoice number from Tally` : '';
+  const kinds = [
+    ...(actor.can(DESK_ACCESS.taxInvoicePdf) ? [INVOICES] : []),
+    ...(actor.can(DESK_ACCESS.einvoiceView) && actor.can(DESK_ACCESS.einvoicePdf) ? [EINVOICES] : []),
+    ...(actor.can(DESK_ACCESS.ewayView) && actor.can(DESK_ACCESS.ewayPdf) ? [EWAY_BILLS] : []),
+  ];
+  if (invoiced.length === 0 || kinds.length === 0) return null;
+  const manifest: TripPaper[] = actor.can(DESK_ACCESS.tripManifestPdf) ? [{ group: 'manifest', label: 'Manifest', one: 'manifest', find: async () => manifestDoc(trip.id) }] : [];
+  const button = (title: string, hint: string, Icon: LucideIcon, papers: () => TripPaper[]) => (
+    <Button
+      key={title}
+      variant="secondary"
+      size="sm"
+      offline="pause"
+      aria-haspopup="dialog"
+      tooltip={hint}
+      onClick={() => setOpened({ title: `${title}, ${trip.tripNumber}`, papers: papers() })}
+    >
+      <Icon className="h-3.5 w-3.5" /> {title}
+    </Button>
+  );
   return (
     <div className="rounded-xl bg-slate-50 p-3 ring-1 ring-inset ring-slate-200">
       <div className="mb-2 text-xs font-semibold text-slate-700">
         Trip documents{' '}
-        <span className="font-normal text-slate-500">· the server's PDFs, one file per stop, for {invoiced.length === 1 ? 'its one invoiced stop' : countOf(invoiced.length, 'invoiced stop')}{waiting > 0 && `; ${countOf(waiting, 'stop')} ${waiting === 1 ? 'waits' : 'wait'} for the number from Tally`}</span>
+        <span className="font-normal text-slate-500">
+          · to see, print or download, for {invoiced.length === 1 ? 'its one invoiced stop' : countOf(invoiced.length, 'invoiced stop')}
+          {waits && `; ${waits}`}
+        </span>
       </div>
       <div className="flex flex-wrap gap-2">
-        {serverButton('invoices', 'Tax invoices', <FileText className={ic} />)}
-        {serverButton('einvoices', 'e-Invoices', <QrCode className={ic} />)}
-        {serverButton('eway', 'e-Way Bills', <Truck className={ic} />)}
+        {kinds.length + manifest.length > 1 &&
+          button('All documents', manifest.length > 0 ? "The manifest, then each stop's documents, in one preview" : "Each stop's documents in one preview", Files, () => [...manifest, ...stopPapers(invoiced, kinds)])}
+        {kinds.map((k) => button(k.title, `Each stop's ${k.one} in one preview`, k.icon, () => stopPapers(invoiced, [k])))}
       </div>
+      {opened && <TripSetDialog {...opened} read={read} waiting={waits && `${waits}.`} onClose={() => setOpened(null)} />}
     </div>
   );
 }

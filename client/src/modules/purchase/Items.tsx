@@ -22,7 +22,6 @@ import { Badge, Button, ButtonKey, Field, Dialog, ErrorBox, PageHeader, ResultsR
 import { useActor } from '../../hooks/useActor';
 import { useGodowns } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
-import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from '../../hooks/useDebounce';
 import { useItemMasterActions, useItemMasterPage } from '../../hooks/useItemMaster';
 import { usePageState } from '../../hooks/usePager';
 import { keyHint } from '../../keyboard/keys';
@@ -46,7 +45,7 @@ export default function Items() {
   const f = useListFilters({ q: text(undefined, 100), showDormant: flag('dormant') });
   const { q, showDormant } = f.values;
   const tableWrap = useRef<HTMLDivElement>(null);
-  const search = useDebouncedValue(q.trim(), SEARCH_DEBOUNCE_MS);
+  const search = q.trim();
   const pages = usePageState(`${search}|${showDormant}`);
   const paged = useItemMasterPage({ page: pages.page, limit: pages.pageSize, search, showDormant });
   const [editing, setEditing] = useState<LiveItem | 'new' | null>(null);
@@ -429,7 +428,7 @@ function ImportItems({ onClose }: { onClose: () => void }) {
   const [text, setText] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [preview, setPreview] = useState<ItemImportPreview | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Error | null>(null);
   const [reason, setReason] = useState('');
   const [reading, setReading] = useState(false);
   const [createMissing, setCreateMissing] = useState(false);
@@ -466,7 +465,7 @@ function ImportItems({ onClose }: { onClose: () => void }) {
       setError(null);
     } catch (e) {
       setPreview(null);
-      setError((e as Error).message);
+      setError(e as Error);
     } finally {
       setReading(false);
     }
@@ -508,7 +507,7 @@ function ImportItems({ onClose }: { onClose: () => void }) {
           but brand, category, reorder_level, storage_zone and barcode; purchase_rate and selling_price are for new items only (prices are changed in Price lists). Brand,
           category and barcode are cleared on the item, not by the file. A unit is one of the units list, by its code.
         </p>
-        {error && <div className="rounded-xl bg-rose-50 px-3 py-2 text-rose-800" role="alert">{error}</div>}
+        <ErrorBox error={error} />
         {preview && (
           <>
             <div className="flex flex-wrap gap-2" role="status">

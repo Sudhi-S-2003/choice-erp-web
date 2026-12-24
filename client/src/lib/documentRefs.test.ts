@@ -13,6 +13,7 @@ import {
   creditNoteChoices,
   einvoiceDoc,
   ewayBillDoc,
+  withoutPaidCall,
   invoiceChoices,
   invoiceDoc,
   manifestDoc,
@@ -30,6 +31,7 @@ describe('each document opens its owner route, with its query', () => {
     ['tax invoice, all three', invoiceDoc('o1'), '/compliance/invoices/o1/pdf', { copy: 'ALL' }, 'invoice:o1:ALL'],
     ['e-Invoice', einvoiceDoc('e1'), '/compliance/einvoices/e1/pdf', undefined, 'einvoice:e1'],
     ['e-Way Bill', ewayBillDoc('w1'), '/compliance/eway-bills/w1/pdf', undefined, 'eway-bill:w1'],
+    ["e-Way Bill in a trip's set", withoutPaidCall(ewayBillDoc('w1')), '/compliance/eway-bills/w1/pdf', { fetch: 'false' }, 'eway-bill:w1'],
     ['receipt', receiptDoc('r1'), '/receivables/receipts/r1/pdf', undefined, 'receipt:r1'],
     [
       'statement of account',

@@ -11,6 +11,7 @@ import { versionWords, type MessageView, type ValueRow } from '../../api/emailVi
 import { isApiError } from '../../api/errors';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { LoadFailed } from '../../components/messages';
+import { Photo } from '../../components/Photo';
 import { Button, Notice, EmptyState, PageHeader, SkeletonForm, Table, TableScroll, TBody, TD, TH, THead, TR, confirm } from '../../components/ui';
 import { CANCELLABLE_STATUSES, EMAIL_STATUS_LABEL, HELD_AT_PROVIDER_NOTE, isSecurityCategory, REQUEUABLE_STATUSES, RESENDABLE_STATUSES, type EmailStatus } from '../../domain/email';
 import { useActor } from '../../hooks/useActor';
@@ -257,7 +258,7 @@ export function MessageBody({ m, onRefresh, refreshing }: { m: MessageView; onRe
           ) : (
             <p className="text-sm text-slate-700">To attach when it goes out: {m.attachmentNames.join(', ')}.</p>
           )}
-          {m.podPhotoUrl && <img src={m.podPhotoUrl} alt="Proof of delivery" className="mt-3 max-h-56 rounded-lg border border-slate-200" />}
+          {m.podPhotoUrl && <Photo src={m.podPhotoUrl} alt="Proof of delivery" className="mt-3 h-40 w-full max-w-xs" />}
         </section>
       )}
 

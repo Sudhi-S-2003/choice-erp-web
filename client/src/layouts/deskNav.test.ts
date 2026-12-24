@@ -5,7 +5,7 @@ import { allows, canAny, heldByName } from '../auth/can';
 import type { Permission } from '../auth/permissions.generated';
 import { SEEDED_ROLE_PERMISSIONS, type SeededRoleCode } from '../test/seededRoles.generated';
 import { ROUTES } from '../auth/routes.generated';
-import { deskNav, pageOpens, pageReads, type NavChecks, type NavCounts } from './deskNav';
+import { deskNav, menuFor, openItem, pageOpens, pageReads, type NavChecks, type NavCounts } from './deskNav';
 
 const NONE: NavCounts = {
   flagged: 0,
@@ -38,20 +38,21 @@ const links = (held: ReadonlySet<string>, desk: Parameters<typeof deskNav>[0]) =
 describe('deskNav, by the standard roles’ seeded permissions', () => {
   it('billing sees the sales desk only, with its own Reports link', () => {
     const held = rolePermissions('BILLING');
-    expect(titles(held, 'billing')).toEqual(['Sales desk', 'Blog']);
+    expect(titles(held, 'billing')).toEqual(['Sales desk', 'You', 'Blog']);
     expect(links(held, 'billing')).toContain('/reports');
   });
 
   it('purchase sees its own desk only, with the approvals count', () => {
     const held = rolePermissions('PURCHASE');
-    expect(titles(held, 'purchase')).toEqual(['Purchase', 'Blog']);
+    expect(titles(held, 'purchase')).toEqual(['Purchase', 'You', 'Blog']);
     expect(deskNav('purchase', checksFor(held), NONE)[0].items[0].count).toBe(3);
   });
 
-  it('the supervisor sees every menu, the open desk first, and none of the by-name links', () => {
+  it('the supervisor sees every menu and none of the by-name links', () => {
     const held = rolePermissions('ADMIN');
-    expect(titles(held, 'admin')).toEqual(['Supervisor', 'Sales desk', 'Purchase', 'Management', 'Blog']);
-    expect(titles(held, 'billing')).toEqual(['Sales desk', 'Supervisor', 'Purchase', 'Management', 'Blog']);
+    expect(titles(held, 'admin')).toEqual(['Supervisor', 'Sales desk', 'Purchase', 'Management', 'You', 'Blog']);
+    // Reports is Management's here, never the sales desk's too
+    expect(menuFor(held).find((g) => g.title === 'Management')?.items.map((i) => i.to)).toContain('/reports');
     expect(links(held, 'admin')).not.toContain('/purchase/reports');
     expect(links(held, 'admin')).not.toContain('/admin/settings/company');
     expect(links(held, 'admin')).toContain('/admin/settings');
@@ -66,7 +67,7 @@ describe('deskNav, by the standard roles’ seeded permissions', () => {
 
   it('the MD sees their menu first, their own supervisor items, and not the supervisor’s', () => {
     const held = rolePermissions('MANAGEMENT');
-    expect(titles(held, 'management')).toEqual(['Management', 'Sales desk', 'Supervisor', 'Purchase', 'Blog']);
+    expect(titles(held, 'management')).toEqual(['Management', 'Sales desk', 'Supervisor', 'Purchase', 'You', 'Blog']);
     const all = links(held, 'management');
     expect(all).toContain('/admin/settings/company');
     expect(all).not.toContain('/admin/settings');
@@ -75,7 +76,7 @@ describe('deskNav, by the standard roles’ seeded permissions', () => {
 
   it('the accountant runs Tally sync and reads the books, with no page that only takes money or approves credit', () => {
     const held = rolePermissions('ACCOUNTANT');
-    expect(titles(held, 'purchase')).toEqual(['Purchase', 'Sales desk', 'Supervisor', 'Blog']);
+    expect(titles(held, 'purchase')).toEqual(['Purchase', 'Sales desk', 'Supervisor', 'You', 'Blog']);
     const all = links(held, 'purchase');
     expect(all).toEqual(expect.arrayContaining(['/admin/settings/tally', '/billing/orders', '/billing/customers', '/billing/receipts', '/billing/credit-notes', '/billing/statutory', '/billing/office-cash', '/reports', '/purchase/orders', '/purchase/bills', '/purchase/payments']));
     for (const page of ['/billing/new', '/billing/counter', '/billing/dispatch', '/admin/overrides', '/admin/settings', '/admin/staff', '/management/dashboard']) expect(all).not.toContain(page);
@@ -94,13 +95,20 @@ describe('deskNav, by any set of permissions', () => {
     // A "senior cashier" with order entry and the credit queue, and nothing else
     const held = new Set<Permission>(['order:create', 'order:credit_override']);
     expect(canAny(held, ['order:create'])).toBe(true);
-    expect(titles(held, 'billing')).toEqual(['Sales desk', 'Supervisor', 'Blog']);
+    expect(titles(held, 'billing')).toEqual(['Sales desk', 'Supervisor', 'You', 'Blog']);
     expect(links(held, 'billing')).toContain('/admin/overrides');
     expect(links(held, 'billing')).not.toContain('/admin/settings');
   });
 
-  it('shows nothing without permissions', () => {
-    expect(titles(new Set(), 'billing')).toEqual([]);
+  it('shows a person’s own pages and the blog alone without permissions', () => {
+    expect(titles(new Set(), 'billing')).toEqual(['You', 'Blog']);
+  });
+
+  it('shows the staff records to a role that only keeps them', () => {
+    const held = new Set<string>(ROUTES['GET /staff/users/:id'].anyOf);
+    expect(titles(held, 'billing')).toEqual(['Supervisor', 'You', 'Blog']);
+    expect(links(held, 'billing')).toContain('/admin/staff');
+    expect(links(held, 'billing')).not.toContain('/admin/overrides');
   });
 });
 
@@ -146,5 +154,30 @@ describe('pageOpens, for a page opened by its address (web walk, 14 Dec 2026)', 
     // The menu leaves "New credit note" out for the supervisor (DESK_BY_NAME.creditNoteRaise); the page opens to look
     expect(pageOpens('/billing/credit-notes/new', checksFor(rolePermissions('ADMIN')))).toBe(true);
     expect(pageOpens('/billing/credit-notes/new', checksFor(rolePermissions('BILLING')))).toBe(true);
+  });
+});
+
+describe('menuFor, the one menu of a person (23 Dec 2026)', () => {
+  it('starts with the person’s own desk and has one order', () => {
+    const order = (role: SeededRoleCode) => menuFor(rolePermissions(role)).map((g) => g.title);
+    expect(order('ADMIN')).toEqual(['Supervisor', 'Sales desk', 'Purchase', 'Management', 'You', 'Blog']);
+    expect(order('MANAGEMENT')).toEqual(['Management', 'Sales desk', 'Supervisor', 'Purchase', 'You', 'Blog']);
+    expect(order('BILLING')).toEqual(['Sales desk', 'You', 'Blog']);
+    expect(order('PURCHASE')).toEqual(['Purchase', 'You', 'Blog']);
+  });
+});
+
+describe('openItem, the one highlighted item', () => {
+  const at = (path: string) => openItem(menuFor(rolePermissions('ADMIN')), path)?.item.label;
+  it('is the longest address that starts the page’s', () => {
+    expect(at('/admin/settings/tally')).toBe('Tally sync');
+    expect(at('/admin/settings/numbering')).toBe('Rules & settings');
+    expect(at('/admin/roles/new')).toBe('Roles and permissions');
+    expect(at('/billing/customers/123')).toBe('Customers & dues');
+  });
+
+  it('is Home only for Home, and none for a page no item leads to', () => {
+    expect(at('/')).toBe('Home');
+    expect(at('/inventory/queue')).toBeUndefined();
   });
 });

@@ -21,7 +21,7 @@ import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingSta
 import { Pagination } from '../../components/Pagination';
 import { LoadFailed, Notice } from '../../components/messages';
 import { useCounterPickups, useOverview } from '../../hooks/useApi';
-import { lateNeedsDates, useOrderPage, useSettled, type OrderFilters, type OrderSort } from '../../hooks/usePagedLists';
+import { lateNeedsDates, useOrderPage, type OrderFilters, type OrderSort } from '../../hooks/usePagedLists';
 import { useServerList } from '../../hooks/useServerList';
 import { useNamesById } from '../../hooks/useNames';
 import { formatINR } from '../../lib/format';
@@ -101,7 +101,6 @@ export default function OrderList() {
   const dated = isRangeSet(v.placed) || isRangeSet(v.invoiced) || isRangeSet(v.delivered);
   const drilled = DRILL_KEYS.some((k) => !!v[k]);
   const needle = q.trim();
-  const settled = useSettled(needle);
   // The order number sorts with the search alone (any other filter is 400 SORT_NOT_SUPPORTED); otherwise newest first
   const orderNoServed = !status && !dated && !drilled && !v.tally;
   const sortBy: OrderSort = orderNoServed ? list.sort.by : 'createdAt';
@@ -110,7 +109,7 @@ export default function OrderList() {
   // days is not sent (400 SORT_NOT_SUPPORTED since 0.2.0 step 5-15): the screen asks for the days instead (lateNeedsDates)
   const filters: OrderFilters = {
     status,
-    search: settled,
+    search: needle,
     invoiceFrom: v.invoiced.from || undefined,
     invoiceTo: v.invoiced.to || undefined,
     placedFrom: placed.from || undefined,
@@ -319,7 +318,7 @@ export default function OrderList() {
                       <PriorityBadge priority={o.priority} />
                     </div>
                     {/* An invoiced sale whose number Tally has not given yet shows the chip (0.2.0 step 4-5) */}
-                    <div className="whitespace-nowrap text-xs text-slate-400">{isInvoiced(o) ? <DocNo no={o.invoiceNo} short /> : '—'}</div>
+                    <div className="whitespace-nowrap text-xs text-slate-400">{isInvoiced(o) ? <DocNo no={o.invoiceNo} tally={{ kind: 'SALES', docId: o.id }} short /> : '—'}</div>
                     <TallyChip kind="SALES" docId={o.id} className="mt-0.5" />
                   </TD>
                   <TD>

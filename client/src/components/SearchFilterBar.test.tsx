@@ -3,7 +3,7 @@
 // pills that each remove their filter.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { SearchFilterBar, type DateFacet, type FilterFacet } from './SearchFilterBar';
+import { FilterRows, SearchFilterBar, type DateFacet, type FilterFacet } from './SearchFilterBar';
 
 const realError = console.error;
 const quiet = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
@@ -92,6 +92,21 @@ describe('SearchFilterBar date ranges', () => {
     expect(html).toContain('Filters');
     expect(html).toContain('Bill date: up to 26 Nov 2026');
     expect(html).toMatch(/id="[^"]*-date-Bill-date"/);
+  });
+});
+
+describe('the Filters window', () => {
+  it('gives each filter one line: its name and one field, a date range being the strip’s own field', () => {
+    const range = (label: string): DateFacet => ({ label, placeholder: `${label} any day`, value: { from: '', to: '' }, onChange: noop });
+    const html = renderToStaticMarkup(<FilterRows id="w" filters={[status()]} dates={[range('Invoiced'), range('Delivered')]} toggles={[]} />);
+    expect([...html.matchAll(/<label for="([^"]+)"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]])).toEqual([
+      ['w-status', 'Status'],
+      ['w-date-Invoiced', 'Invoiced'],
+      ['w-date-Delivered', 'Delivered'],
+    ]);
+    expect(html.match(/>Any day</g)).toHaveLength(2);
+    // The quick ranges and the calendar are in the field's own panel, not laid out in the window
+    expect(html).not.toContain('This financial year');
   });
 });
 

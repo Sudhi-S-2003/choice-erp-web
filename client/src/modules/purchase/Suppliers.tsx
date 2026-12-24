@@ -21,7 +21,6 @@ import { VirtualList, blockSpacer, tableSpacer } from '../../components/VirtualL
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAppMutation } from '../../hooks/useAppMutation';
-import { useSettled } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
 import { useSupplierPage } from '../../hooks/usePurchaseLists';
 import { usePurchaseActions } from '../../hooks/usePurchaseActions';
@@ -63,8 +62,8 @@ export default function Suppliers() {
   const master = useSupplierMasterActions();
   const tableBox = useRef<HTMLDivElement>(null);
   const cardBox = useRef<HTMLDivElement>(null);
-  // The search goes to the server once typing pauses; another search or filter opens on page 1
-  const settled = useSettled(search.trim());
+  // Another search or filter opens on page 1
+  const settled = search.trim();
   const filtered = standing !== '';
   const pages = usePageState(`${settled}|${standing}|${shown}`);
   const active = useSupplierPage({ page: pages.page, limit: pages.pageSize, search: settled, filter: standing || null, includeInactive: shown });

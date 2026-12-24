@@ -89,7 +89,7 @@ export function companyBody(form: Partial<Record<(typeof COMPANY_FIELDS)[number]
   return out as CompanyBody;
 }
 
-const COMPLIANCE_KEYS = ['creditWarnPct', 'overdueGraceDays', 'ewayThreshold', 'nearExpiryDays', 'rateAlertPct', 'changeFloat', 'poApprovalLimit', 'creditNoteLimit', 'pettyCashLimit', 'officeCashLedger', 'mdCashLedger'] as const;
+const COMPLIANCE_KEYS = ['creditWarnPct', 'overdueGraceDays', 'ewayThreshold', 'nearExpiryDays', 'rateAlertPct', 'changeFloat', 'poApprovalLimit', 'creditNoteLimit', 'pettyCashLimit', 'officeCashLedger', 'mdCashLedger', 'gstCallLimit'] as const;
 const PRICE_KEYS = ['rateCutHoldPct', 'minMarginPct', 'discountLimitAmount', 'discountLimitPct', 'discountLedger', 'freightLedger'] as const;
 /** The rules form split between the two services that keep them. */
 export function settingsBodies(body: Record<string, unknown>): { compliance: ComplianceSettingsBody; prices: PriceRulesBody } {

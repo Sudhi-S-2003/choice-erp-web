@@ -16,6 +16,7 @@ import { countOf, listCount } from '../../lib/format';
 import { businessToday, formatInstant } from '../../lib/time';
 import { isRangeSet } from '../../components/DateRangeField';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { ErrorRef } from '../../components/messages';
 import { oneOf, range } from '../../hooks/useListFilters';
 import { SCAN_DESK, SCAN_STATUS_LABEL } from '../../domain/scan';
 import { useWritesPaused } from '../../store/network';
@@ -164,7 +165,11 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
         <ResultsRegion aria-busy={refreshing || undefined}>
           {error ? (
             <p className="card flex items-center gap-2 p-4 text-sm text-rose-700" role="alert">
-              <AlertTriangle className="h-4 w-4 shrink-0" /> {error.message}
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span className="min-w-0">
+                {error.message}
+                <ErrorRef error={error} />
+              </span>
             </p>
           ) : isLoading ? (
             <SkeletonTable columns={7} rows={6} widths={[1.6, 2, 1.2, 1, 1, 1.2, 1]} label="Loading the scanned documents…" />

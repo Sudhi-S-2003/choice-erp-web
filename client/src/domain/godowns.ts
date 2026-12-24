@@ -18,6 +18,7 @@ export const godownSchema = z.object({
     .regex(/^(GDN-)?[A-Z0-9]{2,8}$/, 'Code is 2–8 letters or digits, with GDN- before them or not, e.g. WM or GDN-WM'),
   address: z.string().trim().min(4, 'Enter the address printed on e-Way Bills and challans'),
   pincode: z.string().trim().regex(/^\d{6}$/, 'Pincode is 6 digits'),
+  city: z.string().trim().max(50, 'At most 50 characters').refine((c) => c === '' || c.length >= 3, 'At least 3 characters, or leave it empty'),
   tallyPosting: z.enum(['MAIN_LOCATION', 'WM_ITEMS']),
   zones: z.array(z.enum(ZONES)).min(1, 'Tick at least one zone'),
 });

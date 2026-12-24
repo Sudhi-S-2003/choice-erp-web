@@ -14,7 +14,7 @@ import type { CompanyCode } from '../../types';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useAction, useCreditCheck, useCustomer, useCustomerPicker, useGodowns, useItemPicker, useItemViews, useNumbering, useOrder, usePricePreview, useSettings } from '../../hooks/useApi';
 import { useDebouncedValue } from '../../hooks/useDebounce';
-import { SM_UP, useMediaQuery } from '../../hooks/useMediaQuery';
+import { LG_UP, useMediaQuery } from '../../hooks/useMediaQuery';
 import { stepQuantity } from '../../lib/quantity';
 import { saleOrderOf, useBillingActions } from '../../hooks/useBillingActions';
 import { lineAmounts, orderTotals, round2, round3 } from '../../lib/calc';
@@ -24,7 +24,7 @@ import { addDays, businessToday, formatBusinessDate, formatInstant } from '../..
 import { mainGodownOf, shortGodown, usableGodowns } from '../../lib/godown';
 import { placeOfSupplyLabel } from '../../lib/gstStates';
 import { CHANNEL_LABEL, CHANNEL_SERIES, CHANNELS } from '../../domain/channels';
-import { levelChain, levelOf } from '../../domain/priceLevels';
+import { levelChain, orderLevelOf } from '../../domain/priceLevels';
 import { rankItems } from '../../domain/lookups';
 import type { CreditCheck } from '../../domain/orders';
 import { DISCOUNT_REASONS, DISCOUNT_REASON_LABEL, RATE_REASONS, RATE_REASON_LABEL, limitText, type LineCheck, type PriceCheckInput } from '../../domain/pricing';
@@ -80,8 +80,8 @@ export default function OrderEntry() {
   // The pickers offer active godowns only, plus any the draft already holds (U16)
   const pickable = usableGodowns(godowns, [draft.godownId, ...draft.lines.map((l) => l.godownId)]);
   const { data: settings } = useSettings();
-  // The lines as a grid from 640 px, as cards below it
-  const wide = useMediaQuery(SM_UP);
+  // The lines as a grid from 1024 px, as cards below it
+  const wide = useMediaQuery(LG_UP);
   const customerRef = useRef<HTMLInputElement>(null);
   const refs = useRef<Record<string, HTMLInputElement | null>>({});
   const [focusNext, setFocusNext] = useState<string | null>(null);
@@ -284,7 +284,7 @@ export default function OrderEntry() {
     submit.reset();
     counterSale.reset();
     const delivery = c.customerType !== 'WALKIN';
-    const level = levelOf(c, c.channel);
+    const level = orderLevelOf(c, c.channel);
     // The customer's own prices (pricing:view): without them, or if they cannot be read, the level's prices apply and the
     // customer is still chosen
     let own: ReadonlyMap<string, number> = NO_PRICES;
@@ -312,10 +312,10 @@ export default function OrderEntry() {
 
   const changePriceLevel = (level: PriceLevel) => draft.set({ priceLevel: level, lines: repriced(level) });
 
-  /** A2: another channel for this order resets the price level: the customer's own, else that channel's. */
+  /** A2: another channel for this order resets the price level (orderLevelOf). */
   const changeChannel = (next: Channel) => {
     if (!customer) return;
-    const level = levelOf(customer, next);
+    const level = orderLevelOf(customer, next);
     draft.set({
       channel: next === customer.channel ? null : next,
       channelReason: next === customer.channel ? '' : draft.channelReason,
@@ -481,7 +481,7 @@ export default function OrderEntry() {
     { id: 'orderSubmit', run: () => void submitRef.current() },
   ]);
 
-  // ---- one line's fields, shared by the grid row (from 640 px) and the phone card: same refs, same handlers ----------
+  // ---- one line's fields, shared by the grid row (from 1024 px) and the card: same refs, same handlers ----------
   const itemPicker = (l: ComputedLine) => (
     <Combobox<ItemView>
       ref={(el) => {
@@ -736,7 +736,7 @@ export default function OrderEntry() {
                 />
               ) : (
                 <p className="mt-1 text-xs text-slate-500">
-                  The customer's channel. Changing it for this order needs a reason and is audited; the price level resets to the channel's default.
+                  The customer's channel. Changing it for this order needs a reason and is audited; the price level goes back to its default.
                 </p>
               )}
             </div>
@@ -844,25 +844,22 @@ export default function OrderEntry() {
         <TableScroll label="Line items">
           {/* An entry grid: compact rows; the field cells keep the table's padding, and the text cells beside them sit a
               little lower so their text lines up with the text in the fields. The columns keep their own widths, and the
-              table's minimum is worked out from them (fixed columns + 14rem for the product): 1,108 px, so the whole line
-              shows beside the summary at 1440 px. A hand-set 1,180 px hid Rate, GST and Amount there (27 Nov 2026). */}
-          <Table density="compact" flexMin="14rem">
+              table's minimum is worked out from them (fixed columns + 13rem for the product): 920 px, so the whole line and its
+              Remove button show beside the menu at 1276 px. The unit stands under the quantity and the GST rate under the amount:
+              as columns of their own they pushed Remove out of view (24 Dec 2026). */}
+          <Table density="compact" flexMin="13rem">
             <THead>
               <TH width="2.5rem">#</TH>
               <TH>Product / SKU</TH>
-              <TH width="8.5rem">Godown</TH>
-              <TH width="10.5rem">Available</TH>
-              <TH numeric width="6.5rem">
+              <TH width="8rem">Godown</TH>
+              <TH width="10rem">Available</TH>
+              <TH numeric width="6rem">
                 Qty
               </TH>
-              <TH width="3.75rem">UOM</TH>
-              <TH numeric width="8.5rem">
+              <TH numeric width="7.5rem">
                 Rate
               </TH>
-              <TH align="center" width="4rem">
-                GST
-              </TH>
-              <TH numeric width="8.5rem">
+              <TH numeric width="8rem">
                 Amount
               </TH>
               <TH width="2.5rem" />
@@ -884,21 +881,23 @@ export default function OrderEntry() {
                       <TD flush className="px-2 py-2.5">
                         {l.item ? <StockGlance stock={l.item.stock} uom={l.item.primaryUom} precision={l.item.uomPrecision} highlight={l.godownId} /> : <span className="text-slate-300">—</span>}
                       </TD>
-                      <TD>{qtyInput(l, idx)}</TD>
-                      <TD flush className="px-2 py-3 text-slate-500">
-                        {l.item?.primaryUom ?? ''}
+                      <TD>
+                        {qtyInput(l, idx)}
+                        {l.item && <p className="mt-1 text-right text-[11px] text-slate-500">{l.item.primaryUom}</p>}
                       </TD>
                       <TD>
                         {rateInput(l, idx)}
                         {l.item && rateProblem(l.unitPrice) && <p className="mt-1 text-right text-[11px] text-rose-700">{rateProblem(l.unitPrice)}</p>}
                         {l.item && customer && <PriceSourceChip check={lineCheck(l.key)} level={draft.priceLevel} />}
                       </TD>
-                      <TD flush align="center" className="px-2 py-3">
-                        {l.item && <Badge tone={interState ? 'violet' : 'slate'}>{l.item.gstRate}%</Badge>}
-                      </TD>
                       <TD flush numeric className="px-2 py-3 font-semibold">
                         {l.amounts ? formatINR(l.amounts.lineTotal) : ''}
-                        {l.amounts && <div className="text-[11px] font-normal text-slate-400">{formatINR(l.amounts.taxableAmount)} + tax</div>}
+                        {l.amounts && <div className="text-[11px] font-normal text-slate-500">{formatINR(l.amounts.taxableAmount)} +</div>}
+                        {l.item && (
+                          <Badge tone={interState ? 'violet' : 'slate'}>
+                            {interState ? 'IGST' : 'GST'} {l.item.gstRate}%
+                          </Badge>
+                        )}
                       </TD>
                       <TD>
                         <button type="button" onClick={() => draft.removeLine(l.key)} className="inline-flex items-center justify-center rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11" aria-label="Remove line">
@@ -910,7 +909,7 @@ export default function OrderEntry() {
                       // Part of the line above it: no dividing line between them
                       <TR hover={false} joined className="bg-slate-50/70">
                         <TD />
-                        <TD colSpan={9} flush className="px-2 pb-2.5">
+                        <TD colSpan={7} flush className="px-2 pb-2.5">
                           {rateNote}
                         </TD>
                       </TR>
@@ -922,7 +921,7 @@ export default function OrderEntry() {
           </Table>
         </TableScroll>
         ) : (
-          // Below 640 px: each line is a card with the same fields and handlers as the grid row (one is mounted, never both,
+          // Below 1024 px (a tablet too, where the grid hid Remove): each line is a card with the same fields and handlers as the grid row (one is mounted, never both,
           // so Enter-to-advance always finds the field on screen). Steppers and Remove are 48 px.
           <ol className="space-y-3 p-3" aria-label="Line items">
             {lines.map((l, idx) => {

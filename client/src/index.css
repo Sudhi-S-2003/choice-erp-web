@@ -385,14 +385,14 @@
     line-height: 1.5;
   }
   .metric-value-sm {
-    --metric-min: 0.75rem;
+    --metric-min: 0.6875rem;
     --metric-max: 0.875rem;
     --metric-offset: 0rem;
     line-height: 1.4;
   }
-  /* A narrow tile drops its icon and gives the room to the figure. */
+  /* A narrow tile drops its icon and gives the room to the figure (two classes, to win over the icon's own `flex`). */
   @container (max-width: 13rem) {
-    .metric-icon {
+    .metric .metric-icon {
       display: none;
     }
     .metric-value-lg.metric-has-icon {

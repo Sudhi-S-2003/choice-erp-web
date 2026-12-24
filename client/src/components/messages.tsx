@@ -6,30 +6,36 @@ import { isApiError } from '../api/errors';
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
 
-/** Any error: an ApiError also shows its Ref (the request id in the services' logs). */
+/** The Ref of an error: the request id in the services' logs, small, for support. Nothing for an error that never reached one. */
+export function ErrorRef({ error }: { error: unknown }) {
+  const ref = isApiError(error) ? error.requestId : null;
+  return ref ? <span className="mt-1 block break-all font-mono text-[11px] opacity-70">Ref {ref}</span> : null;
+}
+
+/** Any error: an ApiError also shows its Ref. A screen that writes the error's words itself adds `<ErrorRef error={error} />`. */
 export function ErrorBox({ error, children }: { error?: Error | null; children?: ReactNode }) {
   // `{!error && 'Not found.'}` as children is `false` when there is an error: that is no words, so the error's own sentence
   // shows (13 Dec 2026: the staff and vehicle pages showed only "Ref …" in an empty box)
   const own = children === false || children === null || children === undefined || children === '' ? null : children;
   if (!error && !own) return null;
-  const ref = isApiError(error) ? error.requestId : null;
   return (
     <div role="alert" className="rounded-xl bg-rose-50 px-3.5 py-3 text-sm text-rose-800 ring-1 ring-inset ring-rose-200">
       {own ?? error?.message}
-      {ref && <span className="mt-1 block font-mono text-[11px] text-rose-700/70">Ref {ref}</span>}
+      <ErrorRef error={error} />
     </div>
   );
 }
 
 /**
  * A read that failed, in place of what it would have shown: never an empty list or a blank form that looks like real data.
- * `what` names it ("the rules", "the waiting notes"); `onRetry` asks again (a query's refetch).
+ * `what` names it ("the rules", "the waiting notes"); `onRetry` asks again (a query's refetch); `words` say the refusal in the
+ * screen's own words, in place of the server's sentence.
  */
-export function LoadFailed({ error, onRetry, what }: { error?: Error | null; onRetry: () => unknown; what: string }) {
+export function LoadFailed({ error, onRetry, what, words = error?.message }: { error?: Error | null; onRetry: () => unknown; what: string; words?: string }) {
   return (
     <ErrorBox error={error}>
       <span className="block">
-        Could not load {what}.{error?.message ? ` ${error.message}` : ''}
+        Could not load {what}.{words ? ` ${words}` : ''}
       </span>
       <button type="button" onClick={() => void onRetry()} className="mt-1.5 font-semibold text-rose-900 underline underline-offset-2 hover:text-rose-700 [@media(pointer:coarse)]:inline-flex [@media(pointer:coarse)]:min-h-[48px] [@media(pointer:coarse)]:items-center">
         Try again

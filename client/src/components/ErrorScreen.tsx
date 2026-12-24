@@ -2,18 +2,21 @@
 // - `ScreenBoundary` wraps a screen's area (inside the top bar and menu), so the rest of the app stays usable, and clears
 //   itself when the person moves to another screen;
 // - `RouteErrorScreen` is the router's last resort (`errorElement` in real/boot.tsx) for anything outside a screen.
-// Plain words, a way out (try again, go back, main screens), and the technical detail folded away for support.
+// Plain words, a way out (try again, go back, Home), and the technical detail folded away for support.
 import { AlertTriangle, ArrowLeft, Home, RotateCcw } from 'lucide-react';
 import { Component, Suspense, useEffect, useLayoutEffect, useRef, type ErrorInfo, type ReactNode } from 'react';
 import { useLocation, useRouteError } from 'react-router-dom';
 import { fadeIn } from '../lib/motion';
+import { isScreenLoadFailure } from '../lib/screenLoad';
 import { keepScrollPosition, type ScrollKeeper } from '../lib/scrollKeeper';
 import { SkeletonTable } from './LoadingStates';
+import { ErrorRef } from './messages';
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : typeof error === 'string' ? error : 'Unknown error');
 
 function ErrorPanel({ error, onRetry, full }: { error: unknown; onRetry?: () => void; full?: boolean }) {
   const stack = error instanceof Error ? error.stack : undefined;
+  const notLoaded = isScreenLoadFailure(error);
   return (
     <div className={full ? 'flex min-h-screen items-center justify-center bg-slate-50 px-4' : 'px-4 py-10'} role="alert">
       <div className="card mx-auto w-full max-w-lg p-6">
@@ -22,19 +25,21 @@ function ErrorPanel({ error, onRetry, full }: { error: unknown; onRetry?: () => 
             <AlertTriangle className="h-5 w-5" />
           </span>
           <div className="min-w-0">
-            <h1 className="text-title-md font-semibold text-slate-900">This screen ran into a problem</h1>
+            <h1 className="text-title-md font-semibold text-slate-900">{notLoaded ? 'This screen could not be loaded' : 'This screen ran into a problem'}</h1>
             <p className="mt-1 text-sm text-slate-600">
-              Nothing you saved is lost. Try again; if it happens again, go back or open another screen, and tell support what you were doing.
+              {notLoaded
+                ? 'The connection was lost, or a new version was released while this page was open. Nothing you saved is lost. Load the page again.'
+                : 'Nothing you saved is lost. Try again; if it happens again, go back or open another screen, and tell support what you were doing.'}
             </p>
           </div>
         </div>
         <div className="mt-5 flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={onRetry ?? (() => window.location.reload())}
+            onClick={notLoaded || !onRetry ? () => window.location.reload() : onRetry}
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-brand-600 px-3.5 text-sm font-semibold text-white hover:bg-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2 [@media(pointer:coarse)]:min-h-[48px]"
           >
-            <RotateCcw className="h-4 w-4" aria-hidden="true" /> Try again
+            <RotateCcw className="h-4 w-4" aria-hidden="true" /> {notLoaded ? 'Load again' : 'Try again'}
           </button>
           <button
             type="button"
@@ -47,12 +52,13 @@ function ErrorPanel({ error, onRetry, full }: { error: unknown; onRetry?: () => 
             href="/"
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-semibold text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[48px]"
           >
-            <Home className="h-4 w-4" aria-hidden="true" /> Main screens
+            <Home className="h-4 w-4" aria-hidden="true" /> Home
           </a>
         </div>
         <details className="mt-5 text-xs text-slate-500">
           <summary className="cursor-pointer select-none font-medium text-slate-600">Details for support</summary>
           <p className="mt-2 break-words font-mono text-slate-700">{messageOf(error)}</p>
+          <ErrorRef error={error} />
           {stack && <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-2 font-mono text-[11px] text-slate-600">{stack}</pre>}
         </details>
       </div>
@@ -98,7 +104,7 @@ class Boundary extends Component<{ children: ReactNode; at: string }, BoundarySt
 /**
  * Wrap a screen's area: a crash there shows the error panel in place, and the top bar and menu keep working. Desk screens
  * load the first time they open (desks/deskRoutes.tsx): meanwhile the area shows a skeleton, never the whole desk blanking,
- * and a screen that cannot be downloaded falls into the same error panel, with Try again.
+ * and a screen that cannot be downloaded falls into the same error panel, whose button loads the page again.
  *
  * Around a screen (`area="screen"`, the default) it also:
  * - fades the screen in over 180 ms when the path changes (opacity only, lib/motion.ts), so moving between screens reads
@@ -106,7 +112,7 @@ class Boundary extends Component<{ children: ReactNode; at: string }, BoundarySt
  *   does not count, and reduced motion turns it off);
  * - keeps the page still when the screen gets shorter (lib/scrollKeeper.ts): a search or a filter that shortens a list
  *   no longer pulls the page up and moves the search box under the person's eyes.
- * `area="layout"` on a boundary that wraps a whole desk layout rather than a screen (real/Desks.tsx): neither, so the
+ * `area="layout"` on a boundary that wraps the frame rather than a screen (real/Workspace.tsx): neither, so the
  * menus around the screens never fade; each layout's own boundary does it for its screens.
  */
 export function ScreenBoundary({ children, area = 'screen' }: { children: ReactNode; area?: 'screen' | 'layout' }) {

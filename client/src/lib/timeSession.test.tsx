@@ -11,7 +11,7 @@ import { toCompany } from '../api/masterViews';
 import { accountApi } from '../api/staff';
 import { DateTimeText } from '../components/DateTimeText';
 import { useActor } from '../hooks/useActor';
-import { displayZoneOptions, savedDisplayZone } from '../modules/account/AccountPage';
+import { displayZoneOptions, savedDisplayZone } from '../modules/account/DisplayTimeZone';
 import { BusinessZone } from '../modules/admin/CompanyMaster';
 import { businessZone, displayZone, setTimeZones, timeZoneNames } from './time';
 

@@ -34,11 +34,12 @@ import { DISCOUNT_REASON_LABEL, RATE_REASON_LABEL } from '../../domain/pricing';
 import { askNote } from '../../store/noteDialog';
 import { confirmFinal } from '../../store/confirm';
 import { counterCompleteReview } from './finalReviews';
+import { Photo } from '../../components/Photo';
 import { TallyChip } from '../../components/TallyChip';
 import { StatutoryDocs } from '../documents/StatutoryDocs';
 import { useLevelName } from '../../hooks/usePriceLevels';
 import { shipToDraftOf, shipToLine } from '../../domain/shipTo';
-import { FromTallyBadge, NumberPendingChip } from '../../components/DocNo';
+import { FromTallyBadge, NoNumberYet } from '../../components/DocNo';
 import { docNoText, hasNumber, isInvoiced } from '../../lib/docNo';
 
 /** One footer action: a button from 640 px, and below it a button or an item under More (`splitPhoneActions`). */
@@ -212,7 +213,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
               <StatusBadge status={order.status} />
               <PriorityBadge priority={order.priority} />
               <CreditStatusBadge status={order.creditStatus} />
-              {isInvoiced(order) && (hasNumber(order.invoiceNo) ? <Badge tone="emerald">{order.invoiceNo}</Badge> : <NumberPendingChip />)}
+              {isInvoiced(order) && (hasNumber(order.invoiceNo) ? <Badge tone="emerald">{order.invoiceNo}</Badge> : <NoNumberYet tally={{ kind: 'SALES', docId: order.id }} />)}
               <FromTallyBadge origin={order.origin} />
               <TallyChip kind="SALES" docId={order.id} />
             </span>
@@ -515,7 +516,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
 
             {order.receipts.flatMap((r) => r.components.filter((c) => c.cheque)).map((c, i) => (
               <div key={i} className="grid gap-3 sm:grid-cols-[220px_1fr]">
-                <img src={c.cheque!.photoUrl} alt={`Cheque ${c.reference}`} className="w-full rounded-xl border border-slate-200 object-cover" />
+                <Photo src={c.cheque!.photoUrl} alt={`Cheque ${c.reference}`} className="h-32 w-full" />
                 <Panel title="Cheque collected on delivery">
                   Cheque <b className="font-mono">{c.reference}</b> on {c.cheque!.bankName}, dated {formatBusinessDate(c.cheque!.chequeDate)} · <b>{formatINR(c.amount)}</b>
                   <div className="text-xs text-slate-500">Handed to the billing counter with the trip; not counted as cash.</div>
@@ -525,7 +526,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
 
             {order.podPhotoUrl && (
               <div className="grid gap-3 sm:grid-cols-[220px_1fr]">
-                <img src={order.podPhotoUrl} alt="Proof of delivery" className="w-full rounded-xl border border-slate-200 object-cover" />
+                <Photo src={order.podPhotoUrl} alt="Proof of delivery" className="h-32 w-full" />
                 <Panel title="Proof of delivery">
                   Received by <b>{order.podReceiverName}</b> at {order.deliveredAt && formatInstant(order.deliveredAt)}
                   {order.podGeo && (

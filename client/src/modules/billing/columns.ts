@@ -3,7 +3,7 @@
 // never reshuffle its columns (the owner's report on /billing/customers).
 //
 // Each width holds its column's longest usual content: a document number with its Tally chip ("Failed: see supervisor"),
-// an amount up to ₹99,99,999.99, a status badge, a date and time. Names and notes wrap inside their column. The one
+// an amount up to ₹99,99,999.99, a date and time; a status column works its own out. Names and notes wrap inside their column. The one
 // column without a width (the customer, the particulars) takes what is left, and each table's minimum width leaves it at
 // least its own minimum (`flexMin`), so it is never squeezed to nothing. The minimum width is the table's `min-w-[…]`
 // class, written out whole here so Tailwind finds it. columns.test.ts checks every register adds up.
@@ -11,6 +11,9 @@
 // A register that can fit a 1280 px laptop (957 px of content beside the sidebar) is held to 940 px, so no column hides
 // behind a sideways scroll there; its name column wraps instead. Customers, orders, credit notes and the cash book carry
 // too many figures for that and scroll sideways, the first column pinned.
+
+import { CREDIT_STAGE, CREDIT_STATUS, ORDER_STATUS } from '../../components/ui';
+import { statusWidth } from '../../components/statusWidth';
 
 export interface RegisterColumns<K extends string> {
   /** The table's minimum width, as its class (`min-w-[1300px]`). */
@@ -26,22 +29,22 @@ export interface RegisterColumns<K extends string> {
 /** Customers & dues: the customer takes the rest; five ageing buckets of one width. */
 export const CUSTOMER_COLUMNS = {
   min: 'min-w-[1300px]',
-  widths: { owner: '6.5rem', standing: '6.5rem', outstanding: '8.5rem', bucket: '7rem', lastPayment: '6.5rem', open: '2.75rem' },
+  widths: { owner: '6.5rem', standing: statusWidth(CREDIT_STAGE, 'icon'), outstanding: '8.5rem', bucket: '7rem', lastPayment: '6.5rem', open: '2.75rem' },
   repeat: { bucket: 5 },
   flexMin: '15rem',
 } as const satisfies RegisterColumns<string>;
 
 /** Orders: the customer takes the rest. */
 export const ORDER_COLUMNS = {
-  min: 'min-w-[1260px]',
-  widths: { order: '12rem', status: '10rem', wantedBy: '8.5rem', credit: '9.5rem', total: '9rem', payment: '9rem', updated: '8.5rem' },
+  min: 'min-w-[1220px]',
+  widths: { order: '11rem', status: statusWidth(ORDER_STATUS, 'dot'), wantedBy: '7.5rem', credit: statusWidth(CREDIT_STATUS), total: '8.5rem', payment: '8rem', updated: '8.5rem' },
   flexMin: '12rem',
 } as const satisfies RegisterColumns<string>;
 
 /** Credit notes: the customer takes the rest. */
 export const CREDIT_NOTE_COLUMNS = {
-  min: 'min-w-[1210px]',
-  widths: { note: '11rem', date: '7.5rem', kind: '9.5rem', reason: '9rem', total: '8rem', onAccount: '8rem', status: '11.5rem' },
+  min: 'min-w-[1200px]',
+  widths: { note: '11rem', date: '7.5rem', kind: '9.5rem', reason: '9rem', total: '8rem', onAccount: '7.25rem', status: '11.5rem' },
   flexMin: '11rem',
 } as const satisfies RegisterColumns<string>;
 

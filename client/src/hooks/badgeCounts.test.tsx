@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
 import { configureClient } from '../api/client';
-import { CountBadge } from '../layouts/Layouts';
+import { CountBadge } from '../layouts/CountBadge';
 import { BADGE_KEYS, BADGE_REFRESH_MS, badgeQuery, badgesAsked, holdBadgeTimer, type BadgeKey } from './useBadgeCounts';
 import { invalidateLive } from './liveCache';
 

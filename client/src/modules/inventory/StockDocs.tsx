@@ -294,7 +294,7 @@ export default function StockDocs() {
                   <li key={d.id} className="card px-4 py-3 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold">
-                        {d.kind === 'WRITE_OFF' ? <Eraser className="h-3.5 w-3.5" /> : d.kind === 'RELEASE' ? <PackageCheck className="h-3.5 w-3.5" /> : <Scale className="h-3.5 w-3.5" />} <DocNo no={d.docNo} origin={d.origin} short />
+                        {d.kind === 'WRITE_OFF' ? <Eraser className="h-3.5 w-3.5" /> : d.kind === 'RELEASE' ? <PackageCheck className="h-3.5 w-3.5" /> : <Scale className="h-3.5 w-3.5" />} <DocNo no={d.docNo} origin={d.origin} tally={{ kind: 'STOCK_DOC', docId: d.id }} short />
                         <TallyChip kind="STOCK_DOC" docId={d.id} />
                       </span>
                       <Badge tone={STATUS_TONE[d.status]}>{d.statusLabel}</Badge>

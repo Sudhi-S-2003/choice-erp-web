@@ -20,3 +20,5 @@ export function useMediaQuery(query: string, fallback = true): boolean {
 
 /** Tailwind's `sm` breakpoint (640 px) and up. */
 export const SM_UP = '(min-width: 640px)';
+/** From 1024 px (Tailwind `lg`): the sidebar shows. */
+export const LG_UP = '(min-width: 1024px)';

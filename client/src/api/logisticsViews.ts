@@ -177,6 +177,7 @@ export function stopToOrderView(s: ApiStop, t: ApiTripDetail, lookups: OrderLook
       podReceiverName: s.pod?.receiverName ?? null,
       podPhotoUrl: s.pod?.podPhotoUrl ?? null,
       podNotes: s.pod?.notes ?? null,
+      podGeo: s.pod?.geo ?? null,
       deliveredByDriverId: s.pod ? t.driverId : null,
       onLoadingTruck: t.status === 'LOADING' || t.status === 'LOAD_CHECKED',
       createdAt: t.createdAt,
@@ -191,7 +192,7 @@ export function stopToOrderView(s: ApiStop, t: ApiTripDetail, lookups: OrderLook
       orderId: s.orderId,
       itemId: l.sku,
       batchId: null,
-      godownId: '',
+      godownId: l.godownId ?? '',
       requestedQty: l.qty,
       verifiedQty: l.qty,
       unitPrice: 0,
@@ -223,7 +224,7 @@ export function stopToOrderView(s: ApiStop, t: ApiTripDetail, lookups: OrderLook
         shortCode: null,
         group: '',
       },
-      godown: { id: '', companyId: t.companyId, name: '', code: '', address: '', pincode: '' },
+      godown: lookups.godowns?.get(l.godownId ?? '') ?? { id: '', companyId: t.companyId, name: '', code: '', address: '', pincode: '' },
       batch: null,
     };
   });
@@ -245,6 +246,7 @@ export function toTripView(t: ApiTripDetail, lookups: OrderLookups = {}): TripVi
   const live = t.stops.filter((s) => s.status === 'PENDING' || s.status === 'RECHECK' || s.status === 'DELIVERED');
   return {
     id: t.tripId,
+    companyId: t.companyId,
     tripNumber: t.tripNumber,
     vehicleId: t.vehicle.id,
     driverId: t.driverId,
@@ -353,6 +355,7 @@ export function boardStopToOrderView(s: ApiBoardStop, t: ApiBoardTrip, lookups: 
 export function toBoardTripView(t: ApiBoardTrip, lookups: OrderLookups = {}): TripBoardView {
   return {
     id: t.tripId,
+    companyId: t.companyId,
     tripNumber: t.tripNumber,
     vehicleId: t.vehicle.id,
     driverId: t.driverId,

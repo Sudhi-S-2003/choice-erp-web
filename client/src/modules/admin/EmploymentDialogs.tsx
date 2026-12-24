@@ -197,7 +197,7 @@ export function LeavingDialog({ account, onClose, onSaved }: DialogProps) {
           <NoteField id={`${ids}-note`} label="Note (optional)" value={note} onChange={setNote} />
           {c && <MoveList toMove={c.toMove} title="After the leaving, move these to someone else" />}
           {refusedBlockers.length > 0 ? (
-            <ErrorBox>
+            <ErrorBox error={leave.error}>
               <p className="font-semibold">{failed?.message}</p>
               <ul className="mt-1 list-disc pl-5">
                 {refusedBlockers.map((b, n) => (
