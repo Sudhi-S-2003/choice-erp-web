@@ -72,7 +72,7 @@ export default function GuideEditor() {
       </div>
     );
   }
-  // 0.2.0 part 5-20b: a new post may start from a search that found nothing (?title=, the "Searches that found nothing" screen)
+  // 0.2.0 part 5-20b: a new post may start from a search that found nothing (?title=, the "No-result searches" screen)
   if (!id) return <Editor key="new" guide={null} audience={undefined} initialTitle={prefill} />;
   const failed = guide.error ?? (restricted ? audienceList.error : null);
   if (failed && (!guide.data || (restricted && !audience))) {

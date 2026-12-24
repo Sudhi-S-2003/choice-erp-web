@@ -22,7 +22,7 @@ import { toast } from '../../store/toast';
 import { confirmFinal } from '../../store/confirm';
 import { addStopReview } from './cashReviews';
 import { StopOrderButton } from './StopOrder';
-import { NumberPendingChip } from '../../components/DocNo';
+import { NoNumberYet } from '../../components/DocNo';
 import { docNoText, hasNumber, namedDoc } from '../../lib/docNo';
 
 export function TripsOnRoad({ trips, onOpen }: { trips: TripView[]; onOpen: (tripId: string) => void }) {
@@ -242,7 +242,7 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
           <div className="rounded-xl bg-violet-50 px-3 py-2 text-xs text-violet-900">
             {returned ? (
               <>
-                Already invoiced{hasNumber(order.invoiceNo) ? <> as <b>{order.invoiceNo}</b></> : <> <NumberPendingChip short /></>}: no new invoice. The e-Way Bill's Part B moves to <b className="font-mono">{trip?.vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b>.
+                Already invoiced{hasNumber(order.invoiceNo) ? <> as <b>{order.invoiceNo}</b></> : <> <NoNumberYet tally={{ kind: 'SALES', docId: order.id }} short /></>}: no new invoice. The e-Way Bill's Part B moves to <b className="font-mono">{trip?.vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b>.
               </>
             ) : (
               <>

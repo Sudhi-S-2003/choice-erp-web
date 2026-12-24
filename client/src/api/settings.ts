@@ -107,6 +107,8 @@ const ComplianceSettingsSchema = z.object({
   pettyCashLimit: z.number(),
   officeCashLedger: z.string(),
   mdCashLedger: z.string(),
+  /** 0.3.0 E11: calls to the government portals a day, at which the queue stops (an older service leaves it out: 1500). */
+  gstCallLimit: z.number().optional(),
 });
 export type ApiComplianceSettings = z.infer<typeof ComplianceSettingsSchema>;
 const PriceSettingsSchema = z.object({
@@ -134,11 +136,27 @@ export async function getAllSettings(signal?: AbortSignal): Promise<AllSettings>
   return { ...settings, ...(prices ?? {}), priceRulesLoaded: prices !== null };
 }
 
-export type ComplianceSettingsBody = Partial<Pick<ApiComplianceSettings, 'creditWarnPct' | 'overdueGraceDays' | 'ewayThreshold' | 'nearExpiryDays' | 'rateAlertPct' | 'changeFloat' | 'poApprovalLimit' | 'creditNoteLimit' | 'pettyCashLimit' | 'officeCashLedger' | 'mdCashLedger'>>;
+export type ComplianceSettingsBody = Partial<Pick<ApiComplianceSettings, 'creditWarnPct' | 'overdueGraceDays' | 'ewayThreshold' | 'nearExpiryDays' | 'rateAlertPct' | 'changeFloat' | 'poApprovalLimit' | 'creditNoteLimit' | 'pettyCashLimit' | 'officeCashLedger' | 'mdCashLedger' | 'gstCallLimit'>>;
 export type PriceRulesBody = Partial<ApiPriceRules>;
 /** admin:rules:manage. */
 export const updateComplianceSettings = (body: ComplianceSettingsBody) => request(ENDPOINTS.compliance.settings, { method: 'PUT', body, schema: ComplianceSettingsSchema });
 export const updatePriceRules = (body: PriceRulesBody) => request(ENDPOINTS.orders.priceSettings, { method: 'PUT', body, schema: PriceSettingsSchema });
+
+const GstStatusSchema = z.object({
+  /** LIVE: the real portals; TEST: Sandbox's test host; LOCAL: stand-ins made in the service. */
+  connection: z.enum(['LIVE', 'TEST', 'LOCAL']),
+  today: z.object({ calls: z.number(), failed: z.number(), limit: z.number() }),
+  monthCalls: z.number(),
+  lastOkAt: text,
+  lastFailedAt: text,
+  /** Why the last call failed, in plain words. */
+  lastFailure: text,
+  waiting: z.object({ count: z.number(), oldestAt: text }),
+  refused: z.number(),
+});
+export type ApiGstStatus = z.infer<typeof GstStatusSchema>;
+/** GET /compliance/gst-status (admin:settings:view, 0.3.0 E11). */
+export const getGstStatus = (signal?: AbortSignal) => request(ENDPOINTS.compliance.gstStatus, { signal, schema: GstStatusSchema });
 
 // ---------------------------------------------------------------- godowns
 
@@ -148,6 +166,8 @@ export const AdminGodownSchema = z.object({
   name: z.string(),
   address: z.string(),
   pincode: z.string(),
+  /** 0.3.0 E9: its place on e-Way Bills; empty, the company's city is printed. */
+  city: z.string().nullish(),
   companyId: z.string(),
   tallyPosting: z.enum(['MAIN_LOCATION', 'WM_ITEMS']),
   /** 0.1.0 (M2): the temperature zones its bins may take, and how many bins it has. */
@@ -166,6 +186,8 @@ export interface GodownBody {
   name?: string;
   address?: string;
   pincode?: string;
+  /** Blank clears it. */
+  city?: string;
   tallyPosting?: 'MAIN_LOCATION' | 'WM_ITEMS';
   /** 0.1.0 (M2): a zone an active bin uses cannot be left out (409 ZONE_IN_USE). */
   zones?: string[];

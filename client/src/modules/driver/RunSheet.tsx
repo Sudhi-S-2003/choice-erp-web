@@ -11,7 +11,7 @@ import { Badge, HeroStat, Button, EmptyState, NumberInput, PriorityBadge, TripBa
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useDriverTrips, useMyCash, useYards } from '../../hooks/useApi';
-import { formatINR, formatKm } from '../../lib/format';
+import { andList, formatINR, formatKm } from '../../lib/format';
 import { businessToday, formatInstant } from '../../lib/time';
 import type { DriverTripCash } from '../../domain/counter';
 import { unitsSummary } from '../../lib/units';
@@ -359,7 +359,7 @@ export default function RunSheet() {
               </label>
               <Button
                 size="xl"
-                className="w-full bg-teal-600 shadow-teal-600/20 hover:bg-teal-700 disabled:bg-teal-300"
+                className="w-full bg-teal-600 shadow-teal-600/20 hover:bg-teal-700"
                 disabled={odo === '' || !!odoError || !yardId}
                 busy={start.isPending}
                 busyLabel="Starting…"
@@ -373,6 +373,7 @@ export default function RunSheet() {
               >
                 <Navigation className="h-5 w-5" /> Begin delivery run
               </Button>
+              {(odo === '' || !yardId) && <p className="text-center text-xs text-slate-600">To start: {andList([!yardId && 'choose the yard', odo === '' && 'enter the odometer reading'])}.</p>}
             </section>
           )}
 

@@ -1,5 +1,5 @@
 // The screen search: one catalogue of every screen a person may open, and one search over it, for Go To and Switch To (Ctrl+K,
-// Ctrl+G, ./shell.tsx) and the phone's More screens (layouts/Layouts.tsx). The catalogue is data only: the main screens
+// Ctrl+G, ./shell.tsx) and the phone's More screens (layouts/DesktopFrame.tsx). The catalogue is data only: the main screens
 // (./screens.ts SCREENS), the desks' menus (layouts/deskNav.tsx) and the phone desks' pages, each with the parts it names
 // (`children`: a sub-page, a "new" page, a tab). A part shows only where its page shows and only to a person who also passes
 // its own checks (rule.md, section 1: what a person may not open is never shown). Parts are found once something is typed,

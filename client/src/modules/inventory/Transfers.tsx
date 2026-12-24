@@ -24,7 +24,7 @@ import { useServerList } from '../../hooks/useServerList';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 import { round3 } from '../../lib/calc';
 import { formatINR, formatQty, countText } from '../../lib/format';
-import { businessToday, formatExpiry, formatInstant } from '../../lib/time';
+import { businessToday, expiryText, formatInstant } from '../../lib/time';
 import { DateRangeField, isRangeSet } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { oneOf, range } from '../../hooks/useListFilters';
@@ -42,6 +42,7 @@ import { DocumentButton } from '../../components/DocumentButton';
 import { challanChoices, ewayBillDoc } from '../../lib/documentRefs';
 import { TallyChip } from '../../components/TallyChip';
 import { ANY_IN_TALLY, TALLY_OPTIONS, TALLY_STANDINGS, type TallyStanding } from '../../components/tallyFilter';
+import { ErrorRef } from '../../components/messages';
 import { batchLabel } from '../../domain/inventory';
 
 interface Line {
@@ -276,7 +277,7 @@ export default function Transfers() {
                     >
                       <span>
                         <span className="font-mono font-semibold">{batchLabel(b)}</span>
-                        <span className="ml-2 text-xs text-slate-600">Exp {formatExpiry(b.expiryDate)}</span>
+                        <span className="ml-2 text-xs text-slate-600">{expiryText(b.expiryDate)}</span>
                       </span>
                       <span className="text-xs text-slate-600">
                         {formatQty(free(b.id), item.uomPrecision)} {item.primaryUom} free
@@ -342,6 +343,7 @@ export default function Transfers() {
                 {vehicleList.isError ? (
                   <span className="mt-1 block text-xs text-red-700" role="alert">
                     The vehicle list did not load. Check the connection and try again.
+                    <ErrorRef error={vehicleList.error} />
                   </span>
                 ) : (
                   vehicleList.isSuccess &&

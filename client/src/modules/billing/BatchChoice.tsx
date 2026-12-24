@@ -13,13 +13,14 @@ import { useId, useMemo } from 'react';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { SearchSelect } from '../../components/SearchSelect';
 import { cx } from '../../components/ui';
+import { ErrorRef } from '../../components/messages';
 import { AUTOMATIC_BATCH, batchPickerOptions, dayWords, daysLeftWords, expiryBadge, isShortShelf, SHELF_NOTE_MIN, shelfNoteMissing, type ExpiryBadge } from '../../domain/batchChoice';
 import type { LineCheck } from '../../domain/pricing';
 import type { ItemView } from '../../domain/views';
 import { useActor } from '../../hooks/useActor';
 import { useOrderBatches } from '../../hooks/useBillingReads';
 import { formatQty } from '../../lib/format';
-import { formatBusinessDate } from '../../lib/time';
+import { formatBusinessDate, hasExpiry } from '../../lib/time';
 import { NearExpiryChip } from './shared';
 
 export interface BatchChoiceProps {
@@ -134,6 +135,7 @@ function BatchChoiceField({ lineNo, itemId, godownId, uom, precision, minShelfLi
           <button type="button" className="font-semibold underline [@media(pointer:coarse)]:min-h-[44px]" onClick={() => void refetch()}>
             Try again
           </button>
+          <ErrorRef error={error} />
         </p>
       )}
       {data && data.items.length === 0 && !value && <p className="text-xs text-slate-500">No batch with free, unexpired stock at this godown: the line takes what allocation finds.</p>}
@@ -141,7 +143,7 @@ function BatchChoiceField({ lineNo, itemId, godownId, uom, precision, minShelfLi
       {value && check?.chosenBatchId === value && (
         <p className={cx('text-xs', check.chosenBatch && check.chosenBatch.daysLeft > 0 ? 'text-slate-600' : 'font-semibold text-rose-700')} role="status">
           {check.chosenBatch
-            ? `Price check: batch ${check.chosenBatch.label}, expires ${formatBusinessDate(check.chosenBatch.expiryDate)}, ${daysLeftWords(check.chosenBatch.daysLeft).toLowerCase()}${check.chosenBatch.daysLeft <= 0 ? ': expired stock cannot be sold, choose another batch' : ''}.`
+            ? `Price check: batch ${check.chosenBatch.label}, ${hasExpiry(check.chosenBatch.expiryDate) ? `expires ${formatBusinessDate(check.chosenBatch.expiryDate)}, ${daysLeftWords(check.chosenBatch.daysLeft).toLowerCase()}` : 'no expiry date'}${check.chosenBatch.daysLeft <= 0 ? ': expired stock cannot be sold, choose another batch' : ''}.`
             : 'The chosen batch is not stock of this item at this godown any more: choose another batch.'}
         </p>
       )}

@@ -17,7 +17,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { countOf, shortName } from '../../lib/format';
 import { DocumentTotals, TotalRow } from '../../components/DocumentTotals';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
-import { ErrorBox, LoadFailed, Notice } from '../../components/messages';
+import { ErrorBox, ErrorRef, LoadFailed, Notice } from '../../components/messages';
 import { HistoryPanel } from '../../components/HistoryPanel';
 import { Pagination } from '../../components/Pagination';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
@@ -29,7 +29,6 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useBillPreview, useLookupsFor, useExpectedBillLines, useSupplierBill, useUnbilledGrns } from '../../hooks/useApi';
 import { useDebouncedValue } from '../../hooks/useDebounce';
-import { useSettled } from '../../hooks/usePagedLists';
 import { useServerList } from '../../hooks/useServerList';
 import { servedSort } from '../../hooks/servedSort';
 import { oneOf, range, text } from '../../hooks/useListFilters';
@@ -45,7 +44,7 @@ import { isFromTally, type BillView, type ExpectedLine } from '../../domain/paya
 import { costRuleRefusal, costRulesReady, savedRuleWords, withCostRules, type BillCostQuestion, type CostChoices } from '../../domain/costRule';
 import { CostRuleQuestions } from './CostRuleQuestions';
 import { toast } from '../../store/toast';
-import { BillStatusBadge } from './shared';
+import { BILL_STATUS_WIDTH, BillStatusBadge } from './shared';
 import { expectedLinesKey, GST_RATE_CHOICES, linesFromExpected } from './purchaseRules';
 import { askNote } from '../../store/noteDialog';
 import { confirmFinal } from '../../store/confirm';
@@ -99,8 +98,8 @@ export default function Bills() {
   const actor = useActor();
   const tableBox = useRef<HTMLDivElement>(null);
   const cardBox = useRef<HTMLDivElement>(null);
-  // The search goes to the server once typing pauses; a new filter, search, sort or size opens on page 1 (no cursor)
-  const settled = useSettled(search.trim());
+  // A new filter, search, sort or size opens on page 1 (no cursor)
+  const settled = search.trim();
   // Overdue is "due before today", the business day on this device
   const today = businessToday();
   // One page from the server with the filter and its search; each chip counts its own filter
@@ -214,7 +213,7 @@ export default function Bills() {
                     <li {...measure} className="pb-2">
                       <button type="button" onClick={() => open(b)} className="card block min-h-[48px] w-full p-4 text-left hover:bg-brand-50/40">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[13px] font-semibold"><DocNo no={b.billRef} origin={b.origin} short /></span>
+                          <span className="text-[13px] font-semibold"><DocNo no={b.billRef} origin={b.origin} tally={{ kind: 'PURCHASE', docId: b.id }} short /></span>
                           <BillStatusBadge status={b.status} origin={b.origin} />
                         </div>
                         <div className="mt-1 break-words font-medium text-slate-900">{b.supplier.name}</div>
@@ -252,14 +251,14 @@ export default function Bills() {
                   <TH numeric width="8rem">
                     To pay
                   </TH>
-                  <TH width="11rem">3-way check</TH>
+                  <TH width={BILL_STATUS_WIDTH}>3-way check</TH>
                 </THead>
                 <TBody>
                   <VirtualList rows={view.rows} scrollRef={tableBox} estimate={73} getKey={(b) => b.id} spacer={tableSpacer(7)}>
                     {(b, measure) => (
                       <TR {...measure} onOpen={() => open(b)}>
                         <TD nowrap className="font-mono text-[13px] font-semibold">
-                          <DocNo no={b.billRef} origin={b.origin} short />
+                          <DocNo no={b.billRef} origin={b.origin} tally={{ kind: 'PURCHASE', docId: b.id }} short />
                           <div>
                             <TallyChip kind="PURCHASE" docId={b.id} />
                           </div>
@@ -331,7 +330,7 @@ export function BillModal({ billId, listed, onClose }: { billId: string | null; 
       open
       onClose={onClose}
       size="xl"
-      title={<span className="flex flex-wrap items-center gap-2"><DocNo no={bill.billRef} origin={bill.origin} />{` · ${bill.supplier.name}`}<TallyChip kind="PURCHASE" docId={bill.id} /></span>}
+      title={<span className="flex flex-wrap items-center gap-2"><DocNo no={bill.billRef} origin={bill.origin} tally={{ kind: 'PURCHASE', docId: bill.id }} />{` · ${bill.supplier.name}`}<TallyChip kind="PURCHASE" docId={bill.id} /></span>}
       subtitle={`Supplier bill ${bill.supplierBillNo} of ${formatBusinessDate(bill.billDate)} · due ${formatBusinessDate(bill.dueDate)} · ${bill.grns.map((g) => `${g.grnNo} (${g.poNo})`).join(', ')}`}
       footer={
         <>
@@ -643,7 +642,7 @@ function EnterBillModal({ open, onClose }: { open: boolean; onClose: () => void 
             }}
             options={supplierOptions}
           />
-          {suppliers.error && <span className="mt-1 block text-xs text-rose-700">Could not search the suppliers. {suppliers.error.message}</span>}
+          {suppliers.error && <span className="mt-1 block text-xs text-rose-700">Could not search the suppliers. {suppliers.error.message}<ErrorRef error={suppliers.error} /></span>}
         </div>
         <label>
           <span className="label">Supplier bill no.</span>

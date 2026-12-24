@@ -46,14 +46,17 @@ type Variant = 'primary' | 'secondary' | 'success' | 'danger' | 'warning' | 'gho
 type Size = 'sm' | 'md' | 'lg' | 'xl';
 
 const VARIANTS: Record<Variant, string> = {
-  primary: 'bg-brand-600 text-white shadow-sm shadow-brand-600/20 hover:bg-brand-700 focus-visible:ring-brand-500 disabled:bg-brand-300 disabled:shadow-none',
+  primary: 'bg-brand-600 text-white shadow-sm shadow-brand-600/20 hover:bg-brand-700 focus-visible:ring-brand-500',
   secondary: 'bg-white text-slate-700 ring-1 ring-inset ring-slate-300 shadow-sm hover:bg-slate-50 hover:text-slate-900 focus-visible:ring-brand-500 disabled:text-slate-400',
-  success: 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/20 hover:bg-emerald-700 focus-visible:ring-emerald-500 disabled:bg-emerald-300 disabled:shadow-none',
-  danger: 'bg-rose-600 text-white shadow-sm shadow-rose-600/20 hover:bg-rose-700 focus-visible:ring-rose-500 disabled:bg-rose-300 disabled:shadow-none',
-  warning: 'bg-amber-500 text-white shadow-sm hover:bg-amber-600 focus-visible:ring-amber-500 disabled:bg-amber-300',
+  success: 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/20 hover:bg-emerald-700 focus-visible:ring-emerald-500',
+  danger: 'bg-rose-600 text-white shadow-sm shadow-rose-600/20 hover:bg-rose-700 focus-visible:ring-rose-500',
+  warning: 'bg-amber-500 text-white shadow-sm hover:bg-amber-600 focus-visible:ring-amber-500',
   ghost: 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:text-slate-300',
-  dark: 'bg-slate-900 text-white shadow-sm hover:bg-slate-800 disabled:bg-slate-400',
+  dark: 'bg-slate-900 text-white shadow-sm hover:bg-slate-800',
 };
+
+/** A solid button that cannot be used is grey, never a paler green or blue that still looks ready (26 Dec 2026); a busy one keeps its colour. */
+const SOLID_OFF = 'disabled:bg-slate-200 disabled:text-slate-500 disabled:shadow-none';
 
 const SIZES: Record<Size, string> = {
   // On a touch screen (phone or tablet) the small sizes grow to a finger-sized target; a mouse keeps the dense ones
@@ -122,6 +125,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
         'inline-flex items-center justify-center gap-1.5 rounded-xl font-semibold transition-[color,background-color,border-color,box-shadow,transform] duration-fast ease-standard',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 active:scale-[0.98] disabled:cursor-not-allowed disabled:active:scale-100 motion-reduce:active:scale-100',
         VARIANTS[variant],
+        !busy && PAUSABLE.includes(variant) && SOLID_OFF,
         SIZES[size],
         busy && 'cursor-progress disabled:cursor-progress active:scale-100',
         className,
@@ -179,9 +183,10 @@ export function Badge({ tone = 'slate', children, className, dot }: { tone?: Ton
   // An unknown tone (a value from data) falls back to grey rather than throwing
   const look = TONES[tone] ?? TONES.slate;
   return (
-    // One line from 640 px; on a phone a long badge wraps inside its card instead of running past it, and so it does in a
-    // fixed-layout table's cell narrower than its words (index.css `[data-badge]`): its words never spill out of the pill
-    <span data-badge="" className={cx('inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-label-sm font-semibold ring-1 ring-inset sm:whitespace-nowrap', look.pill, className)}>
+    // One line from 640 px. A long one on a phone, or in a fixed column narrower than its words (index.css `[data-badge]`), wraps
+    // inside its pill, between words only: the pill is never narrower than its longest word. A status column takes its width
+    // from its statuses (./statusWidth.ts), so a status is always one line there
+    <span data-badge="" className={cx('inline-flex min-w-min max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-label-sm font-semibold ring-1 ring-inset [overflow-wrap:normal] sm:whitespace-nowrap [&>svg]:shrink-0', look.pill, className)}>
       {dot && <span className={cx('h-1.5 w-1.5 shrink-0 rounded-full', look.dot)} />}
       {children}
     </span>
@@ -254,7 +259,7 @@ export const PriorityBadge = ({ priority }: { priority: OrderPriority }) =>
     </Badge>
   ) : null;
 
-const CREDIT_STAGE = {
+export const CREDIT_STAGE = {
   GOOD: { label: 'Good', tone: 'emerald' as Tone, Icon: ShieldCheck },
   WARN: { label: 'Warning', tone: 'amber' as Tone, Icon: AlertTriangle },
   BLOCK: { label: 'Blocked', tone: 'rose' as Tone, Icon: ShieldAlert },
@@ -271,7 +276,7 @@ export const CreditStageBadge = ({ stage }: { stage: 'GOOD' | 'WARN' | 'BLOCK' }
   );
 };
 
-const CREDIT_STATUS: Record<CreditStatus, { label: string; tone: Tone }> = {
+export const CREDIT_STATUS: Record<CreditStatus, { label: string; tone: Tone }> = {
   APPROVED: { label: 'Credit OK', tone: 'emerald' },
   WARNED: { label: 'Credit warned', tone: 'amber' },
   BLOCKED: { label: 'Credit blocked', tone: 'rose' },

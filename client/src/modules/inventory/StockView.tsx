@@ -23,7 +23,6 @@ import { useActor } from '../../hooks/useActor';
 import { useAdminActions } from '../../hooks/useAdminActions';
 import { useAction, useGodowns, useItemMovements } from '../../hooks/useApi';
 import { useDamagePage, useEstimatedStockExists, useItemBatchesAt, useItemBatchesEverywhere, useItemStockPage, useLowStockItemPage } from '../../hooks/useGodownPages';
-import { useSettled } from '../../hooks/usePagedLists';
 import { round2, round3 } from '../../lib/calc';
 import { formatINR, formatQty } from '../../lib/format';
 import { formatRate } from '../../lib/rate';
@@ -41,6 +40,7 @@ import { ExpiryBadge } from './PickVerify';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 import { batchLabel } from '../../domain/inventory';
 import { TallyFreshness } from '../../components/TallyFreshness';
+import { ErrorRef } from '../../components/messages';
 import { CodeLookup } from './CodeLookup';
 
 type View = 'ALL' | 'LOW' | 'DAMAGE';
@@ -192,7 +192,7 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
   const view: View = !desktop ? 'ALL' : params.get('view') === 'damage' ? 'DAMAGE' : params.get('filter') === 'low' ? 'LOW' : 'ALL';
   const low = (i: ItemView) => i.reorderLevel > 0 && i.totalAvailable <= i.reorderLevel;
   // The search goes to the server once typing pauses, not on every key
-  const search = useSettled(q.trim(), 300);
+  const search = q.trim();
   const resetKey = `${search}|${JSON.stringify(filter)}|${view}|${godown ?? ''}|${itemOnly ?? ''}`;
   // A1: real data has thousands of items: 25 a page from the server, with its search, brand and category and its count
   // (a new filter or search goes back to page 1). Low stock pages on the server too (review P9): GET /inventory/alerts
@@ -303,7 +303,7 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
               )}
               {desktop && (
                 <div className="mb-2 text-xs text-slate-600">
-                  Available {formatQty(i.totalAvailable, i.uomPrecision)} · reorder at {formatQty(i.reorderLevel, i.uomPrecision)}
+                  Available {formatQty(i.totalAvailable, i.uomPrecision)} · {i.reorderLevel > 0 ? `reorder at ${formatQty(i.reorderLevel, i.uomPrecision)}` : 'no reorder level set'}
                   {/* Cost comes back only for those who may see it */}
                   {i.lastPurchaseRate > 0 && ` · cost ${formatRate(i.lastPurchaseRate)} (estimate)`}
                   {hasWm && (i.wmTallyName || i.stock.some((s) => s.physical > 0 && godowns.find((g) => g.id === s.godownId)?.tallyPosting === 'WM_ITEMS')) && (
@@ -427,6 +427,7 @@ function MovementHistory({ itemId, godownId, onClose }: { itemId: string | null;
       <Modal open onClose={onClose} title="Movement history">
         <p className="text-sm text-rose-700" role="alert">
           The movement history could not be loaded: {error.message}
+          <ErrorRef error={error} />
         </p>
       </Modal>
     );

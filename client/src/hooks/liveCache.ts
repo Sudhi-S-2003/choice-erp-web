@@ -85,7 +85,7 @@ export const LIVE_SCOPES = {
   // 0.1.0 (P6e): a customer's prices or rules changed: that customer's screens, order entry's check, and the counts on the lists
   customerPrices: ['customer-prices', 'customer-products', 'customer-price-history', 'customer-price-rules', 'price-refreshes', 'price-lists', 'price-history', 'price-check', 'price-preview', 'customer-history'],
   // 0.1.0 (P6b): anything done on the Tally console: its own lists, the chips on documents and the counts
-  tally: ['tally-chip', 'tally-count', 'tally-console', 'tally-sister', 'tally-job', 'tally-jobs', 'tally-differences', 'tally-nightly', 'tally-freshness', 'tally-pull', 'tally-series', 'tally-types', 'tally-connections', 'tally-setup', 'tally-mapping', 'tally-name-fixes', 'tally-opening-bills', 'tally-number-gaps', 'tally-read-templates', 'tally-connector-versions'],
+  tally: ['tally-chip', 'tally-count', 'tally-console', 'tally-sister', 'tally-job', 'tally-jobs', 'tally-differences', 'tally-nightly', 'tally-freshness', 'tally-pull', 'tally-series', 'tally-types', 'tally-connections', 'tally-setup', 'tally-mapping', 'tally-name-fixes', 'tally-missing-ledgers', 'tally-opening-bills', 'tally-number-gaps', 'tally-read-templates', 'tally-connector-versions'],
   // 0.1.0 (P6b): an external app made, disabled, enabled or a key retired
   externalApps: ['external-apps', 'external-app'],
   // Web 0.1.0 (26 Nov 2026): an e-Invoice or e-Way Bill cancelled, retried, extended or moved to another vehicle: the registers,

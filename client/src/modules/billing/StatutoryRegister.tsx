@@ -10,7 +10,7 @@
 //
 // Every filter goes to the server; the lists page there (25 a page, past 1,000 rows by cursor, "1,000+" totals: api/paging.ts).
 // The view (tab, status, channel, dates and, since 27 Nov 2026, the search as ?q=) is in the address bar, so it survives a
-// refresh and Back; the search box asks once the typing pauses (hooks/useDebounce.ts).
+// refresh and Back; the search box asks once the typing pauses (components/SearchFilterBar.tsx).
 //
 // Renders: the lists are KeyTable (memoised) with columns made once per tab and stable row callbacks, so a keystroke in the
 // search box redraws the strip only; the table redraws when the answer for the paused text arrives. A filter change redraws the
@@ -43,12 +43,12 @@ import {
 import { STATUTORY_SECTIONS, statutorySectionTo } from '../../domain/statutorySections';
 import { LIVE, useAction } from '../../hooks/useApi';
 import { invalidateLive } from '../../hooks/liveCache';
-import { useDebouncedValue } from '../../hooks/useDebounce';
 import { text, useListFilters } from '../../hooks/useListFilters';
 import { usePageState } from '../../hooks/usePager';
 import { formatINR } from '../../lib/format';
 import { formatBusinessDate, formatInstant } from '../../lib/time';
 import { toast } from '../../store/toast';
+import { statusWidth } from '../../components/statusWidth';
 import { docTypeLabel, EINVOICE_LOOK, einvoiceLookOf, EWAY_LOOK, EInvoiceDialog, EwayBillDialog, ewayWaitsText, useRouteCan, validityText } from '../documents/StatutoryDialogs';
 import { DocNo } from '../../components/DocNo';
 import { docNoText } from '../../lib/docNo';
@@ -112,9 +112,8 @@ export default function StatutoryRegister() {
   }, [tab, queueParam, queueKind, setParams]);
   // The search in the address too (?q=; 27 Nov 2026): it was the one filter lost on a refresh or Back
   const searchFilter = useListFilters({ q: text() });
-  const searchText = searchFilter.values.q;
+  const search = searchFilter.values.q;
   const setSearch = searchFilter.set;
-  const search = useDebouncedValue(searchText);
   const set = useCallback((key: Parameters<typeof withStatutoryParam>[1], value: string) => setParams((p) => withStatutoryParam(p, key, value), { replace: key !== 'tab' }), [setParams]);
   // One write: only the tab and the queue stay, so the search goes with the rest
   const clear = useCallback(() => {
@@ -139,7 +138,7 @@ export default function StatutoryRegister() {
 
   if (tabs.length === 0) return <p className="card p-6 text-center text-sm text-slate-600">Your role does not show e-Invoices or e-Way Bills.</p>;
   const v: StatutoryView = { ...view, tab, queue: queueKind };
-  const filtered = statutoryFiltered(v, searchText);
+  const filtered = statutoryFiltered(v, search);
 
   // The status is the chips (one dimension, one control); the channel and the days stay in the strip
   const filters: FilterFacet[] = [{ id: 'channel', label: 'Channel', value: v.channel, options: CHANNEL_OPTIONS, inline: true, onChange: (c) => set('channel', c) }];
@@ -161,7 +160,7 @@ export default function StatutoryRegister() {
       <SearchFilterBar
         onClear={clear}
         search={{
-          value: searchText,
+          value: search,
           onChange: (s) => setSearch('q', s),
           placeholder: tab === 'einvoices' ? 'Invoice number, IRN or buyer' : tab === 'eway' ? 'e-Way Bill no, invoice, buyer or vehicle' : queueKind === 'eway' ? 'Invoice, buyer or vehicle' : 'Invoice number or buyer',
         }}
@@ -236,7 +235,7 @@ function ListFrame<R>({ label, noun, data, rows, error, refetch, loading, refres
   return (
     <ResultsRegion aria-busy={refreshing || undefined}>
       {error && !data ? (
-        <LoadFailed error={new Error(statutoryWords(error) ?? error.message)} onRetry={refetch} what={`the ${noun}`} />
+        <LoadFailed error={error} words={statutoryWords(error) ?? undefined} onRetry={refetch} what={`the ${noun}`} />
       ) : (
         <div className="relative space-y-0">
           <PageLoadingIndicator active={refreshing} />
@@ -337,7 +336,7 @@ function EInvoiceList({ view, search, filtered, queue = false, onClear, onOpen }
         </div>
       ),
     };
-    const statusCol: Column<ApiEInvoiceRow> = { key: 'status', header: 'Status', width: '12rem', cell: (r) => <MappedBadge map={einvoiceLookOf(r)} value={r.status} /> };
+    const statusCol: Column<ApiEInvoiceRow> = { key: 'status', header: 'Status', width: statusWidth(EINVOICE_LOOK), cell: (r) => <MappedBadge map={einvoiceLookOf(r)} value={r.status} /> };
     if (queue)
       return [
         docCol,
@@ -346,7 +345,7 @@ function EInvoiceList({ view, search, filtered, queue = false, onClear, onOpen }
         statusCol,
         { key: 'attempts', header: 'Attempts', numeric: true, width: '6rem', cell: (r) => r.attempts },
         { key: 'next', header: 'Next try', width: '10rem', cell: (r) => <span className="whitespace-nowrap">{r.status === 'PENDING_RETRY' ? (r.nextAttemptAt ? formatInstant(r.nextAttemptAt) : 'Soon') : 'Needs a person'}</span> },
-        { key: 'error', header: 'Last answer', width: '16rem', cell: (r) => <span className="block break-words text-xs text-rose-700 [overflow-wrap:anywhere]">{r.lastError ?? '—'}</span> },
+        { key: 'error', header: 'Last answer', width: '16rem', cell: (r) => <span className="block break-words text-xs text-rose-700 [overflow-wrap:anywhere]">{r.errorText ?? r.lastError ?? '—'}</span> },
         ...(mayRetry ? [{ key: 'retry', header: <span className="sr-only">Try again</span>, width: '8.5rem', cell: (r: ApiEInvoiceRow) => <RetryCell label={`Try registering ${docNoText(r.docNo)} again`} busy={retryId === r.id} onRetry={() => doRetry(r.id, { onSuccess: () => (toast.info(`e-Invoice for ${docNoText(r.docNo)} queued to register again.`), void invalidateLive(qc, 'statutory')) })} /> }] : []),
       ];
     return [
@@ -390,7 +389,7 @@ function EInvoiceList({ view, search, filtered, queue = false, onClear, onOpen }
         columns={columns}
         rowKey={idOf}
         onOpen={onOpen}
-        minWidth={queue ? '72rem' : '58rem'}
+        minWidth={queue ? '74rem' : '59.5rem'}
         emptyTitle={queue ? 'Nothing waiting' : 'No e-Invoices yet'}
         emptyText={queue ? 'Every e-Invoice is registered: none waits for the portal or for a person.' : 'An e-Invoice is made when a trip is released or a counter sale to a registered buyer is paid.'}
       />
@@ -469,7 +468,7 @@ function EwayList({ view, search, filtered, queue = false, onClear, onOpen }: Li
         statusCol,
         { key: 'attempts', header: 'Attempts', numeric: true, width: '6rem', cell: (r) => r.attempts },
         { key: 'next', header: 'Next try', width: '10rem', cell: (r) => <span className="whitespace-nowrap">{r.status === 'PENDING_RETRY' ? (r.nextAttemptAt ? formatInstant(r.nextAttemptAt) : 'Soon') : 'Needs a person'}</span> },
-        { key: 'error', header: 'Last answer', width: '16rem', cell: (r) => <span className="block break-words text-xs text-rose-700 [overflow-wrap:anywhere]">{r.lastError ?? '—'}</span> },
+        { key: 'error', header: 'Last answer', width: '16rem', cell: (r) => <span className="block break-words text-xs text-rose-700 [overflow-wrap:anywhere]">{r.errorText ?? r.lastError ?? '—'}</span> },
         ...(mayRetry ? [{ key: 'retry', header: <span className="sr-only">Try again</span>, width: '8.5rem', cell: (r: ApiEwayRow) => <RetryCell label={`Try generating the e-Way Bill for ${docNoText(r.docNo)} again`} busy={retryId === r.id} onRetry={() => doRetry(r.id, { onSuccess: () => (toast.info(`e-Way Bill for ${docNoText(r.docNo)} queued to generate again.`), void invalidateLive(qc, 'statutory')) })} /> }] : []),
       ];
     return [ewbCol, invoiceCol, buyerCol, vehicleCol, { key: 'validity', header: 'Validity', width: '13rem', cell: (r) => <span className="text-xs">{validityText(r)}</span> }, statusCol];

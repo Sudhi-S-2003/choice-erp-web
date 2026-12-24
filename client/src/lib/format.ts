@@ -40,6 +40,9 @@ export const shortName = (fullName: string) => fullName.split(' (')[0];
 export const countOf = (n: number, one: string, many = `${one}s`, capped = false) => `${n.toLocaleString('en-IN')}${capped ? '+' : ''} ${n === 1 ? one : many}`;
 
 /** The parts that are set, joined as a sentence joins them: "a", "a and b", "a, b and c". */
+/** A title inside a sentence: "Manifest TRIP-1" → "manifest TRIP-1"; "PO-7" and "e-Invoice" stay as they are. */
+export const lowerFirst = (s: string) => (/^[A-Z][a-z ]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
+
 export const andList = (parts: readonly (string | false | null | undefined)[]) => {
   const xs = parts.filter((p): p is string => !!p);
   return xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : (xs[0] ?? '');

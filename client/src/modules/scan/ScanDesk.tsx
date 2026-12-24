@@ -16,11 +16,13 @@ import { countOf, listCount } from '../../lib/format';
 import { businessToday, formatInstant } from '../../lib/time';
 import { isRangeSet } from '../../components/DateRangeField';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
+import { ErrorRef } from '../../components/messages';
 import { oneOf, range } from '../../hooks/useListFilters';
 import { SCAN_DESK, SCAN_STATUS_LABEL } from '../../domain/scan';
 import { useWritesPaused } from '../../store/network';
 import { toast } from '../../store/toast';
 import type { ScanKind } from '../../types';
+import { ScanTips } from './ScanTips';
 
 export const SCAN_STATE_LABEL: Record<ScanState, string> = { ...SCAN_STATUS_LABEL, READING: 'Being read', UNREADABLE: 'Could not be read' };
 export const SCAN_STATUS_TONE: Record<ScanState, Tone> = { READ: 'blue', NEEDS_REVIEW: 'amber', CONVERTED: 'emerald', DISCARDED: 'slate', READING: 'violet', UNREADABLE: 'rose' };
@@ -121,9 +123,10 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
               </Button>
               <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
               <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
-              <p className="text-xs text-slate-600">JPEG, PNG or WebP photos, or a PDF with text in it, up to 15 MB. Printed bills read best; keep the page flat and well lit.</p>
+              <p className="text-xs text-slate-600">JPEG, PNG or WebP photos, or a PDF with text in it, up to 15 MB.</p>
             </div>
           </div>
+          <ScanTips kind={kind} className="mt-3" />
           {reading && (
             <div className="mt-4 flex items-center gap-3 rounded-xl bg-brand-50 px-4 py-3 text-sm text-brand-800" role="status">
               <Loader2 className="h-5 w-5 animate-spin" />
@@ -164,7 +167,11 @@ export default function ScanDesk({ kind }: { kind: ScanKind }) {
         <ResultsRegion aria-busy={refreshing || undefined}>
           {error ? (
             <p className="card flex items-center gap-2 p-4 text-sm text-rose-700" role="alert">
-              <AlertTriangle className="h-4 w-4 shrink-0" /> {error.message}
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span className="min-w-0">
+                {error.message}
+                <ErrorRef error={error} />
+              </span>
             </p>
           ) : isLoading ? (
             <SkeletonTable columns={7} rows={6} widths={[1.6, 2, 1.2, 1, 1, 1.2, 1]} label="Loading the scanned documents…" />

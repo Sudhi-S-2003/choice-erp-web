@@ -4,4 +4,6 @@
 export interface TallyChipView {
   label: string;
   tone: 'slate' | 'emerald' | 'amber' | 'rose';
+  /** It does not go to Tally, so no number comes from there. */
+  notSent?: boolean;
 }

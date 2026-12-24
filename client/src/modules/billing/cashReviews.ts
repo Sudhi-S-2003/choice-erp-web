@@ -57,9 +57,10 @@ export function reverseVoucherReview(v: { voucherNo: string | null; amount: numb
   return { document: namedDoc('Voucher', v.voucherNo), party: v.what, figures: [{ label: 'Amount', value: formatINR(v.amount) }] };
 }
 
-export function counterOpenReview(v: { counterId: string; float: number }): Review {
+/** `day`: the day's name when it is an earlier one, closed late. */
+export function counterOpenReview(v: { counterId: string; float: number; day?: string }): Review {
   return {
-    title: 'Open the counter?',
+    title: v.day ? `Open the counter for ${v.day}?` : 'Open the counter?',
     document: `Counter ${v.counterId}`,
     figures: [{ label: 'Change float counted', value: formatINR(v.float) }],
     tally: false,
@@ -67,9 +68,9 @@ export function counterOpenReview(v: { counterId: string; float: number }): Revi
   };
 }
 
-export function counterCloseReview(v: { counterId: string; float: number; expected: number; counted: number; variance: number; notes?: string }): Review {
+export function counterCloseReview(v: { counterId: string; float: number; expected: number; counted: number; variance: number; notes?: string; day?: string }): Review {
   return {
-    title: 'Close the counter for today?',
+    title: `Close the counter for ${v.day ?? 'today'}?`,
     document: `Counter ${v.counterId}`,
     figures: [
       { label: 'Float set aside', value: formatINR(v.float) },

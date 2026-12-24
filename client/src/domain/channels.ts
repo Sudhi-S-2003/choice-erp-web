@@ -9,9 +9,9 @@ export const CHANNELS: Channel[] = ['INSTITUTIONAL', 'RETAIL', 'LULU'];
 export const CHANNEL_LABEL: Record<Channel, string> = { INSTITUTIONAL: 'Institutional', RETAIL: 'Retail', LULU: 'Lulu' };
 
 export const CHANNEL_SOURCE_LABEL: Record<ChannelSource, string> = {
-  SAMPLES: 'from the sampled invoices',
+  SAMPLES: 'from past invoices',
   GROUP: 'from the Tally group or name',
-  DEFAULT: 'default (nothing in the samples)',
+  DEFAULT: 'the default: nobody has chosen one yet',
   MANUAL: 'set by staff',
 };
 

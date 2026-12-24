@@ -13,15 +13,16 @@
 //
 // Renders: the body is memoized on its blocks; each block on its own object and anchor, so in the editor a keystroke in one
 // block redraws only that block's preview (the editor keeps the other blocks' objects as they were).
-import { Check, Copy, ExternalLink, ImageOff, Info, Link2, ListTree, OctagonAlert, TriangleAlert } from 'lucide-react';
+import { Check, Copy, ExternalLink, Info, Link2, ListTree, OctagonAlert, TriangleAlert } from 'lucide-react';
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { getImageBlob, type ArticleBlock, type CalloutTone } from '../api/blogs';
 import { headingAnchors, tableOfContents } from '../domain/guides';
 import { inlineText, parseInline, type Inline } from '../lib/articleInline';
 import { localImageUrl } from '../lib/guideImages';
-import { Dialog } from './Dialog';
+import { useBlobUrl, useFetchedFile } from '../hooks/useFetchedFile';
 import { Disclosure } from './Disclosure';
+import { PictureButton } from './preview';
 import { Table, TBody, TD, TH, THead, TR } from './Table';
 import { TableScroll } from './TableScroll';
 import { cx } from './ui';
@@ -316,15 +317,10 @@ export function imageBox(width: number | null, height: number | null): { aspectR
   return { aspectRatio: ok ? `${width} / ${height}` : '16 / 9', maxWidth: ok ? `${width}px` : '100%' };
 }
 
-/**
- * A screenshot. An <img> cannot send the session, so the picture is fetched with it and shown from a blob address (as
- * ScanReview's original is), only once it comes near the screen; leaving frees the address and cancels a fetch on its way.
- */
+/** A screenshot, fetched with the session only once it comes near the screen, in the shared picture button that opens it large. */
 function GuideImage({ imageId, alt, caption, width, height, publicImage }: { imageId: string; alt: string; caption: string; width: number | null; height: number | null; publicImage: boolean }) {
-  const box = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLElement>(null);
   const [near, setNear] = useState(false);
-  const [state, setState] = useState<{ id: string; url: string | null; failed: boolean }>({ id: imageId, url: null, failed: false });
-  const [large, setLarge] = useState(false);
 
   // Near the screen: an observer (the browser's job, no scroll listener); without one, at once
   useEffect(() => {
@@ -339,56 +335,24 @@ function GuideImage({ imageId, alt, caption, width, height, publicImage }: { ima
     return () => io.disconnect();
   }, [near]);
 
-  useEffect(() => {
-    if (!near || !imageId || localImageUrl(imageId)) return;
-    const ctl = new AbortController();
-    let made: string | null = null;
-    getImageBlob(imageId, !publicImage, ctl.signal)
-      .then((blob) => {
-        made = URL.createObjectURL(blob);
-        setState({ id: imageId, url: made, failed: false });
-      })
-      .catch(() => {
-        if (!ctl.signal.aborted) setState({ id: imageId, url: null, failed: true });
-      });
-    return () => {
-      ctl.abort();
-      if (made) URL.revokeObjectURL(made);
-    };
-  }, [near, imageId, publicImage]);
-
   // A picture uploaded in this tab shows from its file (the editor's preview, before the guide is saved)
   const own = localImageUrl(imageId);
-  const current = own ? { url: own, failed: false } : state.id === imageId ? state : { url: null, failed: false };
+  const { file, error } = useFetchedFile(near && imageId && !own ? imageId : null, (signal) => getImageBlob(imageId, !publicImage, signal));
+  const fetched = useBlobUrl(file);
   const shape = imageBox(width, height);
   return (
-    <figure className="mt-6 first:mt-0 [break-inside:avoid]">
-      <button
-        ref={box}
-        type="button"
-        onClick={() => current.url && setLarge(true)}
-        disabled={!current.url}
-        aria-label={current.url ? `${alt}. Open the picture large` : alt}
-        className="block w-full overflow-hidden rounded-xl bg-slate-100 ring-1 ring-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 enabled:cursor-zoom-in"
+    <figure ref={box} className="mt-6 first:mt-0 [break-inside:avoid]">
+      <PictureButton
+        url={own ?? fetched}
+        alt={alt}
+        title={caption.trim() || 'Picture'}
+        subtitle={alt}
+        fit="contain"
+        className="w-full"
         style={{ aspectRatio: shape.aspectRatio, maxWidth: shape.maxWidth }}
-      >
-        {current.url ? (
-          <img src={current.url} alt={alt} width={width ?? undefined} height={height ?? undefined} className="h-full w-full object-contain" />
-        ) : current.failed ? (
-          <span className="flex h-full flex-col items-center justify-center gap-1 p-4 text-center text-sm text-slate-600">
-            <ImageOff className="h-5 w-5" aria-hidden="true" />
-            The picture could not load: {alt}
-          </span>
-        ) : (
-          <span className="block h-full w-full motion-safe:animate-pulse" aria-hidden="true" />
-        )}
-      </button>
+        failed={error && `The picture could not load: ${alt}`}
+      />
       {!blank(caption) && <figcaption className="mt-2 break-words text-sm text-slate-600">{caption}</figcaption>}
-      {large && current.url && (
-        <Dialog open size="xl" title={caption.trim() || 'Picture'} subtitle={alt} onClose={() => setLarge(false)}>
-          <img src={current.url} alt={alt} className="mx-auto h-auto max-h-[75vh] w-auto max-w-full" />
-        </Dialog>
-      )}
     </figure>
   );
 }

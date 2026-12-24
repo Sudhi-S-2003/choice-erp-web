@@ -20,7 +20,6 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAdminActions } from '../../hooks/useAdminActions';
 import { useAction, useItemSearch } from '../../hooks/useApi';
-import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useWorldMarketPage } from '../../hooks/useSupervisorPages';
 import { formatQty } from '../../lib/format';
 import { WM_LINK_LABEL } from '../../domain/worldMarket';
@@ -57,8 +56,7 @@ export default function WorldMarketItems() {
   const f = list;
   const show: Show = f.values.show || 'ALL';
   const q = f.values.q;
-  // One request when typing pauses, not one per key
-  const search = useDebouncedValue(q.trim());
+  const search = q.trim();
   const { data, error, isLoading, isFetching, refetch } = useWorldMarketPage({ ...list.query, search, show });
   // The link counts come with page 1 only: on a later page they are page 1's (the same cached answer)
   const first = useWorldMarketPage({ ...list.query, cursor: undefined, search, show }, !!list.cursor);

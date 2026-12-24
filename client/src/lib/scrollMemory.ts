@@ -1,4 +1,4 @@
-// Where each page is scrolled to, for both frames (the desks and the main screens).
+// Where each page is scrolled to, for every page after sign-in (real/Workspace.tsx).
 //
 // A new screen starts at the top (or at its #anchor); Back and Forward return to where that history entry was left. 29 Nov
 // 2026 (navigation review): the desks scrolled to the top on every change of page, Back included, so returning from a

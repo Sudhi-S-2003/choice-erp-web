@@ -14,14 +14,14 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { grossMargin } from '../../api/adminViews';
 import { useAction, useOrder, usePriceReview, useSettings } from '../../hooks/useApi';
-import { useOrderQueuePage, useSettled } from '../../hooks/usePagedLists';
+import { useOrderQueuePage } from '../../hooks/usePagedLists';
 import { text, useListFilters } from '../../hooks/useListFilters';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { usePageState, useStayOnLastPage } from '../../hooks/usePager';
 import { formatINR, formatQty } from '../../lib/format';
 import { formatRate } from '../../lib/rate';
-import { formatBusinessDate, formatInstant } from '../../lib/time';
+import { formatBusinessDate, formatInstant, hasExpiry } from '../../lib/time';
 import { useAdminActions } from '../../hooks/useAdminActions';
 import { DISCOUNT_REASON_LABEL, RATE_REASON_LABEL, limitText } from '../../domain/pricing';
 import { dayWords, shortShelfFromCheck, shortShelfFromOrder, shortShelfHold, type ShortShelfLine } from '../../domain/batchChoice';
@@ -39,7 +39,7 @@ const NO_ORDERS: OrderView[] = [];
 // whole, up to 1,000 orders, and paged here). A decided order leaves the queue and the page stays on the last one there is.
 export default function PriceApprovals() {
   const f = useListFilters({ q: text() });
-  const search = useSettled(f.values.q.trim());
+  const search = f.values.q.trim();
   const pages = usePageState(search, CARD_PAGE_SIZES[0]);
   const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderQueuePage({ page: pages.page, limit: pages.pageSize, status: 'PRICE_HOLD', search });
   const holds = data?.rows ?? NO_ORDERS;
@@ -303,7 +303,7 @@ export function ShortShelfPanel({ lines, fromOrderOnly = false }: { lines: reado
             {l.batch ? (
               <div className="text-xs text-slate-700">
                 Batch <span className="font-mono">{l.batch}</span>
-                {l.expiryDate && `, expires ${formatBusinessDate(l.expiryDate)}`}
+                {hasExpiry(l.expiryDate) && `, expires ${formatBusinessDate(l.expiryDate)}`}
               </div>
             ) : (
               <div className="text-xs text-slate-700">The batch billing chose (named in the reasons above)</div>

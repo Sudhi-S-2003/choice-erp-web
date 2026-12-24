@@ -13,7 +13,7 @@ import { useGodownStockDocPage, useItemBatchesEverywhere } from '../../hooks/use
 import { ItemSearchField } from '../../components/ItemSearchField';
 import { round3 } from '../../lib/calc';
 import { formatQty, countText } from '../../lib/format';
-import { businessToday, formatExpiry, formatInstant } from '../../lib/time';
+import { businessToday, expiryText, formatInstant } from '../../lib/time';
 import { DateRangeField } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { oneOf, range } from '../../hooks/useListFilters';
@@ -212,7 +212,7 @@ export default function StockDocs() {
                           <span className="min-w-0 flex-1 text-sm">
                             <span className="font-mono font-semibold">{batchLabel(b)}</span>
                             <span className="ml-2 text-xs text-slate-600">
-                              {shortGodown(godowns.find((g) => g.id === b.godownId)?.name ?? '')} · Exp {formatExpiry(b.expiryDate)}
+                              {shortGodown(godowns.find((g) => g.id === b.godownId)?.name ?? '')} · {expiryText(b.expiryDate)}
                             </span>
                             <span className="block text-xs tabular-nums text-slate-600">
                               Physical {formatQty(b.qtyPhysical, item.uomPrecision)} · Reserved {formatQty(b.qtyReservedInProgress, item.uomPrecision)} · Quarantined {formatQty(b.qtyQuarantinedDamaged, item.uomPrecision)}
@@ -294,7 +294,7 @@ export default function StockDocs() {
                   <li key={d.id} className="card px-4 py-3 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold">
-                        {d.kind === 'WRITE_OFF' ? <Eraser className="h-3.5 w-3.5" /> : d.kind === 'RELEASE' ? <PackageCheck className="h-3.5 w-3.5" /> : <Scale className="h-3.5 w-3.5" />} <DocNo no={d.docNo} origin={d.origin} short />
+                        {d.kind === 'WRITE_OFF' ? <Eraser className="h-3.5 w-3.5" /> : d.kind === 'RELEASE' ? <PackageCheck className="h-3.5 w-3.5" /> : <Scale className="h-3.5 w-3.5" />} <DocNo no={d.docNo} origin={d.origin} tally={{ kind: 'STOCK_DOC', docId: d.id }} short />
                         <TallyChip kind="STOCK_DOC" docId={d.id} />
                       </span>
                       <Badge tone={STATUS_TONE[d.status]}>{d.statusLabel}</Badge>

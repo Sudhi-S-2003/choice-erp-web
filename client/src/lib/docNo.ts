@@ -53,6 +53,11 @@ export const billRefText = (ref: string | null | undefined): string => (hasNumbe
 export const NO_NUMBER_IN_TALLY = 'No number in Tally';
 export const NO_NUMBER_IN_TALLY_HINT = 'Brought in from a Tally voucher that has no number there; the app does not give it one.';
 
+/** A document that does not go to Tally (made before the sync start, 0.3.0): it waits for no number. Its chip says why. */
+export const NO_NUMBER_NOT_SENT = 'No number';
+export const NO_NUMBER_NOT_SENT_HINT = 'Tally gives the numbers, so this one gets none.';
+export const PRINT_HAS_NO_NUMBER = 'It is not sent to Tally, so it gets no number and is not printed here.';
+
 /** What a print or an e-mail of a document waits for, in words; null when it may go. */
 export const PRINT_WAITS_FOR_NUMBER = 'The print waits for the number from Tally.';
 export const PRINT_WAITS_FOR_IRN = 'The print waits for the IRN from the portal.';

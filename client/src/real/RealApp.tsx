@@ -4,8 +4,6 @@
 import { Loader2, WifiOff } from 'lucide-react';
 import { lazy, Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { ACCESS } from '../auth/access';
-import { allows } from '../auth/can';
 import { afterSignIn, signInRedirect } from '../auth/returnTo';
 import { homeEntry } from '../layouts/deskNav';
 import { mayOpen } from './screens';
@@ -16,10 +14,7 @@ import { ForgotPasswordPage } from '../modules/auth/ForgotPasswordPage';
 import { ResetPasswordPage } from '../modules/auth/ResetPasswordPage';
 import { SetPasswordPage } from '../modules/auth/SetPasswordPage';
 import { SignInPage } from '../modules/auth/SignInPage';
-import { AppShell } from './AppShell';
 import { ChooseBookPage } from './ChooseBookPage';
-import { RealHome } from './RealHome';
-import { RequirePermission } from './RequirePermission';
 
 export function RealApp() {
   const status = useSession((s) => s.status);
@@ -32,7 +27,17 @@ export function RealApp() {
   const signedInFrom = <Navigate to={afterSignIn(location.search, permissions, { open: mayOpen, home: homeEntry })} replace />;
 
   let page;
-  if (status === 'checking') page = <Checking />;
+  // The public document check (0.3.0 part D) is the same page for everybody, signed in or not, and waits for no session
+  if (/^\/document-checker(\/|$)/.test(location.pathname))
+    page = (
+      <Suspense fallback={<OpeningCheck />}>
+        <Routes>
+          <Route path="/document-checker/:code?" element={<DocumentCheckPage />} />
+          <Route path="*" element={<Navigate to="/document-checker" replace />} />
+        </Routes>
+      </Suspense>
+    );
+  else if (status === 'checking') page = <Checking />;
   else if (status === 'signed-out')
     page = (
       <Routes>
@@ -53,36 +58,13 @@ export function RealApp() {
   else
     page = (
       <Routes>
-        <Route element={<AppShell />}>
-          <Route path="/" element={<RealHome />} />
-          <Route path="/admin" element={<AdminIndex />} />
-          <Route path="/admin/staff" element={<RequirePermission rule={ACCESS.staffScreen} what="staff accounts"><StaffListPage /></RequirePermission>} />
-          <Route path="/admin/staff/:id" element={<RequirePermission rule={ACCESS.staffScreen} what="staff accounts"><StaffDetailPage /></RequirePermission>} />
-          <Route path="/admin/roles" element={<RequirePermission rule={ACCESS.rolesScreen} what="roles"><RolesPage /></RequirePermission>} />
-          <Route path="/admin/roles/new" element={<RequirePermission rule={ACCESS.roleCreate} what="making roles"><RoleEditorPage /></RequirePermission>} />
-          <Route path="/admin/roles/:id" element={<RequirePermission rule={ACCESS.rolesScreen} what="roles"><RoleEditorPage key="edit" /></RequirePermission>} />
-          {/* 0.2.0 part 8: the staff records' two managed lists, beside Staff and Roles (admin:users:manage) */}
-          <Route path="/admin/designations" element={<RequirePermission rule={ACCESS.designationsScreen} what="designations"><DesignationsPage /></RequirePermission>} />
-          <Route path="/admin/leaving-reasons" element={<RequirePermission rule={ACCESS.leavingReasonsScreen} what="leaving reasons"><LeavingReasonsPage /></RequirePermission>} />
-          {/* 0.2.0 part 3: staff groups (staff:group_manage) */}
-          <Route path="/admin/staff-groups" element={<RequirePermission rule={ACCESS.staffGroupsScreen} what="staff groups"><StaffGroupsPage /></RequirePermission>} />
-          <Route path="/admin/staff-groups/:id" element={<RequirePermission rule={ACCESS.staffGroupsScreen} what="staff groups"><StaffGroupPage /></RequirePermission>} />
-          <Route path="/account" element={<AccountPage />} />
-          <Route path="/notifications" element={<NotificationsPage />} />
-          <Route path="/help/shortcuts" element={<ShortcutsPage />} />
-          {/* Web 0.1.0: Blog > Posts, for everyone signed in (GET /blogs, GET /blogs/:slug) */}
-          <Route path="/blogs" element={<Guides />} />
-          <Route path="/blogs/:slug" element={<GuideReader />} />
-          <Route path="/sign-in" element={signedInFrom} />
-          <Route path="/set-password" element={signedInFrom} />
-        </Route>
-        {/* Every other path is a desk: it opens in its own layout, loaded the first time (plan section 9). Unknown paths
-            go back to the overview from there. */}
+        <Route path="/sign-in" element={signedInFrom} />
+        <Route path="/set-password" element={signedInFrom} />
         <Route
           path="*"
           element={
-            <Suspense fallback={<OpeningDesk />}>
-              <Desks />
+            <Suspense fallback={<OpeningApp />}>
+              <Workspace />
             </Suspense>
           }
         />
@@ -100,24 +82,21 @@ export function RealApp() {
   );
 }
 
-// The desks load only when a desk opens, so sign-in and the main screens stay small
-const Desks = lazy(() => import('./Desks'));
-// The main screens beyond the home overview load the first time they open (AppShell's ScreenBoundary shows a skeleton)
-const AccountPage = lazy(() => import('../modules/account/AccountPage').then((m) => ({ default: m.AccountPage })));
-const RoleEditorPage = lazy(() => import('../modules/admin/RoleEditorPage').then((m) => ({ default: m.RoleEditorPage })));
-const RolesPage = lazy(() => import('../modules/admin/RolesPage').then((m) => ({ default: m.RolesPage })));
-const StaffDetailPage = lazy(() => import('../modules/admin/StaffDetailPage').then((m) => ({ default: m.StaffDetailPage })));
-const StaffListPage = lazy(() => import('../modules/admin/StaffListPage').then((m) => ({ default: m.StaffListPage })));
-const DesignationsPage = lazy(() => import('../modules/admin/StaffListsPage').then((m) => ({ default: m.DesignationsPage })));
-const LeavingReasonsPage = lazy(() => import('../modules/admin/StaffListsPage').then((m) => ({ default: m.LeavingReasonsPage })));
-const StaffGroupsPage = lazy(() => import('../modules/admin/StaffGroupsPage').then((m) => ({ default: m.StaffGroupsPage })));
-const StaffGroupPage = lazy(() => import('../modules/admin/StaffGroupsPage').then((m) => ({ default: m.StaffGroupPage })));
-const ShortcutsPage = lazy(() => import('../modules/help/ShortcutsPage').then((m) => ({ default: m.ShortcutsPage })));
-const NotificationsPage = lazy(() => import('../modules/notifications/NotificationsPage'));
-// Web 0.1.0: the guides (signed in inside AppShell; signed out in their own public frame)
+// Every page after sign-in, in its frame: loaded once signed in, so the sign-in screens stay small
+const Workspace = lazy(() => import('./Workspace'));
+// Web 0.1.0: the guides without a session, in their own public frame (signed in they are main screens, ./mainRoutes.tsx)
 const Guides = lazy(() => import('../modules/help/Guides'));
 const GuideReader = lazy(() => import('../modules/help/GuideReader'));
 const PublicGuidesLayout = lazy(() => import('../modules/help/PublicGuidesLayout'));
+const DocumentCheckPage = lazy(() => import('../modules/check/DocumentCheckPage'));
+
+function OpeningCheck() {
+  return (
+    <p className="mt-24 flex items-center justify-center gap-2 text-sm text-slate-500" aria-live="polite">
+      <Loader2 className="h-4 w-4 animate-spin" /> Opening the document check
+    </p>
+  );
+}
 
 function OpeningGuides() {
   return (
@@ -127,20 +106,12 @@ function OpeningGuides() {
   );
 }
 
-function OpeningDesk() {
+function OpeningApp() {
   return (
     <p className="mt-24 flex items-center justify-center gap-2 text-sm text-slate-500" aria-live="polite">
-      <Loader2 className="h-4 w-4 animate-spin" /> Opening the desk
+      <Loader2 className="h-4 w-4 animate-spin" /> Opening Choice ERP
     </p>
   );
-}
-
-/** `/admin`: the staff screen for a staff manager, else the roles. */
-function AdminIndex() {
-  const held = useSession((s) => s.permissions);
-  if (allows(held, ACCESS.staffScreen)) return <Navigate to="/admin/staff" replace />;
-  if (allows(held, ACCESS.rolesScreen)) return <Navigate to="/admin/roles" replace />;
-  return <Navigate to="/" replace />;
 }
 
 /** The session is being checked. If the server cannot be reached, say so and keep trying: the person is not signed out. */

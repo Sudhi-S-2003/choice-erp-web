@@ -24,7 +24,7 @@ import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import { useManagedTagList, useManagedTagSearch, useTagActions } from '../../../hooks/useGuides';
 import { sameMeasure, useRows } from '../../../hooks/useInfiniteKeyset';
 import { useKeys } from '../../../keyboard/useKeys';
-import { countOf, countText } from '../../../lib/format';
+import { countOf, listCount } from '../../../lib/format';
 import { useScrollRestore } from '../../../lib/scrollRestore';
 import { useSettledText } from '../../../lib/settle';
 import { askNote, askReason } from '../../../store/noteDialog';
@@ -36,7 +36,7 @@ const NOUN = ['tag', 'tags'] as const;
 const tagId = (t: ApiTag) => t.id;
 
 /** How many guides a merge moves (the counts the service gave for the row). */
-export const guidesOnTag = (t: Pick<ApiTag, 'publishedCount' | 'draftCount'>) => (t.publishedCount ?? 0) + (t.draftCount ?? 0);
+export const guidesOnTag = (t: Pick<ApiTag, 'published' | 'other'>) => (t.published ?? 0) + (t.other ?? 0);
 
 /** What is wrong with a tag name, in words; null when it may go. */
 export function tagNameProblem(typed: string): string | null {
@@ -195,7 +195,7 @@ function TagState({ tag: t }: { tag: ApiTag }) {
   return t.mergedInto ? <Badge>Merged</Badge> : t.active !== false ? <Badge tone="emerald" dot>Active</Badge> : <Badge>Inactive</Badge>;
 }
 
-const postsWords = (t: ApiTag) => `${countText(t.publishedCount ?? 0)} published · ${countText(t.draftCount ?? 0)} draft`;
+export const postsWords = (t: Pick<ApiTag, 'published' | 'other' | 'capped'>) => `${listCount(t.published ?? 0)} published · ${listCount(t.other ?? 0)} not published`;
 
 /** Rename, deactivate or bring back, and merge, in one menu; a merged tag has none. */
 function TagMenu({ tag: t, onRename, onToggle, onMerge }: Omit<TagRowProps, 'measure'>) {

@@ -5,7 +5,9 @@
 import type { MarginBy } from '../domain/pricing';
 import type { AgeBucket } from '../domain/collections';
 import type { CreditStage } from '../domain/credit';
+import type { UnclosedDay } from '../domain/counter';
 import type { ActivityArea } from '../domain/activity';
+import { systemActor } from '../domain/auditWords';
 import type { ColumnKind } from '../domain/reports';
 import type { CustomerType, DamageCategory, DiscrepancyReason, OrderStatus } from '../types';
 import type { ApiActivity, ApiActivityRow, ApiDashboard, ApiMarginRow, ApiReport, ApiReportMeta, ApiCard, CardKey } from './analytics';
@@ -89,10 +91,12 @@ export interface DashboardView {
     stageTimes: { billedToVerified: Stage; verifiedToDispatched: Stage; dispatchedToDelivered: Stage };
     onTime: { delivered: number; onTime: number; late: number; pct: number | null };
   };
-  godowns: { godown: { id: string; name: string }; stockValue: number | null; quarantinedValue: number | null; nearExpiryValue: number | null; nearExpiryBatches: number }[];
+  godowns: { godown: { id: string; name: string }; stockValue: number | null; quarantinedValue: number | null; nearExpiryValue: number | null; nearExpiryBatches: number; noExpiryBatches: number }[];
   lowStock: { id: string; sku: string; name: string; uom: string; precision: number; available: number; reorderLevel: number; onOrder: number }[];
   /** More items are low than the ones listed. */
   lowStockCapped: boolean;
+  /** Null: the service does not say. */
+  reorderLevelsSet: boolean | null;
   /** 0.1.0 (A8) "Push these": null from a dashboard before 0.1.0. Values null for a caller without pricing:cost_view. */
   pushThese: PushTheseView | null;
   fleet: {
@@ -160,6 +164,7 @@ export interface DashboardView {
   cash: {
     officeBalance: number;
     inDrawer: number;
+    unclosedDays: UnclosedDay[];
     withDrivers: number;
     withCollectors: number;
     fromClosings: number;
@@ -274,9 +279,10 @@ export function toDashboardView(d: ApiDashboard): DashboardView {
     topRisk: d.topRisk.map((r) => ({ customer: r.customer, stage: null, oldestOverdueDays: r.oldestOverdueDays, overdueAmount: r.overdueAmount })),
     byOwner: d.byOwner.map((o) => ({ ownerId: o.ownerId ?? null, name: o.name, customers: o.customers, outstanding: o.outstanding, overdue: o.overdue, buckets: o.buckets })),
     flow: { byStatus, byStatusCapped: new Set(d.flow.byStatusCapped), stageTimes: d.flow.stageTimes, onTime: d.flow.onTime },
-    godowns: d.godowns.map((g) => ({ godown: g.godown, stockValue: g.stockValue ?? null, quarantinedValue: g.quarantinedValue ?? null, nearExpiryValue: g.nearExpiryValue ?? null, nearExpiryBatches: g.nearExpiryBatches })),
+    godowns: d.godowns.map((g) => ({ godown: g.godown, stockValue: g.stockValue ?? null, quarantinedValue: g.quarantinedValue ?? null, nearExpiryValue: g.nearExpiryValue ?? null, nearExpiryBatches: g.nearExpiryBatches, noExpiryBatches: g.noExpiryBatches ?? 0 })),
     lowStock: d.lowStock,
     lowStockCapped: d.lowStockCapped,
+    reorderLevelsSet: d.reorderLevelsSet ?? null,
     pushThese: d.pushThese ? toPushThese(d.pushThese) : null,
     fleet: { ...d.fleet, custody: d.fleet.custody.map((c) => ({ ...c, kind: c.kind === 'COLLECTOR' ? 'COLLECTOR' : 'DRIVER' })) },
     staff: {
@@ -313,7 +319,7 @@ export function toDashboardView(d: ApiDashboard): DashboardView {
       manualCapped: d.stockDocs.manualCapped,
       manual: d.stockDocs.manual.map((m) => ({ ...m, docNo: m.docNo ?? null, value: m.value ?? null })),
     },
-    cash: d.cash,
+    cash: { ...d.cash, unclosedDays: d.cash.unclosedDays ?? [] },
   };
 }
 
@@ -445,6 +451,9 @@ const ACTIVITY_AREAS: readonly ActivityArea[] = [
   'OTHER',
 ];
 
+/** Who did it: a service's own work carries its technical id as the name. */
+const personOf = (u: { id: string; name: string; role?: string | null }) => ({ id: u.id, name: systemActor(u.name) ?? u.name, role: u.role ?? null });
+
 export const toActivityRow = (r: ApiActivityRow): ActivityRowView => ({
   id: r.id,
   at: r.at,
@@ -452,7 +461,7 @@ export const toActivityRow = (r: ApiActivityRow): ActivityRowView => ({
   label: r.label,
   area: pick(ACTIVITY_AREAS, r.area) ?? 'OTHER',
   detail: r.detail,
-  user: r.user ? { id: r.user.id, name: r.user.name, role: r.user.role ?? null } : null,
+  user: r.user ? personOf(r.user) : null,
   order: r.order ? { id: r.order.id, orderNo: r.order.orderNo ?? null, invoiceNo: r.order.invoiceNo ?? null } : null,
   customer: r.customer,
   trip: r.trip,

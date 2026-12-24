@@ -12,7 +12,7 @@
 //    last day to sell is the day before (1 day left: the LAST_DAY stage of inventory's near-expiry.ts).
 import { isApiError } from '../api/errors';
 import { countOf } from '../lib/format';
-import { formatBusinessDate } from '../lib/time';
+import { formatBusinessDate, hasExpiry } from '../lib/time';
 import { batchLabel, DISCREPANCY_LABELS } from './inventory';
 
 /** The fewest characters a shelf note, or the reason for a new minimum, may have (the services' own check). */
@@ -64,7 +64,7 @@ export const batchOptionLabel = (b: Pick<OrderBatchOption, 'batchNumber' | 'lot'
 
 /** What the option says under its name: expiry, days left, free quantity, and when it is short of the customer's minimum. */
 export function batchOptionHint(b: OrderBatchOption, uom: string, minShelfLifeDays: number | null | undefined, formatQty: (n: number) => string): string {
-  const parts = [`Expires ${formatBusinessDate(b.expiryDate)}`, daysLeftWords(b.daysLeft), `${formatQty(b.qtyFree)} ${uom} free`];
+  const parts = [...(hasExpiry(b.expiryDate) ? [`Expires ${formatBusinessDate(b.expiryDate)}`, daysLeftWords(b.daysLeft)] : ['No expiry date']), `${formatQty(b.qtyFree)} ${uom} free`];
   if (b.short || isShortShelf(b.daysLeft, minShelfLifeDays)) parts.push(`short of the customer's ${dayWords(minShelfLifeDays ?? 0)}: needs a reason and approval`);
   return parts.join(' · ');
 }
@@ -75,7 +75,7 @@ export const AUTOMATIC_BATCH = '';
 /** The automatic option's words, naming the batch allocation would take first when the list says which. */
 export function automaticBatchLabel(first: Pick<OrderBatchOption, 'batchNumber' | 'lot' | 'expiryDate'> | null | undefined): string {
   // Short, so the batch and its expiry show in a narrow line field (26 Nov 2026); the list's hint says it is earliest expiry first
-  return first ? `Auto: ${batchLabel(first)}, exp. ${formatBusinessDate(first.expiryDate)}` : 'Auto: earliest expiry first';
+  return first ? `Auto: ${batchLabel(first)}, ${hasExpiry(first.expiryDate) ? `exp. ${formatBusinessDate(first.expiryDate)}` : 'no expiry date'}` : 'Auto: earliest expiry first';
 }
 
 /**

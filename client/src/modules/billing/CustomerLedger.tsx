@@ -61,6 +61,14 @@ const defaultPeriod = (): LedgerPeriod => {
   return { from: addMonths(today, -3), to: today };
 };
 
+/** What may be received from the oldest bills first: up to what is owed, and nothing from a customer who is in credit. */
+export const dueHint = (outstanding: number) =>
+  outstanding > 0
+    ? `Up to ${formatINR(outstanding)} (advances are not supported yet).`
+    : outstanding < 0
+      ? `Nothing to collect: the customer is ${formatINR(-outstanding)} in credit.`
+      : 'Nothing is due.';
+
 export default function CustomerLedger() {
   const { id } = useParams();
   // One period of the statement at a time, the newest by default, read newest first (B7): each line with the balance after
@@ -119,7 +127,7 @@ export default function CustomerLedger() {
   // A receipt asked for and not found, or a failed read: said once, and the dialog does not open
   useEffect(() => {
     if (!receiptOf || receiptLoading) return;
-    if (receiptError) toast.error(`Could not open the receipt. ${receiptError.message}`);
+    if (receiptError) toast.error(receiptError, { prefix: 'Could not open the receipt' });
     else if (pickedReceipt === null) toast.error('That receipt is not in this book any more.');
     else return;
     setReceiptOf(null);
@@ -428,12 +436,12 @@ export default function CustomerLedger() {
             <NumberInput
               min={0}
               className="text-right text-lg font-semibold"
-              placeholder={mode === 'SELECTED' ? String(selectedDue || '') : String(c.standing.overdueAmount || c.currentOutstanding || '')}
+              placeholder={mode === 'SELECTED' ? String(selectedDue || '') : String(c.standing.overdueAmount || Math.max(c.currentOutstanding, 0) || '')}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
             />
             <span className="mt-1 block text-xs text-slate-500">
-              {mode === 'SELECTED' ? 'Defaults to the full pending on the ticked bills; enter less for a part payment.' : `Up to ${formatINR(c.currentOutstanding)} (advances are not supported yet).`}
+              {mode === 'SELECTED' ? 'Defaults to the full pending on the ticked bills; enter less for a part payment.' : dueHint(c.currentOutstanding)}
             </span>
           </label>
           {preview.error && <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">{preview.error}</p>}

@@ -5,7 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { shortName } from '../../lib/format';
 import { SkeletonForm, SkeletonTable } from '../../components/LoadingStates';
-import { LoadFailed, Notice } from '../../components/messages';
+import { ErrorRef, LoadFailed, Notice } from '../../components/messages';
 import { moreMatches, SearchSelect } from '../../components/SearchSelect';
 import { Badge, Button, CodeChip, DateField, Disclosure, EmptyState, Modal, NumberInput, PageHeader, SectionTitle, Select, cx, Table, TableScroll, TBody, TD, TextArea, TH, THead, TR } from '../../components/ui';
 import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
@@ -277,7 +277,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
                 onChange={(v) => setForm({ ...form, supplierId: v })}
                 options={supplierOptions}
               />
-              {suppliers.error && <span className="mt-1 block text-xs text-rose-700">Could not search the suppliers. {suppliers.error.message}</span>}
+              {suppliers.error && <span className="mt-1 block text-xs text-rose-700">Could not search the suppliers. {suppliers.error.message}<ErrorRef error={suppliers.error} /></span>}
               {supplier && (
                 <span className="mt-1 block text-xs text-slate-600">
                   GSTIN {supplier.gstin} · {supplier.paymentTermsDays}-day terms · {inter ? 'inter-state: IGST' : 'CGST + SGST'}

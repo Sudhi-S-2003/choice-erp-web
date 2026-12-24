@@ -21,14 +21,12 @@ import { useAction, useCustomerSearch, useItemSearch } from '../../hooks/useApi'
 import { useRateChangeActions } from '../../hooks/useAdminActions';
 import { keysetBar, useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useRateChangePage, useRateChangesUnseen } from '../../hooks/useSupervisorPages';
-import { countOf } from '../../lib/format';
+import { countOf, LIST_COUNT_CAP, listCount } from '../../lib/format';
 import { formatRate } from '../../lib/rate';
 import { businessToday, formatBusinessDate, formatInstant, nowIso } from '../../lib/time';
 import { toast } from '../../store/toast';
 import { useLevelName } from '../../hooks/usePriceLevels';
 import { levelWords } from '../../domain/priceLevels';
-
-const MIN_WIDTH = 'min-w-[1100px]';
 
 export default function RateChanges() {
   const actor = useActor();
@@ -67,7 +65,7 @@ export default function RateChanges() {
   const pageUnseen = rows.filter((r) => !r.seenAt).map((r) => r.id);
   const markAll = async () => {
     const ok = await confirm({
-      title: `Mark ${countOf(unseen, 'rate change')} seen?`,
+      title: `Mark ${countOf(unseen, 'rate change', undefined, unseen >= LIST_COUNT_CAP)} seen?`,
       message: 'Every rate change entered up to now is marked as seen by you, on every page and filter. This cannot be undone.',
       confirmLabel: 'Mark all seen',
       tone: 'warning',
@@ -113,7 +111,7 @@ export default function RateChanges() {
           mayAck &&
           unseen > 0 && (
             <Button variant="secondary" offline="pause" busy={mark.isPending && 'upTo' in (mark.variables ?? {})} busyLabel="Marking…" onClick={() => void markAll()}>
-              <CheckCheck className="h-4 w-4" /> Mark all seen · {unseen.toLocaleString('en-IN')}
+              <CheckCheck className="h-4 w-4" /> Mark all seen · {listCount(unseen)}
             </Button>
           )
         }
@@ -147,7 +145,7 @@ export default function RateChanges() {
         {error && !data ? (
           <LoadFailed error={error} onRetry={refetch} what="the rate changes" />
         ) : !data ? (
-          <SkeletonTable columns={7} rows={8} widths={[1.2, 1.1, 2.4, 1.4, 1, 2, 1.2]} label="Loading the rate changes…" />
+          <SkeletonTable columns={6} rows={8} widths={[1.2, 1, 2.4, 1.6, 1.5, 1.2]} label="Loading the rate changes…" />
         ) : rows.length === 0 ? (
           <EmptyState
             icon={TrendingUp}
@@ -179,7 +177,8 @@ const KIND_OPTIONS = RATE_CHANGE_KINDS.map((k) => ({ value: k, label: RATE_CHANG
 
 /**
  * Seen as the list's chips: All, Not seen yet, Seen. The unseen count (the menu badge's figure) is the whole log's, so it is
- * said only while no other filter narrows the list; Seen has no count from the service.
+ * said only while no other filter narrows the list, and never as 0 (still being read, or none left): a 0 would fold the chip
+ * under More. Seen has no count from the service.
  */
 export function rateSeenChips(f: RateChangeFilters, unseen: number, onChange: (v: string) => void): ChipFacet {
   const others = !!(f.kinds || f.itemId || f.customerId || f.big !== undefined || f.from || f.to);
@@ -189,7 +188,7 @@ export function rateSeenChips(f: RateChangeFilters, unseen: number, onChange: (v
     value: f.seen === undefined ? '' : f.seen ? 'yes' : 'no',
     onChange,
     options: [
-      { value: 'no', label: 'Not seen yet', count: others ? null : unseen },
+      { value: 'no', label: 'Not seen yet', count: others ? null : unseen || null },
       { value: 'yes', label: 'Seen', count: null },
     ],
   };
@@ -210,25 +209,23 @@ export function rateChangePills(f: RateChangeFilters, setFilter: (key: RateChang
 const rate = (n: number | null) => (n == null ? '—' : formatRate(n));
 
 /**
- * The log's table. A purchase cost read without pricing:cost_view says its rates are hidden; with it, each price list's margin
+ * The log's table. How much the rate moved is said under the rate, so the row and its Mark seen fit a 1280 px screen without
+ * scrolling sideways (23 Dec 2026). A purchase cost read without pricing:cost_view says its rates are hidden; with it, each price list's margin
  * at the new cost follows. Mark seen shows on unseen rows to someone holding pricing:rate_changes_ack.
  */
 export function RateChangeRows({ rows, mayAck, onMark, markingId = null, levelName = levelWords }: { rows: readonly RateChangeRowView[]; mayAck: boolean; onMark: (r: RateChangeRowView) => void; markingId?: string | null; levelName?: (code: string) => string }) {
   return (
     <TableScroll label="Rate changes" stickyFirst floatingHeader className="card">
-      <Table className={MIN_WIDTH}>
+      <Table flexMin="11rem">
         <THead>
-          <TH width="10rem">When</TH>
-          <TH width="9rem">Kind</TH>
+          <TH width="9rem">When</TH>
+          <TH width="7.5rem">Kind</TH>
           <TH>Item</TH>
           <TH numeric width="12rem">
-            Rate
+            Rate and change
           </TH>
-          <TH numeric width="7rem">
-            Change
-          </TH>
-          <TH width="16rem">Reason</TH>
-          <TH width="11rem">Seen</TH>
+          <TH width="10rem">Reason</TH>
+          <TH width="9.5rem">Seen</TH>
         </THead>
         <TBody>
           {rows.map((r) => (
@@ -255,22 +252,18 @@ export function RateChangeRows({ rows, mayAck, onMark, markingId = null, levelNa
                     <span className="text-slate-500">{rate(r.oldRate)}</span> <span aria-label="to">→</span> <b className="text-slate-900">{rate(r.newRate)}</b>
                   </div>
                 )}
+                <div className="mt-0.5 flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+                  {r.big && <Badge tone="amber">Big</Badge>}
+                  <span className={cx('whitespace-nowrap font-semibold tabular-nums', (r.pct ?? 0) > 0 ? 'text-emerald-700' : (r.pct ?? 0) < 0 ? 'text-rose-700' : 'text-slate-700')}>{pctWords(r.pct) || '—'}</span>
+                </div>
                 {r.margins && r.margins.length > 0 && (
                   <ul className="mt-1 space-y-0.5 text-right text-[11px] text-slate-600">
                     {r.margins.map((m) => (
-                      <li key={m.level} className="whitespace-nowrap">
+                      <li key={m.level}>
                         {levelName(m.level)}: {m.price == null ? 'no list price' : `${formatRate(m.price)}${m.marginPct == null ? '' : ` · ${m.marginPct.toLocaleString('en-IN', { maximumFractionDigits: 2 })}% margin`}`}
                       </li>
                     ))}
                   </ul>
-                )}
-              </TD>
-              <TD numeric>
-                <div className={cx('whitespace-nowrap font-semibold tabular-nums', (r.pct ?? 0) > 0 ? 'text-emerald-700' : (r.pct ?? 0) < 0 ? 'text-rose-700' : 'text-slate-700')}>{pctWords(r.pct) || '—'}</div>
-                {r.big && (
-                  <Badge tone="amber" className="mt-0.5">
-                    Big
-                  </Badge>
                 )}
               </TD>
               <TD className="break-words text-xs text-slate-700">{r.reason ?? <span className="text-slate-400">—</span>}</TD>

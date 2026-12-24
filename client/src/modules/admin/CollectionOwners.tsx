@@ -20,7 +20,6 @@ import { useNamesById } from '../../hooks/useNames';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useOwnerActions, useOwnerPage, type OwnerRow } from '../../hooks/useOwners';
 import { flag, text, useListFilters } from '../../hooks/useListFilters';
-import { useSettled } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
 import { countOf, formatINR } from '../../lib/format';
 import { formatInstant } from '../../lib/time';
@@ -38,7 +37,7 @@ export default function CollectionOwners() {
   const f = useListFilters({ q: text(), all: flag('all') });
   const search = f.values.q;
   const showAll = f.values.all;
-  const settled = useSettled(search.trim());
+  const settled = search.trim();
   const pages = usePageState(`${settled}|${showAll}`);
   const { data, error, isLoading, isFetching, refetch } = useOwnerPage({ page: pages.page, limit: pages.pageSize, search: settled, includeInactive: showAll });
   const actor = useActor();

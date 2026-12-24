@@ -43,7 +43,7 @@ export const DESK_ACCESS = {
   supervisorDesk: route('GET /orders/credit-overrides', 'GET /analytics/dashboard', 'GET /orders/credit-allowances', 'GET /inventory/jobs', 'GET /blogs/manage', 'GET /tally/console'),
   /** MD dashboard: GET /analytics/dashboard. The desks also let the MD in through it, to view them (each page then checks its own reads). */
   managementDesk: route('GET /analytics/dashboard'),
-  /** The supervisor's own menu (approvals, settings, Tally, e-mail; Staff & roles follows ACCESS.staffScreen) and the MD's menu after it: PUT /orders/price-settings. */
+  /** The supervisor's own menu (approvals, settings, Tally, e-mail; Staff follows ACCESS.staffScreen) and the MD's menu after it: PUT /orders/price-settings. */
   supervisorMenu: route('PUT /orders/price-settings'),
 
   // --- Rules & settings

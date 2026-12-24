@@ -20,6 +20,7 @@ import { companyName } from '../../real/companies';
 import { confirmFinal } from '../../store/confirm';
 import { toast } from '../../store/toast';
 import { GuideLink } from '../../components/GuideLink';
+import { ErrorRef } from '../../components/messages';
 import { SettingsShell } from './SettingsPage';
 import { ConnectionsPanel } from './tally/ConnectionsPanel';
 import { DifferencesPanel } from './tally/DifferencesPanel';
@@ -78,7 +79,7 @@ export default function TallySync() {
   if (error && !data)
     return (
       <SettingsShell wide subtitle="The Tally queue.">
-        <EmptyState icon={<AlertTriangle className="h-5 w-5" />} title={actor.can(DESK_ACCESS.tallyView) ? 'The Tally sync could not be read' : 'Only the supervisor and the MD see the Tally sync.'} hint={error.message} />
+        <EmptyState icon={<AlertTriangle className="h-5 w-5" />} title={actor.can(DESK_ACCESS.tallyView) ? 'The Tally sync could not be read' : 'Only the supervisor and the MD see the Tally sync.'} hint={<>{error.message}<ErrorRef error={error} /></>} />
       </SettingsShell>
     );
   if (!data)

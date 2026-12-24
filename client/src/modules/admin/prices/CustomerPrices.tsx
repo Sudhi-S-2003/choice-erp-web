@@ -20,7 +20,6 @@ import { useActor } from '../../../hooks/useActor';
 import { useAction, useCustomer, useCustomerPicker } from '../../../hooks/useApi';
 import { useAppMutation } from '../../../hooks/useAppMutation';
 import { useCustomerPriceActions, useCustomerProducts } from '../../../hooks/useCustomerPrices';
-import { useDebouncedValue } from '../../../hooks/useDebounce';
 import { keysetBar, useKeysetPages, useLearnNext } from '../../../hooks/useKeysetPages';
 import { useLevelName, usePriceLevels } from '../../../hooks/usePriceLevels';
 import { useUnsavedGuard } from '../../../hooks/useUnsavedGuard';
@@ -123,7 +122,7 @@ function Products({ customerId, name, active, canEdit }: { customerId: string; n
   const edits = canEdit && active;
   const f = useListFilters({ q: textFilter(), own: flag('own') });
   const text = f.values.q;
-  const words = useDebouncedValue(text.trim());
+  const words = text.trim();
   const ownOnly = f.values.own;
   const pages = useKeysetPages(`${words}|${ownOnly}`);
   const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useCustomerProducts(customerId, { search: words, ownOnly, cursor: pages.cursor, limit: pages.pageSize });

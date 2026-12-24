@@ -20,7 +20,7 @@ import { usePager } from '../../hooks/usePager';
 import { SkeletonMetricGrid, SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
-import { formatINR } from '../../lib/format';
+import { countOf, formatINR } from '../../lib/format';
 import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { SectionNav } from '../../components/SectionNav';
@@ -330,7 +330,7 @@ export default function OfficeCash() {
     <div className="space-y-5">
       {header}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiTile icon={<Banknote className="h-5 w-5" />} accent="violet" label="Office cash now" value={formatINR(data.balance)} sub={`${data.ledgers.office} · ${data.entries} entries`} />
+        <KpiTile icon={<Banknote className="h-5 w-5" />} accent="violet" label="Office cash now" value={formatINR(data.balance)} sub={`${data.ledgers.office} · ${countOf(data.entries, 'entry', 'entries')}`} />
         <KpiTile icon={<ArrowDownToLine className="h-5 w-5" />} accent="emerald" label="In today" value={formatINR(data.inToday)} sub="Counter closing, withdrawals" />
         <KpiTile icon={<Coins className="h-5 w-5" />} accent="amber" label="Out today" value={formatINR(data.outToday)} sub="MD, bank, petty cash, refunds" />
         <KpiTile icon={<ReceiptText className="h-5 w-5" />} accent="rose" label="Petty cash waiting" value={data.pettyWaiting.length} sub={data.pettyWaiting.length ? `${formatINR(data.pettyWaiting.reduce((s, v) => s + v.amount, 0))} above the limit` : `Billing's limit ${formatINR(data.pettyLimit)}`} />
@@ -437,7 +437,7 @@ export default function OfficeCash() {
               {petty.rows.map((v) => (
                 <TR key={v.id} hover={false}>
                   <TD nowrap className="font-mono text-xs font-semibold">
-                    <DocNo no={v.voucherNo} origin={v.origin} short />
+                    <DocNo no={v.voucherNo} origin={v.origin} tally={{ kind: 'PETTY_CASH', docId: v.id }} short />
                     <div>
                       <TallyChip kind="PETTY_CASH" docId={v.id} />
                       <VoucherReversalCell v={v} what={`Petty cash to ${v.paidTo}`} eligible={v.status === 'PAID'} reverser={reverser} />
@@ -486,7 +486,7 @@ export default function OfficeCash() {
               {md.rows.map((v) => (
                 <TR key={v.id} hover={false}>
                   <TD nowrap className="font-mono text-xs font-semibold">
-                    <DocNo no={v.voucherNo} origin={v.origin} short />
+                    <DocNo no={v.voucherNo} origin={v.origin} tally={{ kind: 'CASH_TO_MD', docId: v.id }} short />
                     <div>
                       <TallyChip kind="CASH_TO_MD" docId={v.id} />
                       <VoucherReversalCell v={v} what="Cash to the MD" eligible reverser={reverser} />
@@ -536,7 +536,7 @@ export default function OfficeCash() {
                 {contras.rows.map((v) => (
                   <TR key={v.id} hover={false}>
                     <TD nowrap className="font-mono text-xs font-semibold">
-                      <DocNo no={v.voucherNo} origin={v.origin} short />
+                      <DocNo no={v.voucherNo} origin={v.origin} tally={{ kind: 'CONTRA', docId: v.id }} short />
                       <div>
                         <TallyChip kind="CONTRA" docId={v.id} />
                         <VoucherReversalCell v={v} what={v.typeLabel} eligible reverser={reverser} />

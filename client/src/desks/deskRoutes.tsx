@@ -1,8 +1,8 @@
-// The seven desks' routes, each under its own layout, mounted by real/Desks.tsx.
+// The seven desks' routes, mounted by real/Workspace.tsx: the four desktop desks' pages inside the one frame, the phone desks' in
+// their own layouts.
 import { lazy } from 'react';
 import { Navigate, Route } from 'react-router-dom';
-import { AdminLayout, BillingLayout, DriverLayout, InventoryLayout, ManagementLayout, PurchaseLayout, SecurityLayout } from '../layouts/Layouts';
-import { useScrollMemory } from '../lib/scrollMemory';
+import { DeskPages, DriverLayout, InventoryLayout, SecurityLayout } from '../layouts/Layouts';
 
 // Every screen loads the first time it opens, so a desk downloads only the screens it uses (a driver on a phone does not
 // fetch the billing and supervisor screens). layouts/Layouts.tsx wraps each screen in ScreenBoundary, which shows a
@@ -110,19 +110,13 @@ const GuideTags = lazy(() => import('../modules/admin/guides/GuideTags'));
 const SearchMisses = lazy(() => import('../modules/admin/guides/SearchMisses'));
 
 /**
- * Drill-downs jump between long pages: each new screen starts at the top (or at its #anchor), and Back returns to where the
- * list was left (lib/scrollMemory.ts; 29 Nov 2026, it used to go to the top on Back too).
- */
-export const useScrollReset = useScrollMemory;
-
-/**
- * The desks' routes, to put inside a <Routes>. Staff and roles are main screens (/admin/staff, /admin/roles in
- * real/RealApp.tsx), which outrank these, as does its /admin index.
+ * The billing, purchase, supervisor and MD desks' pages, to put inside the one desktop frame (real/Workspace.tsx). /admin itself is
+ * a main screen (real/mainRoutes.tsx).
  */
 export function deskRoutes() {
   return (
     <>
-      <Route element={<BillingLayout />}>
+      <Route element={<DeskPages desk="billing" />}>
         <Route path="/billing" element={<Navigate to="/billing/new" replace />} />
         <Route path="/billing/overview" element={<Overview />} />
         <Route path="/billing/receipts" element={<Receipts />} />
@@ -152,7 +146,7 @@ export function deskRoutes() {
         <Route path="/reports" element={<Reports />} />
       </Route>
       {/* E: the Purchase desk. */}
-      <Route element={<PurchaseLayout />}>
+      <Route element={<DeskPages desk="purchase" />}>
         <Route path="/purchase" element={<Navigate to="/purchase/orders" replace />} />
         <Route path="/purchase/orders" element={<PurchaseOrders />} />
         <Route path="/purchase/orders/new" element={<PoPage />} />
@@ -173,45 +167,13 @@ export function deskRoutes() {
         <Route path="/purchase/new-products" element={<NewProducts />} />
         <Route path="/purchase/prices" element={<PriceLists />} />
       </Route>
-      <Route element={<ManagementLayout />}>
+      <Route element={<DeskPages desk="management" />}>
         <Route path="/management" element={<Navigate to="/management/dashboard" replace />} />
         <Route path="/management/dashboard" element={<Dashboard />} />
         {/* Web 0.1.0: day-end figures (GET /analytics/snapshots) */}
         <Route path="/management/day-end" element={<DayEndFigures />} />
       </Route>
-      <Route element={<InventoryLayout />}>
-        <Route path="/inventory" element={<Navigate to="/inventory/queue" replace />} />
-        <Route path="/inventory/queue" element={<PickingQueue />} />
-        <Route path="/inventory/verify/:id" element={<PickVerify />} />
-        <Route path="/inventory/receiving" element={<Inspections />} />
-        <Route path="/inventory/receiving/:id" element={<InspectGrn />} />
-        <Route path="/inventory/counts" element={<Counts />} />
-        <Route path="/inventory/counts/:id" element={<CountSheetPage />} />
-        <Route path="/inventory/alerts" element={<Alerts />} />
-        <Route path="/inventory/damaged" element={<DamageLogger />} />
-        {/* A4: returned goods to inspect; adjustments, write-offs and releases. */}
-        <Route path="/inventory/returns" element={<Returns />} />
-        <Route path="/inventory/returns/:id" element={<InspectReturn />} />
-        <Route path="/inventory/stock-docs" element={<StockDocs />} />
-        <Route path="/inventory/transfers" element={<Transfers />} />
-        <Route path="/inventory/stock" element={<StockView />} />
-        <Route path="/inventory/crew" element={<CrewBoard />} />
-      </Route>
-      <Route element={<SecurityLayout />}>
-        <Route path="/security" element={<Navigate to="/security/trips" replace />} />
-        <Route path="/security/trips" element={<LoadingTrips />} />
-        <Route path="/security/trips/:id" element={<LoadCheck />} />
-        <Route path="/security/crew" element={<CrewBoard />} />
-      </Route>
-      <Route element={<DriverLayout />}>
-        <Route path="/driver" element={<Navigate to="/driver/run-sheet" replace />} />
-        <Route path="/driver/run-sheet" element={<RunSheet />} />
-        <Route path="/driver/stops/:id" element={<StopDelivery />} />
-        <Route path="/driver/trip-end" element={<TripEnd />} />
-        <Route path="/driver/crew" element={<CrewBoard />} />
-      </Route>
-      <Route element={<AdminLayout />}>
-        <Route path="/admin" element={<Navigate to="/admin/overrides" replace />} />
+      <Route element={<DeskPages desk="admin" />}>
         <Route path="/admin/overrides" element={<CreditOverrides />} />
         {/* 0.1.0 (S2): the supervisor's credit allowances (the MD reads them) */}
         <Route path="/admin/credit-allowances" element={<CreditAllowances />} />
@@ -266,6 +228,45 @@ export function deskRoutes() {
       <Route path="/near-expiry" element={<NearExpiryRedirect />} />
       {/* 0.1.0 (M13): the licence reminder's link, to the person's staff page for whoever manages staff */}
       <Route path="/licence" element={<LicenceRedirect />} />
+    </>
+  );
+}
+
+/** The phone desks' pages (godown, gate, driver), each desk in its own full-screen layout with bottom tabs. */
+export function phoneDeskRoutes() {
+  return (
+    <>
+      <Route element={<InventoryLayout />}>
+        <Route path="/inventory" element={<Navigate to="/inventory/queue" replace />} />
+        <Route path="/inventory/queue" element={<PickingQueue />} />
+        <Route path="/inventory/verify/:id" element={<PickVerify />} />
+        <Route path="/inventory/receiving" element={<Inspections />} />
+        <Route path="/inventory/receiving/:id" element={<InspectGrn />} />
+        <Route path="/inventory/counts" element={<Counts />} />
+        <Route path="/inventory/counts/:id" element={<CountSheetPage />} />
+        <Route path="/inventory/alerts" element={<Alerts />} />
+        <Route path="/inventory/damaged" element={<DamageLogger />} />
+        {/* A4: returned goods to inspect; adjustments, write-offs and releases. */}
+        <Route path="/inventory/returns" element={<Returns />} />
+        <Route path="/inventory/returns/:id" element={<InspectReturn />} />
+        <Route path="/inventory/stock-docs" element={<StockDocs />} />
+        <Route path="/inventory/transfers" element={<Transfers />} />
+        <Route path="/inventory/stock" element={<StockView />} />
+        <Route path="/inventory/crew" element={<CrewBoard />} />
+      </Route>
+      <Route element={<SecurityLayout />}>
+        <Route path="/security" element={<Navigate to="/security/trips" replace />} />
+        <Route path="/security/trips" element={<LoadingTrips />} />
+        <Route path="/security/trips/:id" element={<LoadCheck />} />
+        <Route path="/security/crew" element={<CrewBoard />} />
+      </Route>
+      <Route element={<DriverLayout />}>
+        <Route path="/driver" element={<Navigate to="/driver/run-sheet" replace />} />
+        <Route path="/driver/run-sheet" element={<RunSheet />} />
+        <Route path="/driver/stops/:id" element={<StopDelivery />} />
+        <Route path="/driver/trip-end" element={<TripEnd />} />
+        <Route path="/driver/crew" element={<CrewBoard />} />
+      </Route>
     </>
   );
 }

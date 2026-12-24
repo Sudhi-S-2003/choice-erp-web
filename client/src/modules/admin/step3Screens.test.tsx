@@ -314,14 +314,15 @@ describe('the menus and page checks', () => {
 describe('desk gates: a role holding only the jobs or the claims permission reaches its page, without a role check', () => {
   const checks = (held: ReadonlySet<string>): NavChecks => ({ allows: (r) => allows(held, r), byName: (r) => r.some((p) => heldByName(held, p)), reads: (route) => allows(held, ROUTES[route].anyOf) });
   const desk = (key: string) => DESKS.find((d) => d.key === key)!;
+  /** The desks' own pages in the menu: everyone also has the "You" group (Home, Notifications, My account, Keyboard shortcuts). */
+  const deskPages = (home: 'admin' | 'billing', held: ReadonlySet<string>) => deskNav(home, checks(held), NO_COUNTS).filter((g) => g.desk !== 'you').flatMap((g) => g.items.map((i) => i.to));
 
   it.each([['admin:settings:view'], ['admin:settings:manage']])('only %s: the supervisor desk opens on Jobs, and Jobs is all its menu shows', (code) => {
     const held = new Set([code]);
     expect(allows(held, DESK_ACCESS.supervisorDesk)).toBe(true);
     expect(desksFor(held).map((d) => d.key)).toContain('admin');
-    const items = deskNav('admin', checks(held), NO_COUNTS).flatMap((g) => g.items.map((i) => i.to));
     // Web 0.1.0: Help > Guides is on every desk menu for everyone signed in; 0.2.0 9d (M1): Parked messages asks the same permissions
-    expect(items).toEqual(['/admin/jobs', '/admin/parked-messages', '/blogs']);
+    expect(deskPages('admin', held)).toEqual(['/admin/jobs', '/admin/parked-messages', '/blogs']);
     expect(deskEntry(desk('admin'), checks(held))).toBe('/admin/jobs');
   });
 
@@ -329,8 +330,7 @@ describe('desk gates: a role holding only the jobs or the claims permission reac
     const held = new Set(['reports:claims_view']);
     expect(allows(held, DESK_ACCESS.billingDesk)).toBe(true);
     expect(desksFor(held).map((d) => d.key)).toContain('billing');
-    const items = deskNav('billing', checks(held), NO_COUNTS).flatMap((g) => g.items.map((i) => i.to));
-    expect(items).toEqual(['/reports', '/blogs']);
+    expect(deskPages('billing', held)).toEqual(['/reports', '/blogs']);
     expect(deskEntry(desk('billing'), checks(held))).toBe('/reports');
     // It is no billing clerk: the near-expiry link does not send it to billing's list
     expect(nearExpiryTarget(held, 'NEAR_EXPIRY')).toBeNull();

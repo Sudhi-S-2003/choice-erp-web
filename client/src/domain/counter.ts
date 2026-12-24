@@ -67,6 +67,13 @@ export interface PettyToday {
   amount: number;
 }
 
+/** An earlier day that took cash and was never closed: its cash is in no closing and not in office cash. */
+export interface UnclosedDay {
+  date: string;
+  /** What its closing would expect. */
+  cash: number;
+}
+
 /** GET /api/counter/day — figures for the closing screen, handovers pending and past closings. */
 export interface CounterDay {
   date: string;
@@ -94,6 +101,8 @@ export interface CounterDay {
   officeCash: number;
   pettyToday: PettyToday[];
   history: CounterClosing[];
+  /** Whichever day is shown, oldest first. */
+  unclosedDays: UnclosedDay[];
 }
 
 /** One of the caller's own trips as the driver, with its handover state (GET /counter/my-cash `driverTrips`, the 19 Nov 2026 update). */

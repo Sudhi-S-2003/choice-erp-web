@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { shortName } from '../../lib/format';
 import { Badge, Button, CodeChip, CreditStatusBadge, Menu, Modal, OFFLINE_PAUSED_TITLE, PriorityBadge, StatusBadge, TripBadge, cx, Table, TableScroll, TBody, TD, TH, THead, TR, type MenuItem } from '../../components/ui';
 import { useWritesPaused } from '../../store/network';
-import { HistoryPanel } from '../../components/HistoryPanel';
+import { HistoryPanel, orderActionWords } from '../../components/HistoryPanel';
 import { splitPhoneActions, type RankedAction } from './footerActions';
 import { BILLING_STAGES } from '../../domain/duties';
 import { HandoverButton } from '../staff/Handover';
@@ -34,11 +34,12 @@ import { DISCOUNT_REASON_LABEL, RATE_REASON_LABEL } from '../../domain/pricing';
 import { askNote } from '../../store/noteDialog';
 import { confirmFinal } from '../../store/confirm';
 import { counterCompleteReview } from './finalReviews';
+import { Photo } from '../../components/Photo';
 import { TallyChip } from '../../components/TallyChip';
 import { StatutoryDocs } from '../documents/StatutoryDocs';
 import { useLevelName } from '../../hooks/usePriceLevels';
 import { shipToDraftOf, shipToLine } from '../../domain/shipTo';
-import { FromTallyBadge, NumberPendingChip } from '../../components/DocNo';
+import { FromTallyBadge, NoNumberYet } from '../../components/DocNo';
 import { docNoText, hasNumber, isInvoiced } from '../../lib/docNo';
 
 /** One footer action: a button from 640 px, and below it a button or an item under More (`splitPhoneActions`). */
@@ -212,7 +213,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
               <StatusBadge status={order.status} />
               <PriorityBadge priority={order.priority} />
               <CreditStatusBadge status={order.creditStatus} />
-              {isInvoiced(order) && (hasNumber(order.invoiceNo) ? <Badge tone="emerald">{order.invoiceNo}</Badge> : <NumberPendingChip />)}
+              {isInvoiced(order) && (hasNumber(order.invoiceNo) ? <Badge tone="emerald">{order.invoiceNo}</Badge> : <NoNumberYet tally={{ kind: 'SALES', docId: order.id }} />)}
               <FromTallyBadge origin={order.origin} />
               <TallyChip kind="SALES" docId={order.id} />
             </span>
@@ -515,7 +516,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
 
             {order.receipts.flatMap((r) => r.components.filter((c) => c.cheque)).map((c, i) => (
               <div key={i} className="grid gap-3 sm:grid-cols-[220px_1fr]">
-                <img src={c.cheque!.photoUrl} alt={`Cheque ${c.reference}`} className="w-full rounded-xl border border-slate-200 object-cover" />
+                <Photo src={c.cheque!.photoUrl} alt={`Cheque ${c.reference}`} className="h-32 w-full" />
                 <Panel title="Cheque collected on delivery">
                   Cheque <b className="font-mono">{c.reference}</b> on {c.cheque!.bankName}, dated {formatBusinessDate(c.cheque!.chequeDate)} · <b>{formatINR(c.amount)}</b>
                   <div className="text-xs text-slate-500">Handed to the billing counter with the trip; not counted as cash.</div>
@@ -525,7 +526,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
 
             {order.podPhotoUrl && (
               <div className="grid gap-3 sm:grid-cols-[220px_1fr]">
-                <img src={order.podPhotoUrl} alt="Proof of delivery" className="w-full rounded-xl border border-slate-200 object-cover" />
+                <Photo src={order.podPhotoUrl} alt="Proof of delivery" className="h-32 w-full" />
                 <Panel title="Proof of delivery">
                   Received by <b>{order.podReceiverName}</b> at {order.deliveredAt && formatInstant(order.deliveredAt)}
                   {order.podGeo && (
@@ -547,7 +548,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                       <span className="absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full border-2 border-white bg-brand-500 ring-1 ring-brand-200" />
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-semibold text-slate-800">{e.user ? shortName(e.user.fullName) : 'System'}</span>
-                        <span className="rounded bg-slate-100 px-1.5 font-mono text-[11px] text-slate-500">{e.action}</span>
+                        <span className="rounded bg-slate-100 px-1.5 text-[11px] text-slate-600">{orderActionWords(e.action)}</span>
                         <span className="text-slate-400">{formatInstant(e.at)}</span>
                       </div>
                       <div className="mt-0.5 text-slate-600">{e.detail}</div>

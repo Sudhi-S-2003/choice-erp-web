@@ -361,6 +361,15 @@ export function formatExpiry(value: string | null | undefined): string {
   return d ? `${pad(d.month)}/${d.year}` : '—';
 }
 
+/** The date the services keep for stock brought in without an expiry date (the opening import's blank): never a real expiry. */
+export const NO_EXPIRY_DATE = '2099-12-31';
+export const hasExpiry = (value: string | null | undefined): value is string => !!value && value.slice(0, 10) !== NO_EXPIRY_DATE;
+
+/** A batch's expiry in words beside its number: "Exp 08/2027" as the pack prints it, or "No expiry date". */
+export const expiryText = (value: string | null | undefined) => (hasExpiry(value) ? `Exp ${formatExpiry(value)}` : 'No expiry date');
+/** The same in a column or a sentence that writes the whole day: "31 Aug 2027", or "No expiry date". */
+export const expiryDay = (value: string | null | undefined) => (hasExpiry(value) ? formatBusinessDate(value) : 'No expiry date');
+
 /**
  * Whole days from today in the business zone until a day (`YYYY-MM-DD`, or an instant read as its business date): 0 on the
  * day itself, negative once past, whatever zone the PC is set to. NaN for anything else.

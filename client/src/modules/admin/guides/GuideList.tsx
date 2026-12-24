@@ -10,7 +10,7 @@
 // - Four columns that fit from 768 px (the category and the readers sit under the title), so the table no longer scrolls
 //   sideways below 1,040 px; under 768 px each post is a card. Only one of the two is drawn (useMediaQuery).
 // - A row menu: Edit, and for a published post Open as a reader (new tab) and Copy the reader link.
-// - The header keeps New post as the one main button; Tags, Searches that found nothing and Staff groups are links from 768 px
+// - The header keeps New post as the one main button; Tags, No-result searches and Staff groups are links from 768 px
 //   and one "Tags and more" menu on a phone.
 // The service sorts by the last change only (keyset on updatedAt): no sort control is offered that it cannot honour.
 // Renders: rows are memoized on their row object and measure, so loading the next part draws only the new rows.
@@ -143,7 +143,7 @@ export default function GuideList() {
     ],
     [kind, set],
   );
-  const dates = useMemo(() => [{ id: 'updated', label: 'Changed', value: { from, to }, onChange: setRange, max: businessToday() }], [from, to, setRange]);
+  const dates = useMemo(() => [{ id: 'updated', label: 'Changed', placeholder: 'Changed any day', value: { from, to }, onChange: setRange, max: businessToday() }], [from, to, setRange]);
   const chips = useMemo<ChipFacet>(() => ({ id: 'status', label: 'Status', value: status, options: STATUS_OPTIONS, onChange: (v) => set('status', v) }), [status, set]);
   const toggles = useMemo<ToggleFacet[]>(() => [{ id: 'review', label: REVIEW_LABEL, value: review === '1', onChange: (on) => set('review', on ? '1' : '') }], [review, set]);
   const open = useCallback((id: string) => navigate(editorPath(id)), [navigate]);
@@ -163,7 +163,7 @@ export default function GuideList() {
   }
   const more: MenuItem[] = [
     { key: 'tags', label: 'Tags', icon: <Tags className="h-4 w-4" aria-hidden="true" />, onSelect: () => navigate('/admin/blogs/tags') },
-    { key: 'misses', label: 'Searches that found nothing', icon: <SearchX className="h-4 w-4" aria-hidden="true" />, onSelect: () => navigate('/admin/blogs/search-misses') },
+    { key: 'misses', label: 'No-result searches', icon: <SearchX className="h-4 w-4" aria-hidden="true" />, onSelect: () => navigate('/admin/blogs/search-misses') },
     ...(groups ? [{ key: 'groups', label: 'Staff groups', hint: 'The groups that choose readers', icon: <UsersRound className="h-4 w-4" aria-hidden="true" />, onSelect: () => navigate('/admin/staff-groups') }] : []),
   ];
   return (
@@ -181,7 +181,7 @@ export default function GuideList() {
                 </Link>
                 {/* 0.2.0 part 5-20b: what readers searched for and did not find */}
                 <Link to="/admin/blogs/search-misses" className={SECONDARY_LINK}>
-                  <SearchX className="h-4 w-4" aria-hidden="true" /> Searches that found nothing
+                  <SearchX className="h-4 w-4" aria-hidden="true" /> No-result searches
                 </Link>
                 {/* 0.2.0: the groups that choose readers are auth's staff groups, managed in Staff groups */}
                 {groups && (

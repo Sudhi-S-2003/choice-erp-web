@@ -17,6 +17,7 @@ import { SearchFilterBar, type DateFacet, type FilterFacet } from '../../compone
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { oneOf, range, useListFilters } from '../../hooks/useListFilters';
 import { Button, PageHeader, Pagination, ResultsRegion } from '../../components/ui';
+import { ErrorRef } from '../../components/messages';
 import { useMyNotifications, useNotificationActions, useNotificationScope, useUnreadCount } from '../../hooks/useNotifications';
 import { listCount } from '../../lib/format';
 import { businessToday } from '../../lib/time';
@@ -154,6 +155,7 @@ export default function NotificationsPage() {
                 <button type="button" onClick={() => void list.refetch()} className="font-semibold text-brand-700 hover:underline">
                   Try again
                 </button>
+                <ErrorRef error={list.error} />
               </div>
             ) : rows.length === 0 ? (
               <FilteredEmpty

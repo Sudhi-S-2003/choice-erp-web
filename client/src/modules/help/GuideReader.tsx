@@ -16,7 +16,7 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { ArticleBody } from '../../components/ArticleBody';
 import { guideFromOf } from '../../components/GuideLink';
 import { LoadMore } from '../../components/LoadMore';
-import { LoadFailed } from '../../components/messages';
+import { ErrorRef, LoadFailed } from '../../components/messages';
 import { Button, EmptyState, SkeletonForm } from '../../components/ui';
 import { keepLoading, loadedSections, pagesOfRevision, revisionMixed, sectionAnchors, sectionHeight } from '../../domain/guideSections';
 import { useActor } from '../../hooks/useActor';
@@ -277,6 +277,7 @@ function Sections({ slug, revisionId, outline, totalLength, publicImages, childr
                   <Button size="sm" variant="secondary" onClick={() => void pages.fetchNextPage()}>
                     <RotateCcw className="h-4 w-4" aria-hidden="true" /> Retry
                   </Button>
+                  <ErrorRef error={pages.error} />
                 </div>
               ) : saving && !wanted && !printing ? (
                 <LoadMore hasNextPage={more} isFetchingNextPage={pages.isFetchingNextPage} isFetchNextPageError={pages.isFetchNextPageError} error={pages.error} fetchNextPage={pages.fetchNextPage} shown={shown.length} noun={['section', 'sections']} />

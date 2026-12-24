@@ -204,9 +204,12 @@ function TallySeriesRow({ row }: { row: NumberingRow }) {
         <p className="mt-0.5 text-xs text-slate-500">
           Last number in Tally: <span className="font-mono text-slate-800">{lastInTallyText(row)}</span>
         </p>
-        <p className="mt-0.5 text-xs text-slate-500">
-          Last used in the app: <span className="font-mono">{row.lastUsed ?? 'none this year'}</span>
-        </p>
+        {/* Tally's own number above is the last one; the app's figure counts only the numbers it gave itself */}
+        {row.numberedBy !== 'TALLY' && (
+          <p className="mt-0.5 text-xs text-slate-500">
+            Last used in the app: <span className="font-mono">{row.lastUsed ?? 'none this year'}</span>
+          </p>
+        )}
         <p className="mt-1 text-xs text-slate-600">{owner.note}</p>
       </div>
       <div className="text-xs text-slate-500 sm:text-right">Not set here</div>

@@ -12,7 +12,7 @@ import { batchLabel } from '../../domain/inventory';
 import { useItemLookup } from '../../hooks/useScreens010';
 import { formatINR, formatQty } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
-import { formatBusinessDate } from '../../lib/time';
+import { expiryDay } from '../../lib/time';
 
 export function CodeLookup({ large, className }: { large?: boolean; className?: string }) {
   const [typed, setTyped] = useState('');
@@ -114,7 +114,7 @@ function LookupResult({ item }: { item: ApiItemLookup }) {
                   </TD>
                   <TD className="break-words text-xs">{[b.godown ? shortGodown(b.godown.name) : null, b.bin?.code].filter(Boolean).join(' · ') || '—'}</TD>
                   <TD nowrap className={cx('text-xs', b.daysToExpiry != null && b.daysToExpiry <= 30 ? 'font-semibold text-amber-800' : 'text-slate-600')}>
-                    {b.expiryDate ? formatBusinessDate(b.expiryDate) : '—'}
+                    {expiryDay(b.expiryDate)}
                   </TD>
                   <TD numeric className="font-semibold">
                     {formatQty(b.available, precision)}

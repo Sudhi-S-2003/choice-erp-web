@@ -23,6 +23,8 @@ let installed = false;
 /** How a key press is written in the catalogue: `Alt+G`, `Ctrl+F8`, `Shift+Enter`, `Esc`, `Down`, `?`. */
 export function comboOf(e: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>): string | null {
   const { key, code } = e;
+  // The browser's autofill sends a keydown with no key at all (26 Dec 2026)
+  if (!key) return null;
   if (key === 'Control' || key === 'Alt' || key === 'Shift' || key === 'Meta' || key === 'AltGraph') return null;
   let name: string;
   let shiftCounts = true;

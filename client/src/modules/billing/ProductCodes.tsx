@@ -20,7 +20,6 @@ import { Pagination } from '../../components/Pagination';
 import { useAction } from '../../hooks/useApi';
 import { useItemMasterPage } from '../../hooks/useItemMaster';
 import { invalidateLive } from '../../hooks/liveCache';
-import { useSettled } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
 import { toast } from '../../store/toast';
 import { useActor } from '../../hooks/useActor';
@@ -114,7 +113,7 @@ export default function ProductCodes() {
   // One page of the catalogue at a time, searched on the server (name, SKU, brand, HSN or the code itself)
   const f = useListFilters({ q: text() });
   const search = f.values.q;
-  const settled = useSettled(search.trim());
+  const settled = search.trim();
   const pages = usePageState(settled);
   const { data, isLoading, isFetching, error, refetch } = useItemMasterPage({ page: pages.page, limit: pages.pageSize, search: settled, showDormant: false });
   const items = data?.rows ?? NO_ITEMS;

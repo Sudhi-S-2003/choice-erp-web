@@ -926,6 +926,8 @@ export interface Settings {
   /** A4: the Tally ledgers cash vouchers post to (CASH IN HAND - OFFICE; Payment to CASH TAKEN BY MD). */
   officeCashLedger: string;
   mdCashLedger: string;
+  /** 0.3.0 E11: calls to the government portals a day, at which new documents wait for the next (1500). */
+  gstCallLimit: number;
   /**
    * Whether the price rules above came from the order service. False for a reader without pricing:view, or when that read
    * failed: the six price fields then hold the service's defaults for display only, and the rules form never saves them.

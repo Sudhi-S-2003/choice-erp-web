@@ -1,5 +1,5 @@
 // The first Tab stop of every screen: "Skip to main content", hidden until it has keyboard focus. Enter moves focus to the
-// screen's content (`<main id="main" tabIndex={-1}>` in real/AppShell.tsx and layouts/Layouts.tsx), past the top bar and
+// screen's content (`<main id="main" tabIndex={-1}>` in layouts/DesktopFrame.tsx and layouts/Layouts.tsx), past the top bar and
 // the menus, without changing the address.
 export function SkipLink() {
   return (

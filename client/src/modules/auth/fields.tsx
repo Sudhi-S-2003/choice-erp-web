@@ -97,6 +97,8 @@ export function PasswordField({ label, value, onChange, hint, invalid, autoCompl
           onBlur={() => setCapsLock(false)}
           autoComplete={autoComplete}
           autoFocus={autoFocus}
+          // A dialog places the first focus itself (components/Dialog.tsx)
+          data-autofocus={autoFocus ? '' : undefined}
           disabled={disabled}
           spellCheck={false}
           aria-invalid={invalid || undefined}

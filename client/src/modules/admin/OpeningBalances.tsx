@@ -137,7 +137,7 @@ function OpeningScreen() {
           {KINDS.map((k) => (
             <div key={k} className="rounded-xl bg-slate-50 p-3 ring-1 ring-inset ring-slate-200">
               <div className="text-label-sm font-semibold uppercase tracking-wider text-slate-500">{OPENING_KIND_LABEL[k]}</div>
-              <div className="mt-1 text-sm font-semibold text-slate-900">{status?.counts[k].entries ?? 0} entries</div>
+              <div className="mt-1 text-sm font-semibold text-slate-900">{countOf(status?.counts[k].entries ?? 0, 'entry', 'entries')}</div>
               <div className="text-xs text-slate-600 tabular-nums">{status ? money(status.counts[k].total) : '—'}</div>
               {!locked && status?.goLive.find((g) => g.kind === k)?.goLiveAt && (
                 <Badge tone="slate" className="mt-1">

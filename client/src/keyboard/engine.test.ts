@@ -12,6 +12,10 @@ const press = (k: FakeKey) => {
 afterEach(() => _resetForTests());
 
 describe('comboOf', () => {
+  it('is nothing for the keydown a browser sends when it fills in a password: it has no key', () => {
+    expect(comboOf({ ctrlKey: false } as KeyboardEvent)).toBeNull();
+  });
+
   it('matches letters on the physical key, so any layout works', () => {
     expect(comboOf({ key: 'g', code: 'KeyG', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false })).toBe('Alt+G');
     expect(comboOf({ key: 'п', code: 'KeyG', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false })).toBe('Alt+G');

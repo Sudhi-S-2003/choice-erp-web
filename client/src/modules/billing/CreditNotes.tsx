@@ -41,7 +41,8 @@ import { creditNoteReview, setOffReview } from './finalReviews';
 import { toast } from '../../store/toast';
 import type { CreditNoteKind, CreditNoteReason, CreditNoteStatus } from '../../types';
 import { DocumentButton } from '../../components/DocumentButton';
-import { DocumentPdfView } from '../../components/DocumentPdfView';
+import { DocumentCopies } from '../../components/DocumentPdfView';
+import { AMONG_OTHERS } from '../../components/preview';
 import { creditNoteChoices, officeCashVoucherDoc } from '../../lib/documentRefs';
 import { TallyChip } from '../../components/TallyChip';
 import { TALLY_STANDINGS, tallyFacet } from '../../components/tallyFilter';
@@ -262,10 +263,10 @@ function CreditNoteModal({ note: n, onClose }: { note: CreditNoteView | null; on
               ))}
           </section>
         )}
-        {/* An issued note is compliance's one PDF (0.2.0 D2-48); one not issued yet has no document, only its lines */}
+        {/* An issued note is compliance's one PDF (0.2.0 D2-48), both copies or one (the original for the recipient, the duplicate for the supplier); one not issued yet has no document, only its lines */}
         {/* 0.2.0 step 4-5: an issued note waits for its number from Tally before it is printed (409 NUMBER_PENDING) */}
         {isIssuedNote(n) && !hasNumber(n.cnNo) && actor.can(DESK_ACCESS.taxInvoicePdf) && <Notice tone="neutral">{printWaitsText({ no: n.cnNo, origin: n.origin })}</Notice>}
-        {hasNumber(n.cnNo) && actor.can(DESK_ACCESS.taxInvoicePdf) ? <CreditNotePdf id={n.id} cnNo={n.cnNo} /> : <CreditNoteLines note={n} />}
+        {hasNumber(n.cnNo) && actor.can(DESK_ACCESS.taxInvoicePdf) ? <DocumentCopies choices={creditNoteChoices(n.id)} title={`Credit note ${n.cnNo}`} height={AMONG_OTHERS} /> : <CreditNoteLines note={n} />}
       </div>
     </Modal>
   );
@@ -276,21 +277,9 @@ function CreditNoteModal({ note: n, onClose }: { note: CreditNoteView | null; on
 const isIssuedNote = (n: Pick<CreditNoteView, 'status'>) => n.status === 'ISSUED' || n.status === 'REVERSED';
 
 /** A note's number: the number; "Not issued" before approval; the amber chip while an issued note waits for Tally's number. */
-function CreditNoteNo({ note: n, short }: { note: Pick<CreditNoteView, 'cnNo' | 'status' | 'origin' | 'kindLabel'>; short?: boolean }) {
-  if (hasNumber(n.cnNo) || isIssuedNote(n)) return <DocNo no={n.cnNo} origin={n.origin} short={short} />;
+function CreditNoteNo({ note: n, short }: { note: Pick<CreditNoteView, 'id' | 'cnNo' | 'status' | 'origin' | 'kindLabel'>; short?: boolean }) {
+  if (hasNumber(n.cnNo) || isIssuedNote(n)) return <DocNo no={n.cnNo} origin={n.origin} tally={{ kind: 'CREDIT_NOTE', docId: n.id }} short={short} />;
   return <span>{short ? 'Not issued' : `${n.kindLabel}, not issued`}</span>;
-}
-/** The issued note's PDF, both copies or one (the original for the recipient, the duplicate for the supplier). */
-function CreditNotePdf({ id, cnNo }: { id: string; cnNo: string }) {
-  const [copy, setCopy] = useState('0');
-  const choices = creditNoteChoices(id);
-  const picked = choices[Number(copy)] ?? choices[0];
-  return (
-    <div className="space-y-3">
-      <Segmented ariaLabel="Copy" value={copy} options={choices.map((c, i) => ({ value: String(i), label: c.label }))} onChange={setCopy} />
-      <DocumentPdfView doc={picked.doc} title={`Credit note ${cnNo}, ${picked.label}`} height="60vh" />
-    </div>
-  );
 }
 
 export default function CreditNotes() {
@@ -438,7 +427,7 @@ export default function CreditNotes() {
         <PageLoadingIndicator active={refreshing} />
         <TableScroll label="Credit notes" stickyFirst floatingHeader className="card">
           {/* The columns keep their widths whatever the status filter or the page brings; the customer takes the rest */}
-          <Table className={cx(CREDIT_NOTE_COLUMNS.min, 'tabular-nums')}>
+          <Table className={cx(CREDIT_NOTE_COLUMNS.min, 'tabular-nums')} flexMin={CREDIT_NOTE_COLUMNS.flexMin}>
             <THead tint="cash">
               <TH width={CREDIT_NOTE_COLUMNS.widths.note}>Credit note</TH>
               <TH width={CREDIT_NOTE_COLUMNS.widths.date} sort={dateSort} onSort={() => list.onSort('createdAt')}>
@@ -657,7 +646,7 @@ export function NewCreditNote() {
         ) : invoice ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-sm">
             <span>
-              <b><DocNo no={invoice.invoiceNo} short /></b> · {invoice.customer.name} · {formatINR(invoice.grandTotal)}
+              <b><DocNo no={invoice.invoiceNo} tally={{ kind: 'SALES', docId: invoice.id }} short /></b> · {invoice.customer.name} · {formatINR(invoice.grandTotal)}
               <span className="ml-1 text-xs text-slate-500">{invoice.openOnBill > 0 ? `${formatINR(invoice.openOnBill)} open on the bill` : 'nothing open on the bill: the credit goes on account'}</span>
             </span>
             <button
@@ -724,7 +713,7 @@ export function NewCreditNote() {
                   className={cx('flex min-h-[44px] cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm', i === active ? 'bg-brand-50 text-brand-900' : 'hover:bg-brand-50/40')}
                 >
                   <span>
-                    <b><DocNo no={o.invoiceNo} short /></b> · {o.customer.name}
+                    <b><DocNo no={o.invoiceNo} tally={{ kind: 'SALES', docId: o.id }} short /></b> · {o.customer.name}
                   </span>
                   <span className="text-xs tabular-nums text-slate-500">
                     {formatInstant(o.invoicedAt)} · {formatINR(o.grandTotal)}

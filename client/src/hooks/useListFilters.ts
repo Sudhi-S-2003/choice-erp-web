@@ -8,7 +8,7 @@
 //   f.clear()              // every filter of this list off (other params, such as a report id, are kept)
 //   f.active               // how many filters are on (the search included): for "Clear filters" and the count line
 //
-// Text is written as typed (the screen settles it before asking the service, as before); an empty value removes its key.
+// The bar's search box writes its text once typing pauses, so a screen asks the service with it as it is; an empty value removes its key.
 import { useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { DateRange } from '../components/DateRangeField';

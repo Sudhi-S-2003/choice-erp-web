@@ -3,18 +3,16 @@
 // ("last week", the exact day on hover and on keyboard focus; "Not released yet" before the tag), a Latest badge on the newest, a
 // Your version marker on the one this book's Tally PC runs, Required or Optional, and what changed in plain lines. Only versions:
 // never a file, a download, a checksum or a link (the owner sends the connector's files to the client by a safe route of his own).
-// The list is tally-sync's CONNECTOR_VERSIONS, a small fixed list from code that GET /tally/connector/versions answers whole and
-// newest first: no server paging; the newest five show first, then "Show all versions". Part 5-8b's guide names "Versions",
-// "Latest", "Your version", "Required" and "Optional": keep these words.
+// The list is tally-sync's CONNECTOR_VERSIONS, which GET /tally/connector/versions searches, filters and answers a page at a time
+// (0.3.0). Part 5-8b's guide names "Versions", "Latest", "Your version", "Required" and "Optional": keep these words.
 import { History } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useId, type ReactNode } from 'react';
 import type { ApiConnectorRelease } from '../../../api/tallyAdmin';
-import { Badge, Button, EmptyState } from '../../../components/ui';
+import { FilteredEmpty } from '../../../components/FilteredEmpty';
+import { Badge, EmptyState } from '../../../components/ui';
 import { Tooltip } from '../../../components/Tooltip';
 import { businessToday, daysBetween, formatDayLong } from '../../../lib/time';
 
-/** How many versions show before "Show all versions". */
-export const VERSIONS_SHOWN = 5;
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
@@ -34,27 +32,27 @@ export function relativeDay(iso: string, today: string): string {
   return `${Math.floor(d / 365)} years ago`;
 }
 
-/** How many rows show at first: the newest five, and always down to your version when it is older than those. */
-export function firstShown(versions: Pick<ApiConnectorRelease, 'version'>[], yours: string | null | undefined): number {
-  const mine = yours ? versions.findIndex((r) => r.version === yours) : -1;
-  return Math.max(VERSIONS_SHOWN, mine + 1);
-}
 
 export interface ConnectorVersionHistoryProps {
-  /** Newest first, as the service sends them. */
+  /** One page, newest first, as the service sends them. */
   versions: ApiConnectorRelease[];
+  /** The newest version that is out. */
+  latest: string;
+  /** How many are newer than yours, whatever is searched. */
+  newer: number;
+  /** The search and filter above the list, and the page bar below it. */
+  filters?: ReactNode;
+  pager?: ReactNode;
+  filtered?: boolean;
+  onClear?: () => void;
   /** The version this book's paired connector runs, when it has said hello. */
   yours?: string | null;
   /** The business day the relative dates are counted from (the business zone's today). */
   today?: string;
 }
 
-export function ConnectorVersionHistory({ versions, yours, today = businessToday() }: ConnectorVersionHistoryProps) {
+export function ConnectorVersionHistory({ versions, yours, latest, newer, filters, pager, filtered = false, onClear, today = businessToday() }: ConnectorVersionHistoryProps) {
   const id = useId();
-  const [all, setAll] = useState(false);
-  const shownFirst = firstShown(versions, yours);
-  const shown = all ? versions : versions.slice(0, shownFirst);
-  const newer = versions.filter((r) => r.newerThanYours).length;
   return (
     <section aria-labelledby={`${id}-title`}>
       <h3 id={`${id}-title`} className="text-base font-semibold text-slate-900">
@@ -67,20 +65,19 @@ export function ConnectorVersionHistory({ versions, yours, today = businessToday
           What changed since your version: {plural(newer, 'newer version')} above the one marked Your version.
         </p>
       )}
-      {versions.length === 0 ? (
+      {filters && <div className="mt-3">{filters}</div>}
+      {versions.length === 0 && filtered ? (
+        <FilteredEmpty compact filtered noun="versions" onClear={() => onClear?.()} empty={{ title: 'No versions listed yet' }} />
+      ) : versions.length === 0 ? (
         <EmptyState compact icon={History} title="No versions listed yet" hint="The connector's versions appear here with the next Choice release." />
       ) : (
         <>
           <ol id={`${id}-list`} aria-label="Connector versions, newest first" className="mt-3 divide-y divide-slate-200 border-y border-slate-200">
-            {shown.map((r, i) => (
-              <VersionRow key={r.version} r={r} latest={i === 0} mine={!!yours && r.version === yours} today={today} />
+            {versions.map((r) => (
+              <VersionRow key={r.version} r={r} latest={r.version === latest} mine={!!yours && r.version === yours} today={today} />
             ))}
           </ol>
-          {versions.length > shownFirst && (
-            <Button className="mt-3" size="sm" variant="secondary" offline="ok" aria-expanded={all} aria-controls={`${id}-list`} onClick={() => setAll((x) => !x)}>
-              {all ? 'Show the newest only' : `Show all versions (${versions.length})`}
-            </Button>
-          )}
+          {pager}
         </>
       )}
     </section>

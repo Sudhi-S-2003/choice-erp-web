@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { setConfigForTests } from '../config';
 import { configureClient, download, request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { ApiError } from './errors';
+import { ApiError, errorFromResponse } from './errors';
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
@@ -203,5 +203,20 @@ describe('reading the answer', () => {
   it('a well-formed empty page (what staging answers for both books) passes', async () => {
     fetchMock.mockResolvedValueOnce(ok({ items: [], pagination: { totalItems: 0, totalPages: 1, currentPage: 1, limit: 1, hasNextPage: false, hasPrevPage: false, totalCapped: false }, nextCursor: null }));
     await expect(request(ENDPOINTS.inventory.batches, { query: { estimated: true, limit: 1 }, schema: Page })).resolves.toEqual({ items: [], pagination: { totalItems: 0 } });
+  });
+});
+
+describe('a "not found" answer', () => {
+  const said = (message: string) => errorFromResponse(404, { success: false, error: { code: 'TRIP_NOT_FOUND', message, details: null } }, new Headers()).message;
+
+  it('never shows the long id', () => {
+    const id = '01a2b269-31d9-7e52-beaa-04ee425734a3';
+    expect(said(`Trip ${id} does not exist`)).toBe("This trip could not be found. It may have been removed, or be another company's.");
+    expect(said(`e-Way Bill ${id} not found`)).toBe("This e-Way Bill could not be found. It may have been removed, or be another company's.");
+    expect(said(`Godown ${id} not found in FS`)).toContain('This godown could not be found.');
+  });
+
+  it("keeps the service's own sentence otherwise", () => {
+    for (const s of ['No such photo', 'Item CTL-101 not found', 'TRIP-2026-0003 is assigned to another driver.']) expect(said(s)).toBe(s);
   });
 });

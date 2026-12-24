@@ -84,6 +84,14 @@ describe('analytics', () => {
     expect(d.marginViews?.ITEM[0].costNote).toBe('No cost');
   });
 
+  it('reads the days never closed, the batches without expiry and the levels, and an answer without them', () => {
+    const old = toDashboardView(dashboard(true));
+    expect([old.cash.unclosedDays, old.godowns[0].noExpiryBatches, old.reorderLevelsSet]).toEqual([[], 0, null]);
+    const d = dashboard(true);
+    const now = toDashboardView({ ...d, reorderLevelsSet: false, godowns: [{ ...d.godowns[0], noExpiryBatches: 9 }], cash: { ...d.cash, unclosedDays: [{ date: '2026-11-13', cash: 765 }] } });
+    expect([now.cash.unclosedDays, now.godowns[0].noExpiryBatches, now.reorderLevelsSet]).toEqual([[{ date: '2026-11-13', cash: 765 }], 9, false]);
+  });
+
   it('asks the dashboard for the period of the open book', async () => {
     answer(dashboard(true));
     await getDashboard('TODAY');

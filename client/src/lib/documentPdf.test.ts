@@ -14,6 +14,16 @@ describe('a printed document on the web is the server PDF (0.2.0 D2-48)', () => 
     expect((await store.get('u1', 'receipt:r1'))?.fileName).toBe('receipt-RCT-1.pdf');
   });
 
+  it('an e-Invoice or e-Way Bill that is our own print says why; the government PDF, and a reason not known here, say nothing', async () => {
+    const store = createPdfStore(memoryBackend());
+    const noteOf = async (reason?: string) =>
+      (await loadDocumentPdf(ref, 'u1', { fetch: async () => ({ blob: pdfBlob(), fileName: 'e.pdf', headers: new Headers(reason ? { 'X-Own-Print': reason } : {}) }), store })).note;
+    expect(await noteOf('TEST')).toMatch(/test document/);
+    expect(await noteOf('LIMIT')).toMatch(/today's limit/);
+    expect(await noteOf('UNAVAILABLE')).toMatch(/Try again in a minute/);
+    expect([await noteOf(), await noteOf('NEW_REASON')]).toEqual([null, null]);
+  });
+
   it('offline: the kept copy is printed; with none kept, a plain message says it needs a connection the first time', async () => {
     const store = createPdfStore(memoryBackend());
     const offline = async () => {

@@ -1,4 +1,5 @@
 // One error type for every refusal the API (or the network) gives. Screens read `code` and show `message`.
+import { lowerFirst } from '../lib/format';
 
 export interface ApiErrorInit {
   status: number;
@@ -78,6 +79,14 @@ export function papersPendingText(message: string, details: unknown): string {
   return PAPERS_TAIL.test(message) ? message.replace(PAPERS_TAIL, tail) : `${message} ${tail.charAt(0).toUpperCase()}${tail.slice(1)}`;
 }
 
+const NOT_FOUND_ID = /^(.+?) [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12} (?:does not exist|not found)(?: in [A-Z]+)?\.?$/i;
+
+/** "Trip 01a2b269-… does not exist" without the long id, which tells a person nothing. */
+export function notFoundText(message: string): string {
+  const what = NOT_FOUND_ID.exec(message)?.[1];
+  return what ? `This ${lowerFirst(what)} could not be found. It may have been removed, or be another company's.` : message;
+}
+
 /**
  * Builds an ApiError from a failed answer. The envelope is `{ success: false, error: { code, message, details }, requestId }`;
  * anything else (a proxy's HTML page, an empty body) still gives a usable error.
@@ -100,7 +109,7 @@ export function errorFromResponse(status: number, body: unknown, headers: Header
           ? UNREACHABLE_MESSAGE
           : `The server refused this (${status}).`);
   const details = err?.details ?? null;
-  const words = code === 'PAPERS_PENDING' ? papersPendingText(message, details) : message;
+  const words = code === 'PAPERS_PENDING' ? papersPendingText(message, details) : notFoundText(message);
   const fromDetails =
     typeof details === 'object' && details !== null && typeof (details as { retryAfterSeconds?: unknown }).retryAfterSeconds === 'number'
       ? (details as { retryAfterSeconds: number }).retryAfterSeconds

@@ -11,6 +11,7 @@ import type { CreditNotePreview, CreditNoteView, InvoiceForCredit } from '../dom
 import type { OfficeCashOverview, OfficeCashRow, PettyView } from '../domain/officeCash';
 import type { CreditCheck } from '../domain/orders';
 import type { LineCheck, PriceCheck } from '../domain/pricing';
+import { auditDetail, systemActor } from '../domain/auditWords';
 import { tallyFieldsOf } from '../domain/tallyRequest';
 import type { ClaimTagView, CustomerView, ItemView, OrderAllowanceView, OrderLineView, OrderView, ReceiptView } from '../domain/views';
 import type {
@@ -72,7 +73,7 @@ export interface OrderLookups {
 }
 
 const userStub = (id: string | null | undefined, lookups: OrderLookups, fullName?: string): User | null =>
-  id ? (lookups.users?.get(id) ?? { id, username: id, fullName: fullName ?? id, roles: [] as UserRole[], phone: '' }) : null;
+  id ? (lookups.users?.get(id) ?? { id, username: id, fullName: fullName ?? systemActor(id) ?? id, roles: [] as UserRole[], phone: '' }) : null;
 
 /**
  * 0.2.0 C2: the customer a receipt or credit note prints: what the document froze when it was made (the service keeps it),
@@ -283,7 +284,7 @@ export function toOrderView(o: ApiOrder | ApiOrderDetail, lookups: OrderLookups 
     podPhotoUrl: o.podPhotoUrl ?? null,
     podReceiverName: o.podReceiverName ?? null,
     podNotes: o.podNotes ?? null,
-    podGeo: null,
+    podGeo: o.podGeo ?? null,
     deliveredByDriverId: o.deliveredByDriverId ?? null,
     deliveredAt: o.deliveredAt ?? null,
     discrepancyNote: o.discrepancyNote ?? null,
@@ -456,12 +457,19 @@ export function toPriceCheck(c: ApiPriceCheck): PriceCheck {
 /** The credit check that came back with a submitted order. */
 export const toCreditCheck = (c: ApiCreditCheck): CreditCheck => ({ ...c });
 
+/** The service's reason for a limit of 0: the panel says so itself for a cash or UPI order. */
+const NO_FACILITY = 'No credit facility on this account';
+
+/** A block as a cash or UPI order sees it: a warning when there is something to collect or to look at, else nothing. */
+const paidNowStage = (s: ApiCustomerCreditCheck['standing']) => (s.stage !== 'BLOCK' ? s.stage : s.limit > 0 || s.overdueAmount > 0 ? 'WARN' : 'GOOD');
+
 /**
  * GET /customers/:id/credit-check's standing as the credit panel reads it. The route always assesses as a credit order;
  * `onCredit` false (a cash or UPI order) makes it not apply, as the order service does: those never block.
  */
 export const toCreditAssessment = (c: ApiCustomerCreditCheck, onCredit: boolean): CreditAssessment => ({
   ...c.standing,
+  ...(!onCredit && { stage: paidNowStage(c.standing), reasons: c.standing.reasons.filter((r) => r !== NO_FACILITY) }),
   applies: onCredit && c.standing.applies,
   bills: c.standing.bills.map((b) => ({ ...b, ref: b.ref ?? null, customerId: c.customerId, orderId: b.orderId ?? null })),
 });
@@ -524,7 +532,7 @@ export function toOverview(o: ApiOverview, lookups: OrderLookups = {}) {
       userId: e.userId,
       orderId: e.orderId,
       action: e.action,
-      detail: e.detail,
+      detail: auditDetail(e.detail),
       status: e.toStatus as OrderStatus,
       user: auditUser(e.user, e.userId, lookups),
       orderNo: e.orderNo as string | null,
@@ -539,7 +547,7 @@ export const toAuditEvent = (e: ApiAuditEntry, orderId: string, lookups: OrderLo
   userId: e.actorId,
   orderId,
   action: e.action,
-  detail: e.detail,
+  detail: auditDetail(e.detail),
   status: e.toStatus as OrderStatus,
   user: auditUser(e.user, e.actorId, lookups),
 });
@@ -651,6 +659,7 @@ export function toCounterDay(d: ApiCounterDay, lookups: OrderLookups = {}): Coun
     officeCash: d.officeCash,
     pettyToday: d.pettyToday.map((p) => ({ ...p, ref: p.ref ?? null })),
     history: d.history.map(closing),
+    unclosedDays: d.unclosedDays ?? [],
   };
 }
 

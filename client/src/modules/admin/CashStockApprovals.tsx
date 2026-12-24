@@ -174,7 +174,7 @@ export default function CashStockApprovals() {
                         approving={pendingFor(approveNote, n.id)}
                         rejecting={pendingFor(rejectNote, n.id)}
                         locked={approveNote.isPending || rejectNote.isPending}
-                        approveHint={n.refundCash ? 'It takes its number and IRN, and the cash goes back from office cash.' : 'It takes its number and IRN, and the credit reaches the customer.'}
+                        approveHint={`It takes its number${n.customer.gstin ? ' and IRN' : ''}, and ${n.refundCash ? 'the cash goes back from office cash' : 'the credit reaches the customer'}.`}
                         rejectHint="No number, no credit and no stock movement."
                         review={creditNoteApprovalReview({ customer: n.customer.name, kindLabel: n.kindLabel, invoiceNo: n.invoiceNo, total: n.total, refundCash: Boolean(n.refundCash) })}
                         onApprove={(note) => approveNote.mutate({ id: n.id, note }, { onSuccess: (r) => toast.success(r.cnNo ? `Credit note ${r.cnNo} issued to ${n.customer.name}.` : `Credit note for ${n.customer.name} approved; its number comes from Tally.`) })}

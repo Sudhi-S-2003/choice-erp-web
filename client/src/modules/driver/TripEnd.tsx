@@ -7,7 +7,7 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useYards } from '../../hooks/useApi';
 import { round2 } from '../../lib/calc';
-import { countOf, formatINR, formatKm } from '../../lib/format';
+import { andList, countOf, formatINR, formatKm } from '../../lib/format';
 import { MobileSheet } from '../../layouts/Layouts';
 import type { DeliverInput } from '../../domain/schemas';
 import { confirmFinal } from '../../store/confirm';
@@ -211,7 +211,7 @@ export default function TripEnd() {
               </div>
               <Button
                 size="xl"
-                className="w-full bg-teal-600 shadow-teal-600/20 hover:bg-teal-700 disabled:bg-teal-300"
+                className="w-full bg-teal-600 shadow-teal-600/20 hover:bg-teal-700"
                 disabled={odo === '' || !!odoError || !yardId}
                 busy={close.isPending}
                 busyLabel="Closing the trip…"
@@ -219,6 +219,7 @@ export default function TripEnd() {
               >
                 <Flag className="h-5 w-5" /> Close trip & submit run-sheet
               </Button>
+              {(odo === '' || !yardId) && <p className="text-center text-xs text-slate-600">To close: {andList([odo === '' && 'enter the odometer reading', !yardId && 'choose the yard'])}.</p>}
             </section>
           )}
         </div>

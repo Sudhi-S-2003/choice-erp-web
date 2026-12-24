@@ -42,6 +42,7 @@ import { useSession } from '../../auth/session';
 import { nearExpiryTarget } from '../../desks/nearExpiryRoute';
 import { formatINR, formatINRCompact, formatKm, formatMinutes, formatQty } from '../../lib/format';
 import { businessToday, dayPart, formatBusinessDate, formatInstant } from '../../lib/time';
+import type { UnclosedDay } from '../../domain/counter';
 import type { DashboardPeriod } from '../../domain/dashboard';
 import type { MarginBy } from '../../domain/pricing';
 import { batchLabel, DISCREPANCY_LABELS } from '../../domain/inventory';
@@ -50,7 +51,7 @@ import type { CustomerType, OrderStatus } from '../../types';
 import { BUCKET_STYLE, CUSTOMER_TYPE_LABEL } from '../billing/Customers';
 import { DAMAGE_CATEGORIES } from '../inventory/DamageLogger';
 import { HBar, Legend, StackedColumns, type Series } from './charts';
-import { lowStockTitle } from './dashboardWords';
+import { lowStockTitle, noExpiryNote, nothingLow, overdueSub } from './dashboardWords';
 import { useNotYetInTally } from '../../hooks/useApi';
 import { Link } from 'react-router-dom';
 import { TallyFreshness } from '../../components/TallyFreshness';
@@ -183,6 +184,7 @@ export default function Dashboard() {
   const off = (...keys: CardKey[]) => missingWords(d.cards, ...keys);
   const fig = (key: CardKey, shown: string) => (off(key) ? '—' : shown);
   const subOf = (key: CardKey, shown: string) => (off(key) ? 'Not available right now' : shown);
+  const noExpiry = noExpiryNote(d.godowns.reduce((sum, g) => sum + g.noExpiryBatches, 0));
   const salesAsOf = d.cards.sales?.state === 'OK' && d.cards.sales.cached ? d.cards.sales.asOf : null;
   const typeMax = Math.max(...d.typeSplit.map((t) => t.total));
   const ageMax = Math.max(...d.ageing.map((a) => a.amount));
@@ -245,7 +247,7 @@ export default function Dashboard() {
         <KpiTile icon={<Wallet className="h-5 w-5" />} accent="emerald" label="Collected today" value={fig('collections', formatINR(k.collectionsToday))} sub={subOf('collections', `${countOf(k.receiptsToday, 'receipt')} · all modes`)} onClick={go(DESK_ACCESS.receiptsView, `/billing/receipts?from=${d.today}`)} />
         <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="emerald" label="Collected month to date" value={fig('collections', formatINR(k.collectionsMtd))} sub={subOf('collections', 'Counter, delivery & old-bill receipts')} onClick={go(DESK_ACCESS.receiptsView, `/billing/receipts?from=${monthStart}`)} />
         <KpiTile icon={<Banknote className="h-5 w-5" />} accent="violet" label="Receivables" value={fig('receivables', formatINR(k.receivables))} sub={subOf('receivables', 'Bill-wise outstanding, all customers')} onClick={go(DESK_ACCESS.receivablesView, '/billing/customers')} />
-        <KpiTile icon={<ShieldAlert className="h-5 w-5" />} accent="rose" label="Overdue" value={fig('receivables', formatINR(k.overdue))} sub={subOf('receivables', `${countOf(k.overdueCustomers, 'customer')} past due date`)} onClick={go(DESK_ACCESS.receivablesView, '/billing/customers?overdue=1')} />
+        <KpiTile icon={<ShieldAlert className="h-5 w-5" />} accent="rose" label="Overdue" value={fig('receivables', formatINR(k.overdue))} sub={subOf('receivables', overdueSub(k))} onClick={go(DESK_ACCESS.receivablesView, '/billing/customers?overdue=1')} />
         <KpiTile
           icon={<Truck className="h-5 w-5" />}
           accent="teal"
@@ -492,11 +494,12 @@ export default function Dashboard() {
               </Drill>
             ))}
           </div>
+          {noExpiry && <p className="mt-3 text-xs text-slate-600">{noExpiry}</p>}
         </Card>
 
         <Card missing={off('lowStock')} title={off('lowStock') ? 'Low stock' : lowStockTitle(d.lowStock.length, d.lowStockCapped)} action={<DrillLink onClick={go(DESK_ACCESS.itemsView, '/admin/stock?filter=low')}>Reorder list</DrillLink>}>
           {d.lowStock.length === 0 ? (
-            <p className="text-sm text-slate-500">Every item is above its reorder level.</p>
+            <p className="text-sm text-slate-500">{nothingLow(d.reorderLevelsSet)}</p>
           ) : (
             <ul className="space-y-3">
               {d.lowStock.map((i) => (
@@ -526,7 +529,7 @@ export default function Dashboard() {
       </div>
 
       {/* 0.1.0 (A8): batches to push before they expire; the full list is the near-expiry page of the person's own desk */}
-      {d.pushThese && <PushTheseCard push={d.pushThese} />}
+      {d.pushThese && <PushTheseCard push={d.pushThese} note={noExpiry} />}
 
       {/* A4: returns, write-offs and adjustments, and where the cash is. The MD views; every manual stock document is listed. */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
@@ -576,6 +579,7 @@ export default function Dashboard() {
               </div>
             ))}
           </div>
+          {!off('drawer') && <UnclosedCash days={d.cash.unclosedDays} open={(date) => go(DESK_ACCESS.counterView, `/billing/counter?date=${date}`)} />}
           {off('officeCash') && <Missing words={off('officeCash')!} />}
           {!off('officeCash') && (
           <ul className="mt-3 divide-y divide-slate-100 text-sm tabular-nums">
@@ -594,7 +598,7 @@ export default function Dashboard() {
             ))}
           </ul>
           )}
-          <p className="mt-2 text-xs text-slate-500">{PERIOD_LABEL[period].charAt(0).toUpperCase() + PERIOD_LABEL[period].slice(1)}, except the four balances above, which are as of now. The change float stays outside the books.</p>
+          <p className="mt-2 text-xs text-slate-500">{PERIOD_LABEL[period].charAt(0).toUpperCase() + PERIOD_LABEL[period].slice(1)}, except the balances above, which are as of now. The change float stays outside the books.</p>
         </Card>
       </div>
       <Card missing={off('stockDocs')} title={`Stock adjustments & write-offs · ${PERIOD_LABEL[period]}`} action={<DrillLink onClick={go(DESK_ACCESS.reportStockDocs, `/reports?report=STOCK_DOCS&from=${d.from}&to=${d.today}`)}>Report</DrillLink>}>
@@ -822,6 +826,30 @@ export default function Dashboard() {
   );
 }
 
+/** Cash that came in on days the counter was never closed: in none of the balances beside it, so it is said here until it is counted. */
+function UnclosedCash({ days, open }: { days: UnclosedDay[]; open: (date: string) => (() => void) | undefined }) {
+  if (days.length === 0) return null;
+  return (
+    <div role="note" className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">
+      <p className="flex items-start gap-2">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>
+          <b className="tabular-nums">{formatINR(days.reduce((sum, x) => sum + x.cash, 0))}</b> from {countOf(days.length, 'day')} the counter was not closed. It is in none of these balances until billing closes {days.length === 1 ? 'that day' : 'those days'}.
+        </span>
+      </p>
+      <ul className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 pl-6 text-xs tabular-nums">
+        {days.map((x) => (
+          <li key={x.date}>
+            <Drill onClick={open(x.date)} className="text-left" hover="font-semibold hover:underline [@media(pointer:coarse)]:min-h-[44px]">
+              {formatBusinessDate(x.date)} · {formatINR(x.cash)}
+            </Drill>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** D: the fleet board in brief — each yard's vehicles, what is on the road, mismatches. */
 function FleetYardsCard({ mismatches, periodLabel, onOpen }: { mismatches: number | null; periodLabel: string; onOpen?: () => void }) {
   const { data: board } = useFleetBoard();
@@ -913,7 +941,7 @@ function MarginCard({
         </TableScroll>
       )}
       <p className="mt-2 text-xs text-slate-600">
-        Lowest margin first{live ? '; rows whose item has no cost come last, with no margin' : ''}. Cost = the last purchase rate in the book; GST, freight and the after-tax discount are left out. Only the
+        Lowest margin first{live ? '; rows whose item has no cost come last, with no margin' : ''}. Cost = each sold batch&apos;s own rate (from its receipt, until the supplier&apos;s bill sets it); GST, freight and the after-tax discount are left out. Only the
         supervisor, the MD and purchase see this.
       </p>
     </Card>
@@ -991,7 +1019,7 @@ export const NEAR_EXPIRY_LINK = '/near-expiry?stage=NEAR_EXPIRY';
  * is the neutral `/near-expiry?stage=NEAR_EXPIRY`, which opens billing's or the godown's list by the person's permissions
  * (desks/nearExpiryRoute.ts); it shows only when one of them is theirs.
  */
-export function PushTheseCard({ push }: { push: PushTheseView }) {
+export function PushTheseCard({ push, note }: { push: PushTheseView; note?: string }) {
   const navigate = useNavigate();
   const held = useSession((s) => s.permissions);
   const listed = nearExpiryTarget(held, 'NEAR_EXPIRY') !== null;
@@ -1003,7 +1031,7 @@ export function PushTheseCard({ push }: { push: PushTheseView }) {
       action={listed ? <DrillLink onClick={() => navigate(NEAR_EXPIRY_LINK)}>Near-expiry list</DrillLink> : undefined}
     >
       {push.total === 0 ? (
-        <p className="text-sm text-slate-500">No batch with free stock expires within {countOf(push.nearExpiryDays, 'day')}.</p>
+        <p className="text-sm text-slate-500">No batch with free stock expires within {countOf(push.nearExpiryDays, 'day')}. {note}</p>
       ) : (
         <>
           {push.value != null && (

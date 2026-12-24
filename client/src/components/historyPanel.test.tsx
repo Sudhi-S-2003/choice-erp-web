@@ -81,7 +81,7 @@ describe('a trail, open', () => {
     holding('customer:ledger_view');
     qc.setQueryData([LIVE, 'CTL', 'customer-history', 'c1'], pages([{ id: 'x', action: 'CUSTOMER_UPDATED', detail: 'Credit limit changed', reason: 'New terms', at: '2026-12-10T05:00:00.000Z' }], 'next'));
     const t = text(render(<HistoryPanel of={{ kind: 'customer', id: 'c1' }} defaultOpen />));
-    expect(t).toContain('Credit limit changed Reason: New terms');
+    expect(t).toContain('Credit limit changed · Reason: New terms');
     expect(t).toContain('Load more');
   });
 
@@ -108,7 +108,9 @@ describe('the words', () => {
     expect(actionWords('TRIP_RELEASED')).toBe('Trip released');
     expect(detailKeyWords('vehicleNo')).toBe('Vehicle no');
     expect(detailKeyWords('remainingDistanceKm')).toBe('Distance left (km)');
-    expect(historyDetail({ details: { detail: 'Extended', remainingDistanceKm: 40, nested: { a: 1 } } })).toBe('Extended Distance left (km): 40');
+    expect(historyDetail({ details: { detail: 'Extended', remainingDistanceKm: 40, nested: { a: 1 } } })).toBe('Extended · Distance left (km): 40');
+    // The machine's own ids are left out, and a number the line already gives is not said twice
+    expect(historyDetail({ details: { detail: 'INV/1: numbered by Tally', docNo: 'INV/1', jobId: '01a2-x', eventId: '01a2-x:NUMBERED', voucherType: 'Sales' } })).toBe('INV/1: numbered by Tally · Voucher type: Sales');
     expect(historyDetail({})).toBeNull();
     expect(actorWords({ actorId: 'u1', actorName: null }, 'A clerk')).toBe('A clerk');
     expect(actorWords({ actorId: 'u1', actorName: null })).toBeNull();

@@ -13,7 +13,6 @@ import { SearchSelect, type SelectOption } from '../../../components/SearchSelec
 import { Badge, Button, DateField, Dialog, ErrorBox, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TextArea, TH, THead, TR } from '../../../components/ui';
 import { useAction } from '../../../hooks/useApi';
 import { useAppMutation } from '../../../hooks/useAppMutation';
-import { useDebouncedValue } from '../../../hooks/useDebounce';
 import { useKeysetPages } from '../../../hooks/useKeysetPages';
 import { useNamesById } from '../../../hooks/useNames';
 import { useNameFixes, useTallyMapping, useTallySeries } from '../../../hooks/useTally';
@@ -23,6 +22,7 @@ import { confirmDelete, confirmFinal, type FinalRequest } from '../../../store/c
 import { askNote } from '../../../store/noteDialog';
 import { toast } from '../../../store/toast';
 import { LEDGER_LABEL, MappingDialog, VOUCHER_LABEL } from './MappingForm';
+import { MissingLedgers } from './MissingLedgers';
 import { CursorBar, DATE_LABEL, pageOf, Panel, useCursorList } from './parts';
 
 const HEAD = 'mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500';
@@ -228,6 +228,7 @@ export function NamesPanel({ data, canRun }: { data: TallyConsoleView; canRun: b
           <p className="w-full text-xs text-slate-500">Only documents created on or after this date are queued, so older history and imported opening balances are not. Moving it earlier queues the documents since then.</p>
         </div>
       </Panel>
+      {canRun && <MissingLedgers />}
       {canRun && <NameFixes />}
       <SeriesPanel canRun={canRun} />
       {editing && m && <MappingDialog mapping={m} onClose={() => setEditing(false)} />}
@@ -251,7 +252,7 @@ function NameFixes() {
   // The kind, who made it and the search in the address (27 Nov 2026), in the bar
   const f = useListFilters({ q: text(), kind: oneOf(NAME_FIX_KINDS, 'kind'), by: oneOf(MADE_BY, 'by') });
   const { q, kind, by } = f.values;
-  const search = useDebouncedValue(q.trim());
+  const search = q.trim();
   const pages = useKeysetPages(`${kind}|${by}|${search}`);
   const list = useCursorList(pages, useNameFixes({ kind: kind || undefined, automatic: by ? by === 'app' : undefined, search }, pageOf(pages)));
   const change = useAction(({ id, name }: { id: string; name: string }) => tally.changeNameFix(id, name));

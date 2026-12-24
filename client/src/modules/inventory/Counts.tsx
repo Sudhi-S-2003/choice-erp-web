@@ -15,7 +15,7 @@ import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 import { COUNT_PART_LINES, missingLinesOf, type CountMissing, type CountPart } from '../../api/inventory';
 import { newRequestId } from '../../api/receivables';
 import { countOf } from '../../lib/format';
-import { formatBusinessDate, formatExpiry } from '../../lib/time';
+import { expiryText, formatBusinessDate } from '../../lib/time';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { useBillingActions } from '../../hooks/useBillingActions';
 import { confirmFinal } from '../../store/confirm';
@@ -412,7 +412,7 @@ export function CountSheetPage() {
                       </div>
                       <div className="mt-1 flex flex-wrap gap-1.5 text-xs">
                         <Badge>Batch {batchLabel(l)}</Badge>
-                        <Badge>Exp {formatExpiry(l.expiryDate)}</Badge>
+                        <Badge>{expiryText(l.expiryDate)}</Badge>
                       </div>
                     </div>
                     <label className="w-32 shrink-0">

@@ -139,6 +139,8 @@ const WorkingDataSchema = z.object({
   party: z.object({ name: text, phone: text, gstin: text, address: text }).nullish(),
   lineItems: z.array(LineSchema),
   notes: z.array(z.string()).nullish(),
+  /** What its title says it is, when that is an invoice or an e-Way Bill. */
+  looksLike: text,
 });
 
 const ConversionLineSchema = z.object({ lineNo: z.number(), itemId: text, qty: amount, rate: amount, how: z.string(), confidence: amount, note: text });

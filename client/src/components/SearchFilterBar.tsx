@@ -9,18 +9,21 @@
 // catalogue's `filter` key), Esc in it clears what was typed; the dropdowns keep a select's keys (Select.tsx). Every
 // control is a real input, dropdown or button: mouse, touch and keyboard alike.
 // Date ranges (`dates`): each a DateRangeField in the strip ("Any bill date" until one is chosen), a pill once set ("Bill
-// date: 1 Nov to 26 Nov 2026", with its remove button), and on a phone a section of the Filters sheet with the quick
-// ranges and two date fields. A date range counts as one filter in the button's badge and goes with "Clear filters".
+// date: 1 Nov to 26 Nov 2026", with its remove button). A date range counts as one filter in the button's badge and goes with "Clear filters".
+// The Filters and More filters windows: one line per filter, its name and one field (26 Dec 2026, the owner's screenshot: two date
+// ranges filled the window with 14 buttons and four boxes). A date range there is the strip's own field, opening the same panel.
 import { ChevronDown, Search, SlidersHorizontal, X } from 'lucide-react';
-import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useKeys } from '../keyboard/useKeys';
-import { DATE_PRESETS, DateRangeField, EMPTY_RANGE, formatRange, isRangeSet, RangeEditor, type DatePreset, type DateRange } from './DateRangeField';
+import { DateRangeField, EMPTY_RANGE, formatRange, isRangeSet, type DatePreset, type DateRange } from './DateRangeField';
 import { Dialog } from './Dialog';
 import { Menu } from './Menu';
 import { moreMatches, SEARCH_FROM, SearchSelect } from './SearchSelect';
 import { Select } from './Select';
 import { ToggleChip } from './ToggleChip';
 import { Button, cx } from './ui';
+import { SEARCH_DEBOUNCE_MS } from '../hooks/useDebounce';
+import { countText, LIST_COUNT_CAP } from '../lib/format';
 
 export interface FilterOption {
   value: string;
@@ -127,15 +130,18 @@ export interface ResultCount {
   loading?: boolean;
 }
 
+export interface SearchBoxOptions {
+  value: string;
+  /** Called once typing pauses (or on Enter, on leaving the box, on clearing it), not on every key: ask the server with it as it is. */
+  onChange: (value: string) => void;
+  placeholder?: string;
+  /** For screen readers when the placeholder is not enough. Default: the placeholder, else "Search". */
+  label?: string;
+}
+
 export interface SearchFilterBarProps {
   /** The search box; left out on a list whose API takes no search (the notification inbox). */
-  search?: {
-    value: string;
-    onChange: (value: string) => void;
-    placeholder?: string;
-    /** For screen readers when the placeholder is not enough. Default: the placeholder, else "Search". */
-    label?: string;
-  };
+  search?: SearchBoxOptions;
   /** A control before the search (the inbox's All / Unread / Read), on every width. */
   lead?: ReactNode;
   filters?: readonly FilterFacet[];
@@ -170,6 +176,85 @@ const allOf = (f: FilterFacet) => f.allValue ?? '';
 export const SEARCH_BOX = 'relative min-w-0 flex-1 basis-56 sm:basis-[22rem]';
 /** A date facet's key, also used in element ids (so no spaces). */
 const dateKey = (d: DateFacet) => (d.id ?? d.label).replace(/[^A-Za-z0-9_-]/g, '-');
+
+/**
+ * The search box. It keeps what is being typed to itself and passes it on once typing pauses: every key went into the address, so
+ * each one drew the whole page again, every row and menu item included (24 Dec 2026: up to 760 components for one letter). The
+ * screens wait for nothing of their own.
+ */
+function SearchBox({ search, label, inputRef }: { search: SearchBoxOptions; label: string; inputRef: RefObject<HTMLInputElement> }) {
+  const [typed, setTyped] = useState(search.value);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  // What this box passed on last: that value coming back is an echo, and must not undo what was typed since
+  const sent = useRef(search.value);
+  const latest = useRef(search);
+  useEffect(() => {
+    latest.current = search;
+  });
+  useEffect(() => {
+    if (search.value === sent.current) return;
+    // Changed from outside (Clear filters, Back, a link): that is the search now
+    sent.current = search.value;
+    clearTimeout(timer.current);
+    setTyped(search.value);
+  }, [search.value]);
+  // Left the page: nothing may write the next page's address
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const pass = (value: string) => {
+    clearTimeout(timer.current);
+    if (value === sent.current) return;
+    sent.current = value;
+    latest.current.onChange(value);
+  };
+  const type = (value: string) => {
+    setTyped(value);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => pass(value), SEARCH_DEBOUNCE_MS);
+  };
+  const empty = () => {
+    setTyped('');
+    pass('');
+  };
+
+  return (
+    <div className={SEARCH_BOX}>
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
+      <input
+        ref={inputRef}
+        type="search"
+        value={typed}
+        onChange={(e) => type(e.target.value)}
+        // A row opened right after typing keeps the search for Back
+        onBlur={() => pass(typed)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') pass(typed);
+          if (e.key === 'Escape' && typed) {
+            e.preventDefault();
+            e.stopPropagation();
+            empty();
+          }
+        }}
+        placeholder={search.placeholder}
+        aria-label={label}
+        className="input w-full pl-9 pr-9 [@media(pointer:coarse)]:min-h-[48px]"
+      />
+      {typed && (
+        <button
+          type="button"
+          onClick={() => {
+            empty();
+            inputRef.current?.focus();
+          }}
+          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-slate-400 hover:text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+          aria-label="Clear the search"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      )}
+    </div>
+  );
+}
 
 export function SearchFilterBar({ search, lead, filters = [], dates = [], chips, toggles = [], count, onClear, actions, pills = [], keysName = 'List', className }: SearchFilterBarProps) {
   const searchRef = useRef<HTMLInputElement>(null);
@@ -238,40 +323,7 @@ export function SearchFilterBar({ search, lead, filters = [], dates = [], chips,
         {/* The search box keeps room for a long placeholder ("e-Way Bill no, invoice, buyer or vehicle", 22rem): a line wraps
             by each item's basis, so the filters after it move to the next row before it gets narrower, on every screen. On a
             phone it keeps 14rem beside the Filters button (the filters are in the sheet there); the strip never scrolls sideways. */}
-        {search && (
-        <div className={SEARCH_BOX}>
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
-          <input
-            ref={searchRef}
-            type="search"
-            value={search.value}
-            onChange={(e) => search.onChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && search.value) {
-                e.preventDefault();
-                e.stopPropagation();
-                search.onChange('');
-              }
-            }}
-            placeholder={search.placeholder}
-            aria-label={label}
-            className="input w-full pl-9 pr-9 [@media(pointer:coarse)]:min-h-[48px]"
-          />
-          {search.value && (
-            <button
-              type="button"
-              onClick={() => {
-                search.onChange('');
-                searchRef.current?.focus();
-              }}
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-slate-400 hover:text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
-              aria-label="Clear the search"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
-        </div>
-        )}
+        {search && <SearchBox search={search} label={label} inputRef={searchRef} />}
 
         {/* From 640 px: the filters in the strip (up to INLINE_MAX; past it the first two, the rest under More filters) */}
         {filters.filter((f) => inStrip.has(`f:${f.id}`)).map((f) => (
@@ -281,18 +333,7 @@ export function SearchFilterBar({ search, lead, filters = [], dates = [], chips,
         {/* From 640 px: the date ranges in the strip, wide enough for "15 Dec 2025 – 10 Jan 2026" so a choice never moves it */}
         {dates.filter((d) => inStrip.has(`d:${dateKey(d)}`)).map((d) => (
           <div key={dateKey(d)} className="hidden sm:block">
-            <DateRangeField
-              id={`${id}-date-${dateKey(d)}`}
-              label={d.label}
-              value={d.value}
-              onChange={d.onChange}
-              min={d.min}
-              max={d.max}
-              presets={d.presets}
-              lookAhead={d.lookAhead}
-              placeholder={d.placeholder}
-              className="w-[15.5rem] [@media(pointer:coarse)]:min-h-[48px]"
-            />
+            <FacetDates facet={d} id={`${id}-date-${dateKey(d)}`} className="w-[15.5rem]" />
           </div>
         ))}
 
@@ -390,39 +431,53 @@ export function SearchFilterBar({ search, lead, filters = [], dates = [], chips,
           </>
         }
       >
-        <div className="space-y-4">
-          {shown.filters.map((f) => (
-            <div key={f.id}>
-              <label htmlFor={`${id}-sheet-${f.id}`} className="mb-1 block text-sm font-medium text-slate-700">
-                {f.label}
-              </label>
-              <FacetSelect facet={f} id={`${id}-sheet-${f.id}`} className="w-full" labelled />
-            </div>
-          ))}
-          {shown.dates.map((d) => (
-            <fieldset key={dateKey(d)} className="min-w-0">
-              <legend className="mb-1 block text-sm font-medium text-slate-700">{d.label}</legend>
-              <RangeEditor
-                idBase={`${id}-sheet-date-${dateKey(d)}`}
-                value={d.value}
-                onChange={(r) => d.onChange(r)}
-                presets={d.presets ?? (d.lookAhead ? DATE_PRESETS.ahead : DATE_PRESETS.default)}
-                min={d.min}
-                max={d.max}
-              />
-            </fieldset>
-          ))}
-          {shown.toggles.map((t) => (
-            <label key={t.id} className="flex min-h-[48px] cursor-pointer items-center gap-3 text-sm font-medium text-slate-700">
-              <input type="checkbox" className="h-5 w-5 rounded border-slate-300 text-brand-600 focus:ring-brand-500" checked={t.value} onChange={(e) => t.onChange(e.target.checked)} />
-              {t.label}
-            </label>
-          ))}
-        </div>
+        <FilterRows id={`${id}-sheet`} {...shown} />
       </Dialog>
     </div>
   );
 }
+
+/** One filter in the Filters window: its name beside its field, above it on a phone. */
+function SheetRow({ label, htmlFor, children }: { label: string; htmlFor: string; children: ReactNode }) {
+  return (
+    <div className="grid gap-1 sm:grid-cols-[8.5rem_minmax(0,1fr)] sm:items-center sm:gap-3">
+      <label htmlFor={htmlFor} className="text-sm font-medium text-slate-700">
+        {label}
+      </label>
+      {children}
+    </div>
+  );
+}
+
+/** The Filters window's body: one line per filter, applied as it is chosen. */
+export function FilterRows({ id, filters, dates, toggles }: { id: string; filters: readonly FilterFacet[]; dates: readonly DateFacet[]; toggles: readonly ToggleFacet[] }) {
+  return (
+    <div className="space-y-4">
+      {filters.map((f) => (
+        <SheetRow key={f.id} label={f.label} htmlFor={`${id}-${f.id}`}>
+          <FacetSelect facet={f} id={`${id}-${f.id}`} className="w-full" labelled />
+        </SheetRow>
+      ))}
+      {dates.map((d) => (
+        <SheetRow key={dateKey(d)} label={d.label} htmlFor={`${id}-date-${dateKey(d)}`}>
+          {/* Its name is beside it: "Any day", not "Invoiced any day" */}
+          <FacetDates facet={{ ...d, placeholder: 'Any day' }} id={`${id}-date-${dateKey(d)}`} className="w-full" />
+        </SheetRow>
+      ))}
+      {toggles.map((t) => (
+        <label key={t.id} className="flex min-h-[48px] cursor-pointer items-center gap-3 text-sm font-medium text-slate-700">
+          <input type="checkbox" className="h-5 w-5 rounded border-slate-300 text-brand-600 focus:ring-brand-500" checked={t.value} onChange={(e) => t.onChange(e.target.checked)} />
+          {t.label}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+/** One date range as its field, in the strip and in the Filters window alike. */
+const FacetDates = ({ facet, id, className }: { facet: DateFacet; id: string; className: string }) => (
+  <DateRangeField {...facet} id={id} className={cx('[@media(pointer:coarse)]:min-h-[48px]', className)} />
+);
 
 /**
  * One filter as a dropdown. `labelled`: a visible label names it; else its own aria-label does. `stripOnly`: hidden on a
@@ -540,6 +595,9 @@ export function visibleChips(facet: ChipFacet, max = CHIP_MAX) {
   return live.filter((o) => keep.has(o.value));
 }
 
+/** A chip's figure: the services stop counting at LIST_COUNT_CAP, so exactly that many reads "1,000+"; past it the count is exact. */
+const chipCount = (n: number) => countText(n, n === LIST_COUNT_CAP);
+
 const MORE_CHIPS =
   'inline-flex min-h-[36px] items-center gap-1 rounded-full px-2.5 text-xs font-semibold text-brand-700 hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 [@media(pointer:coarse)]:min-h-[44px]';
 
@@ -558,7 +616,7 @@ const StatusChips = memo(function StatusChips({ facet, onPick }: { facet: ChipFa
   const chip = (value: string, text: string, n: number | null | undefined) => (
     <ToggleChip key={value || 'all'} on={facet.value === value} onClick={() => onPick(value)}>
       {text}
-      {n != null && <span className="ml-1.5 tabular-nums opacity-75">{n.toLocaleString('en-IN')}</span>}
+      {n != null && <span className="ml-1.5 tabular-nums opacity-75">{chipCount(n)}</span>}
     </ToggleChip>
   );
   const more = (list: typeof facet.options, className: string) =>
@@ -573,7 +631,7 @@ const StatusChips = memo(function StatusChips({ facet, onPick }: { facet: ChipFa
           ariaLabel={`More ${facet.label.toLowerCase()} choices`}
           align="start"
           buttonClassName={MORE_CHIPS}
-          items={list.map((o) => ({ key: o.value, label: o.label, text: o.label, hint: o.count != null ? o.count.toLocaleString('en-IN') : undefined, onSelect: () => onPick(o.value) }))}
+          items={list.map((o) => ({ key: o.value, label: o.label, text: o.label, hint: o.count != null ? chipCount(o.count) : undefined, onSelect: () => onPick(o.value) }))}
         />
       </span>
     );

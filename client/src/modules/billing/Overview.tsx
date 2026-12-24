@@ -1,15 +1,17 @@
 // Billing desk overview: live pipeline, today's sales & collections, receivables ageing.
 import { ArrowRight, Banknote, CheckCircle2, ClipboardCheck, FilePlus2, IndianRupee, ReceiptText, ShieldAlert, Truck, Wallet } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { countOf, listCount, plural, shortName } from '../../lib/format';
+import { countOf, listCount, lowerFirst, plural, shortName } from '../../lib/format';
 import { Button, KpiTile, MetricGrid, ORDER_STATUS, PageHeader, SectionTitle, SkeletonMetricGrid, SkeletonTable, cx } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
+import { orderActionWords } from '../../components/HistoryPanel';
 import { LoadFailed } from '../../components/messages';
 import { useActor } from '../../hooks/useActor';
 import { useOverview } from '../../hooks/useApi';
 import { formatINR } from '../../lib/format';
 import { businessToday, dayPart, formatBusinessDate, formatInstant } from '../../lib/time';
 import type { OrderStatus, TenderMode } from '../../types';
+import { overdueSub } from '../management/dashboardWords';
 import { tenderLabel } from './shared';
 
 const PIPELINE: OrderStatus[] = [
@@ -105,7 +107,7 @@ export default function Overview() {
           accent="rose"
           label="Overdue"
           value={formatINR(data.overdueAmount)}
-          sub={`${countOf(data.overdueCustomers, 'customer')} past due date`}
+          sub={overdueSub({ overdue: data.overdueAmount, receivables: data.receivables, overdueCustomers: data.overdueCustomers })}
         />
       </MetricGrid>
 
@@ -176,7 +178,7 @@ export default function Overview() {
                 <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-brand-400" />
                 <div className="min-w-0 flex-1">
                   <span className="font-semibold text-slate-800">{e.user ? shortName(e.user.fullName) : 'System'}</span>{' '}
-                  <span className="text-slate-500">{e.action.replace(/_/g, ' ').toLowerCase()}</span>
+                  <span className="text-slate-500">{lowerFirst(orderActionWords(e.action))}</span>
                   {e.orderNo && <span className="ml-1 whitespace-nowrap font-mono text-xs text-slate-500">{e.orderNo}</span>}
                   {e.detail && <div className="break-words text-xs text-slate-500">{e.detail}</div>}
                 </div>
@@ -185,7 +187,8 @@ export default function Overview() {
             ))}
           </ul>
         )}
-        {(data.byStatus.CREDIT_HOLD ?? 0) + (data.byStatus.DISCREPANCY_FLAGGED ?? 0) === 0 && data.recent.length > 0 && (
+        {/* Held for credit or price, or flagged by the godown: the same orders the buttons at the top name */}
+        {attention.every((a) => a.tone === 'emerald') && data.recent.length > 0 && (
           <p className="mt-2 flex items-center gap-1 text-xs text-emerald-600">
             <CheckCircle2 className="h-3.5 w-3.5" /> No blockers right now.
           </p>

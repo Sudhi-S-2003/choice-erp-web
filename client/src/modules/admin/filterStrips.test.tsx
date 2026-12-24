@@ -46,6 +46,7 @@ describe('Rate changes: one strip', () => {
       ['Not seen yet', 12],
       ['Seen', null],
     ]);
+    expect(rateSeenChips({}, 0, noop).options[0].count).toBeNull(); // a 0 would fold it under More while the count is read
     expect(rateSeenChips({ seen: false }, 12, noop).value).toBe('no');
     expect(rateSeenChips({ itemId: 'i-1' }, 12, noop).options[0].count).toBeNull();
   });

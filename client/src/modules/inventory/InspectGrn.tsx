@@ -11,7 +11,7 @@ import { useActor } from '../../hooks/useActor';
 import { useCompanyRules, useReceivingNote } from '../../hooks/useApi';
 import { round3 } from '../../lib/calc';
 import { countOf, formatQty } from '../../lib/format';
-import { daysUntil, formatExpiry, isExpired } from '../../lib/time';
+import { daysUntil, expiryText, isExpired } from '../../lib/time';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { REJECT_REASON_LABEL, type GrnView } from '../../domain/purchase';
 import { confirmFinal } from '../../store/confirm';
@@ -270,7 +270,7 @@ export default function InspectGrn() {
                             className={cx('min-h-[48px] rounded-lg px-2.5 font-mono font-semibold ring-1', chosen ? 'bg-brand-600 text-white ring-brand-600' : 'bg-slate-100 text-slate-700 ring-slate-200')}
                             onClick={() => set(l.id, { batch: b.batchNumber, expiry: b.expiryDate })}
                           >
-                            {b.batchNumber} · {formatExpiry(b.expiryDate)}
+                            {b.batchNumber} · {expiryText(b.expiryDate)}
                           </button>
                         );
                       })}

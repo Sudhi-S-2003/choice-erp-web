@@ -67,7 +67,7 @@ let seq = 0;
 const lineKey = () => `ln-${Date.now().toString(36)}-${seq++}`;
 export const blankLine = (godownId: string): DraftLine => ({ key: lineKey(), itemId: null, godownId, quantity: '', unitPrice: '' });
 
-// C1: Cash & Carry is every customer's default level; selecting a customer applies theirs.
+// C1: Cash & Carry is every order's default level; a customer with a level of its own, or an order for Lulu, takes that one (orderLevelOf).
 const initial = {
   orderId: null,
   editStatus: null,

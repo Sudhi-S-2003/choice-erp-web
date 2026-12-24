@@ -110,10 +110,12 @@ const DashboardSchema = z.object({
     stageTimes: z.object({ billedToVerified: StageSchema, verifiedToDispatched: StageSchema, dispatchedToDelivered: StageSchema }),
     onTime: z.object({ delivered: n, onTime: n, late: n, pct: nn }),
   }),
-  godowns: z.array(z.object({ godown: z.object({ id: z.string(), name: z.string() }), stockValue: cost, quarantinedValue: cost, nearExpiryValue: cost, nearExpiryBatches: n })),
+  godowns: z.array(z.object({ godown: z.object({ id: z.string(), name: z.string() }), stockValue: cost, quarantinedValue: cost, nearExpiryValue: cost, nearExpiryBatches: n, /** Batches brought in with no expiry date: never near (28 Dec 2026). */ noExpiryBatches: n.nullish() })),
   lowStock: z.array(z.object({ id: z.string(), sku: z.string(), name: z.string(), uom: z.string(), precision: n, available: n, reorderLevel: n, onOrder: n })),
   /** More items are low than the ones listed. */
   lowStockCapped: z.boolean(),
+  /** Whether any item has a reorder level at all (28 Dec 2026): without one, nothing can be low. */
+  reorderLevelsSet: z.boolean().nullish(),
   /**
    * 0.1.0 (A8) "Push these": unexpired batches with free stock within the near-expiry window, soonest first, capped, with how
    * many there are in all. `value` and each row's `costRate`/`value` only for pricing:cost_view (dashboard.service.ts
@@ -217,6 +219,8 @@ const DashboardSchema = z.object({
   cash: z.object({
     officeBalance: n,
     inDrawer: n,
+    /** Days before today that took cash and no closing counted (28 Dec 2026). */
+    unclosedDays: z.array(z.object({ date: z.string(), cash: n })).nullish(),
     withDrivers: n,
     withCollectors: n,
     fromClosings: n,

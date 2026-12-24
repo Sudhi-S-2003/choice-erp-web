@@ -695,9 +695,10 @@ const TagSchema = z.object({
   active: z.boolean().nullish(),
   version: z.number().nullish(),
   mergedInto: text,
-  /** The manage list only: published and draft guides with the tag (for that page's rows). */
-  publishedCount: z.number().nullish(),
-  draftCount: z.number().nullish(),
+  /** The manage list only: the published guides with the tag, and the others (drafts and taken down); `capped`: at least so many. */
+  published: z.number().nullish(),
+  other: z.number().nullish(),
+  capped: z.boolean().nullish(),
 });
 export type ApiTag = z.infer<typeof TagSchema>;
 const TagPageSchema = cursorPage(TagSchema);

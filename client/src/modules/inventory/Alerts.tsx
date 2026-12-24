@@ -228,7 +228,7 @@ export default function Alerts() {
                 ) : !lowQ.data ? (
                   <p className="card px-4 py-3 text-sm text-slate-600">The reorder list opens with the stock-reading permission.</p>
                 ) : lowStock.length === 0 ? (
-                  <p className="card px-4 py-3 text-sm text-slate-600">Every item {where ? `in ${where} ` : ''}is above its reorder level.</p>
+                  <p className="card px-4 py-3 text-sm text-slate-600">No item {where ? `in ${where} ` : ''}is at or below a reorder level. An item without a level never shows here.</p>
                 ) : (
                   <div className="relative">
                     <PageLoadingIndicator active={lowQ.isFetching && !lowQ.isLoading} />

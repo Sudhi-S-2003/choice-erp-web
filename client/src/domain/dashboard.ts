@@ -17,8 +17,8 @@ export function periodStart(period: DashboardPeriod, today: string = businessTod
 }
 
 /**
- * Gross margin on taxable value (GST, freight and the A3 after-tax discount excluded) against cost. A3: cost is the
- * last purchase rate in the book (supplier bills, accepted receiving notes), else the item's purchase rate.
+ * Gross margin on taxable value (GST, freight and the A3 after-tax discount excluded) against cost. A3: cost is
+ * each sold batch's own: its receipt rate until the supplier's bill sets it.
  */
 export interface MarginFigures {
   revenue: number;

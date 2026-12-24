@@ -16,6 +16,8 @@ import {
   displayZone,
   financialYearOf,
   formatBusinessDate,
+  expiryDay,
+  expiryText,
   formatExpiry,
   formatInstant,
   isExpired,
@@ -170,6 +172,11 @@ describe('showing a business date (never converted)', () => {
     expect(formatExpiry('2027-08-01')).toBe('08/2027');
     expect(formatExpiry('2027-01-01')).toBe('01/2027');
     expect(formatExpiry(null)).toBe('—');
+  });
+
+  it('stock brought in without an expiry date says so, never the 2099 date kept in its place', () => {
+    expect([expiryText('2027-08-31'), expiryDay('2027-08-31')]).toEqual(['Exp 08/2027', '31 Aug 2027']);
+    for (const none of ['2099-12-31', '2099-12-31T00:00:00.000Z', null, undefined]) expect([expiryText(none), expiryDay(none)]).toEqual(['No expiry date', 'No expiry date']);
   });
 
   it('days left and expired by today in the business zone', () => {

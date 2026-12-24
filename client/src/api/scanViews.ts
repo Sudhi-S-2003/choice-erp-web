@@ -50,6 +50,8 @@ export interface ScanDetailView extends ScanRowView {
     lines: ExtractedLine[];
     totals: { taxable: number | null; tax: number | null; total: number | null } | null;
     notes: string[];
+    /** Said when its title is another document's than the one it was scanned as. */
+    wrongDocument: string | null;
   };
   conversion: ScanConversionLine[];
   analysis: ScanAnalysis;
@@ -98,6 +100,12 @@ const READ_ERROR: Record<string, string> = {
   OCR_TIMEOUT: 'Reading is taking longer than usual; it is trying again.',
 };
 const readError = (code: string | null | undefined) => (code ? (READ_ERROR[code] ?? `The reader stopped (${code}).`) : null);
+
+const OWN_SALE = 'If it is one of our own, the sale is already entered: discard this scan. If the customer wants the same goods again, choose the customer and check every line.';
+const WRONG_DOCUMENT: Record<ScanKind, Record<string, string>> = {
+  CUSTOMER_ORDER: { TAX_INVOICE: `This looks like an invoice, not an order. ${OWN_SALE}`, E_WAY_BILL: `This looks like an e-Way Bill, not an order. ${OWN_SALE}` },
+  SUPPLIER_BILL: { E_WAY_BILL: 'This looks like an e-Way Bill, not the supplier’s bill. Discard it and scan the tax invoice.' },
+};
 
 const kindOf = (documentType: string): ScanKind => (documentType === 'PURCHASE_BILL' ? 'SUPPLIER_BILL' : 'CUSTOMER_ORDER');
 
@@ -257,6 +265,7 @@ export function toScanDetail({ doc: d, analysis }: { doc: ApiDocument; analysis:
       lines: w.lineItems.map(toExtractedLine),
       totals,
       notes: w.notes ?? [],
+      wrongDocument: WRONG_DOCUMENT[kindOf(d.documentType)][w.looksLike ?? ''] ?? null,
     },
     conversion: (d.conversion ?? []).map((c) => ({ lineNo: c.lineNo, itemId: c.itemId ?? null, qty: c.qty ?? null, rate: c.rate ?? null, how: HOW[c.how] ?? 'AUTO', confidence: c.confidence ?? null, note: c.note ?? null })),
     analysis: a,

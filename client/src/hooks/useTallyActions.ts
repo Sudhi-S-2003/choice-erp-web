@@ -9,7 +9,7 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type { ApiTallyConsole } from '../api/tally';
-import type { ApiTallyConnection, ApiTallyFreshness, ApiTallySetup, ConnectionBody, MappingEdit } from '../api/tallyAdmin';
+import type { ApiTallyConnection, ApiTallyFreshness, ApiTallySetup, ConnectionBody, MappingEdit, PartyKind } from '../api/tallyAdmin';
 import { useSession } from '../auth/session';
 import { saveFile } from '../lib/csv';
 import { invalidateLive, type LiveScope } from './liveCache';
@@ -135,6 +135,8 @@ export function useTallyActions() {
       editMapping: (body: MappingEdit) => admin((m) => m.editTallyMapping(body)),
       changeNameFix: (id: string, name: string) => admin((m) => m.changeNameFix(id, name)),
       removeNameFix: (id: string) => admin((m) => m.removeNameFix(id)),
+      nameMissingLedger: (kind: PartyKind, id: string, name: string) => admin((m) => m.nameMissingLedger(kind, id, name)),
+      makeMissingLedger: (kind: PartyKind, id: string) => admin((m) => m.makeMissingLedger(kind, id)),
     };
   }, [qc, book]);
 }

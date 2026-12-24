@@ -402,6 +402,9 @@ function ChecksStep({ s }: { s: ApiTallySetup }) {
   );
 }
 
+/** The shape of Tally's own id of a company, as tally-sync checks it. A company's name typed there would stop everything. */
+export const TALLY_COMPANY_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 /**
  * The pairing (the guided setup's third step): on Real Tally with the app chosen on the first step, else with this book's enrolled
  * Tally connector app, else on Simulated (pairDefaults). What the person picks wins; until then it follows the apps as they load.
@@ -422,7 +425,8 @@ export function PairDialog({ onClose, clientId }: { onClose: () => void; clientI
   const [start, setStart] = useState(businessToday());
   const save = useAppMutation(tally.createConnection, { quietError: true });
   const id = useId();
-  const ready = !!start && (mode === 'SIMULATED' || !!client.trim());
+  const guidWrong = !!guid.trim() && !TALLY_COMPANY_ID.test(guid.trim());
+  const ready = !!start && !guidWrong && (mode === 'SIMULATED' || !!client.trim());
   const submit = () =>
     ready &&
     save.mutate(
@@ -505,9 +509,14 @@ export function PairDialog({ onClose, clientId }: { onClose: () => void; clientI
         </div>
         <div>
           <label className="label" htmlFor={`${id}-guid`}>
-            Tally’s id of that company <span className="font-normal text-slate-500">(optional)</span>
+            Tally’s id of that company <span className="font-normal text-slate-500">(leave empty)</span>
           </label>
-          <input id={`${id}-guid`} className="input font-mono" maxLength={100} value={guid} onChange={(e) => setGuid(e.target.value)} />
+          <input id={`${id}-guid`} className="input font-mono" maxLength={100} value={guid} aria-invalid={guidWrong || undefined} aria-describedby={`${id}-guid-hint`} onChange={(e) => setGuid(e.target.value)} />
+          <p id={`${id}-guid-hint`} className={`mt-1 text-xs ${guidWrong ? 'text-rose-700' : 'text-slate-600'}`}>
+            {guidWrong
+              ? 'This is not an id of Tally’s, which looks like fdf6aa3e-1111-2222-3333-0d4092966cd1. The company’s name goes in the box above. Leave this one empty.'
+              : 'The connector learns it from Tally by itself. Fill it only when you were asked to.'}
+          </p>
         </div>
         <div>
           <label className="label" htmlFor={`${id}-start`}>

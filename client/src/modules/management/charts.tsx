@@ -37,7 +37,8 @@ export function StackedColumns({
   const [hover, setHover] = useState<number | null>(null);
   // Touch has no hover: the first tap on a day shows its figures, a second tap opens it
   const lastPointer = useRef<string>('mouse');
-  const max = niceMax(Math.max(...data.map((d) => d.total)));
+  const most = Math.max(0, ...data.map((d) => d.total));
+  const max = niceMax(most);
   // The chart is one Tab stop: Left and Right move between days, Enter opens one, Escape hides the figures
   const onKey = (e: KeyboardEvent<SVGSVGElement>) => {
     if (!data.length) return;
@@ -59,7 +60,8 @@ export function StackedColumns({
   const slot = plotW / data.length;
   const bar = Math.min(24, slot * 0.6);
   const y = (v: number) => PAD.t + plotH - (v / max) * plotH;
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => f * max);
+  // No sale on any day: the base line alone, never a scale of parts of a rupee
+  const ticks = most > 0 ? [0, 0.25, 0.5, 0.75, 1].map((f) => f * max) : [0];
 
   return (
     <div className="relative">

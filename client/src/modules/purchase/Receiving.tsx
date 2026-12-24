@@ -32,7 +32,7 @@ import { servedSort } from '../../hooks/servedSort';
 import { GRN_SORTS } from '../../api/procurement';
 import { usePurchaseActions } from '../../hooks/usePurchaseActions';
 import { formatQty } from '../../lib/format';
-import { businessToday, formatBusinessDate, formatExpiry, formatInstant } from '../../lib/time';
+import { businessToday, expiryText, formatBusinessDate, formatInstant } from '../../lib/time';
 import { isRangeSet } from '../../components/DateRangeField';
 import { shortGodown } from '../../lib/godown';
 import { REJECT_REASON_LABEL, type GrnView } from '../../domain/purchase';
@@ -325,7 +325,7 @@ export function GrnModal({ grnId, listed, onClose }: { grnId: string | null; lis
                 </TD>
                 <TD numeric>{formatQty(l.deliveredQty, l.item.uomPrecision)}</TD>
                 <TD numeric>{l.receivedQty == null ? '—' : formatQty(l.receivedQty, l.item.uomPrecision)}</TD>
-                <TD className="text-xs">{l.batchNumber ? `${l.batchNumber} · ${formatExpiry(l.expiryDate!)}` : '—'}</TD>
+                <TD className="text-xs">{l.batchNumber ? `${l.batchNumber} · ${expiryText(l.expiryDate)}` : '—'}</TD>
                 <TD className="text-xs">{l.condition ? CONDITION_LABEL[l.condition] : '—'}</TD>
                 <TD numeric className="font-semibold text-emerald-700">
                   {l.acceptedQty == null ? '—' : formatQty(l.acceptedQty, l.item.uomPrecision)}

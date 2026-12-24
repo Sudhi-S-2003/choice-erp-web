@@ -9,6 +9,7 @@ import { SkeletonForm } from '../../components/LoadingStates';
 import { HistoryPanel } from '../../components/HistoryPanel';
 import { ErrorBox, LoadFailed, Notice } from '../../components/messages';
 import { DESK_ACCESS } from '../../auth/deskAccess';
+import { GstStatusCard } from './GstStatusCard';
 import { SETTINGS_SECTIONS } from './settingsSections';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useSettings } from '../../hooks/useApi';
@@ -20,6 +21,7 @@ const FIELDS = [
   { key: 'creditWarnPct', label: 'Credit warning at', unit: '% of limit', hint: 'Stage 1 (Warn): the order is released but the desk and supervisor see a warning.' },
   { key: 'overdueGraceDays', label: 'Overdue grace', unit: 'days past due', hint: 'Stage 2 (Block): any bill overdue longer than this holds new credit orders for approval.' },
   { key: 'ewayThreshold', label: 'e-Way Bill threshold', unit: '₹ invoice value', hint: 'Dispatched invoices above this value get an e-Way Bill at dispatch. 0 = every dispatched bill (current policy).' },
+  { key: 'gstCallLimit', label: 'Government portal calls a day', unit: 'calls (1 to 100000)', hint: 'Each call may be paid for. An alert comes at 80%; at the limit, new e-Invoices and e-Way Bills wait for the next day. Cancelling and vehicle changes still work.' },
   { key: 'nearExpiryDays', label: 'Near-expiry alert', unit: 'days', hint: 'Batches expiring within this window are flagged at billing and in the godown.' },
   { key: 'rateAlertPct', label: 'Big rate change from', unit: '% (1 to 100)', hint: 'A list price or purchase cost that moves by at least this much is marked big in Rate changes, and the supervisor is told.' },
   { key: 'changeFloat', label: 'Counter change float', unit: '₹ in the drawer', hint: 'Counted at opening and set aside at closing; kept out of the books. Takes effect from the next opening.' },
@@ -29,13 +31,13 @@ const FIELDS = [
   { key: 'minMarginPct', label: 'Minimum margin', unit: '% of the rate', hint: 'A rate whose margin over cost is below this warns (no hold). Below cost always holds the order for you.' },
   { key: 'discountLimitAmount', label: 'Billing’s discount limit', unit: '₹ per invoice', hint: 'The largest invoice discount (after tax) billing may give without approval. 0 = no amount limit.' },
   { key: 'discountLimitPct', label: 'Billing’s discount limit', unit: '% of the invoice', hint: 'Also capped at this % of the invoice value (taxable + GST + freight). 0 = no % limit. With both set, the lower one applies.' },
-  { key: 'discountLedger', label: 'Discount ledger (Tally)', unit: 'ledger name', hint: 'The after-tax discount line posts to this ledger (CTL: Trade Discount; FS: DISCOUNT ALLOWED).', text: true },
-  { key: 'freightLedger', label: 'Freight ledger (Tally)', unit: 'ledger name', hint: 'The freight line posts to this ledger, untaxed (CTL: CARRIAGE OUTWARDS; FS has none, so PACKING AND FORWARDING).', text: true },
+  { key: 'discountLedger', label: 'Discount ledger (Tally)', hint: 'The after-tax discount line posts to this ledger (CTL: Trade Discount; FS: DISCOUNT ALLOWED).', text: true },
+  { key: 'freightLedger', label: 'Freight ledger (Tally)', hint: 'The freight line posts to this ledger, untaxed (CTL: CARRIAGE OUTWARDS; FS has none, so PACKING AND FORWARDING).', text: true },
   // A4: billing's limits on credit notes and petty cash, and the ledgers cash vouchers post to.
   { key: 'creditNoteLimit', label: 'Billing’s credit note limit', unit: '₹ per note', hint: 'Billing issues a credit note alone up to this total. Above it, and for every cash refund, the note waits for you.' },
   { key: 'pettyCashLimit', label: 'Billing’s petty cash limit', unit: '₹ per voucher', hint: 'Billing pays a petty cash voucher alone up to this amount. Above it, the voucher waits for you.' },
-  { key: 'officeCashLedger', label: 'Office cash ledger (Tally)', unit: 'ledger name', hint: 'Cash vouchers post against this ledger.', text: true },
-  { key: 'mdCashLedger', label: 'Cash to MD ledger (Tally)', unit: 'ledger name', hint: 'Cash to the MD posts as a Payment to this ledger.', text: true },
+  { key: 'officeCashLedger', label: 'Office cash ledger (Tally)', hint: 'Cash vouchers post against this ledger.', text: true },
+  { key: 'mdCashLedger', label: 'Cash to MD ledger (Tally)', hint: 'Cash to the MD posts as a Payment to this ledger.', text: true },
 ] as const;
 
 type Key = (typeof FIELDS)[number]['key'];
@@ -100,12 +102,17 @@ function RulesForm() {
     // A cleared number would be sent as 0: every number is required, at zero or above
     const missing = FIELDS.find((f) => editable(f.key) && !('text' in f) && (form[f.key].trim() === '' || !(Number(form[f.key]) >= 0)));
     if (missing) {
-      setInvalid(`Enter ${missing.label.toLowerCase()} (${missing.unit}), at zero or above.`);
+      setInvalid(`Enter ${missing.label.toLowerCase()}${'unit' in missing ? ` (${missing.unit})` : ''}, at zero or above.`);
       return;
     }
     const alert = Number(form.rateAlertPct);
     if (!Number.isInteger(alert) || alert < 1 || alert > 100) {
       setInvalid('Enter big rate change from as a whole %, 1 to 100.');
+      return;
+    }
+    const calls = Number(form.gstCallLimit);
+    if (!Number.isInteger(calls) || calls < 1 || calls > 100000) {
+      setInvalid('Enter government portal calls a day as a whole number, 1 to 100000.');
       return;
     }
     setInvalid(null);
@@ -134,9 +141,10 @@ function RulesForm() {
           <Notice>The price rules could not be read, so they are shown as the order service's defaults and are not saved from here. Reload the page to try again.</Notice>
         </div>
       )}
+      <GstStatusCard />
       <section className="card divide-y divide-slate-100">
         {FIELDS.map((f) => (
-          <label key={f.key} className="grid gap-3 p-5 sm:grid-cols-[1fr_220px] sm:items-center">
+          <label key={f.key} className="grid gap-3 p-5 sm:grid-cols-[1fr_260px] sm:items-center">
             <span>
               <span className="block text-sm font-semibold text-slate-900">{f.label}</span>
               <span className="mt-0.5 block text-xs text-slate-500">{f.hint}</span>
@@ -149,7 +157,8 @@ function RulesForm() {
               ) : (
                 <NumberInput min={0} required disabled={!editable(f.key)} className="text-right font-semibold" value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
               )}
-              <span className="w-28 shrink-0 text-xs text-slate-500">{f.unit}</span>
+              {/* A ledger's name takes the whole width: beside a unit it was cut ("CASH TAKE") */}
+              {'unit' in f && <span className="w-28 shrink-0 text-xs text-slate-500">{f.unit}</span>}
             </span>
           </label>
         ))}

@@ -74,7 +74,7 @@ export default function FleetBoard() {
         <button type="button" onClick={() => select(selected === v.id ? null : v.id)} className="min-w-0 flex-1 text-left">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono text-sm font-semibold text-slate-900">{v.regNumber}</span>
-            <Badge tone={STATE_TONE[v.state]} dot>
+            <Badge tone={v.maintenance && v.state === 'FREE' ? 'amber' : STATE_TONE[v.state]} dot>
               {v.stateLabel}
             </Badge>
             {(v.trip?.mismatch || v.transfer?.mismatch) && (
@@ -82,7 +82,7 @@ export default function FleetBoard() {
                 <AlertTriangle className="h-3 w-3" /> Mismatch
               </Badge>
             )}
-            {v.maintenance && <Badge tone="amber">Under maintenance</Badge>}
+            {v.maintenance && v.state !== 'FREE' && <Badge tone="amber">Under maintenance</Badge>}
           </div>
           <div className="break-words text-xs text-slate-600">
             {[v.model, v.trip && `${v.trip.tripNumber} · ${v.trip.driver}`, v.transfer && `${v.transfer.challanNo} · ${v.transfer.route}`].filter(Boolean).join(' · ')}

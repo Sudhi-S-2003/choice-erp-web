@@ -145,6 +145,7 @@ export {
   createGodown,
   exportPriceCsv,
   getAllSettings,
+  getGstStatus,
   getPriceHistory,
   importPriceCsv,
   listAdminGodowns,
@@ -212,6 +213,7 @@ export {
 // Stage 7: statutory documents and GST returns
 export {
   findOrderEInvoice,
+  findOrderEInvoiceRow,
   findOrderEwayBill,
   getEInvoiceJson,
   getGstr1Summary,

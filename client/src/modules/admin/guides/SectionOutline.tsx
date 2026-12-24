@@ -9,7 +9,7 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import { BOOK_LIMITS, guideRefusal, type ApiDraftOutline, type ApiSectionPage } from '../../../api/blogs';
 import { ArticleBody } from '../../../components/ArticleBody';
 import { LoadMore } from '../../../components/LoadMore';
-import { LoadFailed } from '../../../components/messages';
+import { ErrorRef, LoadFailed } from '../../../components/messages';
 import { Badge, Button, Dialog, ErrorBox, Notice, cx } from '../../../components/ui';
 import { KindBadge } from '../../help/guideParts';
 import { confirmDelete } from '../../../store/confirm';
@@ -358,6 +358,7 @@ export function PreviewGuideDialog({ guideId, total, title, summary, kind, unsav
             <button type="button" className="font-semibold underline" onClick={() => void q.fetchNextPage()}>
               Retry
             </button>
+            <ErrorRef error={q.error} />
           </p>
         )}
       </div>

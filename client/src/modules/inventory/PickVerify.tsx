@@ -4,13 +4,14 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SyncChip } from '../../components/Offline';
 import { Badge, HeroStat, Button, EmptyState, NumberInput, PriorityBadge, StatusBadge, TextArea, cx } from '../../components/ui';
+import { ErrorRef } from '../../components/messages';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { ClaimBar } from '../staff/Handover';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { usePickOrder } from '../../hooks/useApi';
 import { countOf, formatQty } from '../../lib/format';
-import { daysUntil, formatBusinessDate, formatExpiry } from '../../lib/time';
+import { daysUntil, expiryText, formatBusinessDate, formatExpiry, hasExpiry } from '../../lib/time';
 import { matchesScan, scannable } from '../../lib/scan';
 import { shortGodown } from '../../lib/godown';
 import { batchLabel, DISCREPANCY_LABELS } from '../../domain/inventory';
@@ -60,11 +61,12 @@ export function lineResult(l: Pick<OrderLineView, 'id' | 'requestedQty'>, c: Lin
 }
 
 export function ExpiryBadge({ iso }: { iso: string }) {
+  if (!hasExpiry(iso)) return <Badge tone="slate">{expiryText(iso)}</Badge>;
   const days = daysUntil(iso);
   // Expired from the expiry day itself (0 days left)
   if (days <= 0) return <Badge tone="rose">Expired {formatExpiry(iso)}</Badge>;
-  if (days <= 30) return <Badge tone="amber">Exp {formatExpiry(iso)} · {days}d left</Badge>;
-  return <Badge tone="slate">Exp {formatExpiry(iso)}</Badge>;
+  if (days <= 30) return <Badge tone="amber">{expiryText(iso)} · {days}d left</Badge>;
+  return <Badge tone="slate">{expiryText(iso)}</Badge>;
 }
 
 export default function PickVerify() {
@@ -482,6 +484,7 @@ function WrongBatchChoice({ line, value, onChange }: { line: OrderLineView; valu
           <button type="button" className="min-h-[48px] font-semibold underline" onClick={() => void q.refetch()}>
             Try again
           </button>
+          <ErrorRef error={q.error} />
         </p>
       ) : others.length === 0 ? (
         <p className="text-sm text-slate-700">

@@ -329,6 +329,8 @@ export const ENDPOINTS = {
     /** 0.2.0 step 5-15: one trip's dispatch trail, and the book's or one order's (`?orderId=`), newest first by cursor. */
     tripHistory: '/dispatch/trips/:id/history',
     history: '/dispatch/history',
+    /** A trip's proof-of-delivery or cheque photo, read with the session (api/photos.ts). */
+    photo: '/logistics/photos/:tripId/:file',
   },
   /** logistics-dispatch-service: the security gate's load check. */
   security: {
@@ -357,6 +359,8 @@ export const ENDPOINTS = {
     company: '/compliance/companies/:id',
     numbering: '/compliance/numbering',
     settings: '/compliance/settings',
+    /** 0.3.0 E11: the connection to the government portals: today's calls and limit, the last problem, what waits (admin:settings:view). */
+    gstStatus: '/compliance/gst-status',
     /** 0.2.0 step 5-15: the book's statutory trail (documents, the GSTR-2B import, numbering, settings), newest first (admin:settings:view). */
     history: '/compliance/history',
   },
@@ -583,6 +587,10 @@ export const ENDPOINTS = {
     mapping: '/tally/mapping',
     nameFixes: '/tally/name-fixes',
     nameFix: '/tally/name-fixes/:id',
+    /** 0.3.0: the customers and suppliers Tally has no ledger for (?kind=), settled with Tally's name or with a new ledger. */
+    missingLedgers: '/tally/missing-ledgers',
+    missingLedgerName: '/tally/missing-ledgers/:kind/:id/name',
+    missingLedgerMake: '/tally/missing-ledgers/:kind/:id/make',
     connections: '/tally/connections',
     connectionResume: '/tally/connections/:id/resume',
     connectionRelease: '/tally/connections/:id/release',
@@ -591,7 +599,7 @@ export const ENDPOINTS = {
     /** 0.2.0 step 3-4: the guided setup of a Tally PC (?clientId= before pairing), and reading Tally's lists again for its checks. */
     setup: '/tally/setup',
     setupCheck: '/tally/setup/check',
-    /** 0.2.0 part 5-8c: your connector's version, the latest, the required minimum and every connector release (tally:manage). */
+    /** 0.2.0 part 5-8c: your connector's version, the latest, the required minimum and the connector's releases, searched and paged (tally:manage). */
     connectorVersions: '/tally/connector/versions',
     console: '/tally/console',
     sister: '/tally/sister',
@@ -634,6 +642,8 @@ export const ENDPOINTS = {
    * compliance-einvoice-service: an order's e-Invoice and e-Way Bill, the document PDFs and the GST returns (Stage 7). 0.2.0 9c
    * (D2-48): every printed document's one PDF, from the service that owns it (drawn by document-render-service). The web
    * shows, prints and saves these files and draws no document of its own (lib/documentRefs.ts). Each takes ?download=true.
+   * 0.3.0 part C: einvoicePdf and ewayPdf open the government provider's PDF, paid for once and kept by compliance; X-Own-Print
+   * says why it is our own print, and ?fetch=false never makes the paid call.
    */
   documents: {
     einvoices: '/compliance/einvoices',
@@ -830,6 +840,11 @@ export const ENDPOINTS = {
     paymentWithdraw: '/payables/payments/:id/tally-request/withdraw',
     billWithdraw: '/payables/bills/:id/tally-request/withdraw',
   },
+  /** document-render-service (0.3.0 part D): is this PDF, or the code printed on it, one of ours? Public, no session. */
+  documentCheck: {
+    file: '/document-check/file/:sha256',
+    code: '/document-check/code/:code',
+  },
 } as const;
 
 type Groups = typeof ENDPOINTS;
@@ -841,7 +856,7 @@ export const allEndpoints = (): Endpoint[] => Object.values(ENDPOINTS).flatMap((
 
 /** A path with its `:name` parts filled in, each URL-encoded. A part left without a value is an error, never a broken URL. */
 export function pathOf(template: Endpoint, params: Readonly<Record<string, string>> = {}): string {
-  return template.replace(/:([A-Za-z]+)/g, (_, name: string) => {
+  return template.replace(/:([A-Za-z][A-Za-z0-9]*)/g, (_, name: string) => {
     const value = params[name];
     if (value === undefined) throw new Error(`pathOf: no value for :${name} in ${template}`);
     return encodeURIComponent(value);

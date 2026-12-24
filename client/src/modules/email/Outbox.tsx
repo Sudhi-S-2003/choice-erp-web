@@ -32,7 +32,6 @@ import {
 import { EMAIL_STATUSES, EMAIL_STATUS_LABEL, HELD_AT_PROVIDER_NOTE, SYSTEM_TEMPLATE_NAMES, templateLabel } from '../../domain/email';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useCustomerSearch } from '../../hooks/useApi';
-import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useEmailMessages, useEmailStatusCounts, useEmailTemplates } from '../../hooks/useEmail';
 import { useEmailActions } from '../../hooks/useEmailActions';
 import { id, oneOf, range, text } from '../../hooks/useListFilters';
@@ -43,7 +42,8 @@ import { toast } from '../../store/toast';
 import { outboxFiltered, outboxFiltersOf } from './outboxFilters';
 import { BlockedAddresses, CustomersWithoutEmail, NoticeOptOuts } from './OutboxLists';
 import Notices from './Notices';
-import { DeliveryBanner, EmailAreaNav, MessageStatusBadge, outboxBase } from './shared';
+import { statusWidth } from '../../components/statusWidth';
+import { DeliveryBanner, EmailAreaNav, MESSAGE_STATUS_LOOK, MessageStatusBadge, outboxBase } from './shared';
 import { OUTBOX_TABS, type OutboxTab } from './emailSections';
 import { growingSearch, SEARCH_SHORT_WORDS, searchTooShort } from '../../lib/search';
 
@@ -168,8 +168,7 @@ function Messages({ base, counts, all, allCapped }: { base: string; counts: Reco
   const location = useLocation();
   const actor = useActor();
   const filters = outboxFiltersOf(params);
-  // The subject words go to the server once typing pauses, not on every key
-  const search = useDebouncedValue(filters.search ?? '');
+  const search = filters.search ?? '';
   const asked = useMemo(() => ({ ...filters, search: growingSearch(search) }), [JSON.stringify({ ...filters, search })]); // eslint-disable-line react-hooks/exhaustive-deps
   // 0.2.0 step 2a-2: paged by cursor (useServerList: the cursor and size in the address, no page number kept here)
   const list = useServerList({ filters: MESSAGE_FILTERS, sorts: MESSAGE_SORTS, sort: { by: 'createdAt', order: 'desc' } });
@@ -301,7 +300,7 @@ export function MessageRows({ rows, onOpen }: { rows: readonly MessageRowView[];
           <TH width="11rem">E-mail</TH>
           <TH width="13rem">To</TH>
           <TH>Subject</TH>
-          <TH width="10rem">Status</TH>
+          <TH width={statusWidth(MESSAGE_STATUS_LOOK, 'dot')}>Status</TH>
           <TH width="10rem">Made</TH>
           <TH width="2.5rem">
             <span className="sr-only">Open</span>

@@ -16,6 +16,7 @@ export const JOB_SERVICE_LABEL: Record<JobService, string> = {
 const JOB_LABEL: Record<string, string> = {
   'expiry-reminders': 'Near-expiry reminders (once a day after 08:00)',
   'expiry-reminders-prune': 'Old reminder records cleared',
+  'stock-level-expiry': 'Low stock worked out again when stock expires (once a day)',
   sale_line_facts: 'Sale lines for the claims and margin figures',
   notification_fanout: 'Staff notifications sent out',
   notice_fanout: 'Customer notices sent out',

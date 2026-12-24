@@ -300,6 +300,8 @@ const CounterDaySchema = z.object({
   officeCash: z.number(),
   pettyToday: z.array(z.object({ id: z.string(), ref: text, narration: z.string(), amount: z.number() })),
   history: z.array(ClosingSchema),
+  /** Days before today that took cash and no closing counted (28 Dec 2026); absent from a service before that. */
+  unclosedDays: z.array(z.object({ date: z.string(), cash: z.number() })).nullish(),
 });
 export type ApiCounterDay = z.infer<typeof CounterDaySchema>;
 

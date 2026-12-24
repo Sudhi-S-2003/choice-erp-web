@@ -9,7 +9,7 @@ import { DateTimeText } from './DateTimeText';
 import { Tooltip } from './Tooltip';
 import { cx } from './ui';
 
-export function RefreshButton({ screen, compact = false }: { screen: ScreenRefresh; compact?: boolean }) {
+export function RefreshButton({ screen }: { screen: ScreenRefresh }) {
   const online = useNetwork((s) => s.online);
   const { offered, readAt, busy, said, refresh } = screen;
   if (!offered) return null;
@@ -34,7 +34,7 @@ export function RefreshButton({ screen, compact = false }: { screen: ScreenRefre
           className={cx(
             'inline-flex shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 aria-disabled:cursor-default aria-disabled:opacity-60',
             '[@media(pointer:coarse)]:h-12 [@media(pointer:coarse)]:w-12',
-            compact ? 'h-8 w-8' : 'h-9 w-9',
+            'h-8 w-8',
           )}
         >
           <RefreshCw className={cx('h-4 w-4', busy && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />

@@ -12,7 +12,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useKeys } from '../../keyboard/useKeys';
 import { Link, useSearchParams } from 'react-router-dom';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
-import { LoadFailed, Notice } from '../../components/messages';
+import { ErrorRef, LoadFailed, Notice } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { isRangeSet } from '../../components/DateRangeField';
@@ -25,7 +25,7 @@ import { VirtualList, blockSpacer, tableSpacer } from '../../components/VirtualL
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useSupplierPayment } from '../../hooks/useApi';
-import { usePaymentPage, useSettled } from '../../hooks/usePagedLists';
+import { usePaymentPage } from '../../hooks/usePagedLists';
 import { useServerList } from '../../hooks/useServerList';
 import { servedSort } from '../../hooks/servedSort';
 import { supplierPick, useSupplierLedgerSummary, useSupplierSearch } from '../../hooks/usePurchaseLists';
@@ -81,8 +81,8 @@ export default function Payments() {
   const reverser = usePaymentReverser();
   // F5 (Payment) on this screen opens "Pay a supplier", as in Tally; without the permission it does what it does elsewhere
   useKeys('Supplier payments', [{ id: 'payment', run: () => (canPay ? setPaying(true) : false) }]);
-  // The search goes to the server once typing pauses; a new search, sort or size opens on page 1 (no cursor)
-  const settled = useSettled(search.trim());
+  // A new search, sort or size opens on page 1 (no cursor)
+  const settled = search.trim();
   // The days the vouchers were made, sent to the server with the search
   const { paid, tally } = f.values;
   // Paid days and the Tally status narrow the route's sorts to createdAt: the sort sent is one it serves
@@ -182,7 +182,7 @@ export default function Payments() {
                     <li {...measure} className="pb-2">
                       <div className={cx('card p-4', focus === p.id && 'ring-2 ring-brand-400')}>
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[13px] font-semibold"><DocNo no={p.voucherNo} origin={p.origin} short /></span>
+                          <span className="text-[13px] font-semibold"><DocNo no={p.voucherNo} origin={p.origin} tally={{ kind: 'SUPPLIER_PAYMENT', docId: p.id }} short /></span>
                           <span className="font-semibold tabular-nums">{formatINR(p.amount)}</span>
                         </div>
                         <SupplierLink id={p.supplierId} name={p.supplier.name} className="mt-1 block break-words font-medium" />
@@ -224,7 +224,7 @@ export default function Payments() {
                     {(p, measure) => (
                       <TR {...measure} selected={focus === p.id}>
                         <TD>
-                          <div className="text-[13px] font-semibold"><DocNo no={p.voucherNo} origin={p.origin} short /></div>
+                          <div className="text-[13px] font-semibold"><DocNo no={p.voucherNo} origin={p.origin} tally={{ kind: 'SUPPLIER_PAYMENT', docId: p.id }} short /></div>
                           <TallyChip kind="SUPPLIER_PAYMENT" docId={p.id} />
                           <PaymentTallyActions p={p} reverser={reverser} compact />
                           <div className="text-xs text-slate-600">
@@ -413,7 +413,7 @@ export function PayModal({ open, onClose, supplierId: fixed }: { open: boolean; 
                 }}
                 options={supplierOptions}
               />
-              {suppliers.error && <span className="mt-1 block text-xs text-rose-700">Could not search the suppliers. {suppliers.error.message}</span>}
+              {suppliers.error && <span className="mt-1 block text-xs text-rose-700">Could not search the suppliers. {suppliers.error.message}<ErrorRef error={suppliers.error} /></span>}
             </div>
           )}
           {supplierId && !ledger && (ledgerError ? <LoadFailed error={ledgerError} onRetry={refetchLedger} what="the supplier's open bills" /> : <p className="text-sm text-slate-600">Reading the supplier's open bills…</p>)}

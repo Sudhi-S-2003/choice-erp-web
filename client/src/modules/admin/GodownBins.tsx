@@ -11,7 +11,6 @@ import { binCodeSchema, tidyBinCode, ZONE_LABEL, ZONES, type BinRow, type Zone }
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useBinActions, useBinPage } from '../../hooks/useBins';
 import { flag, oneOf, text, useListFilters } from '../../hooks/useListFilters';
-import { useSettled } from '../../hooks/usePagedLists';
 import { usePageState } from '../../hooks/usePager';
 import { countOf } from '../../lib/format';
 import { formatInstant } from '../../lib/time';
@@ -32,7 +31,7 @@ export interface BinGodown {
 export function GodownBins({ godown, canEdit, onClose }: { godown: BinGodown; canEdit: boolean; onClose: () => void }) {
   const f = useListFilters({ q: text('binQ'), zone: oneOf(ZONES, 'zone'), all: flag('binAll') });
   const { q: search, zone, all: showAll } = f.values;
-  const settled = useSettled(search.trim());
+  const settled = search.trim();
   const pages = usePageState(`${zone}|${showAll}|${settled}`);
   const { data, isLoading, isFetching, error, refetch } = useBinPage(godown.id, { zone: zone || undefined, includeInactive: showAll, search: settled, page: pages.page, limit: pages.pageSize });
   const rows = data?.rows ?? [];

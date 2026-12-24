@@ -35,6 +35,9 @@ describe('counter reviews stay in the ERP', () => {
     const c = counterCloseReview({ counterId: 'C1', float: 4000, expected: 10000, counted: 9900, variance: -100 });
     expect(fig(c)).toMatchObject({ Expected: '₹10,000.00', 'Counted, to office cash': '₹9,900.00', Shortage: '₹100.00' });
     expect(c.tally).toBe(false);
+    expect(c.title).toBe('Close the counter for today?');
+    expect(counterCloseReview({ counterId: 'C1', float: 4000, expected: 765, counted: 765, variance: 0, day: '23 Dec 2026' }).title).toBe('Close the counter for 23 Dec 2026?');
+    expect(counterOpenReview({ counterId: 'C1', float: 4000, day: '23 Dec 2026' }).title).toBe('Open the counter for 23 Dec 2026?');
   });
   it('a handover short of what was collected says by how much, with the cheques', () => {
     const h = handoverReview({ tripNumber: 'TRP-1', from: 'Manu', expected: 3000, amount: 2900, cheques: 1, chequeTotal: 5000, note: 'Change given' });

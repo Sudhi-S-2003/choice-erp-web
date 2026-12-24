@@ -39,9 +39,10 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(functi
     const el = e.currentTarget;
     el.select();
     justFocused.current = true;
-    // Again after a click has placed the caret
+    const was = el.value;
+    // Again after a click has placed the caret; not once something is typed, or the next digit would replace it
     requestAnimationFrame(() => {
-      if (document.activeElement === el) el.select();
+      if (document.activeElement === el && el.value === was) el.select();
     });
   };
 

@@ -5,6 +5,7 @@ import { setConfigForTests } from '../config';
 import { tripBody } from '../hooks/useLogisticsActions';
 import { configureClient } from './client';
 import { deliverBody, liveOutboxOps } from './inventoryLive';
+import type { Godown } from '../types';
 import type { ApiDispatchFleet, ApiTripDetail } from './logistics';
 import { toDispatchFleet, toTripView } from './logisticsViews';
 
@@ -57,7 +58,7 @@ const trip: ApiTripDetail = {
       customer: { id: 'c1', name: 'ABC Foods', phone: null, address: null, gstin: '32ZZ' },
       paymentMode: 'CASH', grandTotal: 126, extraCharges: 0, collectable: 126, invoiceNo: 'CW-1', irn: 'abc', ewbNo: '3209',
       lines: [{ lineId: 'l1', sku: 'S1', itemName: 'Oil', uom: 'Tin', qty: 1, loaded: true, loadedBy: 'usr-security', flagged: false, flagIssue: null, flagReason: null }],
-      pod: { receiverName: 'Ravi', podPhotoUrl: '/media/pod.png', geo: null, notes: null, deliveredAt: '2026-11-16T09:00:00Z', collections: [{ mode: 'CASH', amount: 126, reference: null, bankName: null, chequeDate: null, photoUrl: null }] },
+      pod: { receiverName: 'Ravi', podPhotoUrl: '/media/pod.png', geo: '8.5241° N, 76.9366° E (±12 m)', notes: null, deliveredAt: '2026-11-16T09:00:00Z', collections: [{ mode: 'CASH', amount: 126, reference: null, bankName: null, chequeDate: null, photoUrl: null }] },
     },
     {
       stopId: 's3', orderId: 'o3', orderNo: 'ORD-3', priority: 3, status: 'RETURNED_TO_DEPOT', statusNote: 'Returned',
@@ -82,11 +83,19 @@ describe('a trip read as the screens TripView', () => {
 
   it('a delivered stop carries what was collected, by mode, and its proof; a pending one what is due', () => {
     const [done, due] = toTripView(trip).orders;
-    expect(done).toMatchObject({ status: 'DELIVERED', amountReceived: 126, podReceiverName: 'Ravi', tripStopPriority: 1 });
+    expect(done).toMatchObject({ status: 'DELIVERED', amountReceived: 126, podReceiverName: 'Ravi', podGeo: '8.5241° N, 76.9366° E (±12 m)', tripStopPriority: 1 });
     expect(done.receipts[0].components).toEqual([{ mode: 'CASH', amount: 126, reference: null }]);
     expect(due).toMatchObject({ status: 'OUT_FOR_DELIVERY', collectable: 142, paymentMode: 'UPI', amountReceived: 0, deliveryTripId: 'trip-1' });
     expect(due.items[0]).toMatchObject({ id: 'l2', requestedQty: 1.5, loaded: true, item: { name: 'Mayo', primaryUom: 'Kg', uomPrecision: 3 } });
     expect(due.customer).toMatchObject({ name: 'Sea Pearl', phone: '9000000000', address: 'Beach Rd' });
+  });
+
+  it('a line names the godown it was picked in, where the answer and the godown list know it', () => {
+    const line = trip.stops[0].lines[0];
+    const main = { id: 'g1', companyId: 'CTL', name: 'Main Godown (MAIN)', code: 'MAIN', address: '', pincode: '' } as Godown;
+    const lines = [{ ...line, godownId: 'g1' }, { ...line, lineId: 'l3', godownId: 'g2' }, { ...line, lineId: 'l4' }];
+    const [order] = toTripView({ ...trip, status: 'LOADING', stops: [{ ...trip.stops[0], lines }] }, { godowns: new Map([['g1', main]]) }).orders;
+    expect(order.items.map((i) => [i.id, i.godownId, i.godown.name])).toEqual([['l2', 'g1', 'Main Godown (MAIN)'], ['l3', 'g2', ''], ['l4', '', '']]);
   });
 
   it('a stop on a loading truck reads as loading; one sent back to the godown as a recheck', () => {

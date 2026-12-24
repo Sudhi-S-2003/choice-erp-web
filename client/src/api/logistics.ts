@@ -98,6 +98,8 @@ const LineSchema = z.object({
   flagged: z.boolean(),
   flagIssue: z.enum(['SHORT', 'MISSING', 'DAMAGED']).nullish(),
   flagReason: text,
+  /** The godown it was picked in, until the trip is released. */
+  godownId: text,
 });
 
 const CollectionSchema = z.object({

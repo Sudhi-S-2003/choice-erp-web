@@ -157,7 +157,7 @@ export default function Receipts() {
                 // A receipt opens with its invoice for those who may read orders; a collection's opens on its own
                 <TR key={r.id} aria-busy={opening === r.id || undefined} onOpen={opens(r) ? () => void openReceipt(r) : undefined} hover={opens(r)}>
                   <TD>
-                    <div className="font-semibold"><DocNo no={r.receiptNo} origin={r.origin} short /></div>
+                    <div className="font-semibold"><DocNo no={r.receiptNo} origin={r.origin} tally={{ kind: 'RECEIPT', docId: r.id }} short /></div>
                     <TallyChip kind="RECEIPT" docId={r.id} />
                     {/* 0.2.0 piece 13a: reversed, or a reversal waiting for Tally, or refused by Tally */}
                     {(r.status === 'REVERSED' || r.tallyRequest || r.tallyRefusal) && (

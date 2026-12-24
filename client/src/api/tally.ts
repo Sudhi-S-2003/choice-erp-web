@@ -268,8 +268,10 @@ export async function downloadTallyXml(from: string, to: string): Promise<{ blob
 export interface ApiTallyChip {
   label: string;
   tone: 'slate' | 'emerald' | 'rose' | 'amber';
+  /** It does not go to Tally (made before the sync start, or resolved so): no number comes from there (0.3.0). */
+  notSent?: boolean;
 }
-const ChipsSchema = z.record(z.string(), z.object({ label: z.string(), tone: z.enum(['slate', 'emerald', 'rose', 'amber']) }));
+const ChipsSchema = z.record(z.string(), z.object({ label: z.string(), tone: z.enum(['slate', 'emerald', 'rose', 'amber']), notSent: z.boolean().optional() }));
 
 // Every chip on a screen asks for its own document; the asks of one moment go together, 100 refs to a call.
 let waiting = new Map<string, ((chip: ApiTallyChip | null) => void)[]>();

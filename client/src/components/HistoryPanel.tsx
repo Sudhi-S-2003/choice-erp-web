@@ -18,10 +18,13 @@ import { ROUTES } from '../auth/routes.generated';
 import { useActor } from '../hooks/useActor';
 import { sameMeasure, totalOfPages, useLiveInfinite, useRows } from '../hooks/useInfiniteKeyset';
 import { useNamesById } from '../hooks/useNames';
+import { systemActor } from '../domain/auditWords';
+import type { OrderStatus } from '../types';
 import { DateTimeText } from './DateTimeText';
 import { Disclosure } from './Disclosure';
 import { LoadMore } from './LoadMore';
 import { LoadFailed } from './messages';
+import { ORDER_STATUS } from './ui';
 import { blockSpacer, VirtualList, type RowMeasure } from './VirtualList';
 
 /** The third part of each trail's query key; hooks/liveCache.ts puts each in the scopes of the writes that change the record. */
@@ -86,7 +89,16 @@ export function detailKeyWords(key: string): string {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
-/** What a row says beside its action: the service's line, then the named fields ("Document: INV/1 · Reason code: 2"), then the reason. */
+/** An order's step in words: a move to a status as its badge says it, anything else as its action ("Order updated"). */
+export const orderActionWords = (action: string) => ORDER_STATUS[action as OrderStatus]?.label ?? actionWords(action);
+
+/** A field that only a machine can use ("jobId", "eventId"): never shown. */
+const isMachineId = (key: string) => /(^id|Id|_id)$/.test(key);
+
+/**
+ * What a row says beside its action: the service's line, then the named fields ("Document: INV/1 · Reason code: 2"), then the
+ * reason, all parted by a dot. A document number the line already gives is not said twice.
+ */
 export function historyDetail(r: Pick<ApiHistoryItem, 'detail' | 'details' | 'reason'>): string | null {
   const parts: string[] = [];
   if (r.detail) parts.push(r.detail);
@@ -96,13 +108,13 @@ export function historyDetail(r: Pick<ApiHistoryItem, 'detail' | 'details' | 're
     if (typeof fields.detail === 'string' && fields.detail) parts.push(fields.detail);
     const pairs: string[] = [];
     for (const [k, v] of Object.entries(fields)) {
-      if (k === 'detail') continue;
+      if (k === 'detail' || isMachineId(k) || (k === 'docNo' && parts.some((p) => p.includes(String(v))))) continue;
       if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') pairs.push(`${detailKeyWords(k)}: ${String(v)}`);
     }
     if (pairs.length) parts.push(pairs.join(' · '));
   }
   if (r.reason) parts.push(`Reason: ${r.reason}`);
-  return parts.length ? parts.join(' ') : null;
+  return parts.length ? parts.join(' · ') : null;
 }
 
 /** Who did it, in words: the name the row carries, else the one read by id, "the system" for a job; null to leave it out. */
@@ -110,7 +122,7 @@ export function actorWords(r: Pick<ApiHistoryItem, 'actorId' | 'actorName'>, nam
   if (r.actorName) return r.actorName;
   if (named) return named;
   if (r.actorId === 'system') return 'the system';
-  return null;
+  return systemActor(r.actorId);
 }
 
 export interface HistoryPanelProps {

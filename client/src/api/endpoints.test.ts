@@ -32,6 +32,7 @@ describe('pathOf', () => {
   it('fills and encodes the parts', () => {
     expect(pathOf(ENDPOINTS.staff.userRoles, { id: 'usr 1/a' })).toBe('/staff/users/usr%201%2Fa/roles');
     expect(pathOf(ENDPOINTS.customers.list)).toBe('/customers');
+    expect(pathOf(ENDPOINTS.documentCheck.file, { sha256: 'ab12' })).toBe('/document-check/file/ab12');
   });
 
   it('refuses a part left without a value', () => {

@@ -164,7 +164,7 @@ describe('every route can be found (guard)', () => {
     '/reset-password': 'before sign-in',
   };
   const routesIn = (file: string) => [...readFileSync(path.join(SRC, file), 'utf8').matchAll(/path="([^"]+)"/g)].map((m) => m[1]);
-  const staticRoutes = [...new Set([...routesIn('desks/deskRoutes.tsx'), ...routesIn('real/RealApp.tsx')])].filter((r) => !r.includes(':') && r !== '*');
+  const staticRoutes = [...new Set([...routesIn('desks/deskRoutes.tsx'), ...routesIn('real/mainRoutes.tsx'), ...routesIn('real/RealApp.tsx')])].filter((r) => !r.includes(':') && r !== '*');
   const bare = (to: string) => to.split('?')[0];
   // Every address the catalogue can list, for anyone: the main screens, every menu page, the phone pages, and every part
   const searchable = new Set<string>();

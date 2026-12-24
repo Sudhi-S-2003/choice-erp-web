@@ -18,7 +18,7 @@ import { useReturnPage } from '../../hooks/usePagedLists';
 import { useServerList } from '../../hooks/useServerList';
 import { round3 } from '../../lib/calc';
 import { countText, formatQty } from '../../lib/format';
-import { businessToday, formatExpiry, formatInstant } from '../../lib/time';
+import { businessToday, expiryText, formatInstant } from '../../lib/time';
 import { DateRangeField, isRangeSet } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { range } from '../../hooks/useListFilters';
@@ -372,7 +372,7 @@ export function InspectReturn() {
                             <label key={b.id} className={cx('flex min-h-[48px] cursor-pointer items-center gap-3 rounded-lg border px-3 py-2', c.batchId === b.id ? 'border-blue-500 bg-blue-50' : 'border-slate-200')}>
                               <input type="radio" className="h-4 w-4" name={`batch-${l.id}`} checked={c.batchId === b.id} onChange={() => patch(l.id, { batchId: b.id })} />
                               <span className="font-mono text-sm font-semibold">{batchLabel(b)}</span>
-                              <span className="text-xs text-slate-600">Exp {formatExpiry(b.expiryDate)}</span>
+                              <span className="text-xs text-slate-600">{expiryText(b.expiryDate)}</span>
                             </label>
                           ))}
                           <label className={cx('flex min-h-[48px] cursor-pointer items-center gap-3 rounded-lg border px-3 py-2', c.batchId === NEW_BATCH ? 'border-blue-500 bg-blue-50' : 'border-slate-200')}>

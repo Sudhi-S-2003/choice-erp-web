@@ -340,8 +340,8 @@ describe('Supervisor > Credit allowances in the menu', () => {
   it('a custom role holding only order:credit_allowance_view reaches the desk and opens on Credit allowances, read only', () => {
     const held = new Set<string>(['order:credit_allowance_view']);
     expect(desksFor(held).map((d) => d.key)).toEqual(['admin']);
-    // and Help > Guides, on every desk menu for everyone signed in (web 0.1.0)
-    expect(links(held)).toEqual(['/admin/credit-allowances', '/blogs']);
+    // and the person's own pages and the Blog, on every menu for everyone signed in
+    expect(links(held)).toEqual(['/admin/credit-allowances', '/', '/notifications', '/account', '/help/shortcuts', '/blogs']);
     expect(deskEntry(DESKS.find((d) => d.key === 'admin')!, checksFor(held))).toBe('/admin/credit-allowances');
     // Not the credit approvals' own work: the desk is not their home
     expect(allows(held, ROUTES['GET /orders/credit-overrides'].anyOf)).toBe(false);

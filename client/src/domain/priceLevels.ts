@@ -13,8 +13,8 @@ const KNOWN: Readonly<Record<string, string>> = { INSTITUTIONAL: 'Institutional'
 /** A level's name without the book's list at hand: the base levels' own, else the code in words ("HOTEL_CHAIN" → "Hotel chain"). */
 export const levelWords = (code: string): string => KNOWN[code] ?? code.charAt(0) + code.slice(1).toLowerCase().replace(/_/g, ' ');
 
-/** The level an order of this customer is priced at: the customer's own, else its channel's (or the order's own channel's). */
-export const levelOf = (c: Pick<Customer, 'priceLevelCode'>, channel: Channel): PriceLevel => c.priceLevelCode ?? CHANNEL_LEVEL[channel];
+/** The level New order starts at: the customer's own, else Cash & Carry (owner, 26 Dec 2026), and Lulu's own for an order on the Lulu channel. */
+export const orderLevelOf = (c: Pick<Customer, 'priceLevelCode'>, channel: Channel): PriceLevel => c.priceLevelCode ?? (channel === 'LULU' ? CHANNEL_LEVEL.LULU : 'CASH_AND_CARRY');
 
 interface Level {
   id: string;

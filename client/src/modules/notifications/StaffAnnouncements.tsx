@@ -20,7 +20,6 @@ import { type DateRange } from '../../components/DateRangeField';
 import { withParam } from '../../domain/listParams';
 import { oneOf, range, text } from '../../hooks/useListFilters';
 import { cursorPageOf, useServerList } from '../../hooks/useServerList';
-import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useNotificationScope, useSentNotifications } from '../../hooks/useNotifications';
 import { searchTooShort, SEARCH_SHORT_WORDS } from '../../lib/search';
 import { businessToday, formatInstant } from '../../lib/time';
@@ -52,7 +51,7 @@ export default function StaffAnnouncements() {
   // by the time sent only)
   const list = useServerList({ filters: SENT_FILTERS, sorts: SENT_SORTS, sort: { by: 'createdAt', order: 'desc' }, defaultSize: 25 });
   const typed = list.values.q;
-  const search = useDebouncedValue(typed.trim());
+  const search = typed.trim();
   const kind = list.values.kind;
   const status = list.values.status;
   const { from, to } = list.values.dates;

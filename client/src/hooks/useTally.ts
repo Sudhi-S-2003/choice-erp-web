@@ -2,7 +2,7 @@
 // connection, what is read from Tally, the number series, the voucher types and the names in Tally. The calls of api/tallyAdmin.ts
 // load the first time a Tally screen needs one. Keys are named in hooks/liveCache.ts, scope `tally`.
 import type { ApiTallyDifferencePage, ApiTallyJobPage, ApiNightlyPage, DifferenceFilters, TallyDates, TallyJobList, TallyPage } from '../api/tally';
-import type { ApiConnectorVersions, ApiNameFix, ApiNumberGap, ApiOpeningBills, ApiReadTemplate, ApiTallyConnection, ApiTallyFreshness, ApiTallyMapping, ApiTallyPull, ApiTallySeries, ApiTallySetup, ApiTallyVoucherType, NameFixKind } from '../api/tallyAdmin';
+import type { ApiConnectorVersions, ApiMissingLedger, ApiMissingLedgerPage, ConnectorVersionsQuery, PartyKind, ApiNameFix, ApiNumberGap, ApiOpeningBills, ApiReadTemplate, ApiTallyConnection, ApiTallyFreshness, ApiTallyMapping, ApiTallyPull, ApiTallySeries, ApiTallySetup, ApiTallyVoucherType, NameFixKind } from '../api/tallyAdmin';
 import { toDifference, toJobRow, toNightly, type NightlyRunView, type TallyDifferenceView, type TallyJobRowView, type TallyRows } from '../api/tallyViews';
 import { useSourced } from './useApi';
 
@@ -113,6 +113,16 @@ export const useNameFixes = (f: { kind?: NameFixKind; automatic?: boolean; searc
     keepPrevious: true,
   });
 
+/** GET /tally/missing-ledgers (tally:manage, 0.3.0): the customers or suppliers Tally has no ledger for. */
+export const useMissingLedgers = (kind: PartyKind, p: TallyPage) =>
+  useSourced<TallyRows<ApiMissingLedger> & { read: boolean }, ApiMissingLedgerPage>({
+    route: 'GET /tally/missing-ledgers',
+    key: ['tally-missing-ledgers', kind, p.cursor ?? '', p.limit],
+    live: async (_b, signal) => (await load()).listMissingLedgers(kind, p, signal),
+    adapt: (a) => ({ ...rowsOf(a), read: a.read }),
+    keepPrevious: true,
+  });
+
 /**
  * GET /tally/setup (tally:manage, 0.2.0 step 3-4): the guided setup of a Tally PC. Before pairing, `clientId` is the external app
  * chosen. Asked again every 10 seconds (slower in a long wait) while a step waits on the PC (the enrolment, the first hello, a list being read).
@@ -132,15 +142,15 @@ export const useTallySetup = (clientId: string | null, enabled = true) =>
 
 /**
  * GET /tally/connector/versions (tally:manage): the connector this book's PC runs against the latest and the required version, and
- * the version history (0.2.0 part 5-8c). One small list from code; asked again with the setup while the first hello is awaited.
+ * a page of the version history (0.2.0 part 5-8c); asked again with the setup while the first hello is awaited.
  */
-export const useConnectorVersions = (enabled = true) =>
+export const useConnectorVersions = (f: Pick<ConnectorVersionsQuery, 'search' | 'show'>, p: TallyPage) =>
   useSourced<ApiConnectorVersions, ApiConnectorVersions>({
     route: 'GET /tally/connector/versions',
-    key: ['tally-connector-versions'],
-    live: async (_b, signal) => (await load()).getConnectorVersions(signal),
+    key: ['tally-connector-versions', f, p.cursor ?? '', p.limit],
+    live: async (_b, signal) => (await load()).getConnectorVersions({ ...f, ...p }, signal),
     adapt: (v) => v,
-    enabled,
+    keepPrevious: true,
     poll: { ms: 10_000, while: (v) => v.paired && !v.yours },
   });
 

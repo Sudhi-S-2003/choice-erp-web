@@ -12,6 +12,7 @@ import { Pagination } from '../../components/Pagination';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { LoadFailed, Notice } from '../../components/messages';
 import { DocumentPdfView } from '../../components/DocumentPdfView';
+import { AMONG_OTHERS } from '../../components/preview';
 import { manifestDoc } from '../../lib/documentRefs';
 import { useActor } from '../../hooks/useActor';
 import { LIVE, useAction, useDispatchStaging, useFleet, useTrip, useTripBoard } from '../../hooks/useApi';
@@ -30,6 +31,7 @@ import { expiredPapersQuestion, papersOut } from './dispatchQuestions';
 import { PAPER_LABEL, type PaperKind } from '../../api/vehicles';
 import { TripsOnRoad } from './TripOverrides';
 import { StopOrderButton } from './StopOrder';
+import { MAX_STOPS_PER_TRIP } from '../../api/logistics';
 import { boardLoad, tripDocumentCounts, type TripBoardView } from '../../api/logisticsViews';
 import { useStagingBays } from '../../hooks/useYards';
 import { DocNo } from '../../components/DocNo';
@@ -94,7 +96,8 @@ export default function DispatchBoard() {
     });
 
   const priorities = chosen.map((o) => Number(selected[o.id].priority));
-  const priorityError = priorities.some((p) => !Number.isInteger(p) || p < 1) ? 'Priorities must be whole numbers from 1.' : new Set(priorities).size !== priorities.length ? 'Each stop needs a unique priority.' : null;
+  const missing = andList([chosen.length === 0 && 'tick the orders', !vehicleId && 'choose a vehicle', !driverId && 'choose a driver', !routeName.trim() && 'enter the route']);
+  const stopsError = chosen.length > MAX_STOPS_PER_TRIP ? `A trip takes at most ${MAX_STOPS_PER_TRIP} stops: untick ${chosen.length - MAX_STOPS_PER_TRIP} and send them on another trip.` : priorities.some((p) => !Number.isInteger(p) || p < 1) ? 'Priorities must be whole numbers from 1.' : new Set(priorities).size !== priorities.length ? 'Each stop needs a unique priority.' : null;
   const vehicle = fleet?.vehicles.find((v) => v.id === vehicleId);
   const collectable = chosen.reduce((s, o) => s + (o.paymentMode === 'CREDIT' ? 0 : o.status === 'RETURNED_TO_DEPOT' ? o.collectable : o.grandTotal + freightWithGst(Number(selected[o.id].extraCharges) || 0, o.isInterState)), 0);
   // D: orders returned to the depot are already invoiced; they keep their documents (only Part B changes).
@@ -353,7 +356,7 @@ export default function DispatchBoard() {
                 {countOf(chosen.length, 'stop')} · {unitsSummary(chosen)} · Cash to collect {formatINR(collectable)}
               </div>
             )}
-            {priorityError && chosen.length > 0 && <div className="mt-1 text-xs text-rose-600">{priorityError}</div>}
+            {stopsError && chosen.length > 0 && <div className="mt-1 text-xs text-rose-600">{stopsError}</div>}
           </div>
 
           {chosen.length > 0 && (
@@ -376,7 +379,7 @@ export default function DispatchBoard() {
                   </li>
                 )}
               </ul>
-              <div className="mt-1 text-[11px] text-violet-700">Download them, one file per stop, from the manifest that opens on release. e-Invoices come from the IRP sandbox on this server, and e-Way Bill numbers from the godown's own series, until the GSP and e-Way Bill APIs are connected.</div>
+              <div className="mt-1 text-[11px] text-violet-700">See, print or download them from the manifest that opens on release.</div>
             </div>
           )}
           {/* Offline, the button pauses itself (a saving button) and says why */}
@@ -386,13 +389,14 @@ export default function DispatchBoard() {
             size="lg"
             className="w-full shadow-lg"
             onClick={() => void generate()}
-            disabled={!vehicleId || !driverId || !routeName.trim() || chosen.length === 0 || !!priorityError}
+            disabled={!!missing || !!stopsError}
             busy={create.isPending}
             busyLabel="Assigning…"
           >
             <Truck className="h-5 w-5" /> Assign to vehicle for loading
           </Button>
           )}
+          {canAssign && missing && <p className="text-center text-xs text-slate-600">To assign: {missing}.</p>}
         </section>
       </div>
 
@@ -648,7 +652,7 @@ function LoadingBay({ trips, onReleased }: { trips: TripBoardView[]; onReleased:
                   variant="success"
                   size="lg"
                   className="w-full py-2 text-sm !whitespace-normal"
-                  disabled={t.status !== 'LOAD_CHECKED' || !!held || release.isPending}
+                  disabled={t.status !== 'LOAD_CHECKED' || !!held || (release.isPending && releasing !== t.id)}
                   busy={releasing === t.id}
                   busyLabel="Releasing: minting the documents…"
                   onClick={() => {
@@ -720,14 +724,14 @@ export function ManifestModal({ trip, onClose }: { trip: TripView | null; onClos
             </div>
           ) : (
             <>
-              <TripDocuments trip={trip} />
+              <TripDocuments key={trip.id} trip={trip} />
               <StopDocumentStates trip={trip} />
             </>
           )}
           {/* The manifest (the loading list before release) is logistics' one PDF (0.2.0 D2-48), with Download and Print */}
           {trip.status !== 'CANCELLED' &&
             (actor.can(DESK_ACCESS.tripManifestPdf) ? (
-              <DocumentPdfView doc={manifestDoc(trip.id)} title={`Manifest ${trip.tripNumber}`} height="60vh" />
+              <DocumentPdfView doc={manifestDoc(trip.id)} title={`Manifest ${trip.tripNumber}`} height={AMONG_OTHERS} />
             ) : (
               <Notice tone="neutral">Opening the manifest needs the dispatch access.</Notice>
             ))}
@@ -768,7 +772,7 @@ function StopDocumentStates({ trip }: { trip: TripView }) {
           const ewb = d?.ewbNo ?? null;
           return (
             <li key={o.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-1.5">
-              <span className="font-semibold text-slate-900"><DocNo no={d?.invoiceNo ?? o.invoiceNo} short /></span>
+              <span className="font-semibold text-slate-900"><DocNo no={d?.invoiceNo ?? o.invoiceNo} tally={{ kind: 'SALES', docId: o.id }} short /></span>
               <span className="min-w-0 flex-1 break-words text-slate-700">{o.customer.name}</span>
               <span className={irn ? 'text-emerald-700' : 'text-slate-500'}>{irn ? `e-Invoice IRN …${irn.slice(-6)}` : 'No e-Invoice'}</span>
               <span className={ewb ? 'text-emerald-700' : d?.ewayBillNeeded ? 'font-semibold text-amber-700' : 'text-slate-500'}>
