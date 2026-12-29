@@ -135,6 +135,14 @@ describe('the actions', () => {
     await cancelEwayBill('w1', { reasonCode: '2', remark: 'Order cancelled' });
     expect(urlOf(2).pathname).toBe('/api/compliance/eway-bills/w1/cancel');
   });
+
+  it('sends where the goods are now with Part B, and reads where they left from', async () => {
+    answer({ ...eway, dispatchPlace: { place: 'Thiruvananthapuram', stateCode: '32' }, vehicleHistory: [{ vehicleNo: 'TN01AB1234', previousVehicleNo: 'KL07AB1234', reasonCode: '1', fromPlace: 'Madurai', fromStateCode: '33', at: '2026-11-25T09:00:00.000Z' }] });
+    const bill = await updateEwayVehicle('w1', { vehicleNo: 'TN01AB1234', reasonCode: '1', from: { place: ' Madurai ', stateCode: '33' } });
+    expect(sent(0)).toEqual({ vehicleNo: 'TN01AB1234', reasonCode: '1', fromPlace: 'Madurai', fromStateCode: '33' });
+    expect(bill.dispatchPlace).toEqual({ place: 'Thiruvananthapuram', stateCode: '32' });
+    expect(bill.vehicleHistory?.[0]).toMatchObject({ fromPlace: 'Madurai', fromStateCode: '33' });
+  });
 });
 
 describe('GST', () => {

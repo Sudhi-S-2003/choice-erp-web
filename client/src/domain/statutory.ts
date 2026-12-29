@@ -56,26 +56,43 @@ export const EWB_EXTEND_HOURS_AFTER = 8;
 export const EWB_MAX_DISTANCE_KM = 4000;
 /** A cancel or extension remark: 100 characters at most, none of them control characters. */
 export const REMARK_MAX = 100;
+/** The portal keeps at most this much of a vehicle change's remark, and of the place it is reported from. */
+export const EWB_VEHICLE_REMARK_MAX = 50;
+export const EWB_PLACE_MAX = 50;
 /** The service's vehicle number: letters, digits, spaces and hyphens, at least one letter or digit, 20 at most. */
 const VEHICLE_NO = /^(?=.*[A-Za-z0-9])[A-Za-z0-9 -]+$/;
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
 /** What is wrong with a remark, or null. `required` for a cancellation, whose remark the portal needs. */
-export function remarkProblem(remark: string, required: boolean): string | null {
+export function remarkProblem(remark: string, required: boolean, max: number = REMARK_MAX): string | null {
   const t = remark.trim();
   if (!t) return required ? 'Write a short remark: the portal keeps it with the cancellation.' : null;
-  if (t.length > REMARK_MAX) return `At most ${REMARK_MAX} characters (now ${t.length}).`;
+  if (t.length > max) return `At most ${max} characters (now ${t.length}).`;
   if (CONTROL.test(t)) return 'Use letters, figures and ordinary punctuation only.';
   return null;
 }
 
-/** What is wrong with a vehicle number, or null. */
-export function vehicleProblem(vehicleNo: string): string | null {
+/**
+ * What is wrong with a vehicle number, or null. `onPortal`: it goes to the e-Way Bill portal at once, which takes 7 to 15
+ * letters and figures (spaces and hyphens are taken out before it is sent).
+ */
+export function vehicleProblem(vehicleNo: string, onPortal = false): string | null {
   const t = vehicleNo.trim();
   if (!t) return 'Type the vehicle number.';
   if (t.length > 20) return 'At most 20 characters.';
   if (!VEHICLE_NO.test(t)) return 'Letters, figures, spaces and hyphens only (as KL 07 AB 1234).';
+  const sent = t.replace(/[^A-Za-z0-9]/g, '').length;
+  if (onPortal && (sent < 7 || sent > 15)) return `The portal takes 7 to 15 letters and figures (now ${sent}).`;
+  return null;
+}
+
+/** What is wrong with the place the goods are at now, or null. */
+export function placeProblem(place: string): string | null {
+  const t = place.trim();
+  if (!t) return 'Type the town or place the goods are at now.';
+  if (t.length > EWB_PLACE_MAX) return `At most ${EWB_PLACE_MAX} characters (now ${t.length}).`;
+  if (CONTROL.test(t)) return 'Use letters, figures and ordinary punctuation only.';
   return null;
 }
 
@@ -143,6 +160,16 @@ export function ewayVehicleState(w: { status: string; ewbNo?: string | null; val
   const valid = at(w.validUpto);
   if (valid && valid < now) return { open: false, local: false, why: `It expired at ${when(valid)}: extend it first.` };
   return { open: true, local: false, why: null };
+}
+
+/**
+ * Whether a test document carries the test portal's sample times: that portal answers every document with the same acknowledgement,
+ * generation and validity, from before the invoice was made. Its windows are then over from the start, whatever the clock says.
+ */
+export function hasSampleTimes(d: { isSandbox: boolean; invoicedAt?: string | null }, portalTime: string | null | undefined): boolean {
+  const issued = at(d.invoicedAt);
+  const portal = at(portalTime);
+  return d.isSandbox && !!issued && !!portal && portal < issued;
 }
 
 // ---------------------------------------------------------------- refusals in words

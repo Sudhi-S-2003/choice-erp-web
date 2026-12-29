@@ -4,7 +4,8 @@
 // - e-Invoice: try registering again (compliance:einvoice_irn), cancel the IRN within 24 hours of the acknowledgement with an
 //   IRP reason and a remark (compliance:einvoice_cancel; refused while its e-Way Bill is live, after the window, and once the
 //   invoice is on the customer's bills).
-// - e-Way Bill: the vehicle history, Part B to another vehicle, extend near expiry, cancel within 24 hours of generation
+// - e-Way Bill: the vehicle history, Part B to another vehicle (with where the goods are now, which the portal requires), extend
+//   near expiry, cancel within 24 hours of generation
 //   (compliance:eway_bill_update), try generating again (compliance:eway_bill).
 // Every action is checked by the service; the windows here only say early why a button is off. Cancelling cannot be undone,
 // so it asks for the reason in its own dialog, with the consequence in words, before anything is sent.
@@ -24,13 +25,17 @@ import {
   EWB_CANCEL_REASONS,
   EWB_EXTEND_REASONS,
   EWB_MAX_DISTANCE_KM,
+  EWB_PLACE_MAX,
   EWB_VEHICLE_REASONS,
+  EWB_VEHICLE_REMARK_MAX,
   REMARK_MAX,
   einvoiceCancelWindow,
   ewayBillIsLive,
   ewayCancelWindow,
   ewayExtendWindow,
   ewayVehicleState,
+  hasSampleTimes,
+  placeProblem,
   reasonLabel,
   remarkProblem,
   statutoryWords,
@@ -44,6 +49,7 @@ import { invalidateLive } from '../../hooks/liveCache';
 import { saveFile } from '../../lib/csv';
 import { formatINR } from '../../lib/format';
 import { formatBusinessDate, formatInstant } from '../../lib/time';
+import { GST_STATE_OPTIONS, stateName } from '../../lib/gstStates';
 import { docNoText, hasNumber, namedDoc } from '../../lib/docNo';
 import { useWritesPaused } from '../../store/network';
 import { toast } from '../../store/toast';
@@ -122,6 +128,11 @@ function Section({ title, children, tone }: { title: string; children: ReactNode
       <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">{children}</dl>
     </section>
   );
+}
+
+/** Beside a closed window of a test document: its times are the test portal's, not today's. */
+function SampleTimesNote() {
+  return <p className="text-xs text-slate-600">This is a test document. The test portal gives every document the same old times, so its windows are over from the start. A real document counts from the time it is made.</p>;
 }
 
 /** Why an action is off, in words under the facts (never only a tooltip). */
@@ -206,6 +217,8 @@ interface ReasonDialogProps {
   subtitle: ReactNode;
   reasons: readonly ReasonOption[];
   remarkRequired: boolean;
+  /** What the portal keeps of the remark; 100 characters unless said. */
+  remarkMax?: number;
   confirmLabel: string;
   busyLabel: string;
   tone: 'danger' | 'primary';
@@ -213,12 +226,13 @@ interface ReasonDialogProps {
   onConfirm: (answer: ReasonAnswer) => void;
   onClose: () => void;
   /** Fields of its own above the reason (the vehicle number, the distance left), and whether they are complete. */
-  children?: ReactNode;
+  /** Fields of the action's own above the reason; as a function, told whether the confirm was tried (to say what is missing only then). */
+  children?: ReactNode | ((tried: boolean) => ReactNode);
   ready?: boolean;
 }
 
 /**
- * The reason, from the portal's own list, and a remark (required for a cancellation, 100 characters at most). The confirm
+ * The reason, from the portal's own list, and a remark (required for a cancellation, 100 characters at most, 50 for a vehicle). The confirm
  * stays off until both are right; a destructive one starts focus on Cancel, so Enter alone never cancels a document.
  */
 export function ReasonDialog({ open, ...props }: ReasonDialogProps) {
@@ -226,12 +240,13 @@ export function ReasonDialog({ open, ...props }: ReasonDialogProps) {
   return open ? <OpenReasonDialog {...props} /> : null;
 }
 
-function OpenReasonDialog({ title, subtitle, reasons, remarkRequired, confirmLabel, busyLabel, tone, busy, onConfirm, onClose, children, ready = true }: Omit<ReasonDialogProps, 'open'>) {
+function OpenReasonDialog({ title, subtitle, reasons, remarkRequired, remarkMax = REMARK_MAX, confirmLabel, busyLabel, tone, busy, onConfirm, onClose, children, ready = true }: Omit<ReasonDialogProps, 'open'>) {
   const id = useId();
   const [reason, setReason] = useState('');
   const [remark, setRemark] = useState('');
   const [tried, setTried] = useState(false);
-  const remarkWrong = remarkProblem(remark, remarkRequired);
+  const remarkWrong = remarkProblem(remark, remarkRequired, remarkMax);
+  const remarkLong = remark.trim().length > remarkMax;
   const complete = !!reason && !remarkWrong && ready;
   const confirm = () => {
     setTried(true);
@@ -260,7 +275,7 @@ function OpenReasonDialog({ title, subtitle, reasons, remarkRequired, confirmLab
       }
     >
       <div className="space-y-4">
-        {children}
+        {typeof children === 'function' ? children(tried) : children}
         <div>
           <label htmlFor={`${id}-reason`} className="label">
             Reason
@@ -279,17 +294,17 @@ function OpenReasonDialog({ title, subtitle, reasons, remarkRequired, confirmLab
           <TextArea
             id={`${id}-remark`}
             minRows={2}
-            maxLength={REMARK_MAX + 20}
+            maxLength={remarkMax + 20}
             large
             counter={false}
             className="sm:text-sm"
             value={remark}
             onChange={(e) => setRemark(e.target.value)}
-            aria-invalid={(tried || remark.trim().length > REMARK_MAX) && !!remarkWrong}
+            aria-invalid={(tried || remarkLong) && !!remarkWrong}
             aria-describedby={`${id}-remark-hint`}
           />
-          <p id={`${id}-remark-hint`} className={cx('mt-1 text-xs', (tried || remark.trim().length > REMARK_MAX) && remarkWrong ? 'text-rose-700' : 'text-slate-500')}>
-            {(tried || remark.trim().length > REMARK_MAX) && remarkWrong ? remarkWrong : `${remark.trim().length} of ${REMARK_MAX} characters`}
+          <p id={`${id}-remark-hint`} className={cx('mt-1 text-xs', (tried || remarkLong) && remarkWrong ? 'text-rose-700' : 'text-slate-500')}>
+            {(tried || remarkLong) && remarkWrong ? remarkWrong : `${remark.trim().length} of ${remarkMax} characters`}
           </p>
         </div>
       </div>
@@ -489,6 +504,7 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
             )}
             <TallyAlterNoteView doc={e} />
             {cancelWhy && <Why>Cancel IRN is off: {cancelWhy}</Why>}
+            {cancelWhy && hasSampleTimes(e, e.ackDate) && <SampleTimesNote />}
             {/* 0.2.0 part 5-20b: its trail (compliance:einvoice_view); the rows carry no name, the panel names people by id */}
             <HistoryPanel of={{ kind: 'einvoice', id: e.id }} className="rounded-xl border border-slate-200 p-3" />
           </div>
@@ -567,7 +583,7 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
   });
   const done = () => void invalidateLive(qc, 'statutory');
   const retry = useAction(async (docId: string) => (await loadLive()).retryEwayBill(docId), statutoryWords);
-  const vehicle = useAction(async (a: { docId: string; vehicleNo: string } & ReasonAnswer) => (await loadLive()).updateEwayVehicle(a.docId, a), statutoryWords);
+  const vehicle = useAction(async (a: { docId: string; vehicleNo: string; from?: { place: string; stateCode: string } } & ReasonAnswer) => (await loadLive()).updateEwayVehicle(a.docId, a), statutoryWords);
   const extend = useAction(async (a: { docId: string; remainingDistanceKm: number; vehicleNo?: string } & ReasonAnswer) => (await loadLive()).extendEwayBill(a.docId, a), statutoryWords);
   const cancel = useAction(async (a: { docId: string } & ReasonAnswer) => (await loadLive()).cancelEwayBill(a.docId, a), statutoryWords);
   const [ask, setAsk] = useState<EwayAsk>(null);
@@ -575,10 +591,14 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
   const files = useDocumentFile();
   const [vehicleNo, setVehicleNo] = useState('');
   const [distance, setDistance] = useState('');
-  // The vehicle and distance are filled as a form opens (in the handler), never by an effect watching the bill
+  const [place, setPlace] = useState('');
+  const [stateCode, setStateCode] = useState('');
+  // The vehicle, place and distance are filled as a form opens (in the handler), never by an effect watching the bill
   const openForm = (what: Exclude<EwayAsk, null>) => {
     setVehicleNo(what === 'extend' ? (w?.partB?.vehicleNo ?? '') : '');
     setDistance('');
+    setPlace(w?.dispatchPlace?.place ?? '');
+    setStateCode(w?.dispatchPlace?.stateCode ?? '');
     setAsk(what);
   };
 
@@ -624,12 +644,16 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
       const c = ewayCancelWindow(w);
       if (c.open) actions.push({ key: 'cancel', rank: 9, danger: true, writes: true, variant: 'danger', label: 'Cancel e-Way Bill', icon: <Ban className="h-4 w-4" />, onSelect: () => openForm('cancel') });
       else offWhy.push(`Cancel: ${c.why}`);
-    }
+    } else if (updates && PROVEN_IN_T0.ewayBillCancel && w.status === 'EXPIRED') offWhy.push('Cancel: an expired e-Way Bill cannot be cancelled.');
   }
   const pending = w?.status === 'PENDING_RETRY' || w?.status === 'DEAD_LETTER';
   const distanceKm = Number(distance);
   const distanceOk = distance.trim() !== '' && Number.isFinite(distanceKm) && distanceKm >= 1 && distanceKm <= EWB_MAX_DISTANCE_KM && Math.round(distanceKm * 100) === distanceKm * 100;
-  const vehicleWrong = vehicleProblem(vehicleNo);
+  const vehicleWrong = vehicleProblem(vehicleNo, !pending);
+  // Asked only of a change the portal hears of, and only when the service takes the place (its answer then says where the goods left from)
+  const asksPlace = !pending && w?.dispatchPlace !== undefined;
+  const placeWrong = asksPlace ? placeProblem(place) : null;
+  const stateWrong = asksPlace && !stateCode ? 'Choose the state the goods are in now.' : null;
   const history = w ? [...(w.vehicleHistory ?? [])].reverse() : [];
 
   return (
@@ -663,6 +687,17 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
               <Fact label="Validity">{validityText(w)}</Fact>
               <Fact label="Extensions">{w.extensionCount ? `${w.extensionCount}${w.lastExtendedAt ? `, last ${formatInstant(w.lastExtendedAt)}` : ''}${w.lastExtendReasonCode ? ` (${reasonLabel(EWB_EXTEND_REASONS, w.lastExtendReasonCode)})` : ''}` : null}</Fact>
             </Section>
+            {/* Beside the dates that decide it, so a bill with no buttons says why without scrolling */}
+            {offWhy.length > 0 && (
+              <ul className="space-y-0.5">
+                {offWhy.map((t) => (
+                  <li key={t}>
+                    <Why>{t}</Why>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {offWhy.length > 0 && hasSampleTimes(w, w.generatedAt) && <SampleTimesNote />}
             <Section title="Part A: the goods">
               <Fact label="Document">{w.docTypeLabel ?? docTypeLabel(w)}</Fact>
               <Fact label={w.kind === 'TRANSFER' ? 'Recipient (own godown)' : 'Buyer'}>{w.partA?.buyerName ?? '—'}</Fact>
@@ -696,6 +731,13 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
                       <span className="min-w-0 break-words">
                         <span className="font-mono">{h.previousVehicleNo ?? 'none'}</span> to <span className="font-mono font-semibold">{h.vehicleNo ?? '—'}</span>
                         {h.reasonCode && <span className="text-slate-600"> · {reasonLabel(EWB_VEHICLE_REASONS, h.reasonCode)}</span>}
+                        {h.fromPlace && (
+                          <span className="text-slate-600">
+                            {' '}
+                            · at {h.fromPlace}
+                            {h.fromStateCode ? `, ${stateName(h.fromStateCode)}` : ''}
+                          </span>
+                        )}
                         {h.remark && <span className="block text-xs text-slate-600">{h.remark}</span>}
                       </span>
                       <span className="whitespace-nowrap text-xs text-slate-500">{h.at ? formatInstant(h.at) : ''}</span>
@@ -724,15 +766,6 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
               </Section>
             )}
             <TallyAlterNoteView doc={w} />
-            {offWhy.length > 0 && (
-              <ul className="space-y-0.5">
-                {offWhy.map((t) => (
-                  <li key={t}>
-                    <Why>{t}</Why>
-                  </li>
-                ))}
-              </ul>
-            )}
             {/* 0.2.0 part 5-20b: its trail (compliance:eway_bill_view); the rows carry no name, the panel names people by id */}
             <HistoryPanel of={{ kind: 'ewayBill', id: w.id }} className="rounded-xl border border-slate-200 p-3" />
           </div>
@@ -745,17 +778,25 @@ export function EwayBillDialog({ id, onClose, onOpenOrder }: { id: string | null
         subtitle={pending ? 'The bill has no number yet: the vehicle changes here and goes with the generation.' : 'Part B is updated on the e-Way Bill portal at once; the new vehicle carries the goods from now.'}
         reasons={EWB_VEHICLE_REASONS}
         remarkRequired={false}
+        remarkMax={EWB_VEHICLE_REMARK_MAX}
         tone="primary"
         confirmLabel="Save the vehicle"
         busyLabel="Saving…"
         busy={vehicle.isPending}
-        ready={!vehicleWrong}
+        ready={!vehicleWrong && !placeWrong && !stateWrong}
         onClose={() => setAsk(null)}
         onConfirm={(a) =>
-          vehicle.mutate({ docId: w!.id, vehicleNo, ...a }, { onSuccess: (r) => (toast.success(`Vehicle ${r.partB?.vehicleNo ?? vehicleNo} on ${r.ewbNo ?? docNoText(r.docNo)}.${stopTallyWords(r.tallyAlter)}`), setAsk(null), done()) })
+          vehicle.mutate({ docId: w!.id, vehicleNo, ...(asksPlace ? { from: { place, stateCode } } : {}), ...a }, { onSuccess: (r) => (toast.success(`Vehicle ${r.partB?.vehicleNo ?? vehicleNo} on ${r.ewbNo ?? docNoText(r.docNo)}.${stopTallyWords(r.tallyAlter)}`), setAsk(null), done()) })
         }
       >
-        <VehicleField value={vehicleNo} onChange={setVehicleNo} problem={vehicleNo ? vehicleWrong : null} />
+        {(tried) => (
+          <>
+            <VehicleField value={vehicleNo} onChange={setVehicleNo} problem={vehicleNo || tried ? vehicleWrong : null} />
+            {asksPlace && (
+              <PlaceFields place={place} onPlace={setPlace} stateCode={stateCode} onState={setStateCode} placeWrong={place || tried ? placeWrong : null} stateWrong={tried ? stateWrong : null} />
+            )}
+          </>
+        )}
       </ReasonDialog>
 
       <ReasonDialog
@@ -822,6 +863,44 @@ function VehicleField({ value, onChange, problem, hint }: { value: string; onCha
         {problem ?? hint ?? 'As on the registration certificate; spaces and hyphens are fine.'}
       </p>
     </div>
+  );
+}
+
+/** Where the goods are as the vehicle changes: the portal records it with Part B. Filled with where they left from. */
+function PlaceFields({ place, onPlace, stateCode, onState, placeWrong, stateWrong }: { place: string; onPlace: (v: string) => void; stateCode: string; onState: (v: string) => void; placeWrong: string | null; stateWrong: string | null }) {
+  const id = useId();
+  const problem = placeWrong ?? stateWrong;
+  return (
+    <fieldset>
+      <legend className="label">Where the goods are now</legend>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label htmlFor={`${id}-place`} className="sr-only">
+            Town or place
+          </label>
+          <input
+            id={`${id}-place`}
+            className="input"
+            value={place}
+            maxLength={EWB_PLACE_MAX + 10}
+            autoComplete="off"
+            placeholder="Town or place"
+            onChange={(e) => onPlace(e.target.value)}
+            aria-invalid={!!placeWrong}
+            aria-describedby={`${id}-hint`}
+          />
+        </div>
+        <div>
+          <label htmlFor={`${id}-state`} className="sr-only">
+            State
+          </label>
+          <Select id={`${id}-state`} value={stateCode} onChange={onState} options={GST_STATE_OPTIONS} placeholder="Choose the state" invalid={!!stateWrong} describedBy={`${id}-hint`} />
+        </div>
+      </div>
+      <p id={`${id}-hint`} className={cx('mt-1 text-xs', problem ? 'text-rose-700' : 'text-slate-500')}>
+        {problem ?? 'The godown they left from is filled in. If the truck is on the road, give the town it is at and its state.'}
+      </p>
+    </fieldset>
   );
 }
 

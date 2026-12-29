@@ -9,6 +9,8 @@ import {
   remarkProblem,
   statutoryViewOf,
   statutoryWords,
+  hasSampleTimes,
+  placeProblem,
   vehicleProblem,
   withStatutoryParam,
 } from './statutory';
@@ -50,6 +52,26 @@ describe('windows', () => {
     expect(vehicleProblem('KL 07 AB-1234')).toBeNull();
     expect(vehicleProblem('---')).not.toBeNull();
     expect(vehicleProblem('KL07/AB')).not.toBeNull();
+  });
+
+  it('holds a change the portal hears of to what the portal takes: 7 to 15 letters and figures, 50 of the remark and the place', () => {
+    expect(vehicleProblem('KL 1 A')).toBeNull();
+    expect(vehicleProblem('KL 1 A', true)).toContain('7 to 15');
+    expect(vehicleProblem('KL-07-AB-1234', true)).toBeNull();
+    expect(vehicleProblem('KL07AB1234567890', true)).toContain('now 16');
+    expect(remarkProblem('x'.repeat(50), false, 50)).toBeNull();
+    expect(remarkProblem('x'.repeat(51), false, 50)).toContain('50');
+    expect(placeProblem(' Kollam ')).toBeNull();
+    expect(placeProblem('  ')).not.toBeNull();
+    expect(placeProblem('x'.repeat(51))).toContain('50');
+  });
+
+  it('knows a test document by the test portal\'s times, from before the invoice was made', () => {
+    const d = { isSandbox: true, invoicedAt: ago(1) };
+    expect(hasSampleTimes(d, ago(500))).toBe(true);
+    expect(hasSampleTimes(d, ago(0))).toBe(false);
+    expect(hasSampleTimes({ ...d, isSandbox: false }, ago(500))).toBe(false);
+    expect(hasSampleTimes(d, null)).toBe(false);
   });
 });
 

@@ -3,12 +3,8 @@
 import { MapPin, X } from 'lucide-react';
 import { Button, Select } from '../../components/ui';
 import { Field } from '../../components/Field';
-import { GST_STATES, placeOfSupplyLabel } from '../../lib/gstStates';
+import { GST_STATE_OPTIONS, placeOfSupplyLabel } from '../../lib/gstStates';
 import { emptyShipTo, shipToProblem, type ShipToDraft } from '../../domain/shipTo';
-
-const STATE_OPTIONS = Object.keys(GST_STATES)
-  .sort()
-  .map((code) => ({ value: code, label: placeOfSupplyLabel(code) }));
 
 interface Props {
   shipTo: ShipToDraft | null;
@@ -55,7 +51,7 @@ export function ShipToSection({ shipTo, thirdPartyDelivery, placeOfSupply, onCha
           <input className="input tabular-nums" value={shipTo.pincode} inputMode="numeric" maxLength={6} autoComplete="off" onChange={(e) => set({ pincode: e.target.value.replace(/\D/g, '') })} />
         </Field>
         <Field label="State" htmlFor="ship-to-state" wide>
-          <Select id="ship-to-state" value={shipTo.stateCode} onChange={(v) => set({ stateCode: v })} options={STATE_OPTIONS} placeholder="Choose the state" disabled={disabled} />
+          <Select id="ship-to-state" value={shipTo.stateCode} onChange={(v) => set({ stateCode: v })} options={GST_STATE_OPTIONS} placeholder="Choose the state" disabled={disabled} />
         </Field>
       </div>
       <label className="mt-3 flex min-h-12 cursor-pointer items-start gap-2 text-sm text-slate-700">
