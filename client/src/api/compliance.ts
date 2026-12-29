@@ -345,10 +345,12 @@ const EwayListSchema = z.object({ items: z.array(EwayRowSchema), pagination: Pag
 export type ApiEwayPage = z.infer<typeof EwayListSchema>;
 
 /** One Part B change as the service keeps it (newest last). `by` is a staff id. */
-const VehicleChangeSchema = z.object({ vehicleNo: text, previousVehicleNo: text, reasonCode: text, remark: text, by: text, at: text });
+const VehicleChangeSchema = z.object({ vehicleNo: text, previousVehicleNo: text, reasonCode: text, remark: text, fromPlace: text, fromStateCode: text, by: text, at: text });
 const EwayDetailSchema = EwayRowSchema.extend({
   // A JSON list on the service (default []): read as none when missing
   vehicleHistory: z.array(VehicleChangeSchema).nullish(),
+  /** Where the goods left from. Absent from an older service, which takes no place with a vehicle change. */
+  dispatchPlace: z.object({ place: text, stateCode: text }).nullish(),
   lastExtendReasonCode: text,
   cancelReasonCode: text,
   cancelRemark: text,
@@ -373,10 +375,16 @@ export const listEwayQueue = (f: DocFilters, p: Paging, signal?: AbortSignal) =>
 export const getEwayBill = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.statutory.ewayBill, { id }), { signal, schema: EwayDetailSchema });
 
 /** PUT /compliance/eway-bills/:id/vehicle (compliance:eway_bill_update): Part B, the goods on another vehicle (here only while the number is pending). */
-export const updateEwayVehicle = (id: string, body: { vehicleNo: string; reasonCode: string; remark?: string }) =>
+export const updateEwayVehicle = (id: string, body: { vehicleNo: string; reasonCode: string; remark?: string; from?: { place: string; stateCode: string } }) =>
   request(pathOf(ENDPOINTS.statutory.ewayVehicle, { id }), {
     method: 'PUT',
-    body: { vehicleNo: body.vehicleNo.trim(), reasonCode: body.reasonCode, ...(body.remark?.trim() ? { remark: body.remark.trim() } : {}) },
+    body: {
+      vehicleNo: body.vehicleNo.trim(),
+      reasonCode: body.reasonCode,
+      ...(body.remark?.trim() ? { remark: body.remark.trim() } : {}),
+      // Where the goods are now, both or neither: without them the portal is told the dispatch place
+      ...(body.from ? { fromPlace: body.from.place.trim(), fromStateCode: body.from.stateCode } : {}),
+    },
     schema: EwayDetailSchema,
   });
 

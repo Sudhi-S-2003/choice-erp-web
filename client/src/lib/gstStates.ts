@@ -42,3 +42,8 @@ export const GST_STATES: Record<string, string> = {
 export const placeOfSupplyLabel = (code: string) => `${code}-${GST_STATES[code] ?? 'Unknown'}`;
 
 export const stateName = (code: string) => GST_STATES[code] ?? code;
+
+/** Every state for a picker, by code ("32-Kerala"). */
+export const GST_STATE_OPTIONS = Object.keys(GST_STATES)
+  .sort()
+  .map((code) => ({ value: code, label: placeOfSupplyLabel(code) }));
