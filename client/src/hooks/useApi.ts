@@ -18,6 +18,7 @@ import {
   toPriceCheck,
   type OrderLookups,
 } from '../api/billingViews';
+import { toOrderInvoices } from '../api/invoiceParts';
 import type { liveMasters, NumberingRow } from '../api/masterViews';
 import type { ApiAuditEntry, ApiOrderDetail, ApiOverview, ApiPriceCheck, PricePreviewBody } from '../api/orders';
 import type { ApiCounterDay, ApiCreditableInvoice, ApiCreditableInvoiceRow, ApiCreditNote, ApiCreditNotePreview, ApiCustomerCreditCheck, ApiMyCash, ApiOfficeCash, CreditNoteBody } from '../api/receivables';
@@ -39,6 +40,7 @@ import { useSession } from '../auth/session';
 import { companyName } from '../real/companies';
 import { NAME_ROUTE, namesFor, useNamesById } from './useNames';
 import type { DashboardPeriod } from '../domain/dashboard';
+import { allNumbered } from '../domain/orderInvoices';
 import type { CustomerView, ItemView, OrderView, TripView } from '../domain/views';
 import type {
   CreditableInvoices,
@@ -474,8 +476,8 @@ export const useOrder = (id: string | undefined, opts: { untilNumbered?: boolean
     enabled: !!id,
     ...(opts.untilNumbered && { poll: { ms: 5000, while: waitsForNumber } }),
   });
-/** An invoiced order whose number is still to come from Tally, or a receipt on it whose number is. */
-const waitsForNumber = (o: ApiOrderDetail): boolean => (isInvoiced(o) && !hasNumber(o.invoiceNo)) || o.receipts.some((r) => !hasNumber(r.receiptNo));
+/** An invoiced order with a number still to come from Tally (any of its invoices', when it has one per godown), or a receipt on it with one. */
+const waitsForNumber = (o: ApiOrderDetail): boolean => (isInvoiced(o) && !allNumbered({ invoiceNo: o.invoiceNo, ...toOrderInvoices(o.invoices) })) || o.receipts.some((r) => !hasNumber(r.receiptNo));
 const adaptOrder = (o: ApiOrderDetail, lookups: OrderLookups) => toOrderView(o, lookups);
 
 /** GET /orders/:id/audit (order:read): the order's history, oldest first. */

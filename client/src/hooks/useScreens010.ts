@@ -2,6 +2,7 @@
 // useSourced (asked only with the route's permission, keyed under LIVE so writes refresh it by target, liveCache.ts), with
 // its filters in the query key and the previous page kept on screen while the next one loads.
 import { listDiscrepancies, lookupItem, type ApiDiscrepancy, type ApiItemLookup, type DiscrepancyFilters } from '../api/godownLookups';
+import { toOrderInvoices } from '../api/invoiceParts';
 import { listOrders, type ApiOrderSummary } from '../api/orders';
 import { findBills } from '../api/procurement';
 import { totalOf } from '../api/paging';
@@ -12,6 +13,7 @@ import { getStaffAuditPage, type ApiStaffAuditRow, type StaffAuditFilters } from
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { resequenceTrip } from '../api/logistics';
 import { resolveVariables, type ApiResolvedValues, type TemplateAudience } from '../api/email';
+import { invoiceNos } from '../domain/orderInvoices';
 import { sequenceStops } from '../domain/stopOrder';
 import { toast } from '../store/toast';
 import { invalidateLive } from './liveCache';
@@ -61,7 +63,7 @@ export interface FoundRecords {
   capped: boolean;
 }
 
-const orderOption = (o: ApiOrderSummary): SelectOption => ({ value: o.id, label: `${o.orderNo} · ${o.customerName}`, hint: [o.invoiceNo, o.status.replace(/_/g, ' ').toLowerCase()].filter(Boolean).join(' · ') });
+const orderOption = (o: ApiOrderSummary): SelectOption => ({ value: o.id, label: `${o.orderNo} · ${o.customerName}`, hint: [invoiceNos({ invoiceNo: o.invoiceNo, ...toOrderInvoices(o.invoices) }), o.status.replace(/_/g, ' ').toLowerCase()].filter(Boolean).join(' · ') });
 
 /** GET /orders?search= (order:read): the 20 newest orders matching the words, for scan review's link (SearchSelect waits 250 ms). */
 export const useOrderFinder = (text: string, enabled: boolean) =>

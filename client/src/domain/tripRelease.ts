@@ -7,13 +7,13 @@ import { formatInstant, now as clock } from '../lib/time';
 import { countOf, groupEwb } from '../lib/format';
 import { EWB_EXTEND_HOURS_AFTER } from './statutory';
 import type { GeneratedInvoice } from './dispatch';
+import { invoiceNos, namedInvoices, severalInvoices, type InvoicedOrder } from './orderInvoices';
 import type { StopDocuments } from './views';
 
 /** A stop on the loading bay: its order and what the board says of its documents. */
-export interface BayStop {
+export interface BayStop extends InvoicedOrder {
   id: string;
   orderNo: string;
-  invoiceNo?: string | null;
   invoicedAt?: string | null;
 }
 
@@ -31,10 +31,13 @@ export interface ExpiredOnStop {
 /** The stops whose e-Way Bill has expired (the board's ewayExpired), each with whether it can still be extended now. */
 export function expiredOnStops(orders: readonly BayStop[], docs: Record<string, StopDocuments | undefined>, now: Date = clock()): ExpiredOnStop[] {
   return orders.flatMap((o) => {
-    const d = docs[o.id];
-    if (!d?.ewayExpired) return [];
-    const until = d.ewayExtendableUntil ? new Date(d.ewayExtendableUntil) : null;
-    return [{ orderId: o.id, orderNo: o.orderNo, ewayBillId: d.ewayBillId ?? null, ewbNo: d.ewbNo ?? null, validUpto: d.ewayValidUpto ?? null, extendableUntil: d.ewayExtendableUntil ?? null, canExtend: !!until && now.getTime() <= until.getTime() }];
+    const own = docs[o.id];
+    // An order invoiced godown by godown has a bill for each: every one that has expired holds the release
+    return (own?.invoices ?? (own ? [own] : [])).flatMap((d) => {
+      if (!d.ewayExpired) return [];
+      const until = d.ewayExtendableUntil ? new Date(d.ewayExtendableUntil) : null;
+      return [{ orderId: o.id, orderNo: o.orderNo, ewayBillId: d.ewayBillId ?? null, ewbNo: d.ewbNo ?? null, validUpto: d.ewayValidUpto ?? null, extendableUntil: d.ewayExtendableUntil ?? null, canExtend: !!until && now.getTime() <= until.getTime() }];
+    });
   });
 }
 
@@ -66,11 +69,14 @@ export function keptInvoiceWords(kept: { returned: number; earlier: number }): s
   return parts.join(' ');
 }
 
+/** The orders these invoices are of, each once: an order invoiced godown by godown has several. */
+const ordersOf = (invoices: readonly GeneratedInvoice[]) => new Set(invoices.map((g) => g.orderId)).size;
+
 /** What a release did, for its one toast: new invoices, and apart, the returned orders and those an earlier attempt invoiced. */
 export function releasedWords(r: { tripNumber: string; vehicleReg: string; generatedInvoices: readonly GeneratedInvoice[] }): string {
   const minted = r.generatedInvoices.filter((g) => !g.reused && !g.earlierAttempt);
-  const returned = r.generatedInvoices.filter((g) => g.reused).length;
-  const earlier = r.generatedInvoices.filter((g) => g.earlierAttempt).length;
+  const returned = ordersOf(r.generatedInvoices.filter((g) => g.reused));
+  const earlier = ordersOf(r.generatedInvoices.filter((g) => g.earlierAttempt));
   const irns = minted.filter((g) => g.irn).length;
   const ewb = minted.filter((g) => g.ewbNo).length;
   const extra = [
@@ -115,10 +121,11 @@ export function tripReleaseWords(e: Error): string | null {
 
 /** The revoke's question and its answer, by whether the order keeps an invoice (returned, or invoiced by an unfinished release). */
 export function revokeWords(o: BayStop & { customerName: string }, invoiced: boolean) {
-  const invoice = o.invoiceNo ?? 'its invoice (number pending from Tally)';
+  const several = severalInvoices(o).length > 0;
+  const invoice = invoiceNos(o) ?? (several ? namedInvoices(o) : 'its invoice (number pending from Tally)');
   return invoiced
     ? {
-        message: `${o.customerName}. It is invoiced as ${invoice}: it goes back to the depot with that invoice, never deleted or used again. Send it out again later, or settle it with a credit note.`,
+        message: `${o.customerName}. It is invoiced as ${invoice}: it goes back to the depot with ${several ? 'those invoices' : 'that invoice'}, never deleted or used again. Send it out again later, or settle it with a credit note.`,
         done: `${o.orderNo} revoked from the truck; back at the depot, still invoiced as ${invoice}.`,
       }
     : { message: `${o.customerName}. It goes back to dispatch staging.`, done: `${o.orderNo} revoked from the truck; back in dispatch staging.` };

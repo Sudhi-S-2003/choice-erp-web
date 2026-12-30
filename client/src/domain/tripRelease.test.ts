@@ -97,3 +97,30 @@ describe('refusals in words', () => {
     expect(revokeRefusalWords(refused('ORDER_ALREADY_INVOICED'))).toBeNull();
   });
 });
+
+// One order, one invoice per godown
+describe('an order on the bay with two invoices', () => {
+  const invoice = (partNo: number, invoiceNo: string | null) => ({ docId: `d${partNo}`, partNo, partCount: 2, godownId: null, godownName: null, invoiceNo, value: 1, irn: null, ewbNo: null });
+  const o = { id: 'o1', orderNo: 'SO-1', invoiceNo: 'CW-1', customerName: 'A shop' };
+
+  it('the revoke names both, and both go back with it', () => {
+    const words = revokeWords({ ...o, invoices: [invoice(1, 'CW-1'), invoice(2, 'CW-2')] }, true);
+    expect(words.message).toContain('It is invoiced as CW-1, CW-2: it goes back to the depot with those invoices');
+    expect(words.done).toBe('SO-1 revoked from the truck; back at the depot, still invoiced as CW-1, CW-2.');
+    expect(revokeWords({ ...o, invoiceNo: null, invoices: [invoice(1, null), invoice(2, null)] }, true).done).toContain('still invoiced as 2 invoices (numbers pending from Tally).');
+  });
+
+  it('a release counts every new invoice, and a returned order once', () => {
+    const said = releasedWords({
+      tripNumber: 'TRIP-1',
+      vehicleReg: 'KL-01',
+      generatedInvoices: [
+        { orderId: 'o1', invoiceNo: 'CW-1', irn: 'I1', ewbNo: '1' },
+        { orderId: 'o1', invoiceNo: 'CW-2', irn: 'I2', ewbNo: '2' },
+        { orderId: 'o2', invoiceNo: 'CW-3', irn: null, ewbNo: '3', reused: true },
+        { orderId: 'o2', invoiceNo: 'CW-4', irn: null, ewbNo: '4', reused: true },
+      ],
+    });
+    expect(said).toContain('2 invoices, 2 e-Invoices, 2 e-Way Bills; 1 returned order keep their invoice');
+  });
+});

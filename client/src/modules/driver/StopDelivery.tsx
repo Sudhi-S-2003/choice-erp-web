@@ -13,6 +13,8 @@ import { usePlace } from '../../hooks/usePlace';
 import { round2 } from '../../lib/calc';
 import { andList, formatINR, formatQty } from '../../lib/format';
 import { hasNumber } from '../../lib/docNo';
+import { invoiceNos, orderLabel, severalInvoices } from '../../domain/orderInvoices';
+import { InvoiceNumbers } from '../documents/OrderInvoices';
 import { bestGeo, type Place } from '../../lib/place';
 import { processChequePhoto, processPodPhoto } from '../../lib/pod';
 import { MobileSheet } from '../../layouts/Layouts';
@@ -130,7 +132,7 @@ export default function StopDelivery() {
         },
         actor.id,
       ],
-      `Deliver ${order ? (order.invoiceNo ?? order.orderNo) : ''} · ${order?.customer.name ?? ''}`,
+      `Deliver ${order ? orderLabel(order) : ''} · ${order?.customer.name ?? ''}`,
       [`order:${id}`],
     ),
   );
@@ -190,6 +192,8 @@ export default function StopDelivery() {
     );
   }
 
+  // Invoiced godown by godown: one stop, one delivery and one photo, with each invoice's paper signed
+  const several = severalInvoices(order);
   const allChecked = order.items.every((l) => checked[l.id]);
   const due = order.collectable;
   const collected = round2((canCash ? (Number(cash) || 0) + (Number(upi) || 0) : 0) + (canCheque ? Number(chq) || 0 : 0));
@@ -222,7 +226,7 @@ export default function StopDelivery() {
     setBusyPhoto(true);
     try {
       const here = await finder.settle();
-      setPhoto(await processPodPhoto(file, hasNumber(order.invoiceNo) ? order.invoiceNo : order.orderNo, here));
+      setPhoto(await processPodPhoto(file, several.length === 0 && hasNumber(order.invoiceNo) ? order.invoiceNo : order.orderNo, here));
       setOnPhoto(here);
     } catch (e) {
       toast.error((e as Error).message);
@@ -242,7 +246,7 @@ export default function StopDelivery() {
               <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-teal-600" /> {order.customer.address}
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-semibold"><DocNo no={order.invoiceNo} /></span>
+              {several.length > 0 ? <InvoiceNumbers invoices={several} className="text-sm font-semibold" /> : <span className="text-sm font-semibold"><DocNo no={order.invoiceNo} /></span>}
               <a href={`tel:${order.customer.phone}`} className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl bg-teal-50 px-3 text-sm font-semibold text-teal-700">
                 <Phone className="h-4 w-4" /> {order.customer.phone}
               </a>
@@ -350,7 +354,7 @@ export default function StopDelivery() {
             </Step>
           )}
 
-          <Step n={++n} title="Photo of signed & stamped invoice" done={!!photo}>
+          <Step n={++n} title={several.length > 0 ? `Photo of the ${several.length} signed & stamped invoices` : 'Photo of signed & stamped invoice'} done={!!photo}>
             {photo ? (
               <div>
                 <PictureButton url={photo} alt="Proof of delivery" fit="contain" className="h-72 w-full" />
@@ -363,8 +367,8 @@ export default function StopDelivery() {
                 <span className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-slate-600 shadow-card">
                   <Camera className="h-6 w-6" />
                 </span>
-                <p className="text-sm font-semibold text-slate-700">Capture signed & stamped invoice</p>
-                <p className="mb-4 text-xs text-slate-600">Customer signature and rubber stamp must be clearly visible</p>
+                <p className="text-sm font-semibold text-slate-700">{several.length > 0 ? `Capture all ${several.length} signed & stamped invoices in one photo` : 'Capture signed & stamped invoice'}</p>
+                <p className="mb-4 text-xs text-slate-600">Customer signature and rubber stamp must be clearly visible{several.length > 0 && ' on each'}</p>
                 <PickPhoto
                   input="pod-camera"
                   className={cx('inline-flex min-h-[48px] cursor-pointer items-center gap-2 rounded-xl bg-teal-600 px-5 font-semibold text-white shadow-sm shadow-teal-600/30', busyPhoto && 'opacity-60')}
@@ -405,13 +409,13 @@ export default function StopDelivery() {
                   ...(canCash && Number(upi) > 0 ? [{ mode: 'UPI' as const, amount: Number(upi) }] : []),
                   ...(canCheque && Number(chq) > 0 ? [{ mode: 'CHEQUE' as const, amount: Number(chq), reference: chqNo.trim() }] : []),
                 ];
-                const ok = await confirmFinal(deliveryReview({ invoiceNo: order.invoiceNo, orderNo: order.orderNo, customer: order.customer.name, due, items: order.items.length, receiver, collection }));
+                const ok = await confirmFinal(deliveryReview({ invoiceNo: order.invoiceNo, invoices: order.invoices, orderNo: order.orderNo, customer: order.customer.name, due, items: order.items.length, receiver, collection }));
                 if (!ok) return;
                 deliver.mutate(undefined, {
                   // Kept on the phone: the outbox says it is saved and will sync; sent: the message below
                   onQueued: () => navigate('/driver/run-sheet'),
                   onSuccess: () => {
-                    toast.success(`${order.invoiceNo ? `${order.invoiceNo} · ` : ''}${order.customer.name} delivered.`);
+                    toast.success(`${invoiceNos(order) ? `${invoiceNos(order)} · ` : ''}${order.customer.name} delivered.`);
                     navigate('/driver/run-sheet');
                   },
                 });
@@ -428,7 +432,7 @@ export default function StopDelivery() {
                 !allChecked && 'tick every item',
                 due > 0 && !cashOk && 'collect the amount due',
                 !chequeOk && 'complete the cheque number, bank, date and photo',
-                !photo && 'take the photo of the signed invoice',
+                !photo && (several.length > 0 ? 'take the photo of the signed invoices' : 'take the photo of the signed invoice'),
                 !receiver.trim() && 'enter who received it',
               ])}
             </p>

@@ -212,9 +212,9 @@ export {
 } from './tally';
 // Stage 7: statutory documents and GST returns
 export {
-  findOrderEInvoice,
-  findOrderEInvoiceRow,
-  findOrderEwayBill,
+  findOrderEInvoiceRows,
+  findOrderEInvoices,
+  findOrderEwayBills,
   getEInvoiceJson,
   getGstr1Summary,
   getGstr2bMatch,

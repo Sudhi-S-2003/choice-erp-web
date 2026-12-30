@@ -22,11 +22,16 @@ import { TallyAlterShape } from './tallyRequests';
 const text = z.string().nullish();
 const n = z.number();
 
+/** The most documents read for one order: its invoices, their e-Way Bills, and its credit notes (which share the orderId). */
+const ORDER_DOCUMENTS = 50;
+
 // ---------------------------------------------------------------- e-Invoice
 
 const EInvoiceRowSchema = z.object({
   id: z.string(),
   orderId: text,
+  /** Which of its order's invoices it is, from 1: an order can have one for each godown. Absent from an older service. */
+  partNo: n.nullish(),
   /** INV, or CRN for a credit note (which shares its invoice's orderId). */
   docType: z.string(),
   /** Null while the number is pending from Tally (0.2.0 step 4-1): no print, IRN or e-Way Bill until it comes. */
@@ -79,17 +84,20 @@ export type ApiEInvoice = z.infer<typeof EInvoiceSchema>;
 /** A retry's answer (0.3.0 D3-11): the details corrected before it was queued; null (or an older service) when sent as it was. */
 const Corrected = { corrected: z.array(z.string()).nullish() };
 
-/** GET /compliance/einvoices?orderId= (compliance:einvoice_view): the order's invoice row (credit notes share the orderId), without its signed QR. */
-export async function findOrderEInvoiceRow(orderId: string, signal?: AbortSignal) {
+/**
+ * GET /compliance/einvoices?orderId= (compliance:einvoice_view): the order's invoice rows (credit notes share the orderId), without
+ * their signed QR. One, or one per godown when the order is invoiced so.
+ */
+export async function findOrderEInvoiceRows(orderId: string, signal?: AbortSignal) {
   // NOT_APPLICABLE (B2C) is left out of the list unless asked for
-  const res = await request(ENDPOINTS.documents.einvoices, { query: { orderId, status: 'NOT_APPLICABLE,PENDING_RETRY,GENERATED,DEAD_LETTER,CANCELLED', limit: 10 }, signal, schema: EInvoicePageSchema });
-  return res.items.find((r) => r.docType === 'INV') ?? null;
+  const res = await request(ENDPOINTS.documents.einvoices, { query: { orderId, status: 'NOT_APPLICABLE,PENDING_RETRY,GENERATED,DEAD_LETTER,CANCELLED', limit: ORDER_DOCUMENTS }, signal, schema: EInvoicePageSchema });
+  return res.items.filter((r) => r.docType === 'INV');
 }
 
-/** The same, then GET /compliance/einvoices/:id: with its signed QR. */
-export async function findOrderEInvoice(orderId: string, signal?: AbortSignal): Promise<ApiEInvoice | null> {
-  const inv = await findOrderEInvoiceRow(orderId, signal);
-  return inv ? request(pathOf(ENDPOINTS.documents.einvoice, { id: inv.id }), { signal, schema: EInvoiceSchema }) : null;
+/** The same, then GET /compliance/einvoices/:id for each: with its signed QR. */
+export async function findOrderEInvoices(orderId: string, signal?: AbortSignal): Promise<ApiEInvoice[]> {
+  const rows = await findOrderEInvoiceRows(orderId, signal);
+  return Promise.all(rows.map((r) => request(pathOf(ENDPOINTS.documents.einvoice, { id: r.id }), { signal, schema: EInvoiceSchema })));
 }
 
 /**
@@ -99,7 +107,8 @@ export async function findOrderEInvoice(orderId: string, signal?: AbortSignal): 
 export const retryEInvoice = (id: string) => request(pathOf(ENDPOINTS.documents.einvoiceRetry, { id }), { method: 'POST', schema: EInvoiceSchema.extend(Corrected) });
 
 /**
- * GET /compliance/orders/:orderId/einvoice.json (compliance:einvoice_view): the INV-01 payload for registration (no IRN).
+ * GET /compliance/orders/:orderId/einvoice.json (compliance:einvoice_view), by the order's id or, for one of several invoices, its
+ * docId: the INV-01 payload for registration (no IRN).
  * Kept as the service sends it: every key goes into the file.
  */
 export const getEInvoiceJson = (orderId: string) => request(pathOf(ENDPOINTS.documents.einvoiceJson, { orderId }), { schema: z.record(z.string(), z.unknown()) });
@@ -109,6 +118,9 @@ export const getEInvoiceJson = (orderId: string) => request(pathOf(ENDPOINTS.doc
 const EwayBillSchema = z.object({
   id: z.string(),
   orderId: text,
+  /** The invoice it goes with: its place among the order's invoices, and its e-Invoice row. */
+  partNo: n.nullish(),
+  einvoiceId: text,
   /** Null while the invoice's number is pending from Tally (0.2.0 step 4-1). */
   docNo: text,
   /** NUMBER or IRN while the bill waits for its invoice's number from Tally or (B2B) its IRN; null when due, tried or done. */
@@ -133,10 +145,10 @@ const EwayBillSchema = z.object({
 export type ApiEwayBill = z.infer<typeof EwayBillSchema>;
 const EwayPageSchema = z.object({ items: z.array(EwayBillSchema), pagination: z.object({ totalItems: n.nullish(), limit: n }), nextCursor: text });
 
-/** GET /compliance/eway-bills?orderId= (compliance:eway_bill_view): the order's e-Way Bill, if one was needed. */
-export async function findOrderEwayBill(orderId: string, signal?: AbortSignal): Promise<ApiEwayBill | null> {
-  const res = await request(ENDPOINTS.documents.ewayBills, { query: { orderId, limit: 10 }, signal, schema: EwayPageSchema });
-  return res.items[0] ?? null;
+/** GET /compliance/eway-bills?orderId= (compliance:eway_bill_view): the order's e-Way Bills, one for each invoice that needed one. */
+export async function findOrderEwayBills(orderId: string, signal?: AbortSignal): Promise<ApiEwayBill[]> {
+  const res = await request(ENDPOINTS.documents.ewayBills, { query: { orderId, limit: ORDER_DOCUMENTS }, signal, schema: EwayPageSchema });
+  return res.items;
 }
 
 /** POST /compliance/eway-bills/:id/retry (compliance:eway_bill): a failed e-Way Bill tried again, one refused with today's details. */

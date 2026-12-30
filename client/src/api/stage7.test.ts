@@ -7,7 +7,7 @@ import { setConfigForTests } from '../config';
 import { toActivityView, toDashboardView, toReportView } from './analyticsViews';
 import { CARD_KEYS, downloadReportCsv, getActivityPage, getDashboard, getReportPage, type ApiCard, type ApiDashboard } from './analytics';
 import { configureClient, fileNameOf } from './client';
-import { findOrderEInvoice } from './compliance';
+import { findOrderEInvoices } from './compliance';
 import { analyseDocument, convertToBill, uploadDocument } from './scan';
 import { toScanDetail, toScanRow } from './scanViews';
 import { getTallyChip, startNightly } from './tally';
@@ -313,7 +313,7 @@ describe('compliance', () => {
     const item = (id: string, docType: string) => ({ id, orderId: 'o1', docType, docNo: 'FW-1', status: 'GENERATED', invoiceDate: '2026-11-18', invoicedAt: '2026-11-18T05:00:00.000Z', invoiceValue: 142, attempts: 1, isSandbox: true });
     answer({ items: [item('cn1', 'CRN'), item('e1', 'INV')], pagination: { totalItems: 2, limit: 10 }, nextCursor: null });
     answer({ ...item('e1', 'INV'), irn: 'c34c'.repeat(16), ackNo: '261849961269736', signedQr: 'SANDBOX.e30.UNSIGNED', documentNotice: 'SANDBOX: NOT A VALID TAX DOCUMENT' });
-    const e = await findOrderEInvoice('o1');
+    const [e] = await findOrderEInvoices('o1');
     expect(urlOf(0).searchParams.get('orderId')).toBe('o1');
     expect(urlOf(0).searchParams.get('status')).toContain('NOT_APPLICABLE');
     expect(urlOf(1).pathname).toBe('/api/compliance/einvoices/e1');
@@ -325,12 +325,12 @@ describe('compliance', () => {
     const row = { id: 'e1', orderId: 'o1', docType: 'INV', docNo: 'FW-1', status: 'GENERATED', invoiceValue: 142, attempts: 1, isSandbox: true };
     answer({ items: [{ ...row, invoiceDate: '2026-11-18', invoicedAt: '2026-11-17T18:40:00.000Z' }], pagination: { totalItems: 1, limit: 10 }, nextCursor: null });
     answer({ ...row, invoiceDate: '2026-11-18', invoicedAt: '2026-11-17T18:40:00.000Z' });
-    const e = await findOrderEInvoice('o1');
+    const [e] = await findOrderEInvoices('o1');
     // 18:40 UTC on 17 Nov is 00:10 on 18 Nov in India: the stored date, never worked out again here
     expect([e?.invoiceDate, e?.invoicedAt]).toEqual(['2026-11-18', '2026-11-17T18:40:00.000Z']);
     for (const bad of [{ invoiceDate: '2026-11-18' }, { invoicedAt: '2026-11-17T18:40:00.000Z' }, { invoiceDate: '2026-11-17T18:40:00.000Z', invoicedAt: '2026-11-17T18:40:00.000Z' }]) {
       answer({ items: [{ ...row, ...bad }], pagination: { totalItems: 1, limit: 10 }, nextCursor: null });
-      await expect(findOrderEInvoice('o1')).rejects.toThrow();
+      await expect(findOrderEInvoices('o1')).rejects.toThrow();
     }
   });
 });

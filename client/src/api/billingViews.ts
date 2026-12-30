@@ -40,6 +40,7 @@ import type {
   UserRole,
   Vehicle,
 } from '../types';
+import { toOrderInvoices } from './invoiceParts';
 import type { ApiAuditEntry, ApiClaim, ApiCreditCheck, ApiOrder, ApiOrderDetail, ApiOrderSummary, ApiOverview, ApiPriceCheck } from './orders';
 import type {
   ApiBookRow,
@@ -306,6 +307,8 @@ export function toOrderView(o: ApiOrder | ApiOrderDetail, lookups: OrderLookups 
     // 0.1.0 (A7): the customer's minimum the order was submitted with; (A10) the claim tag on the whole sale
     ...(o.minShelfLifeDays != null ? { minShelfLifeDays: o.minShelfLifeDays } : {}),
     claim: claimOf(o.claim, lookups),
+    // Invoiced godown by godown: every invoice of the order (absent with one, or none)
+    ...toOrderInvoices(o.invoices, lookups),
     createdAt: o.createdAt,
     updatedAt: o.updatedAt,
     // The screens' joins
@@ -797,6 +800,7 @@ export const toCreditNotePreview = (p: ApiCreditNotePreview): CreditNotePreview 
 /** An invoice a credit note can be raised against: the same shape, each line with its unit's precision (a row of the list: no lines). */
 export const toCreditableInvoice = (i: ApiCreditableInvoice | ApiCreditableInvoiceRow, lookups: OrderLookups = {}): InvoiceForCredit => ({
   ...i,
+  orderId: i.orderId ?? i.id,
   invoiceNo: i.invoiceNo ?? null,
   invoicedAt: i.invoicedAt ?? '',
   customer: { id: i.customer.id, name: i.customer.name, gstin: i.customer.gstin ?? null, sisterCompany: i.customer.sisterCompany === 'CTL' || i.customer.sisterCompany === 'FS' ? i.customer.sisterCompany : null },

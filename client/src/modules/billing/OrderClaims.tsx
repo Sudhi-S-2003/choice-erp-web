@@ -17,6 +17,7 @@ import { TaxonPicker } from '../../components/MasterPicker';
 import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { Button, ButtonKey, confirm, Dialog, ErrorBox, NumberInput, SkeletonForm, cx } from '../../components/ui';
 import { CLAIM_LIMITS, claimable, claimBody, claimFormOf, claimProblems, claimRefusal, claimWords, type ClaimField, type ClaimForm } from '../../domain/claims';
+import { orderLabel } from '../../domain/orderInvoices';
 import type { ClaimTagView, OrderLineView, OrderView } from '../../domain/views';
 import { useActor } from '../../hooks/useActor';
 import { useAppMutation } from '../../hooks/useAppMutation';
@@ -33,7 +34,7 @@ interface ClaimTarget {
   line: OrderLineView | null;
 }
 
-const targetName = ({ order, line }: ClaimTarget) => (line ? `${line.item.name} on ${order.invoiceNo ?? order.orderNo}` : `${order.invoiceNo ?? order.orderNo} (whole sale)`);
+const targetName = ({ order, line }: ClaimTarget) => (line ? `${line.item.name} on ${orderLabel(order)}` : `${orderLabel(order)} (whole sale)`);
 
 /** The tag in a line: what is expected and from whom, who tagged it and when, and the note. */
 export function ClaimTagNote({ claim, className }: { claim: ClaimTagView; className?: string }) {
@@ -123,7 +124,7 @@ function ClaimDialog({ order, line, onClose }: ClaimTarget & { onClose: () => vo
   const prefillError = read.error;
   const title = line ? `Claim on ${line.item.name}` : `Claim on the whole sale`;
   return loading ? (
-    <Dialog open size="lg" title={title} subtitle={order.invoiceNo ?? order.orderNo} onClose={onClose}>
+    <Dialog open size="lg" title={title} subtitle={orderLabel(order)} onClose={onClose}>
       <p className="mb-3 text-sm text-slate-600" role="status">
         Reading the suppliers this stock came from…
       </p>
@@ -187,7 +188,7 @@ function ClaimForm({
       open
       size="lg"
       title={title}
-      subtitle={`${order.invoiceNo ?? order.orderNo} · ${order.customer.name}`}
+      subtitle={`${orderLabel(order)} · ${order.customer.name}`}
       dirty={dirty}
       dismissible={!save.isPending}
       onClose={onClose}

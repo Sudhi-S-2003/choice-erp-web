@@ -18,6 +18,7 @@
 import { z } from 'zod';
 import { request, type Query } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { InvoicePartsSchema } from './invoiceParts';
 import { PageMetaSchema } from './paging';
 import { isApiError, refusesParam } from './errors';
 import { isRealDate } from '../lib/time';
@@ -235,6 +236,8 @@ export const ApiOrderSchema = z.object({
   minShelfLifeDays: z.number().nullish(),
   // Release 0.1.0 (A10): the claim tag on the whole sale (GET /orders/:id only)
   claim: ClaimSchema.nullish(),
+  // One order, one invoice per godown: every invoice of it. `invoiceNo` above stays the first one's
+  invoices: InvoicePartsSchema,
 });
 export type ApiOrder = z.infer<typeof ApiOrderSchema>;
 
@@ -330,6 +333,8 @@ export const OrderSummarySchema = z.object({
   deliveredByDriver: z.object({ id: z.string(), fullName: z.string().nullable() }).nullish(),
   deliveredAt: text,
   deliveredLate: z.boolean().nullish(),
+  // Every invoice of the order, as on the order itself
+  invoices: InvoicePartsSchema,
 });
 export type ApiOrderSummary = z.infer<typeof OrderSummarySchema>;
 
@@ -524,6 +529,7 @@ const CounterCompleteResultSchema = z.object({
   orderId: z.string(),
   orderNo: z.string(),
   invoiceNo: text,
+  invoices: InvoicePartsSchema,
   receiptNo: text,
   status: OrderStatusSchema,
   grandTotal: z.number(),

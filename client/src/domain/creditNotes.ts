@@ -85,7 +85,13 @@ export interface InvoiceForCreditLine {
 
 /** An invoice that can take a credit note, with what is left on each line. */
 export interface InvoiceForCredit {
+  /** What a note against it names, and what Tally knows it by. Not always the order: see `orderId`. */
   id: string;
+  /** The order it is of. Two invoices of one order share it. */
+  orderId: string;
+  /** Which of its order's invoices it is, when the order has one per godown. */
+  partNo?: number | null;
+  partCount?: number | null;
   invoiceNo: string | null;
   orderNo: string;
   invoicedAt: string;

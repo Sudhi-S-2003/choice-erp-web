@@ -20,7 +20,9 @@ import { z } from 'zod';
 import { request, type Query } from './client';
 import { ApiError } from './errors';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { InvoicePartsSchema, toOrderInvoices } from './invoiceParts';
 import { PageMetaSchema, pagedGet } from './paging';
+import { invoiceNos, namedInvoices } from '../domain/orderInvoices';
 
 const text = z.string().nullish();
 const byId = (id: string) => ({ id });
@@ -46,6 +48,8 @@ const StagingRowSchema = z.object({
   orderId: z.string(),
   orderNo: z.string(),
   invoiceNo: text,
+  /** A returned order's invoices, when it has one per godown. */
+  invoices: InvoicePartsSchema,
   customerId: z.string(),
   customerName: z.string(),
   status: z.string(),
@@ -124,6 +128,7 @@ const StopSchema = z.object({
   extraCharges: z.number(),
   /** What the driver collects (0 on credit). */
   collectable: z.number(),
+  /** The first invoice's number, IRN and e-Way Bill when the order has several (`invoices`). */
   invoiceNo: text,
   /** The stop's invoiced moment (0.2.0 piece 13): invoiced is this, never the number, which may still be pending from Tally. */
   invoicedAt: text,
@@ -145,6 +150,8 @@ const StopSchema = z.object({
   ewayExtendableUntil: text,
   ewayExpired: z.boolean().nullish(),
   invoicedByEarlierAttempt: z.boolean().optional(),
+  /** Every invoice of the stop's order, one per godown; null or absent for an order with one. */
+  invoices: InvoicePartsSchema,
   lines: z.array(LineSchema),
   pod: z
     .object({
@@ -186,7 +193,7 @@ export const TripDetailSchema = z.object({
   cashCollected: z.number(),
   chequeTotal: z.number(),
   cheques: z.array(z.object({ orderId: z.string(), invoiceNo: text, customer: z.string(), number: z.string(), bankName: z.string(), chequeDate: z.string(), amount: z.number(), photoUrl: text })),
-  removedStops: z.array(z.object({ orderId: z.string(), orderNo: z.string(), invoiceNo: text, customer: z.string(), movedTo: text, detail: z.string(), at: z.string() })),
+  removedStops: z.array(z.object({ orderId: z.string(), orderNo: z.string(), invoiceNo: text, invoices: InvoicePartsSchema, customer: z.string(), movedTo: text, detail: z.string(), at: z.string() })),
   stops: z.array(StopSchema),
   startedAt: text,
   closedAt: text,
@@ -235,6 +242,8 @@ const BoardStopSchema = z.object({
   ewayExtendableUntil: text,
   ewayExpired: z.boolean().nullish(),
   invoicedByEarlierAttempt: z.boolean().optional(),
+  /** As on the stop itself. */
+  invoices: InvoicePartsSchema,
   /** The stop's lines and how many are ticked as loaded. */
   loadProgress: z.object({ loaded: z.number(), total: z.number() }),
   flaggedLines: z.number(),
@@ -309,7 +318,8 @@ const ReleasedSchema = z.object({
   vehicleReg: z.string(),
   status: z.string(),
   // reused: a returned order kept its invoice; earlierAttempt: a release of this trip that did not finish invoiced it (0.2.0 step 5-11b)
-  generatedInvoices: z.array(z.object({ orderId: z.string(), invoiceNo: text, irn: text, ewbNo: text, reused: z.boolean().optional(), earlierAttempt: z.boolean().optional() })),
+  // One entry per order; an order invoiced godown by godown has each of its `invoices` in it
+  generatedInvoices: z.array(z.object({ orderId: z.string(), invoiceNo: text, irn: text, ewbNo: text, reused: z.boolean().optional(), earlierAttempt: z.boolean().optional(), invoices: InvoicePartsSchema })),
 });
 
 /** GET /dispatch/staging (dispatch:manifest_assign): urgent first, then the soonest wanted-by. */
@@ -403,7 +413,7 @@ export async function getOverrideOptions(q: OverrideOptionsQuery, signal?: Abort
 }
 
 // 0.2.0 piece 13a: ewayBillTallyAlter is REQUESTED when the e-Way Bill's Part B moved and the sale in Tally waits for its change
-const StopAddedSchema = z.object({ tripNumber: z.string(), orderNo: z.string(), stop: z.number(), invoiceNo: text, ewbNo: text, irn: text, reused: z.boolean(), ewayBillTallyAlter: text });
+const StopAddedSchema = z.object({ tripNumber: z.string(), orderNo: z.string(), stop: z.number(), invoiceNo: text, ewbNo: text, irn: text, invoices: InvoicePartsSchema, reused: z.boolean(), ewayBillTallyAlter: text });
 const StopMovedSchema = z.object({ orderNo: z.string(), fromTrip: z.string(), toTrip: z.string(), stop: z.number(), status: z.string(), ewayBillTallyAlter: text });
 
 /**
@@ -431,15 +441,16 @@ export const moveStop = (orderId: string, toTripId: string, reason: string) =>
  * POST /dispatch/orders/:id/remove-stop: an undelivered stop back to the depot, keeping its invoice. The 19 Nov 2026 update answers
  * the order and invoice numbers too (optional: an older service gives only the status).
  */
-export const RemoveStopResultSchema = z.object({ orderId: z.string(), status: z.string(), orderNo: z.string().optional(), invoiceNo: text, message: z.string().optional() });
+export const RemoveStopResultSchema = z.object({ orderId: z.string(), status: z.string(), orderNo: z.string().optional(), invoiceNo: text, invoices: InvoicePartsSchema, message: z.string().optional() });
 export type ApiRemoveStopResult = z.infer<typeof RemoveStopResultSchema>;
 export const removeStop = (orderId: string, reason: string) =>
   request(pathOf(ENDPOINTS.dispatch.removeStop, byId(orderId)), { body: { reason: reason.trim() }, schema: RemoveStopResultSchema });
 
-/** The remove-stop success message: the order and its invoice by number when the answer names them, else `fallback`'s. */
-export function stopRemovedMessage(r: Pick<ApiRemoveStopResult, 'orderNo' | 'invoiceNo'>, fallback: { orderNo: string; tripNumber: string }): string {
+/** The remove-stop success message: the order and its invoice (or each of its invoices) by number when known, else `fallback`'s. */
+export function stopRemovedMessage(r: Pick<ApiRemoveStopResult, 'orderNo' | 'invoiceNo' | 'invoices'>, fallback: { orderNo: string; tripNumber: string }): string {
   const orderNo = r.orderNo || fallback.orderNo;
-  const invoice = r.invoiceNo ? ` with invoice ${r.invoiceNo}` : '';
+  const kept = { invoiceNo: r.invoiceNo, ...toOrderInvoices(r.invoices) };
+  const invoice = invoiceNos(kept) ? ` with ${namedInvoices(kept)}` : '';
   return `${orderNo} taken off ${fallback.tripNumber}: it returns to the depot${invoice}.`;
 }
 

@@ -6,6 +6,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { toCreditCheck, toOrderView, toReceiptView, type OrderLookups } from '../api/billingViews';
+import { toOrderInvoices } from '../api/invoiceParts';
 import type { ClaimTagBody, CounterPaymentBody, CreateOrderBody, OrderLineBody, ShipToBody } from '../api/orders';
 import type { ApiReceipt, CloseCounterBody, CollectionBody, ContraBody, CreditNoteBody, DenominationMap } from '../api/receivables';
 import type { CounterPaymentInput } from '../domain/schemas';
@@ -183,7 +184,7 @@ function liveActions(named: NamedLoader, refresh: LiveRefresh) {
     counterComplete: (orderId: string, payment: CounterPaymentInput, _actorId: string) =>
       write(SALE, async (b) => {
         const r = await b.completeCounterSale(orderId, paymentBody(payment));
-        return { id: r.id, invoiceNo: r.invoiceNo ?? null, status: r.status, paymentStatus: r.paymentStatus, changeDue: r.changeDue };
+        return { id: r.id, invoiceNo: r.invoiceNo ?? null, ...toOrderInvoices(r.invoices), status: r.status, paymentStatus: r.paymentStatus, changeDue: r.changeDue };
       }),
 
     /**

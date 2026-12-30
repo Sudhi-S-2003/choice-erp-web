@@ -2,7 +2,7 @@
 // the load-checked trip, minting each stop's invoice (IRN for B2B buyers, an e-Way Bill per order). The documents
 // a release answers with.
 
-/** One stop's documents at release. D: `reused` = already invoiced (returned to the depot); only Part B changed. */
+/** One invoice's documents at release (an order invoiced godown by godown has one each, on the same orderId). D: `reused` = already invoiced (returned to the depot); only Part B changed. */
 export interface GeneratedInvoice {
   orderId: string;
   invoiceNo: string | null;
