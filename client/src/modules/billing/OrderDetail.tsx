@@ -14,7 +14,7 @@ import { useActor } from '../../hooks/useActor';
 import { useAction, useCustomer, useGodowns, useItemViews, useOrder, useOrderAudit, useTrip } from '../../hooks/useApi';
 import { useBillingActions } from '../../hooks/useBillingActions';
 import { useLogisticsActions } from '../../hooks/useLogisticsActions';
-import { formatINR, formatQty } from '../../lib/format';
+import { countOf, formatINR, formatQty } from '../../lib/format';
 import { formatRate } from '../../lib/rate';
 import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
 import { mainGodownOf, shortGodown } from '../../lib/godown';
@@ -40,6 +40,7 @@ import { StatutoryDocs } from '../documents/StatutoryDocs';
 import { useLevelName } from '../../hooks/usePriceLevels';
 import { shipToDraftOf, shipToLine } from '../../domain/shipTo';
 import { FromTallyBadge, NoNumberYet } from '../../components/DocNo';
+import { namedInvoices, paidWords, severalInvoices } from '../../domain/orderInvoices';
 import { docNoText, hasNumber, isInvoiced } from '../../lib/docNo';
 
 /** One footer action: a button from 640 px, and below it a button or an item under More (`splitPhoneActions`). */
@@ -168,6 +169,12 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
     cancel.mutate(reason, { onSuccess: () => toast.success(`${orderNo} cancelled; reserved stock released.`) });
   };
 
+  // Invoiced godown by godown: each invoice is listed with its own papers, and its own credit note (StatutoryDocs)
+  const several = order ? severalInvoices(order) : [];
+  // A4: a delivered invoice or a counter sale can take a credit note.
+  const creditable = !!order && isInvoiced(order) && (order.status === 'DELIVERED' || order.status === 'COMPLETED_COUNTER') && actor.canByName(DESK_BY_NAME.creditNoteRaise);
+  const startCreditNote = (docId: string) => navigate(`/billing/credit-notes/new?order=${docId}`);
+
   // The footer's actions in their desktop order; `rank` picks the phone's buttons (1 is the most important)
   const actions: FooterAction[] = [];
   if (order) {
@@ -193,10 +200,9 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
     if (order.status === 'VERIFIED' && !order.deliveryRequired && mayCollect)
       actions.push({ key: 'collect', rank: 1, label: 'Collect payment & invoice', icon: <Banknote className="h-4 w-4" />, onSelect: () => setPayOpen(true), variant: 'success', pausable: true });
     // The e-Invoice JSON is downloaded from the statutory documents below (GET /compliance/orders/:orderId/einvoice.json)
-    // A4: a delivered invoice or a counter sale can take a credit note.
-    if (isInvoiced(order) && (order.status === 'DELIVERED' || order.status === 'COMPLETED_COUNTER') && actor.canByName(DESK_BY_NAME.creditNoteRaise))
-      actions.push({ key: 'creditNote', rank: 5, label: 'Credit note', icon: <FileMinus2 className="h-4 w-4" />, onSelect: () => navigate(`/billing/credit-notes/new?order=${order.id}`), variant: 'ghost' });
-    if (isInvoiced(order)) actions.push({ key: 'invoice', rank: 3, label: 'Invoice & receipts', icon: <FileText className="h-4 w-4" />, onSelect: () => setInvoice(order), variant: 'secondary' });
+    if (creditable && several.length === 0)
+      actions.push({ key: 'creditNote', rank: 5, label: 'Credit note', icon: <FileMinus2 className="h-4 w-4" />, onSelect: () => startCreditNote(order.id), variant: 'ghost' });
+    if (isInvoiced(order)) actions.push({ key: 'invoice', rank: 3, label: several.length > 0 ? 'Invoices & receipts' : 'Invoice & receipts', icon: <FileText className="h-4 w-4" />, onSelect: () => setInvoice(order), variant: 'secondary' });
   }
   const phone = splitPhoneActions(actions);
 
@@ -213,9 +219,14 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
               <StatusBadge status={order.status} />
               <PriorityBadge priority={order.priority} />
               <CreditStatusBadge status={order.creditStatus} />
-              {isInvoiced(order) && (hasNumber(order.invoiceNo) ? <Badge tone="emerald">{order.invoiceNo}</Badge> : <NoNumberYet tally={{ kind: 'SALES', docId: order.id }} />)}
+              {/* Several invoices: how many, and each with its number and its place in Tally in the list below */}
+              {several.length > 0 ? (
+                <Badge tone="emerald">{countOf(several.length, 'invoice')}</Badge>
+              ) : (
+                isInvoiced(order) && (hasNumber(order.invoiceNo) ? <Badge tone="emerald">{order.invoiceNo}</Badge> : <NoNumberYet tally={{ kind: 'SALES', docId: order.id }} />)
+              )}
               <FromTallyBadge origin={order.origin} />
-              <TallyChip kind="SALES" docId={order.id} />
+              {several.length === 0 && <TallyChip kind="SALES" docId={order.id} />}
             </span>
           ) : (
             'Order'
@@ -343,7 +354,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 </div>
               </Panel>
             </div>
-            {isInvoiced(order) && <StatutoryDocs orderId={order.id} invoiceNo={order.invoiceNo ?? null} />}
+            {isInvoiced(order) && <StatutoryDocs orderId={order.id} invoiceNo={order.invoiceNo ?? null} invoices={order.invoices} onCreditNote={creditable && several.length > 0 ? startCreditNote : undefined} />}
             {/* 0.1.0 (A10): the claim tag on the whole sale (each line's is with the line) */}
             <OrderClaimPanel order={order} />
 
@@ -358,7 +369,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
             )}
             {!order.editable && order.deliveryRequired && isInvoiced(order) && (
               <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-600 ring-1 ring-inset ring-slate-200">
-                <Lock className="h-3.5 w-3.5" /> Released with {hasNumber(order.invoiceNo) ? `invoice ${order.invoiceNo}` : 'its invoice (number pending from Tally)'}: the order can no longer be edited, rechecked or revoked.
+                <Lock className="h-3.5 w-3.5" /> Released with {several.length > 0 ? namedInvoices(order) : hasNumber(order.invoiceNo) ? `invoice ${order.invoiceNo}` : 'its invoice (number pending from Tally)'}: the order can no longer be edited, rechecked or revoked.
               </div>
             )}
             {(order.creditReasons.length > 0 || order.creditRequestNote || order.creditOverrideNote) && (
@@ -579,7 +590,7 @@ export function OrderDetailModal({ orderId, onClose }: { orderId: string | null;
                 onSuccess: async (r) => {
                   setPayOpen(false);
                   // 0.2.0 step 4-5: the sale completes at once; the invoice prints once Tally gives its number (the dialog waits for it)
-                  toast.success(hasNumber(r.invoiceNo) ? `${r.invoiceNo}: payment recorded; the invoice is ready to print.` : `${orderNo}: payment recorded and invoiced. The invoice opens for printing as soon as Tally gives its number.`);
+                  toast.success(paidWords({ ...r, orderNo }, 'payment recorded'));
                   // The change due comes from the API's answer, not from the order
                   if (r.changeDue > 0) toast.info(`Return change: ${formatINR(r.changeDue)}`);
                   // The paid order read again, for the invoice to print

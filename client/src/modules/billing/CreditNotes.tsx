@@ -3,6 +3,7 @@
 // up to the limit, above it (and for a cash refund) it waits for the supervisor. Goods go to the godown's phone queue for inspection;
 // the customer's credit does not wait for that. Goods flagged as not received are acknowledged here.
 // URL: /billing/credit-notes?note=<id> opens a note; /billing/credit-notes/new?order=<id> (an older link's &invoice=<no> is ignored) or ?customer=<id> starts one.
+// `order` is the invoice's id: the order's, or the invoice's own docId when the order has an invoice for each godown.
 // 27 Nov 2026: the status and the issue days live in the address (?status=, ?issuedFrom=&issuedTo=) and sit in the one filter
 // bar (the status as chips, "All" first) with the count; opening and closing a note keeps them. The service takes no search.
 import { useRequestKey } from '../../hooks/useRequestKey';
@@ -34,6 +35,7 @@ import { formatRate } from '../../lib/rate';
 import { businessToday, formatInstant } from '../../lib/time';
 import { isRangeSet } from '../../components/DateRangeField';
 import { CREDIT_NOTE_KIND_LABEL, CREDIT_NOTE_REASONS, CREDIT_NOTE_REASON_LABEL, isWithReference, WITHOUT_REFERENCE_TEXT, withoutReferenceBody, type CreditNoteView, type InvoiceForCredit } from '../../domain/creditNotes';
+import { invoiceOfOrder } from '../../domain/orderInvoices';
 import type { CustomerView } from '../../domain/views';
 import { askNote } from '../../store/noteDialog';
 import { confirmFinal } from '../../store/confirm';
@@ -501,7 +503,8 @@ export function NewCreditNote() {
   const { data: settings } = useSettings();
   const [kind, setKind] = useState<CreditNoteKind>(params.get('customer') ? 'ON_ACCOUNT' : 'GOODS_RETURN');
   const [orderId, setOrderId] = useState<string | null>(params.get('order'));
-  // The invoice picked from the list (a row, no lines); the invoice itself is read by its order id (A8)
+  // The invoice picked from the list (a row, no lines); the invoice itself is read by its id (A8): the order's, or its own docId
+  // when the order has an invoice for each godown, so two rows of one order are two choices
   const [picked, setPicked] = useState<InvoiceForCredit | null>(null);
   const [search, setSearch] = useState('');
   const searched = useDebouncedValue(search, SEARCH_DEBOUNCE_MS);
@@ -647,6 +650,7 @@ export function NewCreditNote() {
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-sm">
             <span>
               <b><DocNo no={invoice.invoiceNo} tally={{ kind: 'SALES', docId: invoice.id }} short /></b> · {invoice.customer.name} · {formatINR(invoice.grandTotal)}
+              {invoiceOfOrder(invoice) && <span className="block text-xs text-slate-600">{invoiceOfOrder(invoice)}: this credit note is against this invoice only.</span>}
               <span className="ml-1 text-xs text-slate-500">{invoice.openOnBill > 0 ? `${formatINR(invoice.openOnBill)} open on the bill` : 'nothing open on the bill: the credit goes on account'}</span>
             </span>
             <button
@@ -714,6 +718,7 @@ export function NewCreditNote() {
                 >
                   <span>
                     <b><DocNo no={o.invoiceNo} tally={{ kind: 'SALES', docId: o.id }} short /></b> · {o.customer.name}
+                    {invoiceOfOrder(o) && <span className="block text-xs text-slate-600">{invoiceOfOrder(o)}</span>}
                   </span>
                   <span className="text-xs tabular-nums text-slate-500">
                     {formatInstant(o.invoicedAt)} · {formatINR(o.grandTotal)}

@@ -3,11 +3,13 @@
 // checklist lines, whose status follows the trip, and whose money is what the driver collects. Every adapter is typed
 // against the screen's type (no casts), so a field a screen reads and the answer lacks fails the typecheck.
 import type { FleetBoard, LocationRow, VehicleStatusView } from '../domain/yards';
-import type { OrderLineView, OrderView, StopDocuments, TripView } from '../domain/views';
+import type { OrderLineView, OrderView, StopDocuments, StopInvoiceDocuments, TripView } from '../domain/views';
 import type { OrderStatus, PaymentComponent, Receipt, TripStatus, User, UserRole } from '../types';
 import { toOrderView, type OrderLookups } from './billingViews';
+import { toOrderInvoices } from './invoiceParts';
 import type { ApiBoardStop, ApiBoardTrip, ApiBoardVehicle, ApiDispatchFleet, ApiFleetBoard, ApiLocationRow, ApiOverrideOptions, ApiStagingRow, ApiStop, ApiTripBoard, ApiTripDetail } from './logistics';
 import type { ApiOrder } from './orders';
+import { invoiceGodown } from '../domain/orderInvoices';
 import { isInvoiced } from '../lib/docNo';
 
 const userOf = (id: string | null | undefined, name: string | null | undefined, lookups: OrderLookups): User | null => {
@@ -122,6 +124,7 @@ function stagingOrder(r: ApiStagingRow, lookups: OrderLookups): OrderView {
       id: r.orderId,
       orderNo: r.orderNo,
       invoiceNo: r.invoiceNo ?? null,
+      invoices: r.invoices,
       customerId: r.customerId,
       customerName: r.customerName,
       status: orderStatus(r.status),
@@ -157,6 +160,7 @@ export function stopToOrderView(s: ApiStop, t: ApiTripDetail, lookups: OrderLook
       companyId: t.companyId,
       orderNo: s.orderNo,
       invoiceNo: s.invoiceNo ?? null,
+      invoices: s.invoices,
       invoicedAt: s.invoicedAt ?? null,
       customerId: s.customer.id,
       customerName: s.customer.name,
@@ -285,9 +289,9 @@ export function toTripView(t: ApiTripDetail, lookups: OrderLookups = {}): TripVi
     parkedAtYard: t.parkedAtYard?.name ?? null,
     recordedYard: t.recordedYard?.name ?? null,
     yardMismatch: t.yardMismatch,
-    removedStops: t.removedStops.map((r) => ({ orderId: r.orderId, orderNo: r.orderNo, invoiceNo: r.invoiceNo ?? null, customer: r.customer, movedTo: r.movedTo ?? null, detail: r.detail, at: r.at })),
+    removedStops: t.removedStops.map((r) => ({ orderId: r.orderId, orderNo: r.orderNo, invoiceNo: r.invoiceNo ?? null, ...toOrderInvoices(r.invoices, lookups), customer: r.customer, movedTo: r.movedTo ?? null, detail: r.detail, at: r.at })),
     // Each stop's invoice, e-Invoice and e-Way Bill as the trip detail gives them (B10)
-    stopDocuments: Object.fromEntries(t.stops.map((s) => [s.orderId, toStopDocuments(s)])),
+    stopDocuments: Object.fromEntries(t.stops.map((s) => [s.orderId, toStopDocuments(s, lookups)])),
   };
 }
 
@@ -327,6 +331,7 @@ export function boardStopToOrderView(s: ApiBoardStop, t: ApiBoardTrip, lookups: 
       companyId: t.companyId,
       orderNo: s.orderNo,
       invoiceNo: s.invoiceNo ?? null,
+      invoices: s.invoices,
       invoicedAt: s.invoicedAt ?? null,
       customerId: s.customer.id,
       customerName: s.customer.name,
@@ -394,7 +399,7 @@ export function toBoardTripView(t: ApiBoardTrip, lookups: OrderLookups = {}): Tr
     recordedYard: t.recordedYard?.name ?? null,
     yardMismatch: t.yardMismatch,
     removedStops: [],
-    stopDocuments: Object.fromEntries(t.stops.map((s) => [s.orderId, toStopDocuments(s)])),
+    stopDocuments: Object.fromEntries(t.stops.map((s) => [s.orderId, toStopDocuments(s, lookups)])),
     stopCount: t.stopCount,
     stopsTruncated: t.stopsTruncated,
     stopLoads: Object.fromEntries(t.stops.map((s) => [s.orderId, { loaded: s.loadProgress.loaded, total: s.loadProgress.total, flagged: s.flaggedLines }])),
@@ -421,8 +426,8 @@ export function boardLoad(trip: Pick<TripBoardView, 'orders' | 'stopLoads'>) {
   return { ticked, lines, away };
 }
 
-/** A stop's documents from the trip detail: what is present, and whether an e-Way Bill is needed when the service says. */
-export const toStopDocuments = (
+/** An invoice's documents on a trip: what is present, and whether an e-Way Bill is needed when the service says. */
+const documentsOf = (
   s: Pick<ApiStop, 'invoiceNo' | 'invoicedAt' | 'irn' | 'ewbNo' | 'ewayBillNeeded' | 'ewayStatus'> &
     Partial<Pick<ApiStop, 'ewayBillId' | 'ewayValidUpto' | 'ewayExtendableUntil' | 'ewayExpired' | 'invoicedByEarlierAttempt'>>,
 ): StopDocuments => ({
@@ -439,13 +444,31 @@ export const toStopDocuments = (
   invoicedByEarlierAttempt: s.invoicedByEarlierAttempt ?? false,
 });
 
-/** How many of a trip's stops hold each document. */
+/** A stop's documents from the trip detail or a board, and each of its invoices' when its order has one per godown. */
+export function toStopDocuments(s: Parameters<typeof documentsOf>[0] & Partial<Pick<ApiStop, 'invoices'>>, lookups: OrderLookups = {}): StopDocuments {
+  const several = toOrderInvoices(s.invoices, lookups).invoices;
+  if (!several) return documentsOf(s);
+  const part = new Map(s.invoices!.map((p) => [p.docId, p]));
+  return {
+    ...documentsOf(s),
+    invoices: several.map((i) => ({ ...documentsOf({ ...part.get(i.docId)!, invoicedAt: s.invoicedAt, invoicedByEarlierAttempt: s.invoicedByEarlierAttempt }), docId: i.docId, godown: invoiceGodown(i) })),
+  };
+}
+
+/** A stop's documents, an entry for each invoice of its order: the stop's own when there is one. */
+export function stopPapers(o: Pick<OrderView, 'id' | 'invoiceNo' | 'invoicedAt'>, d: StopDocuments | undefined): StopInvoiceDocuments[] {
+  if (d?.invoices) return d.invoices;
+  const own = d ?? { invoiceNo: null, invoicedAt: o.invoicedAt ?? null, irn: null, ewbNo: null, ewayBillNeeded: null, ewayStatus: null };
+  return [{ ...own, docId: o.id, godown: null, invoiceNo: own.invoiceNo ?? o.invoiceNo ?? null }];
+}
+
+/** How many of a trip's invoices hold each document: one a stop, or one for each godown of an order invoiced so. */
 export interface TripDocumentCounts {
   stops: number;
   invoiced: number;
   einvoices: number;
   ewayBills: number;
-  /** Stops whose invoice needs an e-Way Bill, null when the service did not say for any stop (it cannot tell yet). */
+  /** Invoices that need an e-Way Bill, null when the service did not say for any stop (it cannot tell yet). */
   ewayNeeded: number | null;
   /** Of those, how many have no e-Way Bill number yet. */
   ewayMissing: number;
@@ -456,11 +479,11 @@ export interface TripDocumentCounts {
  * only from the service's own `ewayBillNeeded`; the board never guesses it from the amount.
  */
 export function tripDocumentCounts(trip: Pick<TripView, 'orders' | 'stopDocuments'>): TripDocumentCounts {
-  const docs = trip.orders.map((o) => trip.stopDocuments[o.id] ?? { invoiceNo: o.invoiceNo ?? null, invoicedAt: o.invoicedAt ?? null, irn: null, ewbNo: null, ewayBillNeeded: null, ewayStatus: null });
+  const docs = trip.orders.flatMap((o) => stopPapers(o, trip.stopDocuments[o.id]));
   const known = docs.filter((d) => d.ewayBillNeeded !== null);
   const needed = docs.filter((d) => d.ewayBillNeeded === true);
   return {
-    stops: docs.length,
+    stops: trip.orders.length,
     invoiced: docs.filter((d) => isInvoiced(d)).length,
     einvoices: docs.filter((d) => d.irn).length,
     ewayBills: docs.filter((d) => d.ewbNo).length,

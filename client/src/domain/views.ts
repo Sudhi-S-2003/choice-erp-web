@@ -22,6 +22,7 @@ import type {
   Vehicle,
 } from '../types';
 import type { CreditAssessment } from './credit';
+import type { OrderInvoice } from './orderInvoices';
 import type { TallyRequestFields } from './tallyRequest';
 import type { GodownStock } from './stock';
 
@@ -88,6 +89,8 @@ export interface OrderView extends Omit<SalesOrder, 'items'> {
   passedUnderAllowance?: OrderAllowanceView | null;
   /** 0.1.0 (A10): the claim tag on the whole sale, with the person who tagged it (the order itself only). */
   claim?: ClaimTagView | null;
+  /** Every invoice of an order invoiced godown by godown, the first first. Absent on an order with one invoice: `invoiceNo` is it. */
+  invoices?: OrderInvoice[];
 }
 
 /** Release 0.1.0 (S2): the supervisor's allowance an order passed under. */
@@ -162,6 +165,17 @@ export interface StopDocuments {
   ewayExpired?: boolean | null;
   /** Invoiced by a release of this trip that did not finish: keeps its invoice, and is no returned order. */
   invoicedByEarlierAttempt?: boolean;
+  /**
+   * An order invoiced godown by godown: each invoice's own documents, the first first. The fields above are then the first's, but for the
+   * e-Way Bill, which is the first one that has expired when one has.
+   */
+  invoices?: StopInvoiceDocuments[];
+}
+
+/** One of a stop's several invoices with its documents: what Tally knows it by, and its godown ("Chackai"). */
+export interface StopInvoiceDocuments extends StopDocuments {
+  docId: string;
+  godown: string | null;
 }
 
 /** D: an undelivered stop taken off a trip by a supervisor override. */
@@ -169,6 +183,8 @@ export interface RemovedStop {
   orderId: string;
   orderNo: string;
   invoiceNo: string | null;
+  /** Every invoice of its order, when it has one per godown. */
+  invoices?: OrderInvoice[];
   customer: string;
   /** The trip it was moved to; null = returned to the depot. */
   movedTo: string | null;

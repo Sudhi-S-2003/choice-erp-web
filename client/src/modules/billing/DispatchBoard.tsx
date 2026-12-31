@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, FileText, PackageCheck, QrCode, ShieldCheck, Truck, Undo2, Zap } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { freightWithGst } from '../../lib/calc';
-import { andList, countOf, shortName } from '../../lib/format';
+import { andList, countOf, groupEwb, shortName } from '../../lib/format';
 import { Badge, Button, EmptyState, Modal, NumberInput, PageHeader, PriorityBadge, SkeletonRows, StatusBadge, TripBadge, cx, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
 import { SkeletonTable } from '../../components/LoadingStates';
 import { moreMatches, SearchSelect } from '../../components/SearchSelect';
@@ -21,6 +21,7 @@ import { useLogisticsActions } from '../../hooks/useLogisticsActions';
 import { formatINR, formatQty } from '../../lib/format';
 import { businessToday, formatBusinessDate } from '../../lib/time';
 import { unitsSummary } from '../../lib/units';
+import { namedInvoices, severalInvoices } from '../../domain/orderInvoices';
 import type { OrderView, TripView } from '../../domain/views';
 import { toast } from '../../store/toast';
 import { TripDocuments } from '../documents/TripDocuments';
@@ -32,7 +33,7 @@ import { PAPER_LABEL, type PaperKind } from '../../api/vehicles';
 import { TripsOnRoad } from './TripOverrides';
 import { StopOrderButton } from './StopOrder';
 import { MAX_STOPS_PER_TRIP } from '../../api/logistics';
-import { boardLoad, tripDocumentCounts, type TripBoardView } from '../../api/logisticsViews';
+import { boardLoad, stopPapers, tripDocumentCounts, type TripBoardView } from '../../api/logisticsViews';
 import { useStagingBays } from '../../hooks/useYards';
 import { DocNo } from '../../components/DocNo';
 import { HistoryPanel } from '../../components/HistoryPanel';
@@ -188,7 +189,7 @@ export default function DispatchBoard() {
                         <PriorityBadge priority={o.priority} />
                         {o.status === 'RETURNED_TO_DEPOT' && (
                           <Badge tone="amber">
-                            Returned to depot · {docNoText(o.invoiceNo)}
+                            Returned to depot · {severalInvoices(o).length > 0 ? namedInvoices(o) : docNoText(o.invoiceNo)}
                           </Badge>
                         )}
                         <Badge tone={o.paymentMode === 'CREDIT' ? 'blue' : 'amber'}>{o.paymentMode === 'CREDIT' ? 'Credit' : `COD ${o.paymentMode}`}</Badge>
@@ -542,7 +543,7 @@ function LoadingBay({ trips, onReleased }: { trips: TripBoardView[]; onReleased:
 
   // An invoiced order (returned earlier, or invoiced by a release that did not finish) goes back to the depot with its invoice
   const onRevoke = async (o: OrderView) => {
-    const words = revokeWords({ id: o.id, orderNo: o.orderNo, invoiceNo: o.invoiceNo, customerName: o.customer.name }, isInvoiced(o));
+    const words = revokeWords({ id: o.id, orderNo: o.orderNo, invoiceNo: o.invoiceNo, invoices: o.invoices, customerName: o.customer.name }, isInvoiced(o));
     const reason = await askNote({ title: `Revoke ${o.orderNo} from the truck?`, message: words.message, label: 'Reason', required: false, confirmLabel: 'Revoke', tone: 'warning' });
     if (reason === null) return;
     revoke.mutate({ orderId: o.id, reason }, { onSuccess: () => toast.info(words.done, { key: `revoke:${o.id}` }), onError: () => void reloadTrips() });
@@ -607,7 +608,8 @@ function LoadingBay({ trips, onReleased }: { trips: TripBoardView[]; onReleased:
                       {expired
                         .filter((x) => x.orderId === o.id)
                         .map((x) => (
-                          <div key={x.orderId} className="text-xs font-medium text-rose-700">
+                          <div key={x.ewayBillId ?? x.orderId} className="text-xs font-medium text-rose-700">
+                            {severalInvoices(o).length > 0 && x.ewbNo && `e-Way Bill ${groupEwb(x.ewbNo)}: `}
                             {extendWords(x)}
                           </div>
                         ))}
@@ -615,7 +617,7 @@ function LoadingBay({ trips, onReleased }: { trips: TripBoardView[]; onReleased:
                     {expired
                       .filter((x) => x.orderId === o.id && x.canExtend && x.ewayBillId && canExtend)
                       .map((x) => (
-                        <Button key={x.orderId} size="sm" variant="secondary" offline="pause" className="[@media(pointer:coarse)]:min-h-[48px]" onClick={() => setEwayOpen(x.ewayBillId)}>
+                        <Button key={x.ewayBillId ?? x.orderId} size="sm" variant="secondary" offline="pause" className="[@media(pointer:coarse)]:min-h-[48px]" aria-label={severalInvoices(o).length > 0 && x.ewbNo ? `Extend e-Way Bill ${groupEwb(x.ewbNo)}` : undefined} onClick={() => setEwayOpen(x.ewayBillId)}>
                           <CalendarClock className="h-3.5 w-3.5" /> Extend
                         </Button>
                       ))}
@@ -758,7 +760,7 @@ function DocumentCounts({ trip }: { trip: TripView }) {
   );
 }
 
-/** B10: each stop's e-Invoice and e-Way Bill state on a released trip, from the trip detail. */
+/** B10: each stop's e-Invoice and e-Way Bill state on a released trip, from the trip detail; a line for each invoice of its order. */
 function StopDocumentStates({ trip }: { trip: TripView }) {
   const stops = trip.orders.filter((o) => isInvoiced(o) || isInvoiced(trip.stopDocuments[o.id] ?? {}));
   if (stops.length === 0) return null;
@@ -766,21 +768,18 @@ function StopDocumentStates({ trip }: { trip: TripView }) {
     <div className="rounded-xl p-3 ring-1 ring-inset ring-slate-200 no-print">
       <div className="mb-2 text-xs font-semibold text-slate-700">e-Invoice and e-Way Bill by stop</div>
       <ul className="divide-y divide-slate-100 text-xs">
-        {stops.map((o) => {
-          const d = trip.stopDocuments[o.id];
-          const irn = d?.irn ?? null;
-          const ewb = d?.ewbNo ?? null;
-          return (
-            <li key={o.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-1.5">
-              <span className="font-semibold text-slate-900"><DocNo no={d?.invoiceNo ?? o.invoiceNo} tally={{ kind: 'SALES', docId: o.id }} short /></span>
-              <span className="min-w-0 flex-1 break-words text-slate-700">{o.customer.name}</span>
+        {stops.flatMap((o) =>
+          stopPapers(o, trip.stopDocuments[o.id]).map(({ docId, godown, invoiceNo, irn, ewbNo: ewb, ewayBillNeeded: needed }) => (
+            <li key={docId} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-1.5">
+              <span className="font-semibold text-slate-900"><DocNo no={invoiceNo} tally={{ kind: 'SALES', docId }} short /></span>
+              <span className="min-w-0 flex-1 break-words text-slate-700">{o.customer.name}{godown && ` · ${godown}`}</span>
               <span className={irn ? 'text-emerald-700' : 'text-slate-500'}>{irn ? `e-Invoice IRN …${irn.slice(-6)}` : 'No e-Invoice'}</span>
-              <span className={ewb ? 'text-emerald-700' : d?.ewayBillNeeded ? 'font-semibold text-amber-700' : 'text-slate-500'}>
-                {ewb ? `e-Way Bill ${ewb}` : d?.ewayBillNeeded === true ? 'e-Way Bill needed, not generated' : d?.ewayBillNeeded === false ? 'No e-Way Bill needed' : 'No e-Way Bill'}
+              <span className={ewb ? 'text-emerald-700' : needed ? 'font-semibold text-amber-700' : 'text-slate-500'}>
+                {ewb ? `e-Way Bill ${ewb}` : needed === true ? 'e-Way Bill needed, not generated' : needed === false ? 'No e-Way Bill needed' : 'No e-Way Bill'}
               </span>
             </li>
-          );
-        })}
+          )),
+        )}
       </ul>
     </div>
   );

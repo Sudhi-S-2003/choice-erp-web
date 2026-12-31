@@ -36,7 +36,7 @@ import { counterSaleReview, orderSubmitReview } from './finalReviews';
 import type { Channel, DiscountReason, PaymentMode, PriceLevel, RateReason } from '../../types';
 import { DocumentTotals } from '../../components/DocumentTotals';
 import { CreditPanel, InvoiceModal, NearExpiryChip, PaymentModal, StockGlance, totalsOf, type CounterPayment } from './shared';
-import { hasNumber } from '../../lib/docNo';
+import { paidWords } from '../../domain/orderInvoices';
 import { BatchChoice, ItemExpiryBadge } from './BatchChoice';
 import { shelfLifeShortWords, shelfNoteMissing } from '../../domain/batchChoice';
 import { useLevelName, usePriceLevels } from '../../hooks/usePriceLevels';
@@ -1146,7 +1146,7 @@ export default function OrderEntry() {
                   setInvoice(o);
                   draft.reset();
                   // 0.2.0 step 4-5: the sale completes at once; its invoice opens for printing when Tally gives the number (InvoiceModal waits)
-                  toast.success(hasNumber(o.invoiceNo) ? `${o.invoiceNo}: counter sale paid; the invoice is ready to print.` : `${o.orderNo}: counter sale paid and invoiced. The invoice opens for printing as soon as Tally gives its number.`);
+                  toast.success(paidWords(o, 'counter sale paid'));
                   if (o.changeDue > 0) toast.info(`Return change: ${formatINR(o.changeDue)}`);
                 },
                 // Taking payment cannot help a deactivated customer, nor a batch short of the customer's minimum shelf life: the

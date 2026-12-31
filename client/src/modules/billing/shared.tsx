@@ -21,9 +21,11 @@ import { shortGodown, shortUom } from '../../lib/godown';
 import type { CreditAssessment } from '../../domain/credit';
 import { allowanceWords } from '../../domain/creditAllowance';
 import { termsOf } from '../../domain/creditTerms';
+import { allNumbered, severalInvoices } from '../../domain/orderInvoices';
 import type { GodownStock } from '../../domain/stock';
 import type { OrderAllowanceView, OrderView, ReceiptView } from '../../domain/views';
 import type { CreditAllowanceStatus, Customer, PaymentComponent, TenderMode } from '../../types';
+import { InvoiceSwitch } from '../documents/OrderInvoices';
 import { ReceiptTallyPanel } from './ReceiptReversal';
 
 // ---------------------------------------------------------------------------
@@ -562,6 +564,8 @@ function NumberBadge({ no, tally }: { no: string | null | undefined; tally: Tall
  * 0.2.0 step 4-5: an invoiced order may still wait for its number from Tally (a counter sale completes at once). Then the
  * dialog says so, with the amber chip, and reads the order again (useOrder `untilNumbered`, every 5 seconds at first, stopping when the
  * number is there): the invoice opens for printing as soon as the number arrives. A receipt waits for its own number the same way.
+ *
+ * An order invoiced godown by godown has several invoices: a switch over the PDF chooses which, the first at the start.
  */
 export function InvoiceModal({ order, onClose, extra, receiptId }: { order: OrderView | null; onClose: () => void; extra?: ReactNode; receiptId?: string | null }) {
   if (!order) return null;
@@ -570,7 +574,7 @@ export function InvoiceModal({ order, onClose, extra, receiptId }: { order: Orde
 }
 
 /** Whether an invoiced order's dialog has a number (or a receipt's) still to wait for. */
-const waitsForNumbers = (o: OrderView): boolean => (isInvoiced(o) && !hasNumber(o.invoiceNo)) || o.receipts.some((r) => !hasNumber(r.receiptNo));
+const waitsForNumbers = (o: OrderView): boolean => (isInvoiced(o) && !allNumbered(o)) || o.receipts.some((r) => !hasNumber(r.receiptNo));
 
 function InvoiceDocuments({ order: given, onClose, extra, openOn }: { order: OrderView; onClose: () => void; extra?: ReactNode; openOn: string | null }) {
   const actor = useActor();
@@ -581,8 +585,14 @@ function InvoiceDocuments({ order: given, onClose, extra, openOn }: { order: Ord
   const live = useOrder(waiting && !notSent ? given.id : undefined, { untilNumbered: true }).data;
   const order = live && live.id === given.id ? live : given;
   const mayInvoice = actor.can(DESK_ACCESS.taxInvoicePdf) && isInvoiced(order);
-  const canInvoice = mayInvoice && hasNumber(order.invoiceNo);
-  const invoicePending = mayInvoice && !hasNumber(order.invoiceNo);
+  // Which invoice, when the order has several: each opens by its own id
+  const several = severalInvoices(order);
+  const [docId, setDocId] = useState<string | null>(null);
+  const one = several.find((i) => i.docId === docId) ?? several[0];
+  const saleId = one?.docId ?? order.id;
+  const invoiceNo = one ? one.invoiceNo : order.invoiceNo;
+  const canInvoice = mayInvoice && hasNumber(invoiceNo);
+  const invoicePending = mayInvoice && !hasNumber(invoiceNo);
   const receipts = actor.can(DESK_ACCESS.receiptPdf) ? order.receipts : [];
   // An invoice still waiting for its number opens on itself, so it shows for printing the moment the number comes
   const [receiptId, setReceiptId] = useState<string | null>(() => (openOn && receipts.some((r) => r.id === openOn) ? openOn : mayInvoice ? null : (receipts[0]?.id ?? null)));
@@ -595,7 +605,7 @@ function InvoiceDocuments({ order: given, onClose, extra, openOn }: { order: Ord
       size="xl"
       title={
         <span className="flex flex-wrap items-center gap-2">
-          {receipt ? 'Receipt' : 'Invoice'} <NumberBadge no={receipt ? receipt.receiptNo : order.invoiceNo} tally={receipt ? { kind: 'RECEIPT', docId: receipt.id } : { kind: 'SALES', docId: order.id }} />
+          {receipt ? 'Receipt' : 'Invoice'} <NumberBadge no={receipt ? receipt.receiptNo : invoiceNo} tally={receipt ? { kind: 'RECEIPT', docId: receipt.id } : { kind: 'SALES', docId: saleId }} />
           {!receipt && <FromTallyBadge origin={order.origin} />}
         </span>
       }
@@ -619,6 +629,11 @@ function InvoiceDocuments({ order: given, onClose, extra, openOn }: { order: Ord
         )
       }
     >
+      {one && mayInvoice && !receipt && (
+        <div className="mb-3">
+          <InvoiceSwitch invoices={several} value={one.docId} onChange={setDocId} />
+        </div>
+      )}
       {receipt ? (
         hasNumber(receipt.receiptNo) ? (
           <DocumentPdfView doc={receiptDoc(receipt.id)} title={namedDoc('Receipt', receipt.receiptNo)} height={fillsDialog(footer)} />
@@ -626,7 +641,7 @@ function InvoiceDocuments({ order: given, onClose, extra, openOn }: { order: Ord
           <Notice tone="neutral">{`The receipt is saved. ${PRINT_WAITS_FOR_NUMBER}`}</Notice>
         )
       ) : canInvoice ? (
-        <DocumentCopies choices={invoiceChoices(order.id)} title={`Invoice ${order.invoiceNo}`} height={fillsDialog(SWITCH_ROW + footer)} />
+        <DocumentCopies choices={invoiceChoices(saleId)} title={`Invoice ${invoiceNo}`} height={fillsDialog(SWITCH_ROW + (one ? SWITCH_ROW : 0) + footer)} />
       ) : invoicePending && notSent ? (
         <Notice tone="neutral">The sale is invoiced. {PRINT_HAS_NO_NUMBER}</Notice>
       ) : invoicePending ? (

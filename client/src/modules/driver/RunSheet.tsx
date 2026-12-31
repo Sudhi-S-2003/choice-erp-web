@@ -18,6 +18,7 @@ import { unitsSummary } from '../../lib/units';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { HandoverButton } from '../staff/Handover';
 import { MyDesk } from '../staff/MyDesk';
+import { orderLabel } from '../../domain/orderInvoices';
 import type { OrderView, TripView } from '../../domain/views';
 import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
 import { useSession } from '../../auth/session';
@@ -68,7 +69,7 @@ function RemovedStops({ trip }: { trip: TripView }) {
       <ul className="space-y-1 text-sm">
         {trip.removedStops.map((r) => (
           <li key={`${r.orderId}-${r.at}`}>
-            <b>{r.customer}</b> <span className="font-mono text-xs">{r.invoiceNo ?? r.orderNo}</span>:{' '}
+            <b>{r.customer}</b> <span className="font-mono text-xs">{orderLabel(r)}</span>:{' '}
             {r.movedTo ? `moved to ${r.movedTo}. Hand the goods over as the supervisor says.` : 'taken off this trip. Bring the goods back to the depot.'}
           </li>
         ))}
@@ -419,7 +420,7 @@ export default function RunSheet() {
                       {waiting ? <SyncChip refKey={`order:${o.id}`} op="deliverOrder" /> : done ? <Badge tone="emerald">Delivered</Badge> : <Badge tone="amber">Pending</Badge>}
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
-                      <span className="font-mono font-semibold">{o.invoiceNo ?? o.orderNo}</span>
+                      <span className="font-mono font-semibold">{orderLabel(o)}</span>
                       <span>· {unitsSummary([o])}</span>
                       <PriorityBadge priority={o.priority} />
                     </div>

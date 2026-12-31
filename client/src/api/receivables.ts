@@ -414,7 +414,12 @@ const CreditNotePageSchema = z.object({
 });
 
 const CreditableInvoiceSchema = z.object({
+  // The invoice's own id: the order's, or for the second invoice on of an order invoiced godown by godown, its docId
   id: z.string(),
+  // The order it is of, and which of the order's invoices it is; absent from an older service (then `id` is the order's)
+  orderId: text,
+  partNo: z.number().nullish(),
+  partCount: z.number().nullish(),
   invoiceNo: text,
   orderNo: z.string(),
   invoicedAt: text,
@@ -431,7 +436,7 @@ const CreditableInvoiceSchema = z.object({
     z.object({ id: z.string(), itemId: z.string(), name: z.string(), uom: z.string(), qty: z.number(), rate: z.number(), gstRate: z.number(), taxable: z.number(), qtyLeft: z.number(), valueLeft: z.number() }),
   ),
 });
-/** One invoice a note can go against, with what is left on each of its lines (GET /receivables/credit-notes/invoices/:orderId). */
+/** One invoice a note can go against, with what is left on each of its lines (GET /receivables/credit-notes/invoices/:orderId, asked by the row's `id`). */
 export type ApiCreditableInvoice = z.infer<typeof CreditableInvoiceSchema>;
 /** A row of the creditable invoices: its lineCount, not its lines (0.2.0 A8, since step 2a-2): those come with the invoice chosen. */
 const CreditableInvoiceRowSchema = CreditableInvoiceSchema.omit({ lines: true });
@@ -459,7 +464,7 @@ export interface CreditNoteBody {
   kind: 'GOODS_RETURN' | 'PRICE_CORRECTION' | 'ON_ACCOUNT';
   reason: string;
   note?: string;
-  /** The invoice's ORDER id (from listCreditableInvoices), for a goods return or a price correction. */
+  /** The invoice's id (from listCreditableInvoices: the order's, or its docId when the order has several), for a goods return or a price correction. */
   orderId?: string;
   /** For a note without reference (ON_ACCOUNT): the customer, and the amount taken off their balance, with no GST (0.2.0 D2-52). */
   customerId?: string;
@@ -767,7 +772,7 @@ export const listCreditableInvoices = (search = '', signal?: AbortSignal) =>
   request(ENDPOINTS.receivables.creditNoteInvoices, { query: { search: search.trim() || undefined, limit: 50 }, signal, schema: CreditableInvoicePageSchema });
 
 /**
- * GET /receivables/credit-notes/invoices/:orderId (0.2.0 A8): the invoice chosen, with what is left on each of its lines. 404
+ * GET /receivables/credit-notes/invoices/:orderId (0.2.0 A8), by the row's `id`: the invoice chosen, with what is left on each of its lines. 404
  * ORDER_NOT_FOUND when the book has no such order; 409 when a note cannot go against it (not invoiced, not delivered).
  */
 export const getCreditableInvoice = (orderId: string, signal?: AbortSignal) =>

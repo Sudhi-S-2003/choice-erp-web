@@ -3,6 +3,7 @@
 // Pure, so the figures each one shows are tested (finalReviewsDriver.test.ts). A delivery's collection becomes a receipt that
 // goes to Tally; the start, the close and the sign-off stay in the ERP (`tally: false`).
 import { countOf, formatINR, formatKm } from '../../lib/format';
+import { invoiceNos, orderLabel, severalInvoices, type InvoicedOrder } from '../../domain/orderInvoices';
 import type { FinalFigure, FinalRequest } from '../../store/confirm';
 
 type Review = Omit<FinalRequest, 'send'>;
@@ -31,7 +32,7 @@ export interface CollectionPart {
 const MODE_WORD = { CASH: 'Cash', UPI: 'UPI', CHEQUE: 'Cheque' } as const;
 
 /** The proof of delivery and what is collected: each mode and its amount, and the total against what was due. */
-export function deliveryReview(v: { invoiceNo: string | null; orderNo: string; customer: string; due: number; items: number; receiver: string; collection: readonly CollectionPart[] }): Review {
+export function deliveryReview(v: InvoicedOrder & { invoiceNo: string | null; orderNo: string; customer: string; due: number; items: number; receiver: string; collection: readonly CollectionPart[] }): Review {
   const total = v.collection.reduce((s, c) => s + c.amount, 0);
   const figures: FinalFigure[] = [
     { label: 'Items', value: String(v.items) },
@@ -41,8 +42,8 @@ export function deliveryReview(v: { invoiceNo: string | null; orderNo: string; c
   if (v.collection.length > 0) figures.push({ label: 'Total collected', value: formatINR(total) });
   if (v.due > 0) figures.push({ label: 'Due', value: formatINR(v.due) });
   return {
-    title: `Mark ${v.invoiceNo ?? v.orderNo} delivered?`,
-    document: v.invoiceNo ? `Invoice ${v.invoiceNo}` : `Order ${v.orderNo}`,
+    title: `Mark ${orderLabel(v)} delivered?`,
+    document: invoiceNos(v) ? `${severalInvoices(v).length > 0 ? 'Invoices' : 'Invoice'} ${invoiceNos(v)}` : `Order ${v.orderNo}`,
     party: v.customer,
     figures,
     // A collection becomes a receipt in Tally; a delivery with nothing collected stays in the ERP

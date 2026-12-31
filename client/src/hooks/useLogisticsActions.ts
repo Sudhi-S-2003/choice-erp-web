@@ -3,8 +3,10 @@
 // (store/outbox.ts) and go live through api/inventoryLive.ts.
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
+import { toOrderInvoices } from '../api/invoiceParts';
 import type { ApiRemoveStopResult, CreateTripBody } from '../api/logistics';
 import type { GeneratedInvoice } from '../domain/dispatch';
+import { severalInvoices, type OrderInvoice } from '../domain/orderInvoices';
 import { liveRefresh, type LiveRefresh, type LiveScope } from './liveCache';
 
 const loadLive = () => import('../api/billingLive');
@@ -42,14 +44,17 @@ function liveActions(refresh: LiveRefresh): LogisticsActions {
     releaseTrip: (id: string, _actorId: string) =>
       write(TRIP_INVOICED, async (b) => {
         const r = await b.releaseTrip(id);
-        const generatedInvoices: GeneratedInvoice[] = r.generatedInvoices.map((g) => ({
-          orderId: g.orderId,
-          invoiceNo: g.invoiceNo ?? null,
-          irn: g.irn ?? null,
-          ewbNo: g.ewbNo ?? null,
-          ...(g.reused ? { reused: true as const } : {}),
-          ...(g.earlierAttempt ? { earlierAttempt: true as const } : {}),
-        }));
+        const generatedInvoices: GeneratedInvoice[] = r.generatedInvoices.flatMap((g) => {
+          const several = severalInvoices(toOrderInvoices(g.invoices));
+          return (several.length > 0 ? several : [g]).map((i) => ({
+            orderId: g.orderId,
+            invoiceNo: i.invoiceNo ?? null,
+            irn: i.irn ?? null,
+            ewbNo: i.ewbNo ?? null,
+            ...(g.reused ? { reused: true as const } : {}),
+            ...(g.earlierAttempt ? { earlierAttempt: true as const } : {}),
+          }));
+        });
         return { tripId: r.tripId, tripNumber: r.tripNumber, vehicleReg: r.vehicleReg, generatedInvoices };
       }),
     revokeFromTrip: (orderId: string, reason: string, _actorId: string) => write(TRIP_INVOICED, async (b) => b.revokeFromTrip(orderId, reason)),
@@ -58,7 +63,7 @@ function liveActions(refresh: LiveRefresh): LogisticsActions {
     addStop: (tripId: string, body: AddStopBody, _actorId: string) =>
       write(TRIP_INVOICED, async (b) => {
         const r = await b.addStop(tripId, body);
-        return { tripNumber: r.tripNumber, orderNo: r.orderNo, stop: r.stop, invoiceNo: r.invoiceNo ?? null, ewbNo: r.ewbNo ?? null, irn: r.irn ?? null, reused: r.reused, ewayBillTallyAlter: r.ewayBillTallyAlter ?? null };
+        return { tripNumber: r.tripNumber, orderNo: r.orderNo, stop: r.stop, invoiceNo: r.invoiceNo ?? null, ewbNo: r.ewbNo ?? null, irn: r.irn ?? null, ...toOrderInvoices(r.invoices), reused: r.reused, ewayBillTallyAlter: r.ewayBillTallyAlter ?? null };
       }),
     moveStop: (orderId: string, toTripId: string, reason: string, _actorId: string) => write(TRIP_PAPERS, async (b) => b.moveStop(orderId, toTripId, reason)),
     removeStop: (orderId: string, reason: string, _actorId: string) => write(TRIP_PAPERS, async (b) => b.removeStop(orderId, reason)),
@@ -80,6 +85,8 @@ export interface StopAdded {
   invoiceNo: string | null;
   ewbNo: string | null;
   irn: string | null;
+  /** Every invoice, when the order has one per godown. */
+  invoices?: OrderInvoice[];
   reused: boolean;
   /** 0.2.0 piece 13a: REQUESTED when the e-Way Bill's change waits for Tally (the sale's voucher altered next). */
   ewayBillTallyAlter?: string | null;

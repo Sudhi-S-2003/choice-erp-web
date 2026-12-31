@@ -42,6 +42,7 @@ import {
   vehicleProblem,
   type ReasonOption,
 } from '../../domain/statutory';
+import { docIdOfRow } from '../../domain/orderInvoices';
 import { confirmFinal, type FinalRequest } from '../../store/confirm';
 import { useActor } from '../../hooks/useActor';
 import { LIVE, useAction } from '../../hooks/useApi';
@@ -377,7 +378,7 @@ export function EInvoiceDialog({ id, onClose, onOpenEway, onOpenOrder }: { id: s
         busyLabel: 'Downloading…',
         onSelect: () => {
           setBusy('invoice');
-          void files.save(invoiceDoc(e.orderId!, 'ALL')).finally(() => setBusy(null));
+          void files.save(invoiceDoc(docIdOfRow(e, e.orderId!), 'ALL')).finally(() => setBusy(null));
         },
       });
     if (e.orderId && onOpenOrder && can('GET /orders/:id')) actions.push({ key: 'order', rank: 4, label: 'Open the order', icon: <FileText className="h-4 w-4" />, onSelect: () => onOpenOrder(e.orderId!) });

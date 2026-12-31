@@ -5,6 +5,7 @@
 import { freightAmounts, round2 } from '../../lib/calc';
 import { countOf, formatINR, shortName } from '../../lib/format';
 import type { FinalFigure, FinalLine, FinalRequest } from '../../store/confirm';
+import { orderLabel, severalInvoices } from '../../domain/orderInvoices';
 import type { OrderView, TripView } from '../../domain/views';
 import { isInvoiced, namedDoc } from '../../lib/docNo';
 
@@ -102,9 +103,9 @@ export function handoverReview(v: { tripNumber: string; from: string; expected: 
 }
 
 const stopLine = (o: OrderView): FinalLine => ({
-  label: `${o.tripStopPriority}. ${o.invoiceNo ?? o.orderNo} · ${o.customer.name}`,
+  label: `${o.tripStopPriority}. ${orderLabel(o)} · ${o.customer.name}`,
   value: formatINR(o.grandTotal),
-  detail: isInvoiced(o) ? 'Keeps its invoice; e-Way Bill Part B moves to this vehicle' : o.paymentMode === 'CREDIT' ? 'Credit: charged to account' : undefined,
+  detail: severalInvoices(o).length > 0 ? 'Keeps its invoices; the Part B of each e-Way Bill moves to this vehicle' : isInvoiced(o) ? 'Keeps its invoice; e-Way Bill Part B moves to this vehicle' : o.paymentMode === 'CREDIT' ? 'Credit: charged to account' : undefined,
 });
 
 /** A trip's release: it mints the invoices, e-Invoices and e-Way Bills of the orders not invoiced yet. */
@@ -126,18 +127,18 @@ export function tripReleaseReview(t: Pick<TripView, 'tripNumber' | 'routeName' |
 }
 
 /** A stop added to a trip on the road: a new order is invoiced at once, a returned one keeps its invoice. */
-export function addStopReview(v: { tripNumber: string; order: Pick<OrderView, 'orderNo' | 'invoiceNo' | 'grandTotal' | 'paymentMode' | 'status'> & { isInterState?: boolean; customer: { name: string } }; freight: number; reason: string }): Review {
+export function addStopReview(v: { tripNumber: string; order: Pick<OrderView, 'orderNo' | 'invoiceNo' | 'invoices' | 'grandTotal' | 'paymentMode' | 'status'> & { isInterState?: boolean; customer: { name: string } }; freight: number; reason: string }): Review {
   const returned = v.order.status === 'RETURNED_TO_DEPOT';
   // Freight is taxed at 18%, SAC 9965 (D2-52, piece 9e): its GST is shown beside it; compliance decides the invoice's value
   const f = freightAmounts(v.freight, !!v.order.isInterState);
   const freightTax = round2(f.cgstAmount + f.sgstAmount + f.igstAmount);
   return {
-    title: `Add ${v.order.invoiceNo ?? v.order.orderNo} to ${v.tripNumber}?`,
+    title: `Add ${orderLabel(v.order)} to ${v.tripNumber}?`,
     document: `Trip ${v.tripNumber}`,
     party: v.order.customer.name,
     figures: [
-      { label: 'Order', value: v.order.invoiceNo ?? v.order.orderNo },
-      { label: 'Invoice', value: returned ? 'Keeps its invoice' : 'Minted now' },
+      { label: 'Order', value: orderLabel(v.order) },
+      { label: 'Invoice', value: !returned ? 'Minted now' : severalInvoices(v.order).length > 0 ? 'Keeps its invoices' : 'Keeps its invoice' },
       { label: 'Value', value: formatINR(v.order.grandTotal) },
       ...(!returned && v.freight > 0 ? [{ label: 'Freight', value: formatINR(v.freight) }, { label: 'GST on freight (18%)', value: formatINR(freightTax) }] : []),
       { label: 'Payment', value: v.order.paymentMode === 'CREDIT' ? 'Credit' : `COD ${v.order.paymentMode}` },

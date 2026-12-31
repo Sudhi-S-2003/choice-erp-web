@@ -37,6 +37,8 @@ import { OrderDetailModal } from './OrderDetail';
 import { TallyChip } from '../../components/TallyChip';
 import { TALLY_STANDINGS, tallyFacet } from '../../components/tallyFilter';
 import { DocNo } from '../../components/DocNo';
+import { severalInvoices } from '../../domain/orderInvoices';
+import { InvoiceNumbers } from '../documents/OrderInvoices';
 import { isInvoiced } from '../../lib/docNo';
 
 /** "Billed by Anu" from "billed by Anu": a pill starts with a capital. */
@@ -318,8 +320,15 @@ export default function OrderList() {
                       <PriorityBadge priority={o.priority} />
                     </div>
                     {/* An invoiced sale whose number Tally has not given yet shows the chip (0.2.0 step 4-5) */}
-                    <div className="whitespace-nowrap text-xs text-slate-400">{isInvoiced(o) ? <DocNo no={o.invoiceNo} tally={{ kind: 'SALES', docId: o.id }} short /> : '—'}</div>
-                    <TallyChip kind="SALES" docId={o.id} className="mt-0.5" />
+                    {/* With an invoice for each godown: every number, with its godown and its own place in Tally */}
+                    {severalInvoices(o).length > 0 ? (
+                      <InvoiceNumbers invoices={severalInvoices(o)} short tallyChip className="mt-0.5 text-xs text-slate-500" />
+                    ) : (
+                      <>
+                        <div className="whitespace-nowrap text-xs text-slate-400">{isInvoiced(o) ? <DocNo no={o.invoiceNo} tally={{ kind: 'SALES', docId: o.id }} short /> : '—'}</div>
+                        <TallyChip kind="SALES" docId={o.id} className="mt-0.5" />
+                      </>
+                    )}
                   </TD>
                   <TD>
                     <div className="break-words font-medium text-slate-900">{o.customer.name}</div>
