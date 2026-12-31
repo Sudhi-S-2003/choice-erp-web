@@ -1,7 +1,7 @@
 // One order, one tax invoice per godown: an order's invoices in words, and which of compliance's documents is whose. An order with one
 // invoice reads exactly as it did: every helper answers with the order's own number.
 import { describe, expect, it } from 'vitest';
-import { allNumbered, docIdOfRow, invoiceChoiceLabel, invoiceNos, invoiceOfOrder, namedInvoices, orderLabel, paidWords, papersOf, severalInvoices, type OrderInvoice } from './orderInvoices';
+import { allNumbered, docIdOfRow, documentsToCome, invoiceChoiceLabel, invoiceNos, invoiceOfOrder, invoicesToCome, namedInvoices, orderLabel, paidWords, papersOf, severalInvoices, type OrderInvoice } from './orderInvoices';
 
 const invoice = (partNo: number, over: Partial<OrderInvoice> = {}): OrderInvoice => ({
   docId: partNo === 1 ? 'o1' : `doc-${partNo}`,
@@ -19,6 +19,26 @@ const two = { orderNo: 'SO-1', invoiceNo: 'CW-11', invoices: [invoice(1), invoic
 const oneLeft = { orderNo: 'SO-1', invoiceNo: 'CW-11', invoices: [invoice(1), invoice(2, { invoiceNo: null })] };
 const none = { orderNo: 'SO-1', invoiceNo: null, invoices: [invoice(1, { invoiceNo: null }), invoice(2, { invoiceNo: null })] };
 const single = { orderNo: 'SO-1', invoiceNo: 'CW-11' };
+
+describe('the invoices an order not invoiced yet will take', () => {
+  it('one for each godown its lines leave from, when the book invoices so; else one', () => {
+    expect([1, 2, 3].map((godownCount) => invoicesToCome({ godownCount }, true))).toEqual([1, 2, 3]);
+    expect([1, 2, 3].map((godownCount) => invoicesToCome({ godownCount }, false))).toEqual([1, 1, 1]);
+  });
+  it('one when its godowns are not known (an outage, or an older service)', () => {
+    for (const godownCount of [null, undefined, 0]) expect(invoicesToCome({ godownCount }, true)).toBe(1);
+  });
+  it('an e-Invoice only for a buyer with a GSTIN, as many as the invoices', () => {
+    const orders = [
+      { godownCount: 2, customer: { gstin: '32AZYPA1891L1ZX' } },
+      { godownCount: 2, customer: { gstin: '' } },
+      { godownCount: 1, customer: { gstin: '32AZYPA1891L1ZX' } },
+    ];
+    expect(documentsToCome(orders, true)).toEqual({ invoices: 5, einvoices: 3 });
+    expect(documentsToCome(orders, false)).toEqual({ invoices: 3, einvoices: 2 });
+    expect(documentsToCome([], true)).toEqual({ invoices: 0, einvoices: 0 });
+  });
+});
 
 describe('an order with one invoice', () => {
   it('reads as it always did, whether the service lists its one invoice or not', () => {

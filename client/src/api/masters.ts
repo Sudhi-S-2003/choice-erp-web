@@ -271,6 +271,9 @@ export const LivePrintedCompanySchema = LiveCompanySchema.pick({
   bankBranch: true,
   bankAccount: true,
   bankIfsc: true,
+}).extend({
+  /** An order from several godowns takes an invoice for each (compliance's INVOICE_PER_GODOWN). Absent from an older service: it does not. */
+  invoicePerGodown: z.boolean().nullish(),
 });
 export type LivePrintedCompany = z.infer<typeof LivePrintedCompanySchema>;
 

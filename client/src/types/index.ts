@@ -140,6 +140,8 @@ export interface Company {
   tallyName?: string;
   /** P9e: the company's IANA business zone (the company master's read only; the printed seller block does not carry it). */
   businessTimeZone?: string;
+  /** The open book's block only: an order from several godowns takes an invoice for each. */
+  invoicePerGodown?: boolean;
 }
 
 /**

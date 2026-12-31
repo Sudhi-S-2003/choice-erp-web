@@ -59,6 +59,8 @@ const StagingRowSchema = z.object({
   collectable: z.number(),
   wantedBy: text,
   lineCount: z.number(),
+  /** The godowns its lines leave from; null when not known, absent from an older service. */
+  godownCount: z.number().nullish(),
   /** Already put on a loading truck here, before the order service caught up: not to be offered again. */
   assignedTrip: z.object({ id: z.string(), tripNumber: z.string() }).nullish(),
   createdAt: z.string(),
@@ -229,6 +231,8 @@ const BoardStopSchema = z.object({
   invoicedAt: text,
   irn: text,
   ewbNo: text,
+  /** The dispatch board only, on a stop its trip's release will invoice: the godowns its lines leave from; null when not known. */
+  godownCount: z.number().nullish(),
   /** The dispatch board only (the gate's board leaves them out). */
   ewayBillNeeded: z.boolean().nullish(),
   ewayStatus: text,

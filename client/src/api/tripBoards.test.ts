@@ -114,6 +114,13 @@ describe('a board trip as the screens read it', () => {
     expect(t.stopLoads.o1).toEqual({ loaded: 1, total: 3, flagged: 0 });
   });
 
+  it("a stop still to be invoiced says how many godowns its lines leave from; an older service's does not", async () => {
+    const [t] = [boardTrip('t1', 'LOADING', [{ ...stop('o1', 1, 'PENDING', 1, 3), godownCount: 2 }, stop('o2', 2, 'PENDING', 0, 2)])];
+    answer({ items: [t], truncated: false });
+    const board = await getTripBoard();
+    expect(toTripBoard(board).trips[0].orders.map((o) => o.godownCount)).toEqual([2, undefined]);
+  });
+
   it('the load check counts the lines of the stops on the truck, and the stops away with the godown', () => {
     expect(boardLoad(toBoardTripView(THREE[0]))).toEqual({ ticked: 1, lines: 3, away: 1 });
     expect(boardLoad(toBoardTripView(THREE[1]))).toEqual({ ticked: 2, lines: 2, away: 0 });

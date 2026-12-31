@@ -80,6 +80,8 @@ export interface OrderView extends Omit<SalesOrder, 'items'> {
   picker: User | null;
   /** A row of the live order register carries no lines (`items` is empty): their count. Absent on a full order. */
   itemCount?: number;
+  /** The godowns its lines leave from, on the dispatch board's orders still to be invoiced (domain/orderInvoices.ts). */
+  godownCount?: number | null;
   /** The 19 Nov 2026 update order-list rows: delivered after the wanted-by day (null: not delivered or no wanted-by day). Absent elsewhere. */
   deliveredLate?: boolean | null;
   /**

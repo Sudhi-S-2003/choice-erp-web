@@ -7,7 +7,7 @@ import { countOf, shortName } from '../../lib/format';
 import { Button, Modal, NumberInput, StatusBadge, TripBadge, cx } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useFleet, useOverrideOptions } from '../../hooks/useApi';
+import { useAction, useFleet, useInvoicePerGodown, useOverrideOptions } from '../../hooks/useApi';
 import { useLogisticsActions, type StopAdded } from '../../hooks/useLogisticsActions';
 import { stopRemovedMessage, tripFullWords } from '../../api/logistics';
 import { stopTallyWords } from '../../domain/tallyRequest';
@@ -16,7 +16,7 @@ import { Pagination } from '../../components/Pagination';
 import { freightWithGst } from '../../lib/calc';
 import { formatINR } from '../../lib/format';
 import { unitsSummary } from '../../lib/units';
-import { namedInvoices, orderLabel, severalInvoices } from '../../domain/orderInvoices';
+import { invoicesToCome, namedInvoices, orderLabel, severalInvoices } from '../../domain/orderInvoices';
 import type { OrderView, TripView } from '../../domain/views';
 import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
@@ -163,6 +163,8 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
   };
   const order = options?.addable.find((o) => o.id === orderId);
   const returned = order?.status === 'RETURNED_TO_DEPOT';
+  const perGodown = useInvoicePerGodown();
+  const toCome = order ? invoicesToCome(order, perGodown) : 1;
   return (
     <Modal
       open={!!trip}
@@ -184,7 +186,7 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
               // D2-50: a new stop is invoiced at once (Tally-bound): reviewed first. The route takes no request key; a
               // repeat is refused because the order is already on the trip
               void confirmFinal({
-                ...addStopReview({ tripNumber: trip.tripNumber, order, freight: Number(freight) || 0, reason }),
+                ...addStopReview({ tripNumber: trip.tripNumber, order, freight: Number(freight) || 0, reason, perGodown }),
                 send: () =>
                   add.mutateAsync(undefined, {
                     onSuccess: (r) => {
@@ -255,7 +257,7 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
               </>
             ) : (
               <>
-                Released now as billing's release would: a tax invoice in the open book's series{order.customer.gstin ? ', an e-Invoice with IRN' : ''} (a bill of supply with no IRN when nothing on it is taxed), an e-Way Bill with Part B{' '}
+                Released now as billing's release would: {toCome > 1 ? `${toCome} tax invoices, one for each godown it leaves from,` : 'a tax invoice'} in the open book's series{order.customer.gstin ? (toCome > 1 ? ', each with its e-Invoice (IRN)' : ', an e-Invoice with IRN') : ''} (a bill of supply with no IRN when nothing on it is taxed), {toCome > 1 ? 'and its e-Way Bill' : 'an e-Way Bill'} with Part B{' '}
                 <b className="font-mono">{trip?.vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b>
                 {order.paymentMode === 'CREDIT' ? ', and the amount charged to the account' : `; the driver collects about ${formatINR(order.grandTotal + freightWithGst(Number(freight) || 0, order.isInterState))}`}.
               </>

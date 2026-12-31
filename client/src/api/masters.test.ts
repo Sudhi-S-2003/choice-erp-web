@@ -224,6 +224,15 @@ describe('items, godowns and numbering', () => {
       bankAccount: '50200012345678',
       bankIfsc: 'HDFC0000043',
     });
+    expect(c?.invoicePerGodown).toBeUndefined();
+  });
+
+  it('says of the open book whether an order from several godowns takes an invoice for each', async () => {
+    const block = { code: 'CTL', name: 'Choice Trade Links' };
+    for (const [given, read] of [[true, true], [false, undefined]] as const) {
+      fetchMock.mockResolvedValueOnce(ok({ ...block, invoicePerGodown: given }));
+      expect((await liveMasters.currentCompany())?.invoicePerGodown).toBe(read);
+    }
   });
 
   it('takes a 404 for the seller block as no profile (a service not yet released with the route), not as a failure', async () => {

@@ -37,6 +37,18 @@ const NONE: readonly OrderInvoice[] = [];
 /** An order's invoices when it has two or more, the first first; empty for an order with one, or none yet. */
 export const severalInvoices = (o: InvoicedOrder): readonly OrderInvoice[] => (o.invoices && o.invoices.length > 1 ? o.invoices : NONE);
 
+/**
+ * How many invoices an order not invoiced yet will take: one for each godown its lines leave from when the book invoices so
+ * (Company.invoicePerGodown), else one. One too when its godowns are not known: compliance decides, this only words a screen.
+ */
+export const invoicesToCome = (o: { godownCount?: number | null }, perGodown: boolean): number => (perGodown ? Math.max(1, o.godownCount ?? 1) : 1);
+
+/** The invoices, and the e-Invoices among them (a buyer with a GSTIN), that these orders will take. */
+export function documentsToCome(orders: readonly { godownCount?: number | null; customer: { gstin?: string | null } }[], perGodown: boolean): { invoices: number; einvoices: number } {
+  const total = (of: typeof orders) => of.reduce((n, o) => n + invoicesToCome(o, perGodown), 0);
+  return { invoices: total(orders), einvoices: total(orders.filter((o) => o.customer.gstin)) };
+}
+
 /** Whether Tally has numbered every invoice of the order. */
 export const allNumbered = (o: InvoicedOrder): boolean => {
   const all = severalInvoices(o);
