@@ -15,13 +15,13 @@ import { DocumentPdfView } from '../../components/DocumentPdfView';
 import { AMONG_OTHERS } from '../../components/preview';
 import { manifestDoc } from '../../lib/documentRefs';
 import { useActor } from '../../hooks/useActor';
-import { LIVE, useAction, useDispatchStaging, useFleet, useTrip, useTripBoard } from '../../hooks/useApi';
+import { LIVE, useAction, useDispatchStaging, useFleet, useInvoicePerGodown, useTrip, useTripBoard } from '../../hooks/useApi';
 import { usePager } from '../../hooks/usePager';
 import { useLogisticsActions } from '../../hooks/useLogisticsActions';
 import { formatINR, formatQty } from '../../lib/format';
 import { businessToday, formatBusinessDate } from '../../lib/time';
 import { unitsSummary } from '../../lib/units';
-import { namedInvoices, severalInvoices } from '../../domain/orderInvoices';
+import { documentsToCome, namedInvoices, severalInvoices } from '../../domain/orderInvoices';
 import type { OrderView, TripView } from '../../domain/views';
 import { toast } from '../../store/toast';
 import { TripDocuments } from '../documents/TripDocuments';
@@ -88,6 +88,7 @@ export default function DispatchBoard() {
     if (!routeTouched) setRouteName(areas ? `Route: ${areas}` : '');
   }, [areas, routeTouched]);
 
+  const perGodown = useInvoicePerGodown();
   const toggle = (o: OrderView) =>
     setSelected((s) => {
       const next = { ...s };
@@ -103,6 +104,7 @@ export default function DispatchBoard() {
   const collectable = chosen.reduce((s, o) => s + (o.paymentMode === 'CREDIT' ? 0 : o.status === 'RETURNED_TO_DEPOT' ? o.collectable : o.grandTotal + freightWithGst(Number(selected[o.id].extraCharges) || 0, o.isInterState)), 0);
   // D: orders returned to the depot are already invoiced; they keep their documents (only Part B changes).
   const fresh = chosen.filter((o) => o.status !== 'RETURNED_TO_DEPOT');
+  const toCome = documentsToCome(fresh, perGodown);
 
   const create = useAction(() =>
     logistics.assignTrip(
@@ -366,10 +368,10 @@ export default function DispatchBoard() {
               <div className="mb-1 text-[11px] text-violet-700">Assigning creates no invoice. Security ticks the load, then <b>Release</b> below mints:</div>
               <ul className="space-y-0.5">
                 <li className="flex items-center gap-1.5">
-                  <FileText className="h-3.5 w-3.5" /> {countOf(fresh.length, 'tax invoice')}, numbered in stop order in the open book's series
+                  <FileText className="h-3.5 w-3.5" /> {countOf(toCome.invoices, 'tax invoice')}{toCome.invoices > fresh.length && ' (one for each godown an order leaves from)'}, numbered in stop order in the open book's series
                 </li>
                 <li className="flex items-center gap-1.5">
-                  <QrCode className="h-3.5 w-3.5" /> {countOf(fresh.filter((o) => o.customer.gstin).length, 'e-Invoice')} with IRN &amp; QR (GST-registered buyers)
+                  <QrCode className="h-3.5 w-3.5" /> {countOf(toCome.einvoices, 'e-Invoice')} with IRN &amp; QR (GST-registered buyers)
                 </li>
                 <li className="flex items-center gap-1.5">
                   <Truck className="h-3.5 w-3.5" /> An e-Way Bill for each invoice whose value needs one, Part B {vehicle ? <b className="font-mono">{vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b> : 'from the vehicle above'}
@@ -539,6 +541,7 @@ function LoadingBay({ trips, onReleased }: { trips: TripBoardView[]; onReleased:
   // Each write shows to those its route lets through: POST /orders/:id/revoke, POST /dispatch/trips/:id/release
   const canRevoke = actor.can(DESK_ACCESS.orderRevoke);
   const canRelease = actor.can(DESK_ACCESS.tripRelease);
+  const perGodown = useInvoicePerGodown();
   if (trips.length === 0) return null;
 
   // An invoiced order (returned earlier, or invoiced by a release that did not finish) goes back to the depot with its invoice
@@ -563,6 +566,8 @@ function LoadingBay({ trips, onReleased }: { trips: TripBoardView[]; onReleased:
           const expired = expiredOnStops(t.orders, t.stopDocuments);
           const held = releaseHeldWords(expired);
           const kept = keptInvoices(t.orders, t.stopDocuments, isInvoiced);
+          const toInvoice = t.orders.filter((o) => !isInvoiced(o));
+          const toCome = documentsToCome(toInvoice, perGodown);
           return (
             <div key={t.id} className={cx('card overflow-hidden border-trip-200', t.status === 'LOAD_CHECKED' && 'ring-1 ring-violet-200')}>
               <div className="flex flex-wrap items-start justify-between gap-2 border-b border-trip-200 bg-trip-50 px-4 py-3">
@@ -640,7 +645,7 @@ function LoadingBay({ trips, onReleased }: { trips: TripBoardView[]; onReleased:
               </ul>
               <div className="border-t border-slate-100 bg-slate-50/60 px-4 py-3">
                 <div className="mb-2 text-[11px] text-slate-500">
-                  Release mints {countOf(t.orders.filter((o) => !isInvoiced(o)).length, 'tax invoice')} in stop order, {countOf(t.orders.filter((o) => !isInvoiced(o) && o.customer.gstin).length, 'e-Invoice')} and an e-Way Bill wherever the value needs one, with Part B{' '}
+                  Release mints {countOf(toCome.invoices, 'tax invoice')}{toCome.invoices > toInvoice.length && ' (one for each godown an order leaves from)'} in stop order, {countOf(toCome.einvoices, 'e-Invoice')} and an e-Way Bill wherever the value needs one, with Part B{' '}
                   <b className="font-mono">{t.vehicle.regNumber.replace(/[^A-Za-z0-9]/g, '')}</b>; credit orders are charged to account. Where Tally numbers the series, each invoice&apos;s number comes from Tally and its e-Invoice and e-Way Bill follow once it has.
                   {keptInvoiceWords(kept) && ` ${keptInvoiceWords(kept)}`}
                 </div>
@@ -663,7 +668,7 @@ function LoadingBay({ trips, onReleased }: { trips: TripBoardView[]; onReleased:
                     // D2-50: the release mints invoices, e-Invoices and e-Way Bills that go to Tally: reviewed first. The
                     // release route takes no request key; a repeat is refused by the trip's state
                     void confirmFinal({
-                      ...tripReleaseReview(t),
+                      ...tripReleaseReview(t, perGodown),
                       send: () =>
                         release.mutateAsync(t.id, {
                           onSuccess: (r) => {

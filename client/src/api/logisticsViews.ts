@@ -115,7 +115,7 @@ const paymentModeOf = (m: string | null | undefined) => (m === 'CASH' || m === '
 /** An order ready for a truck, as the dispatch board's staging list reads it. */
 export function stagingToOrderView(r: ApiStagingRow, lookups: OrderLookups = {}): OrderView {
   // The row carries no lines: their count, for the board to show
-  return { ...stagingOrder(r, lookups), itemCount: r.lineCount };
+  return { ...stagingOrder(r, lookups), itemCount: r.lineCount, godownCount: r.godownCount };
 }
 
 function stagingOrder(r: ApiStagingRow, lookups: OrderLookups): OrderView {
@@ -353,7 +353,7 @@ export function boardStopToOrderView(s: ApiBoardStop, t: ApiBoardTrip, lookups: 
     }),
     lookups,
   );
-  return { ...view, customer: { ...view.customer, name: s.customer.name }, itemCount: s.loadProgress.total };
+  return { ...view, customer: { ...view.customer, name: s.customer.name }, itemCount: s.loadProgress.total, godownCount: s.godownCount };
 }
 
 /** A board's trip in the screens' shape (the service sends the live stops, by drop order). */

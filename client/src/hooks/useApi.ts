@@ -271,6 +271,8 @@ export function useCurrentCompany(enabled = true) {
     refetchOnWindowFocus: false,
   });
 }
+/** Whether an order from several godowns takes an invoice for each in the open book; false until it is known. */
+export const useInvoicePerGodown = (): boolean => useCurrentCompany().data?.invoicePerGodown === true;
 /** GET /compliance/numbering (admin:numbering:manage): this book's series. Order entry shows its prefix only when it is there. */
 export const useNumbering = () => useMaster<NumberingRow[]>('GET /compliance/numbering', ['numbering'], (m, signal) => m.numbering(signal));
 

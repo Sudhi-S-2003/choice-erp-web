@@ -5,7 +5,7 @@
 import { freightAmounts, round2 } from '../../lib/calc';
 import { countOf, formatINR, shortName } from '../../lib/format';
 import type { FinalFigure, FinalLine, FinalRequest } from '../../store/confirm';
-import { orderLabel, severalInvoices } from '../../domain/orderInvoices';
+import { documentsToCome, invoicesToCome, orderLabel, severalInvoices } from '../../domain/orderInvoices';
 import type { OrderView, TripView } from '../../domain/views';
 import { isInvoiced, namedDoc } from '../../lib/docNo';
 
@@ -102,33 +102,38 @@ export function handoverReview(v: { tripNumber: string; from: string; expected: 
   };
 }
 
-const stopLine = (o: OrderView): FinalLine => ({
+const stopLine = (o: OrderView, toCome: number): FinalLine => ({
   label: `${o.tripStopPriority}. ${orderLabel(o)} · ${o.customer.name}`,
   value: formatINR(o.grandTotal),
-  detail: severalInvoices(o).length > 0 ? 'Keeps its invoices; the Part B of each e-Way Bill moves to this vehicle' : isInvoiced(o) ? 'Keeps its invoice; e-Way Bill Part B moves to this vehicle' : o.paymentMode === 'CREDIT' ? 'Credit: charged to account' : undefined,
+  detail: !isInvoiced(o) && toCome > 1 ? `${toCome} invoices, one for each godown${o.paymentMode === 'CREDIT' ? '; credit: charged to account' : ''}` : severalInvoices(o).length > 0 ? 'Keeps its invoices; the Part B of each e-Way Bill moves to this vehicle' : isInvoiced(o) ? 'Keeps its invoice; e-Way Bill Part B moves to this vehicle' : o.paymentMode === 'CREDIT' ? 'Credit: charged to account' : undefined,
 });
 
-/** A trip's release: it mints the invoices, e-Invoices and e-Way Bills of the orders not invoiced yet. */
-export function tripReleaseReview(t: Pick<TripView, 'tripNumber' | 'routeName' | 'orders'> & { vehicle: { regNumber: string }; driver: { fullName: string } }): Review {
+/**
+ * A trip's release: it mints the invoices, e-Invoices and e-Way Bills of the orders not invoiced yet. `perGodown`: an order from several
+ * godowns takes an invoice for each (Company.invoicePerGodown).
+ */
+export function tripReleaseReview(t: Pick<TripView, 'tripNumber' | 'routeName' | 'orders'> & { vehicle: { regNumber: string }; driver: { fullName: string } }, perGodown: boolean): Review {
   const fresh = t.orders.filter((o) => !isInvoiced(o));
+  const toCome = documentsToCome(fresh, perGodown);
   return {
     title: `Release ${t.tripNumber}?`,
     document: `Trip ${t.tripNumber}`,
     party: `${t.vehicle.regNumber} · ${shortName(t.driver.fullName)}`,
     figures: [
       { label: 'Stops', value: String(t.orders.length) },
-      { label: 'New tax invoices', value: String(fresh.length) },
-      { label: 'e-Invoices', value: String(fresh.filter((o) => o.customer.gstin).length) },
+      { label: 'New tax invoices', value: String(toCome.invoices) },
+      { label: 'e-Invoices', value: String(toCome.einvoices) },
       { label: 'Invoice total', value: formatINR(fresh.reduce((s, o) => s + o.grandTotal, 0)) },
     ],
-    lines: t.orders.map(stopLine),
+    lines: t.orders.map((o) => stopLine(o, invoicesToCome(o, perGodown))),
     confirmLabel: 'Release trip',
   };
 }
 
 /** A stop added to a trip on the road: a new order is invoiced at once, a returned one keeps its invoice. */
-export function addStopReview(v: { tripNumber: string; order: Pick<OrderView, 'orderNo' | 'invoiceNo' | 'invoices' | 'grandTotal' | 'paymentMode' | 'status'> & { isInterState?: boolean; customer: { name: string } }; freight: number; reason: string }): Review {
+export function addStopReview(v: { tripNumber: string; order: Pick<OrderView, 'orderNo' | 'invoiceNo' | 'invoices' | 'grandTotal' | 'paymentMode' | 'status' | 'godownCount'> & { isInterState?: boolean; customer: { name: string } }; freight: number; reason: string; perGodown: boolean }): Review {
   const returned = v.order.status === 'RETURNED_TO_DEPOT';
+  const toCome = invoicesToCome(v.order, v.perGodown);
   // Freight is taxed at 18%, SAC 9965 (D2-52, piece 9e): its GST is shown beside it; compliance decides the invoice's value
   const f = freightAmounts(v.freight, !!v.order.isInterState);
   const freightTax = round2(f.cgstAmount + f.sgstAmount + f.igstAmount);
@@ -138,7 +143,7 @@ export function addStopReview(v: { tripNumber: string; order: Pick<OrderView, 'o
     party: v.order.customer.name,
     figures: [
       { label: 'Order', value: orderLabel(v.order) },
-      { label: 'Invoice', value: !returned ? 'Minted now' : severalInvoices(v.order).length > 0 ? 'Keeps its invoices' : 'Keeps its invoice' },
+      { label: 'Invoice', value: !returned ? (toCome > 1 ? `${toCome} minted now, one for each godown` : 'Minted now') : severalInvoices(v.order).length > 0 ? 'Keeps its invoices' : 'Keeps its invoice' },
       { label: 'Value', value: formatINR(v.order.grandTotal) },
       ...(!returned && v.freight > 0 ? [{ label: 'Freight', value: formatINR(v.freight) }, { label: 'GST on freight (18%)', value: formatINR(freightTax) }] : []),
       { label: 'Payment', value: v.order.paymentMode === 'CREDIT' ? 'Credit' : `COD ${v.order.paymentMode}` },

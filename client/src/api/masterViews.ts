@@ -202,6 +202,7 @@ export function toPrintedCompany(c: LivePrintedCompany): Company {
     bankBranch: orEmpty(c.bankBranch),
     bankAccount: orEmpty(c.bankAccount),
     bankIfsc: orEmpty(c.bankIfsc),
+    ...(c.invoicePerGodown ? { invoicePerGodown: true } : {}),
   };
 }
 

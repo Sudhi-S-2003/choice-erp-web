@@ -60,13 +60,38 @@ describe('trip reviews', () => {
         order({ orderNo: 'SO-2', grandTotal: 500, tripStopPriority: 2 }),
         order({ orderNo: 'SO-3', invoiceNo: 'CW/1', grandTotal: 700, tripStopPriority: 3 }),
       ],
-    });
+    }, false);
     expect(fig(r)).toEqual({ Stops: '3', 'New tax invoices': '2', 'e-Invoices': '1', 'Invoice total': '₹1,500.00' });
     expect(r.party).toBe('KL-13-A-1 · Manu K');
     expect(r.lines?.[2]).toMatchObject({ label: '3. CW/1 · ABC', detail: expect.stringContaining('Keeps its invoice') });
   });
+  it('an order from two godowns counts as two invoices and two e-Invoices when the book invoices per godown, and says so on its line', () => {
+    const trip = {
+      tripNumber: 'TRIP-2026-0010',
+      routeName: 'Route',
+      vehicle: { regNumber: 'KL-01-BR-7567' },
+      driver: { fullName: 'Rajesh Nair' },
+      orders: [
+        order({ orderNo: 'ORD-2026-0018', grandTotal: 647, godownCount: 2, customer: { name: 'A S A AGENCIES', gstin: '32AZYPA1891L1ZX' } as OrderView['customer'] }),
+        order({ orderNo: 'SO-2', grandTotal: 500, godownCount: 2, paymentMode: 'CREDIT', tripStopPriority: 2 }),
+        order({ orderNo: 'SO-3', grandTotal: 100, godownCount: 1, tripStopPriority: 3 }),
+        // Back from the depot: it keeps its invoice, whatever its godowns
+        order({ orderNo: 'SO-4', grandTotal: 700, godownCount: 2, invoiceNo: 'CW/1', tripStopPriority: 4 }),
+      ],
+    };
+    const on = tripReleaseReview(trip, true);
+    expect(fig(on)).toEqual({ Stops: '4', 'New tax invoices': '5', 'e-Invoices': '2', 'Invoice total': '₹1,247.00' });
+    expect(on.lines?.map((l) => l.detail)).toEqual(['2 invoices, one for each godown', '2 invoices, one for each godown; credit: charged to account', undefined, expect.stringContaining('Keeps its invoice')]);
+    const off = tripReleaseReview(trip, false);
+    expect(fig(off)).toMatchObject({ 'New tax invoices': '3', 'e-Invoices': '1' });
+    expect(off.lines?.map((l) => l.detail)).toEqual([undefined, 'Credit: charged to account', undefined, expect.stringContaining('Keeps its invoice')]);
+  });
+  it('an added stop from two godowns says it is invoiced twice', () => {
+    const add = (perGodown: boolean) => fig(addStopReview({ tripNumber: 'TRP-9', order: order({ orderNo: 'SO-4', godownCount: 2 }), freight: 0, reason: 'x', perGodown })).Invoice;
+    expect([add(true), add(false)]).toEqual(['2 minted now, one for each godown', 'Minted now']);
+  });
   it('an added stop is invoiced now, with its freight and reason', () => {
-    const r = addStopReview({ tripNumber: 'TRP-9', order: order({ orderNo: 'SO-4', grandTotal: 800 }), freight: 50, reason: ' Customer called ' });
+    const r = addStopReview({ tripNumber: 'TRP-9', order: order({ orderNo: 'SO-4', grandTotal: 800 }), freight: 50, reason: ' Customer called ', perGodown: true });
     expect(fig(r)).toMatchObject({ Invoice: 'Minted now', Value: '₹800.00', Freight: '₹50.00', 'GST on freight (18%)': '₹9.00', Reason: 'Customer called' });
   });
 });
