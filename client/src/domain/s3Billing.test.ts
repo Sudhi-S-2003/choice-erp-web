@@ -64,9 +64,9 @@ describe('short shelf life and the shelf note (A7)', () => {
     expect(minShelfLifeWords(1)).toBe('At least 1 day left');
     expect(minShelfLifeWords(45)).toBe('At least 45 days left');
     expect(daysLeftWords(12)).toBe('12 days left');
-    expect(daysLeftWords(1)).toBe('Last day to sell (expires tomorrow)');
-    expect(daysLeftWords(0)).toBe('Expired');
-    expect(daysLeftWords(-3)).toBe('Expired');
+    expect(daysLeftWords(1)).toBe('Last day: expires tomorrow');
+    expect(daysLeftWords(0)).toBe('Expired today');
+    expect(daysLeftWords(-3)).toBe('Expired 3 days ago');
   });
 
   it('an order held for a short shelf life is told apart from other price holds', () => {

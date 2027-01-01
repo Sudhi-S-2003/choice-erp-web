@@ -56,7 +56,7 @@ describe('an order names its trip and vehicle (B9)', () => {
 describe('GET /orders on the invoice days (B2)', () => {
   it('sends invoiceFrom and invoiceTo as the service names them', async () => {
     fetchMock.mockResolvedValueOnce(new Response('{}', { status: 400 }));
-    await listOrders({ page: 1, limit: 25, invoiceFrom: '2026-11-01', invoiceTo: '2026-11-18', sortBy: 'createdAt', sortOrder: 'desc' }).catch(() => undefined);
+    await listOrders({ limit: 25, invoiceFrom: '2026-11-01', invoiceTo: '2026-11-18', sortBy: 'createdAt', sortOrder: 'desc' }).catch(() => undefined);
     const url = urlOf();
     expect(url.pathname).toBe('/api/orders');
     expect(url.searchParams.get('invoiceFrom')).toBe('2026-11-01');
@@ -66,12 +66,12 @@ describe('GET /orders on the invoice days (B2)', () => {
 });
 
 describe('GET /receivables, one page with the book’s summary (B6)', () => {
-  it('sends the page, the search and the owner, and leaves out what is empty', async () => {
+  it('sends the cursor, the search and the owner, and leaves out what is empty', async () => {
     fetchMock.mockResolvedValueOnce(new Response('{}', { status: 400 }));
-    await listReceivablesPage({ page: 2, limit: 500, search: '  abc ', ownerId: 'UNASSIGNED' }).catch(() => undefined);
+    await listReceivablesPage({ cursor: 'c2', limit: 500, search: '  abc ', ownerId: 'UNASSIGNED' }).catch(() => undefined);
     const url = urlOf();
     expect(url.pathname).toBe('/api/receivables');
-    expect(url.searchParams.get('page')).toBe('2');
+    expect(url.searchParams.get('cursor')).toBe('c2');
     expect(url.searchParams.get('limit')).toBe('100');
     expect(url.searchParams.get('search')).toBe('abc');
     expect(url.searchParams.get('ownerId')).toBe('UNASSIGNED');
@@ -91,9 +91,10 @@ describe('GET /receivables, one page with the book’s summary (B6)', () => {
         summary: { totalOutstanding: 1250, customersWithOutstanding: 3, overdueTotal: 250, buckets },
         items: [],
         pagination: { totalItems: 0, totalPages: 0, currentPage: 1, limit: 25, hasNextPage: false, hasPrevPage: false },
+        nextCursor: null,
       }),
     );
-    const r = await listReceivablesPage({ page: 1, limit: 25 });
+    const r = await listReceivablesPage({ limit: 25 });
     expect(r.summary?.totalOutstanding).toBe(1250);
     expect(r.summary?.buckets.map((b) => b.key)).toEqual(['CURRENT', 'D0_7', 'D8_15', 'D16_30', 'D30_PLUS']);
     expect(r.pagination.totalItems).toBe(0);

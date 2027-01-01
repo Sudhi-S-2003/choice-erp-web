@@ -199,7 +199,7 @@ export default function Receiving() {
                 Fixed column widths: another filter changes the rows, never where the columns are */}
             <TableScroll label="Receiving notes" stickyFirst className="card hidden md:block" scrollRef={tableBox}>
               <Table className="min-w-[940px]">
-                <THead tint="trip">
+                <THead>
                   <TH width="10rem" {...sort.th('createdAt')}>
                     Receiving note
                   </TH>

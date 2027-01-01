@@ -2,7 +2,6 @@
 // storage just forgets); a data-saving connection loads nothing in the background.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isDataSaving, readGuidePosition, rememberScroll, restoreTarget, saveGuidePosition, savedScroll } from './scrollRestore';
-import { createSettle } from './settle';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -35,22 +34,5 @@ describe('a guide place', () => {
     expect(isDataSaving({ connection: { effectiveType: '3g' } })).toBe(true);
     expect(isDataSaving({ connection: { effectiveType: '4g' } })).toBe(false);
     expect(isDataSaving({})).toBe(false);
-  });
-});
-
-describe('search settling', () => {
-  it('sends one request for a burst of keys', () => {
-    vi.useFakeTimers();
-    const send = vi.fn();
-    const settle = createSettle<string>(300, send);
-    for (const t of ['p', 'pr', 'pri', 'priv', 'private']) {
-      settle.push(t);
-      vi.advanceTimersByTime(100);
-    }
-    expect(send).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(300);
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith('private');
-    vi.useRealTimers();
   });
 });

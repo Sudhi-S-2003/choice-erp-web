@@ -12,9 +12,9 @@ export interface Waiting {
   group: string;
 }
 
-/** The pages with work waiting, in the menu's order (the person's own desk first). A page listed on two desks counts once. */
+/** The pages with work waiting, in the menu's order (the person's own desk first), but Home itself. A page listed on two desks counts once. */
 export function waitingIn(menu: readonly NavGroup[]): Waiting[] {
-  const seen = new Set<string>();
+  const seen = new Set<string>(['/']);
   return menu.flatMap((g) =>
     g.items.flatMap((item) => {
       if (!item.count || seen.has(item.to)) return [];

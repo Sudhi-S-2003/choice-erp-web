@@ -1,39 +1,36 @@
-// Help > Tags (/admin/blogs/tags; web 0.1.0, contract section 12, blog:post_manage): every tag by name, part by part (search
+// Help > Tags (/admin/blogs/tags; web 0.1.0, contract section 12, blog:post_manage): every tag by name, a page at a time (search
 // and the active filter in the address), each with the published and draft guides that carry it (counted by the service for the
 // rows on screen). New tag, rename (the version it was opened at: TAG_CHANGED in words), deactivate or bring back with a reason
 // (a tag stays on its guides, hidden from pickers and filters), and merge into another tag, confirmed with how many guides move.
 // Blog redesign (13 Dec 2026, a UI refactor: the same reads and writes): a table that fits from 768 px (the status beside the
 // name) with each tag's actions in one row menu, and a card per tag under 768 px; nothing scrolls sideways. "Back to the posts"
 // as on the other blog pages.
-// Renders: rows are memoized on their row and measure; typing in the search re-renders the bar until it settles.
+// Renders: rows are memoized on their row; typing in the search re-renders the bar until it settles.
 import { GitMerge, MoreHorizontal, Pencil, Power, PowerOff, Tag, Tags } from 'lucide-react';
-import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { memo, useCallback, useId, useMemo, useState } from 'react';
 import { guideRefusal, guidesUnavailable, TAG_NAME, tagName, type ApiTag } from '../../../api/blogs';
 import { DESK_ACCESS } from '../../../auth/deskAccess';
-import { LoadMore } from '../../../components/LoadMore';
 import { LoadFailed } from '../../../components/messages';
+import { Pagination } from '../../../components/Pagination';
 import { SearchFilterBar } from '../../../components/SearchFilterBar';
-import { clearShowAndSearch, showChips } from './showChips';
+import { showChips } from './showChips';
 import { SearchSelect, type SelectOption } from '../../../components/SearchSelect';
 import { Badge, Button, Notice, Dialog, EmptyState, ErrorBox, Menu, OFFLINE_PAUSED_TITLE, PageHeader, PageLoadingIndicator, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, confirm, type MenuItem } from '../../../components/ui';
-import { blockSpacer, tableSpacer, VirtualList, type RowMeasure } from '../../../components/VirtualList';
-import { oneOf, withParam } from '../../../domain/listParams';
 import { useActor } from '../../../hooks/useActor';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import { useManagedTagList, useManagedTagSearch, useTagActions } from '../../../hooks/useGuides';
-import { sameMeasure, useRows } from '../../../hooks/useInfiniteKeyset';
+import { oneOf, text } from '../../../hooks/useListFilters';
+import { useLeaveEmptyPage, useServerList } from '../../../hooks/useServerList';
 import { useKeys } from '../../../keyboard/useKeys';
 import { countOf, listCount } from '../../../lib/format';
 import { useScrollRestore } from '../../../lib/scrollRestore';
-import { useSettledText } from '../../../lib/settle';
 import { askNote, askReason } from '../../../store/noteDialog';
 import { useWritesPaused } from '../../../store/network';
 import { toast } from '../../../store/toast';
 import { BackToPosts, GuidesUnavailable } from '../../help/guideParts';
 
-const NOUN = ['tag', 'tags'] as const;
-const tagId = (t: ApiTag) => t.id;
+/** The server's order. */
+const BY_NAME = { by: 'name', order: 'asc' } as const;
 
 /** How many guides a merge moves (the counts the service gave for the row). */
 export const guidesOnTag = (t: Pick<ApiTag, 'published' | 'other'>) => (t.published ?? 0) + (t.other ?? 0);
@@ -50,23 +47,19 @@ export default function GuideTags() {
   const actor = useActor();
   const may = actor.can(DESK_ACCESS.guidesManage);
   const actions = useTagActions();
-  const [params, setParams] = useSearchParams();
-  const typed = params.get('q') ?? '';
-  const q = useSettledText(typed.trim(), 300);
-  const shown = oneOf(params, 'show', ['inactive', 'all'] as const) || 'active';
+  const list = useServerList({ filters: { q: text(), show: oneOf(['inactive', 'all'] as const) }, sorts: ['name'], sort: BY_NAME });
+  const { set } = list;
+  const { q, show } = list.values;
+  const shown = show || 'active';
   const filters = useMemo(() => ({ q, ...(shown === 'all' ? {} : { active: shown === 'active' }) }), [q, shown]);
-  const list = useManagedTagList(filters, 50);
-  const rows = useRows(list.data, tagId);
-  const box = useRef<HTMLDivElement>(null);
-  const body = useRef<HTMLTableSectionElement>(null);
-  const cards = useRef<HTMLUListElement>(null);
+  const page = useManagedTagList(filters, list.query);
+  const rows = page.data?.rows ?? [];
   const asTable = useMediaQuery('(min-width: 768px)');
-  useScrollRestore(!!list.data);
+  useScrollRestore(!!page.data);
+  useLeaveEmptyPage(!!page.data && !page.isPlaceholderData && rows.length === 0, list.page, list.back);
   const [merging, setMerging] = useState<ApiTag | null>(null);
-  const set = useCallback((key: string, value: string) => setParams((p) => withParam(p, key, value), { replace: true }), [setParams]);
-  const searchBox = useMemo(() => ({ value: typed, onChange: (v: string) => set('q', v), placeholder: 'Tag name…', label: 'Search the tags' }), [typed, set]);
+  const searchBox = useMemo(() => ({ value: q, onChange: (v: string) => set('q', v), placeholder: 'Tag name…', label: 'Search the tags' }), [q, set]);
   const chips = useMemo(() => showChips(shown, (v) => set('show', v)), [shown, set]);
-  const clear = useCallback(() => setParams(clearShowAndSearch, { replace: true }), [setParams]);
 
   const askName = async (title: string, initial = ''): Promise<string | null> => {
     for (;;) {
@@ -136,19 +129,19 @@ export default function GuideTags() {
           </Button>
         }
       />
-      <SearchFilterBar search={searchBox} chips={chips} onClear={clear} keysName="Tags" />
+      <SearchFilterBar search={searchBox} chips={chips} onClear={list.clear} keysName="Tags" />
       <ResultsRegion>
-        {list.error && !list.data ? (
-          guidesUnavailable(list.error) ? <GuidesUnavailable /> : <LoadFailed error={list.error} onRetry={list.refetch} what="the tags" />
-        ) : !list.data ? (
+        {page.error && !page.data ? (
+          guidesUnavailable(page.error) ? <GuidesUnavailable /> : <LoadFailed error={page.error} onRetry={page.refetch} what="the tags" />
+        ) : !page.data ? (
           <SkeletonTable columns={asTable ? 3 : 1} rows={6} widths={asTable ? [3, 1.4, 0.3] : [1]} label="Loading the tags…" />
         ) : rows.length === 0 ? (
-          <EmptyState icon={Tags} title={typed || shown !== 'active' ? 'No tag matches' : 'No tags yet'} description="Make one with New tag, or from the post editor." />
+          <EmptyState icon={Tags} title={q || shown !== 'active' ? 'No tag matches' : 'No tags yet'} description="Make one with New tag, or from the post editor." />
         ) : (
           <div className="relative">
-            <PageLoadingIndicator active={list.isFetching && !list.isFetchingNextPage && !list.isLoading} />
+            <PageLoadingIndicator active={page.isFetching && !page.isLoading} />
             {asTable ? (
-              <TableScroll label="Tags" stickyFirst floatingHeader className="card" scrollRef={box}>
+              <TableScroll label="Tags" stickyFirst floatingHeader className="card">
                 <Table className="min-w-[36rem]">
                   <THead>
                     <TH>Tag</TH>
@@ -157,23 +150,21 @@ export default function GuideTags() {
                       <span className="sr-only">Actions</span>
                     </TH>
                   </THead>
-                  <TBody ref={body}>
-                    <VirtualList rows={rows} scrollRef={box} estimate={56} getKey={tagId} spacer={tableSpacer(3)}>
-                      {(t, measure) => <TagRow key={t.id} tag={t} onRename={rename} onToggle={toggle} onMerge={setMerging} measure={measure} />}
-                    </VirtualList>
+                  <TBody>
+                    {rows.map((t) => (
+                      <TagRow key={t.id} tag={t} onRename={rename} onToggle={toggle} onMerge={setMerging} />
+                    ))}
                   </TBody>
                 </Table>
               </TableScroll>
             ) : (
-              <div ref={box}>
-                <ul ref={cards} aria-label="Tags">
-                  <VirtualList rows={rows} scrollRef={box} estimate={96} getKey={tagId} spacer={blockSpacer}>
-                    {(t, measure) => <TagCard key={t.id} tag={t} onRename={rename} onToggle={toggle} onMerge={setMerging} measure={measure} />}
-                  </VirtualList>
-                </ul>
-              </div>
+              <ul aria-label="Tags">
+                {rows.map((t) => (
+                  <TagCard key={t.id} tag={t} onRename={rename} onToggle={toggle} onMerge={setMerging} />
+                ))}
+              </ul>
             )}
-            <LoadMore hasNextPage={!!list.hasNextPage} isFetchingNextPage={list.isFetchingNextPage} isFetchNextPageError={list.isFetchNextPageError} error={list.error} fetchNextPage={list.fetchNextPage} shown={rows.length} noun={NOUN} listRef={asTable ? body : cards} />
+            <Pagination {...list.bar(page.data, page.isFetching)} noun="tags" />
           </div>
         )}
       </ResultsRegion>
@@ -187,7 +178,6 @@ interface TagRowProps {
   onRename: (t: ApiTag) => void;
   onToggle: (t: ApiTag) => void;
   onMerge: (t: ApiTag) => void;
-  measure?: RowMeasure;
 }
 
 /** The tag's state: merged, active or inactive. */
@@ -198,7 +188,7 @@ function TagState({ tag: t }: { tag: ApiTag }) {
 export const postsWords = (t: Pick<ApiTag, 'published' | 'other' | 'capped'>) => `${listCount(t.published ?? 0)} published · ${listCount(t.other ?? 0)} not published`;
 
 /** Rename, deactivate or bring back, and merge, in one menu; a merged tag has none. */
-function TagMenu({ tag: t, onRename, onToggle, onMerge }: Omit<TagRowProps, 'measure'>) {
+function TagMenu({ tag: t, onRename, onToggle, onMerge }: TagRowProps) {
   const paused = useWritesPaused();
   if (t.mergedInto) return null;
   const active = t.active !== false;
@@ -222,11 +212,9 @@ function TagMenu({ tag: t, onRename, onToggle, onMerge }: Omit<TagRowProps, 'mea
   );
 }
 
-const sameRow = (a: TagRowProps, b: TagRowProps) => a.tag === b.tag && a.onRename === b.onRename && a.onToggle === b.onToggle && a.onMerge === b.onMerge && sameMeasure(a.measure, b.measure);
-
-const TagRow = memo(function TagRow({ tag: t, onRename, onToggle, onMerge, measure = {} }: TagRowProps) {
+const TagRow = memo(function TagRow({ tag: t, onRename, onToggle, onMerge }: TagRowProps) {
   return (
-    <TR {...measure} hover={false} muted={t.active === false} className="align-top">
+    <TR hover={false} muted={t.active === false} className="align-top">
       <TD className="min-w-[12rem]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="break-words font-medium text-slate-900">{t.name}</span>
@@ -242,11 +230,11 @@ const TagRow = memo(function TagRow({ tag: t, onRename, onToggle, onMerge, measu
       </TD>
     </TR>
   );
-}, sameRow);
+});
 
-const TagCard = memo(function TagCard({ tag: t, onRename, onToggle, onMerge, measure = {} }: TagRowProps) {
+const TagCard = memo(function TagCard({ tag: t, onRename, onToggle, onMerge }: TagRowProps) {
   return (
-    <li {...measure} className="pb-2">
+    <li className="pb-2">
       <div className={`card flex items-start justify-between gap-2 p-4 ${t.active === false ? 'text-slate-500' : ''}`}>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -262,7 +250,7 @@ const TagCard = memo(function TagCard({ tag: t, onRename, onToggle, onMerge, mea
       </div>
     </li>
   );
-}, sameRow);
+});
 
 /** Merge a duplicate into the tag to keep: its guides move (duplicates ignored), its old address opens the kept tag. */
 function MergeDialog({ tag, onClose }: { tag: ApiTag; onClose: () => void }) {

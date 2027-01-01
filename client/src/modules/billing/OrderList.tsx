@@ -12,7 +12,7 @@
 // cursor, sort and size in the address with the filters), newest first; the order number sorts with the search alone
 // (order-sales order-list-plan.ts). The people named in the pills are read by id, not from a staff directory.
 import { ClipboardList, Store, X } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { shortName } from '../../lib/format';
 import { CreditStatusBadge, EmptyState, ORDER_STATUS, PageHeader, PriorityBadge, ResultsRegion, StatusBadge, Table, TBody, TD, TH, THead, TR } from '../../components/ui';
@@ -88,6 +88,38 @@ const ORDER_FILTERS = {
 /** The drill-downs with no control of their own: the bar's pills (the days show in their own range fields). */
 const DRILL_KEYS = ['type', 'by', 'checkedBy', 'driver', 'late', 'credit', 'issue'] as const;
 
+/** How many waiting pickups show before "Show all": a busy day's would push the orders off the screen. */
+const PICKUPS_SHOWN = 4;
+
+/** Verified counter-pickup orders still to be paid, each a button to its order. */
+const WaitingPickups = memo(function WaitingPickups({ orders, onOpen }: { orders: NonNullable<ReturnType<typeof useCounterPickups>['data']>; onOpen: (id: string) => void }) {
+  const [all, setAll] = useState(false);
+  if (orders.length === 0) return null;
+  const chip = 'min-w-0 max-w-full truncate rounded-full bg-white px-3 py-1 text-xs font-semibold shadow-sm ring-1 ring-violet-200 hover:bg-violet-100 [@media(pointer:coarse)]:min-h-[44px]';
+  return (
+    <section className="mb-4 rounded-2xl border border-violet-200 bg-violet-50 px-4 py-3 text-sm text-violet-900">
+      <p className="flex items-start gap-2">
+        <Store className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+        <span>
+          <b>{orders.length}</b> verified counter-pickup order{orders.length > 1 ? 's' : ''} waiting for payment
+        </span>
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {(all ? orders : orders.slice(0, PICKUPS_SHOWN)).map((o) => (
+          <button key={o.id} type="button" onClick={() => onOpen(o.id)} className={chip}>
+            <span className="font-mono">{o.orderNo}</span> {o.customer.name}
+          </button>
+        ))}
+        {orders.length > PICKUPS_SHOWN && (
+          <button type="button" aria-expanded={all} onClick={() => setAll(!all)} className="px-2 py-1 text-xs font-semibold text-violet-800 underline [@media(pointer:coarse)]:min-h-[44px]">
+            {all ? 'Show fewer' : `Show all ${orders.length}`}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+});
+
 export default function OrderList() {
   const [params] = useSearchParams();
   const list = useServerList({ filters: ORDER_FILTERS, sorts: ORDER_SORTS, sort: { by: 'createdAt', order: 'desc' } });
@@ -130,8 +162,6 @@ export default function OrderList() {
   const lateBlocked = lateNeedsDates(filters);
   const paged = useOrderPage({ ...list.query, sortBy, sortOrder, ...filters, enabled: !lateBlocked });
   const { data: overview } = useOverview();
-  // An older order service does not know the people and late filters yet
-  const unsupported = paged.data?.unsupported === true;
   const { data: pickups = [] } = useCounterPickups();
   // The people the pills name, read by id (no staff directory)
   const people = useNamesById('users', [v.by, v.checkedBy, v.driver].filter((x): x is string => !!x));
@@ -204,19 +234,7 @@ export default function OrderList() {
         keysName="Orders"
       />
 
-      {pickups.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-violet-200 bg-violet-50 px-4 py-3 text-sm text-violet-900">
-          <Store className="h-4 w-4" />
-          <span>
-            <b>{pickups.length}</b> verified counter-pickup order{pickups.length > 1 ? 's' : ''} waiting for payment:
-          </span>
-          {pickups.map((o) => (
-            <button key={o.id} type="button" onClick={() => setOpenId(o.id)} className="rounded-full bg-white px-2.5 py-0.5 font-mono text-xs font-semibold shadow-sm ring-1 ring-violet-200 hover:bg-violet-100">
-              {o.orderNo} · {o.customer.name}
-            </button>
-          ))}
-        </div>
-      )}
+      <WaitingPickups orders={pickups} onOpen={setOpenId} />
 
 
       {/* The results keep their place under the search and the status chips, whatever a filter brings */}
@@ -228,15 +246,6 @@ export default function OrderList() {
           </Notice>
           <button type="button" onClick={() => list.set('late', '')} className="inline-flex min-h-[44px] items-center gap-1 text-sm font-semibold text-brand-700">
             <X className="h-4 w-4" /> Remove the late filter
-          </button>
-        </div>
-      ) : unsupported ? (
-        <div className="space-y-3">
-          <Notice>
-            This drill-down comes with the next update of the order service: until then the order list cannot pick out orders by who checked or delivered them, or by late delivery. Clear it to see the orders.
-          </Notice>
-          <button type="button" onClick={clearDrill} className="inline-flex items-center gap-1 text-sm font-semibold text-brand-700">
-            <X className="h-4 w-4" /> Clear the drill-down
           </button>
         </div>
       ) : failed ? (
@@ -294,7 +303,7 @@ export default function OrderList() {
           {/* Every column at every width: a narrow window scrolls the table sideways instead of hiding Payment and Updated.
               The columns keep their widths whatever the search or the status brings; the customer takes the rest. */}
           <Table className={ORDER_COLUMNS.min}>
-            <THead tint="order">
+            <THead>
               <TH width={ORDER_COLUMNS.widths.order} sort={orderNoServed ? list.sortOf('orderNo') : undefined} onSort={orderNoServed ? () => list.onSort('orderNo') : undefined}>
                 Order
               </TH>

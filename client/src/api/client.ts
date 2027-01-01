@@ -4,10 +4,10 @@ import type { ZodType, ZodTypeDef } from 'zod';
 
 /** A schema that checks an answer into T; what it reads may have another shape (a transform reshapes it). */
 type AnswerSchema<T> = ZodType<T, ZodTypeDef, unknown>;
+import { worksInGodown } from '../auth/godown';
 import { config } from '../config';
 import { decide, isPublicAuthPath } from './decision';
 import { ApiError, errorFromResponse, UNREACHABLE_MESSAGE } from './errors';
-import { pagedGet } from './paging';
 
 export type Query = Record<string, string | number | boolean | null | undefined>;
 
@@ -19,6 +19,8 @@ export interface RequestOptions<T> {
   signal?: AbortSignal;
   /** The book for this call. Left out: the session's active book (none on the public auth routes). `null`: no header. */
   company?: string | null;
+  /** The godown for this call (X-Godown-Id). Left out: the open one, for an API that works in a godown (auth/godown.ts). */
+  godown?: string;
   /** Checks the answer's shape. Fields the schema does not name are dropped, so a token in an answer is never kept. */
   schema?: AnswerSchema<T>;
   /** Never refresh after a 401 (the refresh code's own check of `/auth/me`, made while it holds the refresh lock). */
@@ -36,6 +38,8 @@ export type RefreshOutcome = 'ok' | 'ended' | 'offline';
 /** What the session store lends the client, set once at start-up (and replaced in tests). */
 export interface ClientHooks {
   activeCompany(): string | null;
+  /** The godown open on this page, or null where the whole company is meant (auth/godown.ts). */
+  activeGodown(): string | null;
   refresh(): Promise<RefreshOutcome>;
   sessionEnded(): void;
   companyRejected(): void;
@@ -43,6 +47,7 @@ export interface ClientHooks {
 
 let hooks: ClientHooks = {
   activeCompany: () => null,
+  activeGodown: () => null,
   refresh: async () => 'ended',
   sessionEnded: () => undefined,
   companyRejected: () => undefined,
@@ -74,20 +79,22 @@ export async function download(path: string, opts: Pick<RequestOptions<unknown>,
 }
 
 async function send<T>(path: string, opts: Exchange & { schema?: AnswerSchema<T> }): Promise<T> {
-  let last: Response | undefined;
-  const call = async (query: Query | undefined) => {
-    last = await exchange(path, { ...opts, query }, false);
-    return unwrap(await readBody(last, opts.signal));
-  };
-  // A list read by page number goes past the depth the service numbers on its own (paging.ts)
-  const { query } = opts;
-  const paged = (opts.method ?? 'GET') === 'GET' && opts.body === undefined && !opts.form && query?.page !== undefined && query.page !== null && !query.cursor;
-  const data = paged ? await pagedGet({ company: bookOf(path, opts), path, query: query!, send: call }) : await call(query);
-  return opts.schema ? check(opts.schema, data, path, last!) : (data as T);
+  const res = await exchange(path, opts, false);
+  const data = unwrap(await readBody(res, opts.signal));
+  return opts.schema ? check(opts.schema, data, path, res) : (data as T);
 }
 
 /** The book a call is for: the one named, else the session's (none on the public auth routes). */
 const bookOf = (path: string, opts: Pick<Exchange, 'company'>) => (opts.company === undefined ? (isPublicAuthPath(path) ? null : hooks.activeCompany()) : opts.company);
+
+const methodOf = (opts: Pick<Exchange, 'method' | 'body' | 'form'>) => opts.method ?? (opts.body !== undefined || opts.form ? 'POST' : 'GET');
+
+/** The godown a call names: the one given, else the open one for an API that works in a godown. It belongs to the open book, so a call for the other book names none. */
+function godownOf(path: string, opts: Pick<Exchange, 'company' | 'godown' | 'method' | 'body' | 'form'>): string | null {
+  if (opts.godown) return opts.godown;
+  const company = bookOf(path, opts);
+  return company && company === hooks.activeCompany() && worksInGodown(methodOf(opts), path) ? hooks.activeGodown() : null;
+}
 
 interface Exchange extends Omit<RequestOptions<unknown>, 'schema'> {
   /** A multipart body, sent as it is. */
@@ -102,13 +109,15 @@ async function exchange(path: string, opts: Exchange, retried: boolean): Promise
   if (hasBody) headers['Content-Type'] = 'application/json';
   const company = bookOf(path, opts);
   if (company) headers['X-Company-Id'] = company;
+  const godown = godownOf(path, opts);
+  if (godown) headers['X-Godown-Id'] = godown;
   if (opts.ifMatch !== undefined) headers['If-Match'] = `"${Math.max(0, Math.floor(opts.ifMatch))}"`;
   if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
 
   let res: Response;
   try {
     res = await fetch(buildUrl(path, opts.query), {
-      method: opts.method ?? (hasBody || opts.form ? 'POST' : 'GET'),
+      method: methodOf(opts),
       headers,
       body: opts.form ?? (hasBody ? JSON.stringify(opts.body) : undefined),
       credentials: 'include',

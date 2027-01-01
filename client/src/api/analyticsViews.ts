@@ -97,7 +97,7 @@ export interface DashboardView {
   lowStockCapped: boolean;
   /** Null: the service does not say. */
   reorderLevelsSet: boolean | null;
-  /** 0.1.0 (A8) "Push these": null from a dashboard before 0.1.0. Values null for a caller without pricing:cost_view. */
+  /** 0.1.0 (A8) "Push these". Values null for a caller without pricing:cost_view. */
   pushThese: PushTheseView | null;
   fleet: {
     vehicles: number;

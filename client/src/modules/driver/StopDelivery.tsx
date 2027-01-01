@@ -1,7 +1,8 @@
 // Screen D.3: Proof of Delivery & Recipient Sign-off (prd-requirements.md §4, frontend-ui-spec.md §4.7)
-import { ArrowLeft, Banknote, Camera, CheckCircle2, MapPin, Phone, QrCode, RefreshCw, ScrollText } from 'lucide-react';
+import { Banknote, Camera, CheckCircle2, MapPin, Phone, QrCode, RefreshCw, ScrollText } from 'lucide-react';
 import { useEffect, useState, type ChangeEvent, type ReactNode } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
+import { BackLink } from '../../components/BackLink';
 import { SyncChip } from '../../components/Offline';
 import { Photo } from '../../components/Photo';
 import { PictureButton } from '../../components/preview';
@@ -139,13 +140,11 @@ export default function StopDelivery() {
 
   if (isLoading || !order) {
     const toSheet = (
-      <Link to="/driver/run-sheet" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
-        <ArrowLeft className="h-3.5 w-3.5" /> Run sheet
-      </Link>
+      <BackLink to="/driver/run-sheet">Run sheet</BackLink>
     );
     return (
       <>
-        <DriverHeader trip={null} title="Delivery" back={toSheet} />
+        <DriverHeader width="narrow" trip={null} title="Delivery" back={toSheet} />
         <MobileSheet>
           {isLoading ? (
             <PhoneSheetSkeleton lines={3} label="Loading the stop…" />
@@ -166,15 +165,13 @@ export default function StopDelivery() {
   }
 
   const back = (
-    <Link to="/driver/run-sheet" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
-      <ArrowLeft className="h-3.5 w-3.5" /> Run sheet · stop {order.tripStopPriority}
-    </Link>
+    <BackLink to="/driver/run-sheet">Run sheet · stop {order.tripStopPriority}</BackLink>
   );
 
   if (!onTheRoad || deliverQueued) {
     return (
       <>
-        <DriverHeader trip={null} title={order.customer.name} back={back} />
+        <DriverHeader width="narrow" trip={null} title={order.customer.name} back={back} />
         <MobileSheet>
           <div className="card p-4 text-center">
             {deliverQueued ? (
@@ -238,7 +235,7 @@ export default function StopDelivery() {
   let n = 0;
   return (
     <>
-      <DriverHeader trip={null} title={order.customer.name} back={back} />
+      <DriverHeader width="narrow" trip={null} title={order.customer.name} back={back} />
       <MobileSheet>
         <div className="space-y-3 pb-6">
           <section className="card p-4">

@@ -1,43 +1,45 @@
 // Godown alerts (phone): batches near expiry, on their last day or expired, and items at or below their reorder level.
-// - Near expiry (release 0.1.0, A8): GET /inventory/near-expiry, soonest first, a keyset page at a time with no total and no
+// - Near expiry (release 0.1.0, A8): GET /inventory/near-expiry, soonest first, by cursor with no total and no
 //   cost (inventory:stock_read, order:create or inventory:pick_verify), its filters in the address bar so a stock note's link
 //   opens on its stage and a view survives a refresh and Back: `/inventory/alerts?stage=NEAR_EXPIRY|LAST_DAY|EXPIRED&godown=<id>&item=<id>`
 //   (domain/nearExpiry.ts, shared with billing's list). The neutral `/near-expiry?stage=` link resolves here for the godown
 //   (desks/nearExpiryRoute.ts).
-// - Reorder level: GET /inventory/alerts?type=LOW_STOCK, offset pages with the server's total, for the godown chosen.
+// - Reorder level: GET /inventory/alerts?type=LOW_STOCK, by cursor with page 1's total, for the open godown.
 // Tapping a batch opens the damage logger pre-filled with that batch and the EXPIRED category, for whoever may log damage.
-// Touch: every control is a 48 px target (the godown desk). Keys: Tab through the stage choices, the godown picker and the cards;
-// [ ] PageUp PageDown turn the reorder list's page.
-import { BellRing, CalendarX2, ChevronRight, PackageMinus, TrendingDown, Truck, X } from 'lucide-react';
-import { useMemo } from 'react';
+// One list at a time (`?list=low` is the reorder list), so the stage choice stands only over the batches it chooses.
+// Touch: every control is a 48 px target (the godown desk). Keys: Tab through the choices and the cards; [ ] PageUp PageDown turn the page.
+import { CalendarX2, ChevronRight, PackageMinus, TrendingDown, Truck, X } from 'lucide-react';
+import { useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Badge, HeroStat, EmptyState, Pagination, ResultsRegion, Segmented, Select, cx, type Tone } from '../../components/ui';
+import { Badge, EmptyState, ResultsRegion, Segmented, cx, type Tone } from '../../components/ui';
 import { PageLoadingIndicator } from '../../components/LoadingStates';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useGodowns } from '../../hooks/useApi';
-import { useAlertsPage, useGodownNearExpiry } from '../../hooks/useGodownPages';
-import { keysetBar, useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
-import { usePageState } from '../../hooks/usePager';
+import { useGodownNearExpiry, useLowStockPage } from '../../hooks/useGodownPages';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
+import { useOpenGodown } from '../../hooks/useOpenGodown';
 import { formatQty, countText } from '../../lib/format';
 import { formatBusinessDate } from '../../lib/time';
 import { shortGodown } from '../../lib/godown';
 import type { NearExpiryRowView } from '../../api/inventoryViews';
+import { daysLeftWords } from '../../domain/batchChoice';
 import { batchLabel } from '../../domain/inventory';
 import { EXPIRY_STAGES, nearExpiryFiltersOf, STAGE_LABEL, withNearExpiryFilter, type ExpiryStage } from '../../domain/nearExpiry';
-import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
+import { CARDS, GodownPage, ListTabs, PageBar } from './GodownPage';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 
-/** "3 days left", "Last day: expires tomorrow", "Expired 2 days ago": a batch's days in words (expired from its expiry day). */
-export function daysText(daysLeft: number) {
-  const d = Math.abs(daysLeft);
-  const days = `${d} day${d === 1 ? '' : 's'}`;
-  if (daysLeft <= 0) return d === 0 ? 'Expired today' : `Expired ${days} ago`;
-  return daysLeft === 1 ? 'Last day: expires tomorrow' : `${days} left`;
-}
 
 const STAGE_TONE: Record<ExpiryStage, Tone> = { NEAR_EXPIRY: 'amber', LAST_DAY: 'rose', EXPIRED: 'rose' };
 const ALL = 'ALL';
+
+/** What the chosen stage shows, in one line under the choices (the day limits are the service's: near-expiry.ts stageOf). */
+export function stageHelp(stage: ExpiryStage | null, windowDays?: number) {
+  if (stage === 'NEAR_EXPIRY') return windowDays ? `Expires in 2 to ${windowDays} days: sell these first.` : 'Expires soon: sell these first.';
+  if (stage === 'LAST_DAY') return 'Expires tomorrow: today is the last day to sell.';
+  if (stage === 'EXPIRED') return 'Past its date: take it off the shelf, it cannot be sold.';
+  return windowDays ? `Every batch already expired or expiring within ${windowDays} days.` : 'Every batch expired or expiring soon.';
+}
+
 /** Ten cards a page on the phone. */
 const PAGE = 10;
 
@@ -45,33 +47,43 @@ export default function Alerts() {
   const actor = useActor();
   // An alert opens the damage logger: only for those who may log damage (POST /inventory/damage-log)
   const canQuarantine = actor.can(DESK_ACCESS.damageLog);
-  const { data: allGodowns = [] } = useGodowns();
-  const godowns = useMemo(() => allGodowns.filter((g) => g.active !== false), [allGodowns]);
+  const { open, godown, change } = useOpenGodown();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const filters = useMemo(() => nearExpiryFiltersOf(params), [params]);
-  const godownId = filters.godownId;
+  // A stock message's link names its godown: work there, once (left in the address it would undo the next switch). Not before
+  // the godowns are read, or the link would be dropped
+  const linked = godown ? filters.godownId : undefined;
+  useEffect(() => {
+    if (!linked) return;
+    setParams((p) => withNearExpiryFilter(p, 'godown', null), { replace: true });
+    if (linked !== open) void change(linked);
+  }, [linked, open, change, setParams]);
   const stage = filters.stages?.length === 1 ? filters.stages[0] : null;
-  const setFilter = (key: 'stage' | 'godown' | 'item', value: string | null) => setParams((p) => withNearExpiryFilter(p, key, value), { replace: true });
-  // The near-expiry list by keyset (no total); the reorder list by page with the server's total; back to page 1 on a change
-  const filterKey = JSON.stringify(filters);
-  const expiryPages = useKeysetPages(filterKey, PAGE);
-  const expiryQ = useGodownNearExpiry({ stages: filters.stages ?? [], godownId, itemId: filters.itemId }, expiryPages.cursor, expiryPages.pageSize);
+  const setFilter = (key: 'stage' | 'item', value: string | null) => setParams((p) => withNearExpiryFilter(p, key, value), { replace: true });
+  const expiryPages = useKeysetPages(JSON.stringify(filters), PAGE);
+  const expiryQ = useGodownNearExpiry({ stages: filters.stages ?? [], itemId: filters.itemId }, expiryPages.cursor, expiryPages.pageSize);
   useLearnNext(expiryPages, expiryQ.data, !expiryQ.isPlaceholderData);
-  const lowPage = usePageState(godownId ?? ALL, PAGE);
-  const lowQ = useAlertsPage({ type: 'LOW_STOCK', page: lowPage.page, limit: lowPage.pageSize, godownId });
+  const lowPages = useKeysetPages('low', PAGE);
+  const lowQ = useLowStockPage({ cursor: lowPages.cursor, limit: lowPages.pageSize });
+  useLearnNext(lowPages, lowQ.data, !lowQ.isPlaceholderData);
   const expiryProblem = readProblem(expiryQ);
   const lowProblem = readProblem(lowQ);
   const expiring = expiryQ.data?.rows ?? [];
-  const lowStock = lowQ.data?.lowStock ?? [];
-  const lowTotal = lowQ.data?.total ?? 0;
+  const lowStock = lowQ.data?.rows ?? [];
+  const lowTotal = lowPages.total ?? lowQ.data?.total ?? null;
+  const lowCount = lowTotal === null ? null : countText(lowTotal, lowTotal >= 1000);
   const nearExpiryDays = expiryQ.data?.nearExpiryDays ?? lowQ.data?.nearExpiryDays;
-  const where = godownId ? shortGodown(godowns.find((g) => g.id === godownId)?.name ?? '') : null;
-  const allLabel = godowns.length === 2 ? 'Both godowns' : 'All godowns';
-  const godownOptions = useMemo(() => [{ value: '', label: allLabel }, ...godowns.map((g) => ({ value: g.id, label: shortGodown(g.name) }))], [godowns, allLabel]);
+  const where = godown ? shortGodown(godown.name) : null;
   const itemName = filters.itemId ? (expiring.find((r) => r.itemId === filters.itemId)?.itemName ?? 'One item') : null;
-  const bar = keysetBar(expiryPages.page, expiryPages.pageSize, expiring.length, expiryQ.data?.nextCursor);
-  const nothing = !!expiryQ.data && !!lowQ.data && expiring.length === 0 && expiryPages.page === 1 && lowTotal === 0 && !filters.stages && !filters.itemId;
+  const low = params.get('list') === 'low';
+  const showList = (v: 'expiry' | 'low') =>
+    setParams((p) => {
+      const next = new URLSearchParams(p);
+      if (v === 'low') next.set('list', 'low');
+      else next.delete('list');
+      return next;
+    }, { replace: true });
 
   const quarantine = (a: NearExpiryRowView) => {
     // The item and godown come too: the logger reads that item's batches there, not every batch of the book
@@ -79,27 +91,6 @@ export default function Alerts() {
     if (a.daysLeft <= 0 && a.qtyFree > 0) q.set('qty', String(a.qtyFree));
     navigate(`/inventory/damaged?${q}`);
   };
-
-  const header = (
-    <MobileHeader
-      subtitle="Godown · alerts"
-      title="Stock alerts"
-      right={
-        <HeroStat label="to reorder" value={lowQ.data ? countText(lowTotal, lowQ.data?.capped) : '–'} />
-      }
-    />
-  );
-
-  if (expiryProblem === 'loading' && lowProblem === 'loading') {
-    return (
-      <>
-        {header}
-        <MobileSheet wide>
-          <PhoneCardsSkeleton cards={4} label="Loading stock alerts…" />
-        </MobileSheet>
-      </>
-    );
-  }
 
   const expiryCard = (a: NearExpiryRowView) => {
     const tone = a.stage ? STAGE_TONE[a.stage] : 'slate';
@@ -109,16 +100,14 @@ export default function Alerts() {
         <span className={cx('absolute inset-y-0 left-0 w-1', red ? 'bg-rose-500' : 'bg-amber-400')} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone={tone}>{daysText(a.daysLeft)}</Badge>
+            <Badge tone={tone}>{daysLeftWords(a.daysLeft)}</Badge>
             <span className="font-mono text-xs font-semibold text-slate-600">{batchLabel(a)}</span>
-            <span className="text-xs font-medium text-slate-600">{shortGodown(a.godownName)}</span>
             {a.binCode && <span className="font-mono text-xs text-slate-500">{a.binCode}</span>}
           </div>
           <div className="mt-1 text-base font-semibold leading-snug text-slate-900">{a.itemName}</div>
           <div className="mt-0.5 text-xs text-slate-600 tabular-nums">
             Exp {formatBusinessDate(a.expiryDate)} · free <b className="text-slate-800">{formatQty(a.qtyFree, a.precision)} {a.uom}</b>
           </div>
-          {a.daysLeft <= 0 && <div className="mt-1 text-xs font-medium text-rose-700">Expired: take it off the shelf. It can no longer be sold.</div>}
         </div>
       </>
     );
@@ -140,87 +129,60 @@ export default function Alerts() {
   const stageWords = stage === 'EXPIRED' ? 'expired with free stock' : stage === 'LAST_DAY' ? 'on their last day' : stage === 'NEAR_EXPIRY' ? `expiring within ${nearExpiryDays ?? 'the window of'} days` : 'near expiry or expired';
 
   return (
-    <>
-      {header}
-      <MobileSheet wide>
-        <div className="mb-3 space-y-2 rounded-2xl bg-white p-2 shadow-card">
-          {/* One stage at a time on the phone ("All" takes the filter off); the address may name several, from a link */}
-          <div className="flex justify-center overflow-x-auto">
-            <Segmented<ExpiryStage | 'ALL'>
-              size="lg"
-              ariaLabel="Expiry stage"
-              value={stage ?? ALL}
-              onChange={(v) => setFilter('stage', v === ALL ? null : v)}
-              options={[{ value: ALL, label: 'All' }, ...EXPIRY_STAGES.map((s) => ({ value: s, label: STAGE_LABEL[s] }))]}
-            />
-          </div>
-          {/* The godown as one large picker (29 Nov 2026: a switch listing every godown before, which outgrew the phone as
-              godowns were added); "All godowns" until one is chosen, as before */}
-          {godowns.length > 1 && <Select large ariaLabel="Godown" className="font-semibold" value={godownId ?? ''} onChange={(v) => setFilter('godown', v || null)} options={godownOptions} />}
-          {itemName && (
-            <div className="flex justify-center">
-              <button
-                type="button"
-                onClick={() => setFilter('item', null)}
-                className="inline-flex min-h-[48px] items-center gap-1.5 rounded-full bg-brand-50 px-4 text-sm font-semibold text-brand-800 ring-1 ring-inset ring-brand-200"
-              >
-                Only {itemName} <X className="h-4 w-4" aria-hidden /> <span className="sr-only">Show every item</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* The lists keep their place while another stage or godown is chosen: the choices never move */}
+    <GodownPage title="Stock alerts">
         <ResultsRegion>
-          {nothing ? (
-            <EmptyState
-              icon={<BellRing className="h-7 w-7" />}
-              title="No alerts"
-              hint={`Nothing ${where ? `in ${where} ` : ''}is below its reorder level and no batch is close to expiry.`}
-            />
-          ) : (
-            <div className="space-y-5">
-              <section>
-                <h2 className="mb-2 flex flex-wrap items-center gap-2 px-1 text-sm font-semibold text-slate-900">
-                  <CalendarX2 className="h-4 w-4 text-rose-500" /> {stage ? `${STAGE_LABEL[stage]}` : nearExpiryDays != null ? `Expiring within ${nearExpiryDays} days, and expired` : 'Near expiry'}
-                </h2>
+          <ListTabs<'expiry' | 'low'>
+            label="Alerts shown"
+            value={low ? 'low' : 'expiry'}
+            onChange={showList}
+            tabs={[
+              { value: 'expiry', label: 'Expiry dates' },
+              { value: 'low', label: 'Running low', count: lowCount === '0' ? null : lowCount },
+            ]}
+            help={low ? `Items at or below their reorder level in ${where ?? 'this godown'}, counting only stock free to sell.` : stageHelp(stage, nearExpiryDays)}
+          />
+          {!low && (
+              <section aria-label="Batches by expiry date">
+                {/* One stage at a time ("All" takes the filter off); the address may name several, from a link */}
+                <div className="mb-3">
+                  <Segmented<ExpiryStage | 'ALL'>
+                    size="lg"
+                    ariaLabel="Batches to show"
+                    value={stage ?? ALL}
+                    onChange={(v) => setFilter('stage', v === ALL ? null : v)}
+                    options={[{ value: ALL, label: 'All' }, ...EXPIRY_STAGES.map((s) => ({ value: s, label: STAGE_LABEL[s] }))]}
+                  />
+                  {itemName && (
+                    <button
+                      type="button"
+                      onClick={() => setFilter('item', null)}
+                      className="mt-2 inline-flex min-h-[48px] max-w-full items-center gap-1.5 rounded-full bg-brand-50 px-4 text-left text-sm font-semibold text-brand-800 ring-1 ring-inset ring-brand-200"
+                    >
+                      Only {itemName} <X className="h-4 w-4 shrink-0" aria-hidden /> <span className="sr-only">Show every item</span>
+                    </button>
+                  )}
+                </div>
                 {expiryProblem === 'loading' ? (
                   <PhoneCardsSkeleton cards={2} label="Loading batches near expiry…" />
                 ) : expiryProblem === 'offline' || expiryProblem === 'failed' ? (
                   <PhoneReadProblem problem={expiryProblem} query={expiryQ} what="the batches near expiry" />
                 ) : expiring.length === 0 ? (
-                  <p className="card px-4 py-3 text-sm text-slate-600">
-                    No batch {where ? `in ${where} ` : ''}
-                    {itemName ? `of ${itemName} ` : ''}is {stageWords}.
-                  </p>
+                  <EmptyState icon={<CalendarX2 className="h-7 w-7" />} title={`No batch ${itemName ? `of ${itemName} ` : ''}is ${stageWords}`} />
                 ) : (
                   <div className="relative">
                     <PageLoadingIndicator active={expiryQ.isFetching && !expiryQ.isLoading} />
-                    <ul className="space-y-3">
+                    <ul className={CARDS}>
                       {expiring.map((a) => (
                         <li key={a.batchId}>{expiryCard(a)}</li>
                       ))}
                     </ul>
-                    <Pagination
-                      page={expiryPages.page}
-                      pageSize={expiryPages.pageSize}
-                      total={bar.total}
-                      more={bar.more}
-                      onPageChange={expiryPages.setPage}
-                      onPageSizeChange={expiryPages.setPageSize}
-                      loading={expiryQ.isFetching && !expiryQ.isLoading}
-                      noun="batches"
-                      keyboard={false}
-                    />
+                    <PageBar {...expiryPages.bar(expiryQ.data, expiryQ.isFetching && !expiryQ.isLoading)} noun="batches" />
                   </div>
                 )}
               </section>
-
-              <section>
-                <h2 className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-slate-900">
-                  <TrendingDown className="h-4 w-4 text-amber-500" /> At or below reorder level
-                  {lowQ.data && <span className="text-slate-600">· {countText(lowTotal, lowQ.data?.capped)}</span>}
-                </h2>
+          )}
+          {low && (
+              <section aria-label="Items running low">
                 {lowProblem === 'loading' ? (
                   <PhoneCardsSkeleton cards={2} label="Loading items under their level…" />
                 ) : lowProblem === 'offline' || lowProblem === 'failed' ? (
@@ -228,11 +190,11 @@ export default function Alerts() {
                 ) : !lowQ.data ? (
                   <p className="card px-4 py-3 text-sm text-slate-600">The reorder list opens with the stock-reading permission.</p>
                 ) : lowStock.length === 0 ? (
-                  <p className="card px-4 py-3 text-sm text-slate-600">No item {where ? `in ${where} ` : ''}is at or below a reorder level. An item without a level never shows here.</p>
+                  <EmptyState icon={<TrendingDown className="h-7 w-7" />} title="Nothing is running low" hint="An item shows here once its free stock falls to its reorder level. An item without a level never does." />
                 ) : (
                   <div className="relative">
                     <PageLoadingIndicator active={lowQ.isFetching && !lowQ.isLoading} />
-                    <ul className="space-y-3">
+                    <ul className={CARDS}>
                       {lowStock.map((l) => {
                         const pct = Math.min(100, (l.available / (l.reorderLevel || 1)) * 100);
                         return (
@@ -242,29 +204,16 @@ export default function Alerts() {
                                 <div className="text-base font-semibold leading-snug text-slate-900">{l.name}</div>
                                 <div className="font-mono text-xs text-slate-600">{l.sku}</div>
                               </div>
-                              <Badge tone={l.available <= 0 ? 'rose' : 'amber'}>{l.shortfall > 0 ? `Short ${formatQty(l.shortfall, l.precision)} ${l.uom}` : 'At reorder level'}</Badge>
+                              <Badge tone={l.available <= 0 ? 'rose' : 'amber'} className="shrink-0 whitespace-nowrap">{l.shortfall > 0 ? `Short ${formatQty(l.shortfall, l.precision)} ${l.uom}` : 'At reorder level'}</Badge>
                             </div>
                             <div className="mt-3 flex items-baseline justify-between text-sm tabular-nums">
-                              <span className="text-slate-600">{where ? `Available in ${where}` : 'Available, every godown'}</span>
+                              <span className="text-slate-600">Free to sell</span>
                               <span>
                                 <b className="text-lg text-slate-900">{formatQty(l.available, l.precision)}</b> <span className="text-slate-600">/ {formatQty(l.reorderLevel, l.precision)} {l.uom}</span>
                               </span>
                             </div>
                             <div className="mt-1.5 h-2.5 overflow-hidden rounded-full bg-slate-100">
                               <div className={cx('h-full rounded-full', l.available <= 0 ? 'bg-rose-500' : 'bg-amber-400')} style={{ width: `${pct}%` }} />
-                            </div>
-                            <div className="mt-3 grid grid-cols-2 gap-2">
-                              {l.byGodown.map((g) => (
-                                <div
-                                  key={g.godownId}
-                                  className={cx('rounded-xl px-3 py-2 ring-1 ring-inset', godownId === g.godownId ? 'bg-brand-50 ring-brand-200' : 'bg-slate-50 ring-slate-200')}
-                                >
-                                  <div className="text-xs text-slate-600">{shortGodown(g.godown)}</div>
-                                  <div className={cx('text-base font-semibold tabular-nums', g.available <= 0 ? 'text-rose-600' : 'text-slate-900')}>
-                                    {formatQty(g.available, l.precision)} {l.uom}
-                                  </div>
-                                </div>
-                              ))}
                             </div>
                             {l.onOrder > 0 && (
                               <p className="mt-2 flex items-center gap-1.5 text-sm font-medium text-sky-800">
@@ -275,26 +224,12 @@ export default function Alerts() {
                         );
                       })}
                     </ul>
-                    <Pagination
-                      page={lowPage.page}
-                      pageSize={lowPage.pageSize}
-                      total={lowTotal}
-                      more={lowQ.data?.capped}
-                      onPageChange={lowPage.setPage}
-                      onPageSizeChange={lowPage.setPageSize}
-                      loading={lowQ.isFetching && !lowQ.isLoading}
-                      noun="items under their level"
-                    />
+                    <PageBar {...lowPages.bar(lowQ.data, lowQ.isFetching && !lowQ.isLoading)} noun="items under their level" />
                   </div>
                 )}
-                <p className="mt-2 px-1 text-xs text-slate-600">
-                  Reorder levels count stock still free to sell: physical − reserved − quarantined, {where ? `in ${where}` : 'across every active godown'}.
-                </p>
               </section>
-            </div>
           )}
         </ResultsRegion>
-      </MobileSheet>
-    </>
+    </GodownPage>
   );
 }

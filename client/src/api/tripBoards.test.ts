@@ -114,7 +114,7 @@ describe('a board trip as the screens read it', () => {
     expect(t.stopLoads.o1).toEqual({ loaded: 1, total: 3, flagged: 0 });
   });
 
-  it("a stop still to be invoiced says how many godowns its lines leave from; an older service's does not", async () => {
+  it("a stop still to be invoiced says how many godowns its lines leave from; an invoiced one does not", async () => {
     const [t] = [boardTrip('t1', 'LOADING', [{ ...stop('o1', 1, 'PENDING', 1, 3), godownCount: 2 }, stop('o2', 2, 'PENDING', 0, 2)])];
     answer({ items: [t], truncated: false });
     const board = await getTripBoard();

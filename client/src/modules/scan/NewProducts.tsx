@@ -12,7 +12,7 @@ import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useProductRequestPage } from '../../hooks/useGodownPages';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useProductGroupOptions, useProductUnitOptions } from '../../hooks/useProductLists';
 import { GST_RATES } from '../../domain/schemas';
 import { requestBody, requestFormProblem, type RequestForm } from '../../domain/productRequest';
@@ -55,8 +55,10 @@ export default function NewProducts() {
   // One page at a time from the server with the status filter, and its count of every request (back to page 1 on a new filter)
   // The days they were asked for, sent to the server
   const asked = f.values.asked;
-  const pages = usePageState(`${filter}|${asked.from}~${asked.to}`);
-  const listQ = useProductRequestPage({ page: pages.page, limit: pages.pageSize, status: filter === 'ALL' ? undefined : filter, from: asked.from, to: asked.to });
+  const pages = useKeysetPages(`${filter}|${asked.from}~${asked.to}`);
+  const listQ = useProductRequestPage({ cursor: pages.cursor, limit: pages.pageSize, status: filter === 'ALL' ? undefined : filter, from: asked.from, to: asked.to });
+  useLearnNext(pages, listQ.data, !listQ.isPlaceholderData);
+  const { total, capped } = pages.count(listQ.data);
   const shown = listQ.data?.rows ?? [];
   const problem = readProblem(listQ);
   const refreshing = listQ.isFetching && !listQ.isLoading;
@@ -109,7 +111,7 @@ export default function NewProducts() {
             { value: 'WITHDRAWN', label: 'Withdrawn' },
           ],
         }}
-        count={listQ.data ? { total: listQ.data.total, capped: listQ.data.capped, noun: ['request', 'requests'] } : undefined}
+        count={listQ.data ? { total, capped, noun: ['request', 'requests'] } : undefined}
         onClear={f.clear}
         keysName="New products"
       />
@@ -202,15 +204,7 @@ export default function NewProducts() {
                 </div>
               </div>
             ))}
-            <Pagination
-              page={pages.page}
-              pageSize={pages.pageSize}
-              total={listQ.data?.total ?? 0} more={listQ.data?.capped}
-              onPageChange={pages.setPage}
-              onPageSizeChange={pages.setPageSize}
-              loading={refreshing}
-              noun="product requests"
-            />
+            <Pagination {...pages.bar(listQ.data, refreshing)} noun="product requests" />
           </div>
         )}
       </ResultsRegion>

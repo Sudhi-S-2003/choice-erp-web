@@ -9,13 +9,14 @@ import { toOrderView, type OrderLookups } from './billingViews';
 import { toOrderInvoices } from './invoiceParts';
 import type { ApiBoardStop, ApiBoardTrip, ApiBoardVehicle, ApiDispatchFleet, ApiFleetBoard, ApiLocationRow, ApiOverrideOptions, ApiStagingRow, ApiStop, ApiTripBoard, ApiTripDetail } from './logistics';
 import type { ApiOrder } from './orders';
+import { cursorPageOf, type CursorPageOf } from './paging';
 import { invoiceGodown } from '../domain/orderInvoices';
 import { isInvoiced } from '../lib/docNo';
 
 const userOf = (id: string | null | undefined, name: string | null | undefined, lookups: OrderLookups): User | null => {
   if (!id) return null;
   const known = lookups.users?.get(id);
-  const fullName = name ?? known?.fullName ?? id;
+  const fullName = name ?? known?.fullName ?? 'A staff member';
   return known ? { ...known, fullName } : { id, username: id, fullName, roles: [] as UserRole[], phone: '' };
 };
 
@@ -581,8 +582,7 @@ export function toFleetBoard(b: ApiFleetBoard): FleetBoardView {
 // ---------------------------------------------------------------- the supervisor's trip overrides
 
 /**
- * An open trip a stop can move to: no stops, their count (since the 19 Nov 2026 update the live stops only; an older service
- * counts taken-off ones too), and the driver's and collector's names (the 19 Nov 2026 update; null from an older service).
+ * An open trip a stop can move to: no stops, only how many live ones it has, and the driver's and collector's names.
  */
 export interface OverrideTargetView {
   id: string;
@@ -598,28 +598,16 @@ export interface OverrideTargetView {
   collectorName: string | null;
 }
 
-/**
- * What the override dialogs offer: one page of orders at the bay that can be added, and one page of open trips a stop can
- * move to, each with its total across the pages. `addablePaged` is false from a service from before 19 Nov 2026, which gives
- * the orders in one list (no paging bar then).
- */
+/** What the override dialogs offer: one page of orders at the bay that can be added, and one page of open trips a stop can move to. */
 export interface OverrideOptionsView {
-  addable: OrderView[];
-  addableTotal: number;
-  addableCapped: boolean;
-  addablePaged: boolean;
-  targets: OverrideTargetView[];
-  targetsTotal: number;
-  targetsCapped: boolean;
+  addable: CursorPageOf<OrderView>;
+  targets: CursorPageOf<OverrideTargetView>;
 }
 
 export const toOverrideOptions = (o: ApiOverrideOptions, lookups: OrderLookups = {}): OverrideOptionsView => ({
   // Rows already put on a loading truck here are not offered again (as the staging list)
-  addable: o.addable.filter((r) => !r.assignedTrip).map((r) => stagingToOrderView(r, lookups)),
-  addableTotal: o.addablePagination?.totalItems ?? o.addableTotal ?? o.addable.length,
-  addableCapped: !!o.addablePagination && 'totalCapped' in o.addablePagination && o.addablePagination.totalCapped === true,
-  addablePaged: !!o.addablePagination,
-  targets: o.items.map((t) => ({
+  addable: cursorPageOf({ items: o.addable.filter((r) => !r.assignedTrip), pagination: o.addablePagination, nextCursor: o.addableNextCursor }, (r) => stagingToOrderView(r, lookups)),
+  targets: cursorPageOf(o, (t) => ({
     id: t.tripId,
     tripNumber: t.tripNumber,
     status: t.status,
@@ -631,8 +619,6 @@ export const toOverrideOptions = (o: ApiOverrideOptions, lookups: OrderLookups =
     driverName: t.driverName ?? null,
     collectorName: t.collectorName ?? null,
   })),
-  targetsTotal: o.pagination?.totalItems ?? o.items.length,
-  targetsCapped: o.pagination?.totalCapped === true,
 });
 
 export const toLocationRow = (r: ApiLocationRow): LocationRow => ({

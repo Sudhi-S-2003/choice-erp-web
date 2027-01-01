@@ -11,7 +11,7 @@ import { ChevronRight, Download, Plus, Truck, Upload } from 'lucide-react';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
-import { LoadFailed, Notice } from '../../components/messages';
+import { LoadFailed } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
@@ -21,7 +21,7 @@ import { VirtualList, blockSpacer, tableSpacer } from '../../components/VirtualL
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAppMutation } from '../../hooks/useAppMutation';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useSupplierPage } from '../../hooks/usePurchaseLists';
 import { usePurchaseActions } from '../../hooks/usePurchaseActions';
 import { useSupplierMasterActions } from '../../hooks/useSupplierMaster';
@@ -65,11 +65,11 @@ export default function Suppliers() {
   // Another search or filter opens on page 1
   const settled = search.trim();
   const filtered = standing !== '';
-  const pages = usePageState(`${settled}|${standing}|${shown}`);
-  const active = useSupplierPage({ page: pages.page, limit: pages.pageSize, search: settled, filter: standing || null, includeInactive: shown });
-  const view = { rows: active.data?.rows ?? NONE, bar: { page: pages.page, pageSize: pages.pageSize, total: active.data?.total ?? 0, more: active.data?.capped, onPageChange: pages.setPage, onPageSizeChange: pages.setPageSize } };
-  // An older purchase service does not know the payables filters yet
-  const unsupported = active.data?.unsupported === true;
+  const pages = useKeysetPages(`${settled}|${standing}|${shown}`);
+  const active = useSupplierPage({ cursor: pages.cursor, limit: pages.pageSize, search: settled, filter: standing || null, includeInactive: shown });
+  useLearnNext(pages, active.data, !active.isPlaceholderData);
+  const { total, capped } = pages.count(active.data);
+  const view = { rows: active.data?.rows ?? NONE, bar: pages.bar(active.data, active.isFetching && !active.isLoading) };
   const isLoading = active.isLoading;
   const refreshing = active.isFetching && !isLoading;
   const canManage = actor.heldCan(DESK_ACCESS.supplierManage);
@@ -132,14 +132,12 @@ export default function Suppliers() {
           },
         ]}
         toggles={[{ id: 'deactivated', label: 'Show deactivated', value: shown, onChange: (v) => f.set('deactivated', v) }]}
-        count={{ total: isLoading || unsupported ? null : active.data?.total, capped: active.data?.capped, noun: ['supplier', 'suppliers'] }}
+        count={{ total, capped, noun: ['supplier', 'suppliers'] }}
         keysName="Suppliers"
       />
       {/* The results keep their place while the search or the filter changes: the filter bar never moves */}
       <ResultsRegion aria-busy={refreshing || undefined}>
-        {unsupported ? (
-          <Notice>The payables filters come with the next update of the purchase service. Until then pick All suppliers: each row shows its payable and overdue amounts.</Notice>
-        ) : active.error && !active.data ? (
+        {active.error && !active.data ? (
           <LoadFailed error={active.error} onRetry={active.refetch} what="the suppliers" />
         ) : isLoading ? (
           <SkeletonTable columns={8} rows={8} widths={[2, 1.6, 0.8, 0.8, 1.1, 1.1, 1, 0.3]} label="Loading suppliers…" />
@@ -259,7 +257,7 @@ export default function Suppliers() {
                         <TD nowrap className="text-slate-600">
                           {s.nextDue ? formatBusinessDate(s.nextDue) : '—'}
                         </TD>
-                        <TD className="text-slate-600">
+                        <TD data-arrow className="text-slate-600">
                           <ChevronRight className="h-4 w-4" aria-hidden="true" />
                         </TD>
                       </TR>
@@ -268,7 +266,7 @@ export default function Suppliers() {
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination {...view.bar} noun="suppliers" loading={refreshing} />
+            <Pagination {...view.bar} noun="suppliers" />
           </div>
         )}
       </ResultsRegion>

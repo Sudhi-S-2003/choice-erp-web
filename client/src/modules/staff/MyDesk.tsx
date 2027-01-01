@@ -1,11 +1,11 @@
-// C2: what is waiting for the signed-in person, on their own screen — handovers to accept or decline
+// C2: what is waiting for the signed-in person, on Home (the bell counts it on every page): handovers to accept or decline
 // (point 16), and for a trip's collector the drivers' cash to receive and the cash they hold until
 // billing receives it (point 10). Renders nothing when there is nothing to do.
 import { ArrowRightLeft, Check, HandCoins, Truck, X } from 'lucide-react';
 import { useState } from 'react';
 import type { DutyHandover } from '../../api/staff';
 import { DESK_ACCESS } from '../../auth/deskAccess';
-import { Badge, Button, cx } from '../../components/ui';
+import { Button, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useMyCash, useMyHandovers } from '../../hooks/useApi';
 import { useCrewActions } from '../../hooks/useCrewActions';
@@ -90,10 +90,14 @@ function IncomingHandover({ req }: { req: DutyHandover }) {
   );
 }
 
+/** Shown before "Show all": the desks below stay in reach. */
+const FIRST = 2;
+
 export function MyDesk({ className }: { className?: string }) {
   const actor = useActor();
   const { data: hand } = useMyHandovers(actor.id);
   const { data: cash } = useMyCash(actor.id);
+  const [everyOne, setEveryOne] = useState(false);
   const incoming = hand?.incoming ?? [];
   const outgoing = hand?.outgoing ?? [];
   const toReceive = cash?.toReceive ?? [];
@@ -101,25 +105,29 @@ export function MyDesk({ className }: { className?: string }) {
   const holding = cash?.holding ?? [];
   if (!incoming.length && !outgoing.length && !toReceive.length && !onRoad.length && !holding.length) return null;
   const held = holding.reduce((s, h) => s + h.amount, 0);
-
   return (
     <div className={cx('space-y-3', className)}>
       {incoming.length > 0 && (
         <section className="card p-4">
           <div className="mb-2 text-sm font-semibold text-slate-900">Handed over to you · {incoming.length}</div>
           <ul className="space-y-2">
-            {incoming.map((r) => (
+            {(everyOne ? incoming : incoming.slice(0, FIRST)).map((r) => (
               <IncomingHandover key={r.id} req={r} />
             ))}
           </ul>
+          {incoming.length > FIRST && (
+            <Button size="sm" variant="ghost" className={cx(TOUCH, 'mt-2')} aria-expanded={everyOne} onClick={() => setEveryOne((v) => !v)}>
+              {everyOne ? 'Show fewer' : `Show all ${incoming.length}`}
+            </Button>
+          )}
         </section>
       )}
       {outgoing.length > 0 && (
-        <section className="card p-3 text-xs text-slate-600">
+        <section className="card px-4 py-3 text-sm text-slate-700" aria-label="Handed over by you">
           {outgoing.map((r) => (
-            <div key={r.id} className="flex flex-wrap items-center gap-1.5 py-0.5">
-              <Badge tone="amber">Waiting</Badge> {r.to} to accept the {r.label.toLowerCase()} of <span className="font-mono font-semibold">{r.doc}</span> — you stay responsible until then.
-            </div>
+            <p key={r.id} className="break-words">
+              <b>{r.to}</b> has not yet accepted the {r.label.toLowerCase()} of <span className="font-mono text-xs font-semibold">{r.doc}</span>. It is yours until then.
+            </p>
           ))}
         </section>
       )}

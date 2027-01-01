@@ -4,14 +4,13 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { cursorQuery, type CursorQuery } from './paging';
 import { OwnersPageSchema } from './settings';
 
 const text = z.string().nullish();
 const OwnerSavedSchema = z.object({ id: z.string(), name: z.string(), title: text, tallyGroup: z.string(), active: z.boolean() });
 
-export interface OwnerListQuery {
-  page: number;
-  limit: number;
+export interface OwnerListQuery extends CursorQuery {
   search?: string;
   includeInactive?: boolean;
   /** The active owners and the inactive ones still owed money (0.2.0 9d, the receivables screens); ignored with includeInactive. */
@@ -33,8 +32,7 @@ export interface OwnerBody {
 export const listOwnerPage = (q: OwnerListQuery, signal?: AbortSignal) =>
   request(ENDPOINTS.settings.owners, {
     query: {
-      page: q.page,
-      limit: Math.min(Math.max(1, q.limit), 100),
+      ...cursorQuery(q),
       search: q.search?.trim().slice(0, 100) || undefined,
       includeInactive: q.includeInactive || undefined,
       withDues: q.withDues || undefined,

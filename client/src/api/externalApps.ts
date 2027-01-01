@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { cursorList, cursorQuery, type CursorQuery } from './paging';
 
 const text = z.string().nullish();
 
@@ -29,7 +29,7 @@ const AppSchema = z.object({
   createdAt: z.string(),
 });
 export type ApiExternalApp = z.infer<typeof AppSchema>;
-const AppPageSchema = z.object({ items: z.array(AppSchema), pagination: PageMetaSchema });
+const AppPageSchema = cursorList(AppSchema);
 export type ApiExternalAppPage = z.infer<typeof AppPageSchema>;
 const AppDetailSchema = AppSchema.extend({
   tokensValidAfter: text,
@@ -39,7 +39,7 @@ export type ApiExternalAppDetail = z.infer<typeof AppDetailSchema>;
 const CreatedSchema = z.object({ clientId: z.string(), name: z.string(), enrollmentCode: z.string(), enrollmentExpiresAt: z.string() });
 export type ApiExternalAppCreated = z.infer<typeof CreatedSchema>;
 
-export const listExternalApps = (q: { status?: string; page: number; limit: number }, signal?: AbortSignal) => request(ENDPOINTS.externalClients.list, { query: q, signal, schema: AppPageSchema });
+export const listExternalApps = (q: CursorQuery & { status?: string }, signal?: AbortSignal) => request(ENDPOINTS.externalClients.list, { query: { ...cursorQuery(q), status: q.status }, signal, schema: AppPageSchema });
 export const getExternalApp = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.externalClients.one, { id }), { signal, schema: AppDetailSchema });
 export const createExternalApp = (body: { type: string; name: string; companies: string[] }) => request(ENDPOINTS.externalClients.list, { body, schema: CreatedSchema });
 const post = (path: string) => request(path, { method: 'POST', schema: z.unknown() });

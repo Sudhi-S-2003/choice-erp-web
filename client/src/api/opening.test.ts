@@ -101,11 +101,12 @@ describe('banks, World Market links and movements', () => {
     const item = { id: 'it1', sku: 'CTL1006', name: 'Item', uom: 'Tin', uomPrecision: 0 };
     const mv = (id: string, delta: number, balanceAfter: number) => ({ id, timestamp: '2026-11-11T05:37:28.724Z', type: 'INWARD', label: 'Received (purchase)', ref: 'GRN-1', godownId: 'g1', batchNumber: 'B1', delta, quarantinedDelta: 0, batchBalanceAfter: balanceAfter, balanceAfter, note: null, createdBy: 'u', createdByName: 'Manoj' });
     answer({ item, godownId: null, openingBalance: 0, closingBalance: 70, items: [mv('m7', 10, 70), mv('m6', 10, 60)], pagination: { ...page(1, 500, 1000), totalCapped: true }, nextCursor: 'c2' });
-    const m = await getItemMovements('it1', null, 1, 2);
-    expect(Object.fromEntries(urlOf(0).searchParams)).toEqual({ page: '1', limit: '2', sortOrder: 'desc' });
+    const m = await getItemMovements('it1', null, { limit: 2 });
+    expect(Object.fromEntries(urlOf(0).searchParams)).toEqual({ limit: '2', sortOrder: 'desc' });
     expect(m.rows.map((r) => r.id)).toEqual(['m7', 'm6']);
     expect(m.opening).toBe(50);
     expect(m.total).toBe(1000);
     expect(m.capped).toBe(true);
+    expect(m.nextCursor).toBe('c2');
   });
 });

@@ -1,11 +1,13 @@
 // The top bar's bell: this person's unread count, and a panel with the newest notifications (alerts the services raise
 // for whoever acts on them, and announcements). Opening one marks it read and goes to its screen. Live only: the real
 // app's top bar (real/shell.tsx) shows it on every screen and desk.
-import { Bell, BellOff, BookOpen, CheckCheck, ClipboardCheck, Hourglass, Info, Loader2, Megaphone, ShieldAlert, Tags, Truck } from 'lucide-react';
+import { ArrowRight, Bell, BellOff, BookOpen, CheckCheck, ClipboardCheck, Hourglass, Info, Loader2, Megaphone, ShieldAlert, Tags, Truck } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { IN_APP_PATH, type ApiInboxRow, type NotificationCategory } from '../api/notifications';
+import { useActor } from '../hooks/useActor';
 import { useMyNotifications, useNotificationActions, useNotificationScope, useUnreadCount } from '../hooks/useNotifications';
+import { useTasksForMe } from '../hooks/useTasksForMe';
 import { formatInstant } from '../lib/time';
 import { toast } from '../store/toast';
 import { Tooltip } from './Tooltip';
@@ -90,8 +92,11 @@ export function NotificationBell() {
   const heading = useRef<HTMLHeadingElement>(null);
   const badge = useUnreadCount();
   const unread = badge.data ?? 0;
+  // Handovers to answer and cash to receive: not messages to read, so they stay counted until they are answered
+  const tasks = useTasksForMe(useActor().id);
+  const shown = unread + tasks.count;
   const scope = useNotificationScope().root.join(':');
-  const list = useMyNotifications({ page: 1, limit: PANEL_SIZE }, open);
+  const list = useMyNotifications({ limit: PANEL_SIZE }, open);
   const { markAllRead } = useNotificationActions();
   const close = (focusBack = true) => {
     setOpen(false);
@@ -136,7 +141,7 @@ export function NotificationBell() {
 
   const rows = list.data?.items ?? [];
   const size = 'h-8 w-8';
-  const label = unread > 0 ? `Notifications, ${listCount(unread)} unread` : 'Notifications';
+  const label = ['Notifications', unread > 0 && `${listCount(unread)} unread`, tasks.count > 0 && tasks.words].filter(Boolean).join(', ');
 
   return (
     <div ref={wrap} className="relative">
@@ -159,9 +164,9 @@ export function NotificationBell() {
               (the whole top bar) and a corner badge would drift away from the bell to the bar's top edge */}
           <span className="relative inline-flex">
             <Bell className="h-5 w-5" aria-hidden="true" />
-            {unread > 0 && (
+            {shown > 0 && (
               <span className="absolute -right-2 -top-2 min-w-[18px] rounded-full bg-rose-500 px-1 text-center text-[11px] font-bold leading-[18px] text-white" aria-hidden="true">
-                {unread > 99 ? '99+' : unread}
+                {shown > 99 ? '99+' : shown}
               </span>
             )}
           </span>
@@ -191,6 +196,12 @@ export function NotificationBell() {
               </button>
             )}
           </div>
+          {tasks.count > 0 && (
+            <Link to="/" onClick={() => close(false)} className="flex min-h-[48px] items-center gap-2 border-b border-slate-100 bg-amber-50 px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-500">
+              <span className="min-w-0 flex-1 break-words">For you: {tasks.words}</span>
+              <ArrowRight className="h-4 w-4 shrink-0 text-brand-700" aria-hidden="true" />
+            </Link>
+          )}
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2" aria-busy={list.isFetching || undefined}>
             {list.isPending ? (
               <div className="space-y-2 p-1" aria-label="Loading notifications">

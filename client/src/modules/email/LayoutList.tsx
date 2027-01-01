@@ -18,7 +18,7 @@ import { useActor } from '../../hooks/useActor';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useEmailLayouts } from '../../hooks/useEmail';
 import { useEmailActions } from '../../hooks/useEmailActions';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
 import { byWords, EmailAreaNav, NoAccess } from './shared';
@@ -33,8 +33,10 @@ export default function LayoutList() {
   // The status in the address (27 Nov 2026: in memory before), as chips in the shared bar
   const f = useListFilters({ status: oneOf(['ACTIVE', 'ARCHIVED'] as const satisfies readonly RecordStatus[], 'status') });
   const status: RecordStatus | null = f.values.status || null;
-  const pages = usePageState(String(status));
-  const { data, isLoading, isFetching, error, refetch } = useEmailLayouts(status ?? undefined, pages.page, pages.pageSize, may);
+  const pages = useKeysetPages(String(status));
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useEmailLayouts(status ?? undefined, { cursor: pages.cursor, limit: pages.pageSize }, may);
+  useLearnNext(pages, data, !isPlaceholderData);
+  const { total, capped } = pages.count(data);
   const refreshing = isFetching && !isLoading;
   const [creating, setCreating] = useState(false);
   useKeys('E-mail layouts', [{ id: 'create', run: () => setCreating(true) }], may);
@@ -62,7 +64,7 @@ export default function LayoutList() {
       <EmailAreaNav />
       <SearchFilterBar
         chips={{ id: 'status', label: 'Status', value: f.values.status, onChange: (v) => f.set('status', v as RecordStatus | ''), options: (['ACTIVE', 'ARCHIVED'] as const).map((v) => ({ value: v, label: RECORD_STATUS_LABEL[v] })) }}
-        count={data ? { total: data.pagination.totalItems, capped: data.pagination.totalCapped, noun: ['layout', 'layouts'] } : undefined}
+        count={data ? { total, capped, noun: ['layout', 'layouts'] } : undefined}
         onClear={f.clear}
         keysName="E-mail layouts"
       />
@@ -71,13 +73,13 @@ export default function LayoutList() {
           <LoadFailed error={error} onRetry={refetch} what="the e-mail layouts" />
         ) : !data ? (
           <SkeletonTable columns={4} rows={4} widths={[2, 1.4, 1, 1]} label="Loading the e-mail layouts…" />
-        ) : data.items.length === 0 ? (
+        ) : data.rows.length === 0 ? (
           <FilteredEmpty filtered={!!status} noun="layouts" onClear={f.clear} empty={{ icon: LayoutTemplate, title: 'No layouts yet', description: 'The default layout is made when the e-mail service first starts for a book.' }} />
         ) : (
           <div className="relative">
             <PageLoadingIndicator active={refreshing} />
-            <LayoutRows rows={data.items} onOpen={(l) => navigate(`/admin/email/layouts/${encodeURIComponent(l.key)}`)} />
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data.pagination.totalItems} more={data.pagination.totalCapped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="layouts" loading={refreshing} />
+            <LayoutRows rows={data.rows} onOpen={(l) => navigate(`/admin/email/layouts/${encodeURIComponent(l.key)}`)} />
+            <Pagination {...pages.bar(data, refreshing)} noun="layouts" />
           </div>
         )}
       </ResultsRegion>
@@ -133,8 +135,8 @@ export function LayoutRows({ rows, onOpen }: { rows: readonly ApiLayout[]; onOpe
 function NewLayoutDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (key: string) => void }) {
   const email = useEmailActions();
   const ids = useId();
-  const layouts = useEmailLayouts(undefined, 1, 100);
-  const all = layouts.data?.items;
+  const layouts = useEmailLayouts(undefined, { limit: 100 });
+  const all = layouts.data?.rows;
   const [f, setF] = useState({ key: '', name: '', from: '', isDefault: false });
   const [tried, setTried] = useState(false);
   const source = all?.find((l) => l.key === (f.from || all.find((x) => x.isDefault)?.key));

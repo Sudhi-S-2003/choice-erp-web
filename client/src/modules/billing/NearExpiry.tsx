@@ -17,7 +17,7 @@
 // Keys: Tab through the stage chips (Enter or Space chooses one), the godown and item fields (Enter, Space or Down opens;
 // typing searches), Clear filters and the table; [ and ] or PageUp and PageDown turn the page (keys.ts `pageMove`).
 import { CalendarX2 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { ApiNearExpiryRow } from '../../api/billingStock';
 import { LoadFailed } from '../../components/messages';
@@ -55,7 +55,8 @@ import {
   type NearExpiryFilterKey,
 } from '../../domain/nearExpiry';
 import { useGodowns, useItemSearch, useItemViews } from '../../hooks/useApi';
-import { useKeysetPager, useNearExpiryPage } from '../../hooks/useBillingReads';
+import { useNearExpiryPage } from '../../hooks/useBillingReads';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useDebouncedValue } from '../../hooks/useDebounce';
 import { andList, formatQty } from '../../lib/format';
 import { shortGodown } from '../../lib/godown';
@@ -80,16 +81,10 @@ export default function NearExpiry() {
   const [params, setParams] = useSearchParams();
   const filters = nearExpiryFiltersOf(params);
   const filterKey = JSON.stringify(filters);
-  const pager = useKeysetPager(filterKey);
-  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useNearExpiryPage(filters, pager.cursor, pager.pageSize);
-  // This page's own answer (not the last page's, kept on screen while it loads) says where the next one starts
-  const remember = pager.remember;
-  const page = pager.page;
-  const nextCursor = data?.nextCursor ?? null;
-  const own = !!data && !isPlaceholderData;
-  useEffect(() => {
-    if (own) remember(page, nextCursor);
-  }, [own, page, nextCursor, remember]);
+  const pages = useKeysetPages(filterKey);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useNearExpiryPage(filters, pages.cursor, pages.pageSize);
+  useLearnNext(pages, data, !isPlaceholderData);
+  const page = pages.page;
   const rows = data?.items ?? [];
   const refreshing = isFetching && !isLoading;
   const filtered = nearExpiryFiltered(filters);
@@ -138,7 +133,6 @@ export default function NearExpiry() {
   const pills = severalStagesText(filters.stages) ? [{ id: 'stages', text: severalStagesText(filters.stages)!, onRemove: () => setFilter('stage', null) }] : [];
 
   const box = useRef<HTMLDivElement>(null);
-  const seen = (page - 1) * pager.pageSize + rows.length;
   const stageWords = filters.stages ? andList(filters.stages.map((s) => STAGE_MEANING[s])) : 'near expiry, on their last day or expired';
 
   return (
@@ -174,7 +168,7 @@ export default function NearExpiry() {
                   ? `No batch with free stock ${stageWords}${filters.godownId ? ' in that godown' : ''}${filters.itemId ? ' for that item' : ''}. Clear the filters to see every batch.`
                   : 'No batch with free stock is near expiry, on its last day or expired.'
             }
-            {...(filtered && page === 1 ? { actionLabel: 'Clear the filters', onAction: clearFilters } : page > 1 ? { actionLabel: 'Back to the first page', onAction: () => pager.setPage(1) } : {})}
+            {...(filtered && page === 1 ? { actionLabel: 'Clear the filters', onAction: clearFilters } : page > 1 ? { actionLabel: 'Back to the first page', onAction: () => pages.setPage(1) } : {})}
           />
         ) : (
           <div className="relative">
@@ -198,17 +192,7 @@ export default function NearExpiry() {
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination
-              page={page}
-              pageSize={pager.pageSize}
-              total={seen}
-              more={!!nextCursor}
-              onPageChange={(p) => pager.setPage(p)}
-              onPageSizeChange={pager.setPageSize}
-              pageSizeOptions={PAGE_SIZES}
-              noun="batches"
-              loading={refreshing}
-            />
+            <Pagination {...pages.bar({ rows, nextCursor: data.nextCursor }, refreshing)} pageSizeOptions={PAGE_SIZES} noun="batches" />
           </div>
         )}
       </ResultsRegion>

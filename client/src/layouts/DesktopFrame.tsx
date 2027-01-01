@@ -22,6 +22,7 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useCreditNoteCount, useOrderCount, usePurchaseOrderCount, useStockDocCount, useSupplierBillCount } from '../hooks/usePagedLists';
 import { useIncomingCount } from '../hooks/usePurchaseLists';
 import { useCountTotal, useRateChangesUnseen } from '../hooks/useSupervisorPages';
+import { useTasksForMe } from '../hooks/useTasksForMe';
 import { keyHint } from '../keyboard/keys';
 import { useAppBar } from '../lib/appTop';
 import { shortName } from '../lib/format';
@@ -50,7 +51,7 @@ const SideNavLink = memo(function SideNavLink({ item, active }: { item: NavItem;
       )}
     >
       <span className={cx(active ? 'text-brand-600' : 'text-slate-400 group-hover:text-slate-600')}>{item.icon}</span>
-      <span className="min-w-0 flex-1 truncate">{item.label}</span>
+      <span className="min-w-0 flex-1 break-words leading-5">{item.label}</span>
       {!!item.count && <CountBadge count={item.count} className={cx('rounded-full px-1.5 text-[11px] font-bold leading-5 text-white', item.tone === 'amber' ? 'bg-amber-500' : 'bg-rose-500')} />}
     </Link>
   );
@@ -341,7 +342,7 @@ function useMenu(): NavGroup[] {
   // F: scanned documents waiting to be confirmed, and new products waiting for approval.
   const { data: orderScans = 0 } = useOpenScanCount('CUSTOMER_ORDER');
   const { data: billScans = 0 } = useOpenScanCount('SUPPLIER_BILL');
-  const { data: newProducts } = useProductRequestPage({ page: 1, limit: 1, status: 'PENDING' });
+  const { data: newProducts } = useProductRequestPage({ limit: 1, status: 'PENDING' });
   // A1: sister-company invoices waiting to be received or billed.
   const { data: incomingNew } = useIncomingCount('NEW');
   const { data: incomingToBill } = useIncomingCount('TO_BILL');
@@ -351,6 +352,7 @@ function useMenu(): NavGroup[] {
   const badges = useBadgeCounts(BADGES);
   const { data: notesWaiting } = useCreditNoteCount({ status: 'AWAITING_APPROVAL' });
   const { data: docsWaiting = 0 } = useStockDocCount('AWAITING_APPROVAL');
+  const forYou = useTasksForMe(actorId).count;
 
   // Every count as a number first, so the menu (about 60 links and their icons) is built again only when the person's access or a
   // count changes, not on every render of the frame (29 Nov 2026)
@@ -375,10 +377,11 @@ function useMenu(): NavGroup[] {
         incomingOpen,
         creditNoteFlags,
         cashStockWaiting,
+        forYou,
         tally: { count: tallyOpen, needsPerson: tallyNeedsPerson },
         rateChangesUnseen,
       }),
-    [held, flagged, creditHolds, priceHolds, poApprovals, billApprovals, countsWaiting, orderScans, billScans, pendingProducts, incomingOpen, creditNoteFlags, cashStockWaiting, tallyOpen, tallyNeedsPerson, rateChangesUnseen],
+    [held, flagged, creditHolds, priceHolds, poApprovals, billApprovals, countsWaiting, orderScans, billScans, pendingProducts, incomingOpen, creditNoteFlags, cashStockWaiting, forYou, tallyOpen, tallyNeedsPerson, rateChangesUnseen],
   );
 }
 

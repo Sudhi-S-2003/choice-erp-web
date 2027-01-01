@@ -24,6 +24,7 @@ import type {
   ApiTemplatePage,
   ApiVariables,
   ApiVersionDetail,
+  ApiVersion,
   ApiVersionPage,
   ApiWithoutEmailPage,
   ContentBody,
@@ -52,7 +53,7 @@ import {
 import { MOVING_STATUSES } from '../domain/email';
 import { useSourced } from './useApi';
 import { cursorPageOf, type CursorPageOf, type ServerListQuery } from './useServerList';
-import { totalOf } from '../api/paging';
+import type { CursorQuery } from '../api/paging';
 
 const loadEmail = () => import('../api/email');
 const same = <T,>(x: T) => x;
@@ -132,12 +133,12 @@ export const useEmailSettings = (enabled = true) =>
 // ---------------------------------------------------------------- templates
 
 /** GET /email/templates (email:template_manage): one page, by key. */
-export const useEmailTemplates = (filters: TemplateFilters, page: number, limit: number, enabled = true) =>
-  useSourced<ApiTemplatePage, ApiTemplatePage>({
+export const useEmailTemplates = (filters: TemplateFilters, page: CursorQuery, enabled = true) =>
+  useSourced<CursorPageOf<ApiTemplate>, ApiTemplatePage>({
     route: 'GET /email/templates',
-    key: ['email-templates', filters, page, limit],
-    live: async (_b, signal) => (await loadEmail()).listTemplates(filters, page, limit, signal),
-    adapt: same,
+    key: ['email-templates', filters, page.cursor ?? '', page.limit],
+    live: async (_b, signal) => (await loadEmail()).listTemplates(filters, page, signal),
+    adapt: (p) => cursorPageOf(p, same),
     keepPrevious: true,
     enabled,
   });
@@ -186,12 +187,12 @@ export const useVersionPreview = (key: string | undefined, version: number | nul
   });
 
 /** GET /email/templates/:key/versions: the published versions, newest first. */
-export const useEmailVersions = (key: string | undefined, page: number, limit: number, enabled = true) =>
-  useSourced<ApiVersionPage, ApiVersionPage>({
+export const useEmailVersions = (key: string | undefined, page: CursorQuery, enabled = true) =>
+  useSourced<CursorPageOf<ApiVersion>, ApiVersionPage>({
     route: 'GET /email/templates/:key/versions',
-    key: ['email-versions', key, page, limit],
-    live: async (_b, signal) => (await loadEmail()).listVersions(key!, page, limit, signal),
-    adapt: same,
+    key: ['email-versions', key, page.cursor ?? '', page.limit],
+    live: async (_b, signal) => (await loadEmail()).listVersions(key!, page, signal),
+    adapt: (p) => cursorPageOf(p, same),
     enabled: enabled && !!key,
     keepPrevious: true,
   });
@@ -213,12 +214,12 @@ export const useEmailVariables = () =>
 // ---------------------------------------------------------------- layouts
 
 /** GET /email/layouts (email:template_manage): one page, by key. */
-export const useEmailLayouts = (status: RecordStatus | undefined, page: number, limit: number, enabled = true) =>
-  useSourced<ApiLayoutPage, ApiLayoutPage>({
+export const useEmailLayouts = (status: RecordStatus | undefined, page: CursorQuery, enabled = true) =>
+  useSourced<CursorPageOf<ApiLayout>, ApiLayoutPage>({
     route: 'GET /email/layouts',
-    key: ['email-layouts', status ?? 'all', page, limit],
-    live: async (_b, signal) => (await loadEmail()).listLayouts(status, page, limit, signal),
-    adapt: same,
+    key: ['email-layouts', status ?? 'all', page.cursor ?? '', page.limit],
+    live: async (_b, signal) => (await loadEmail()).listLayouts(status, page, signal),
+    adapt: (p) => cursorPageOf(p, same),
     keepPrevious: true,
     enabled,
   });
@@ -283,12 +284,12 @@ export const useEmailOptOuts = (optedOut: boolean | undefined, q: { cursor?: str
 // ---------------------------------------------------------------- notices
 
 /** GET /notices (email:notice_send or email:outbox_view): one page, newest first; a notice's counts fill in as it goes out. */
-export const useNotices = (page: number, limit: number, enabled = true, sent: { from: string; to: string } = { from: '', to: '' }) =>
-  useSourced<{ rows: NoticeView[]; total: number; capped?: boolean }, ApiNoticePage>({
+export const useNotices = (page: CursorQuery, enabled = true, sent: { from: string; to: string } = { from: '', to: '' }) =>
+  useSourced<CursorPageOf<NoticeView>, ApiNoticePage>({
     route: 'GET /notices',
-    key: ['notices', sent.from, sent.to, page, limit],
-    live: async (_b, signal) => (await loadEmail()).listNotices(page, limit, signal, sent),
-    adapt: (p) => ({ rows: p.items.map(toNoticeView), ...totalOf(p.pagination) }),
+    key: ['notices', sent.from, sent.to, page.cursor ?? '', page.limit],
+    live: async (_b, signal) => (await loadEmail()).listNotices(page, signal, sent),
+    adapt: (p) => cursorPageOf(p, toNoticeView),
     keepPrevious: true,
     enabled,
     poll: { ms: 5000, while: (p) => p.items.some((n) => n.status === 'PENDING' || n.status === 'DELIVERING') },

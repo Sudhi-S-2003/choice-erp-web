@@ -19,7 +19,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileCheck2, RefreshCw, Truck } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
-import type { ApiEInvoicePage, ApiEInvoiceRow, ApiEwayPage, ApiEwayRow, DocFilters } from '../../api/compliance';
+import type { ApiEInvoiceRow, ApiEwayRow, DocFilters } from '../../api/compliance';
 import { useSession } from '../../auth/session';
 import type { DateRange } from '../../components/DateRangeField';
 import { KeyTable, type Column } from '../../components/KeyTable';
@@ -44,7 +44,8 @@ import { STATUTORY_SECTIONS, statutorySectionTo } from '../../domain/statutorySe
 import { LIVE, useAction } from '../../hooks/useApi';
 import { invalidateLive } from '../../hooks/liveCache';
 import { text, useListFilters } from '../../hooks/useListFilters';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext, type KeysetPages } from '../../hooks/useKeysetPages';
+import { cursorPageOf, type CursorPageOf } from '../../hooks/useServerList';
 import { formatINR } from '../../lib/format';
 import { formatBusinessDate, formatInstant } from '../../lib/time';
 import { toast } from '../../store/toast';
@@ -213,18 +214,17 @@ interface ListProps<R> {
 const filtersOf = (v: StatutoryView, search: string): DocFilters => ({ search, status: v.status, channel: v.channel, from: v.from, to: v.to });
 
 /** The page's own answer to empty and failed reads, and its page bar: shared by both lists. */
-function ListFrame<R>({ label, noun, data, rows, error, refetch, loading, refreshing, filtered, onClear, page, columns, rowKey, onOpen, minWidth, emptyTitle, emptyText }: {
+function ListFrame<R>({ label, noun, data, error, refetch, loading, refreshing, filtered, onClear, page, columns, rowKey, onOpen, minWidth, emptyTitle, emptyText }: {
   label: string;
   noun: string;
-  data: { pagination: { totalItems: number; totalCapped?: boolean } } | undefined;
-  rows: readonly R[] | undefined;
+  data: CursorPageOf<R> | undefined;
   error: Error | null;
   refetch: () => unknown;
   loading: boolean;
   refreshing: boolean;
   filtered: boolean;
   onClear: () => void;
-  page: ReturnType<typeof usePageState>;
+  page: KeysetPages;
   columns: readonly Column<R>[];
   rowKey: (r: R) => string;
   onOpen: (r: R) => void;
@@ -241,7 +241,7 @@ function ListFrame<R>({ label, noun, data, rows, error, refetch, loading, refres
           <PageLoadingIndicator active={refreshing} />
           <KeyTable
             label={label}
-            rows={rows}
+            rows={data?.rows}
             columns={columns}
             rowKey={rowKey}
             onOpen={onOpen}
@@ -256,18 +256,8 @@ function ListFrame<R>({ label, noun, data, rows, error, refetch, loading, refres
               />
             }
           />
-          {data && (rows?.length ?? 0) > 0 && (
-            <Pagination
-              page={page.page}
-              pageSize={page.pageSize}
-              total={data.pagination.totalItems}
-              more={data.pagination.totalCapped}
-              onPageChange={page.setPage}
-              onPageSizeChange={page.setPageSize}
-              pageSizeOptions={PAGE_SIZES}
-              noun={noun}
-              loading={refreshing}
-            />
+          {data && data.rows.length > 0 && (
+            <Pagination {...page.bar(data, refreshing)} pageSizeOptions={PAGE_SIZES} noun={noun} />
           )}
         </div>
       )}
@@ -294,18 +284,19 @@ function EInvoiceList({ view, search, filtered, queue = false, onClear, onOpen }
   const qc = useQueryClient();
   const can = useRouteCan();
   const f = filtersOf(view, search);
-  const page = usePageState(JSON.stringify([queue, f]));
-  const { data, isLoading, isFetching, error, refetch } = useQuery<ApiEInvoicePage, Error>({
-    queryKey: [LIVE, company, 'statutory-list', queue ? 'einvoice-queue' : 'einvoices', f, page.page, page.pageSize],
+  const page = useKeysetPages(JSON.stringify([queue, f]));
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useQuery<CursorPageOf<ApiEInvoiceRow>, Error>({
+    queryKey: [LIVE, company, 'statutory-list', queue ? 'einvoice-queue' : 'einvoices', f, page.cursor ?? '', page.pageSize],
     queryFn: async ({ signal }) => {
       const api = await loadLive();
-      return (queue ? api.listEInvoiceQueue : api.listEInvoices)(f, { page: page.page, limit: page.pageSize }, signal);
+      return cursorPageOf(await (queue ? api.listEInvoiceQueue : api.listEInvoices)(f, { cursor: page.cursor, limit: page.pageSize }, signal), (r) => r);
     },
     enabled: !!company,
     placeholderData: (p) => p,
     // The queue moves by itself (the worker's next tries): read again while it is on screen
     refetchInterval: queue ? 30_000 : false,
   });
+  useLearnNext(page, data, !isPlaceholderData);
   const retry = useAction(async (id: string) => (await loadLive()).retryEInvoice(id), statutoryWords);
   const retryId = retry.isPending ? retry.variables : null;
   const mayRetry = can('POST /compliance/einvoices/:id/retry');
@@ -373,12 +364,11 @@ function EInvoiceList({ view, search, filtered, queue = false, onClear, onOpen }
 
   return (
     <>
-      {data?.items.some((r) => r.isSandbox) && <SandboxNote />}
+      {data?.rows.some((r) => r.isSandbox) && <SandboxNote />}
       <ListFrame
         label={queue ? 'e-Invoices waiting to register' : 'e-Invoices'}
         noun="e-Invoices"
         data={data}
-        rows={data?.items}
         error={error}
         refetch={refetch}
         loading={isLoading}
@@ -402,17 +392,18 @@ function EwayList({ view, search, filtered, queue = false, onClear, onOpen }: Li
   const qc = useQueryClient();
   const can = useRouteCan();
   const f = { ...filtersOf(view, search), ...(queue ? {} : { validFrom: view.validFrom, validTo: view.validTo }) };
-  const page = usePageState(JSON.stringify([queue, f]));
-  const { data, isLoading, isFetching, error, refetch } = useQuery<ApiEwayPage, Error>({
-    queryKey: [LIVE, company, 'statutory-list', queue ? 'eway-queue' : 'eway-bills', f, page.page, page.pageSize],
+  const page = useKeysetPages(JSON.stringify([queue, f]));
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useQuery<CursorPageOf<ApiEwayRow>, Error>({
+    queryKey: [LIVE, company, 'statutory-list', queue ? 'eway-queue' : 'eway-bills', f, page.cursor ?? '', page.pageSize],
     queryFn: async ({ signal }) => {
       const api = await loadLive();
-      return queue ? api.listEwayQueue(f, { page: page.page, limit: page.pageSize }, signal) : api.listEwayBills(f, { page: page.page, limit: page.pageSize }, signal);
+      return cursorPageOf(await (queue ? api.listEwayQueue : api.listEwayBills)(f, { cursor: page.cursor, limit: page.pageSize }, signal), (r) => r);
     },
     enabled: !!company,
     placeholderData: (p) => p,
     refetchInterval: queue ? 30_000 : false,
   });
+  useLearnNext(page, data, !isPlaceholderData);
   const retry = useAction(async (id: string) => (await loadLive()).retryEwayBill(id), statutoryWords);
   const retryId = retry.isPending ? retry.variables : null;
   const mayRetry = can('POST /compliance/eway-bills/:id/retry');
@@ -476,12 +467,11 @@ function EwayList({ view, search, filtered, queue = false, onClear, onOpen }: Li
 
   return (
     <>
-      {data?.items.some((r) => r.isSandbox) && <SandboxNote />}
+      {data?.rows.some((r) => r.isSandbox) && <SandboxNote />}
       <ListFrame
         label={queue ? 'e-Way Bills waiting to generate' : 'e-Way Bills'}
         noun="e-Way Bills"
         data={data}
-        rows={data?.items}
         error={error}
         refetch={refetch}
         loading={isLoading}

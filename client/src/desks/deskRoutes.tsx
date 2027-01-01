@@ -106,8 +106,6 @@ const DayEndFigures = lazy(() => import('../modules/management/DayEndFigures'));
 const GuideList = lazy(() => import('../modules/admin/guides/GuideList'));
 const GuideEditor = lazy(() => import('../modules/admin/guides/GuideEditor'));
 const GuideTags = lazy(() => import('../modules/admin/guides/GuideTags'));
-// 0.2.0 part 5-20b: the blog's searches that found nothing
-const SearchMisses = lazy(() => import('../modules/admin/guides/SearchMisses'));
 
 /**
  * The billing, purchase, supervisor and MD desks' pages, to put inside the one desktop frame (real/Workspace.tsx). /admin itself is
@@ -221,7 +219,6 @@ export function deskRoutes() {
         <Route path="/admin/blogs" element={<GuideList />} />
         <Route path="/admin/blogs/new" element={<GuideEditor />} />
         <Route path="/admin/blogs/tags" element={<GuideTags />} />
-        <Route path="/admin/blogs/search-misses" element={<SearchMisses />} />
         <Route path="/admin/blogs/:id" element={<GuideEditor />} />
       </Route>
       {/* 0.1.0 (A8): the stock notes' and "Push these" link, resolved per person to billing's or the godown's list */}

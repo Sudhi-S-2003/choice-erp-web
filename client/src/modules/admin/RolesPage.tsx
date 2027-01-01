@@ -2,23 +2,25 @@
 // section 1). The supervisor makes custom roles here; a role is renamed, deactivated or brought back on its own page, never deleted.
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Plus, ShieldCheck } from 'lucide-react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { rolesApi, type Role } from '../../api/staff';
 import { ACCESS } from '../../auth/access';
 import { useAllows } from '../../auth/useAccess';
 import { KeyTable, type Column } from '../../components/KeyTable';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
+import { Pagination } from '../../components/Pagination';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { Badge, Button, ButtonKey, ErrorBox, PageHeader, ResultsRegion } from '../../components/ui';
-import { flag, oneOf, text, useListFilters } from '../../hooks/useListFilters';
+import { flag, oneOf, text } from '../../hooks/useListFilters';
+import { cursorPageOf, useServerList } from '../../hooks/useServerList';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
 import { withStaffWords } from './words';
 
 const rowKey = (r: Role) => r.id;
 const isMuted = (r: Role) => !r.active;
-const PAGE_SIZE = 50;
+const BY_NAME = { by: 'name', order: 'asc' } as const;
 /** The table's least width (KeyTable's `minWidth`): the fixed columns plus room for the role's name. */
 const ROLES_TABLE_MIN = '63rem';
 const KINDS = ['custom', 'system'] as const;
@@ -26,30 +28,20 @@ const KINDS = ['custom', 'system'] as const;
 export function RolesPage() {
   const navigate = useNavigate();
   // The search, the kind and "Show deactivated" in the address (27 Nov 2026: lost on refresh and Back from a role before)
-  const f = useListFilters({ q: text(undefined, 100), kind: oneOf(KINDS, 'kind'), all: flag('all') });
+  const f = useServerList({ filters: { q: text(undefined, 100), kind: oneOf(KINDS, 'kind'), all: flag('all') }, sorts: ['name'], sort: BY_NAME, defaultSize: 50 });
   const search = f.values.q;
   const kind = f.values.kind || 'all';
   const status = f.values.all ? 'all' : 'active';
-  const [page, setPage] = useState(1);
   const tableWrap = useRef<HTMLDivElement>(null);
   const query = search.trim();
-  const params = useMemo(() => ({ search: query || undefined, isCustom: kind === 'all' ? undefined : kind === 'custom', includeInactive: status === 'all' || undefined, page, limit: PAGE_SIZE }), [query, kind, status, page]);
-  const list = useQuery({ queryKey: ['roles', 'list', params], queryFn: ({ signal }) => rolesApi.list(params, signal), placeholderData: keepPreviousData });
-  const pagination = list.data?.pagination;
+  const params = useMemo(() => ({ search: query || undefined, isCustom: kind === 'all' ? undefined : kind === 'custom', includeInactive: status === 'all' || undefined, cursor: f.cursor, limit: f.pageSize }), [query, kind, status, f.cursor, f.pageSize]);
+  const list = useQuery({ queryKey: ['roles', 'list', params], queryFn: async ({ signal }) => cursorPageOf(await rolesApi.list(params, signal), (r) => r), placeholderData: keepPreviousData });
+  const { total } = f.count(list.data);
 
   const canCreate = useAllows()(ACCESS.roleCreate);
   // Ctrl+F to the search is the filter bar's own
   useKeys('Roles', [
     ...(canCreate ? [{ id: 'create' as const, run: () => navigate('/admin/roles/new') }] : []),
-    {
-      id: 'pageMove',
-      run: (e) => {
-        // PgDn and ], PgUp and [: as every page bar (components/Pagination.tsx)
-        if ((e.key === 'PageDown' || e.key === ']') && pagination?.hasNextPage) setPage((p) => p + 1);
-        else if ((e.key === 'PageUp' || e.key === '[') && pagination?.hasPrevPage) setPage((p) => p - 1);
-        else return false;
-      },
-    },
   ]);
 
   const open = useCallback((r: Role) => navigate(`/admin/roles/${encodeURIComponent(r.id)}`), [navigate]);
@@ -88,7 +80,7 @@ export function RolesPage() {
     <>
       <PageHeader
         title="Roles and permissions"
-        subtitle={`A role is a named group of permissions. People hold roles; what they can do comes from the permissions.${pagination ? ` ${pagination.totalItems} ${pagination.totalItems === 1 ? 'role' : 'roles'}${query || kind !== 'all' ? ' match' : ''}.` : ''}`}
+        subtitle={`A role is a named group of permissions. People hold roles; what they can do comes from the permissions.${total !== null ? ` ${total} ${total === 1 ? 'role' : 'roles'}${query || kind !== 'all' ? ' match' : ''}.` : ''}`}
         actions={
           canCreate && (
             <Button onClick={() => navigate('/admin/roles/new')} offline="ok">
@@ -111,10 +103,7 @@ export function RolesPage() {
           className="mb-3"
           search={{
             value: search,
-            onChange: (v) => {
-              f.set('q', v.slice(0, 100));
-              setPage(1);
-            },
+            onChange: (v) => f.set('q', v.slice(0, 100)),
             placeholder: 'Role name or code',
             label: 'Search roles',
           }}
@@ -127,24 +116,18 @@ export function RolesPage() {
               { value: 'custom', label: 'Custom' },
               { value: 'system', label: 'Standard' },
             ],
-            onChange: (v) => {
-              f.set('kind', v as (typeof KINDS)[number] | '');
-              setPage(1);
-            },
+            onChange: (v) => f.set('kind', v as (typeof KINDS)[number] | ''),
           }}
           toggles={[
             {
               id: 'all',
               label: 'Show deactivated',
               value: f.values.all,
-              onChange: (v) => {
-                f.set('all', v);
-                setPage(1);
-              },
+              onChange: (v) => f.set('all', v),
             },
           ]}
-          count={pagination ? { total: pagination.totalItems, noun: ['role', 'roles'] } : undefined}
-          onClear={() => { f.clear(); setPage(1); }}
+          count={{ total, noun: ['role', 'roles'] }}
+          onClear={f.clear}
           keysName="Roles"
         />
       </div>
@@ -155,7 +138,7 @@ export function RolesPage() {
           <KeyTable
             label="Roles"
             minWidth={ROLES_TABLE_MIN}
-            rows={list.data?.items}
+            rows={list.data?.rows}
             columns={columns}
             rowKey={rowKey}
             onOpen={open}
@@ -164,21 +147,7 @@ export function RolesPage() {
             empty={!list.isLoading && <FilteredEmpty filtered={!!query || kind !== 'all'} noun="roles" onClear={f.clear} empty={{ icon: <ShieldCheck className="h-6 w-6" />, title: 'No roles yet.' }} />}
           />
         </div>
-        {pagination && pagination.totalPages > 1 && (
-          <div className="mt-3 flex items-center justify-between text-sm text-slate-600">
-            <span>
-              Page {pagination.page} of {pagination.totalPages}
-            </span>
-            <div className="flex gap-2">
-              <Button variant="secondary" size="sm" offline="ok" disabled={!pagination.hasPrevPage} onClick={() => setPage((p) => p - 1)}>
-                Previous <kbd className="kbd ml-1">PgUp</kbd>
-              </Button>
-              <Button variant="secondary" size="sm" offline="ok" disabled={!pagination.hasNextPage} onClick={() => setPage((p) => p + 1)}>
-                Next <kbd className="kbd ml-1">PgDn</kbd>
-              </Button>
-            </div>
-          </div>
-        )}
+        {list.data && (list.data.rows.length > 0 || !!f.cursor) && <Pagination {...f.bar(list.data, list.isFetching)} noun="roles" />}
       </ResultsRegion>
     </>
   );

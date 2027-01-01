@@ -173,7 +173,6 @@ export function RoleEditorPage() {
   const title = isNew ? 'New role' : (role.data?.name ?? 'Role');
   const r = role.data;
   const people = r?.userCount ?? 0;
-  const copies = r?.cloneCount ?? 0;
   // A role above this person's own access is not theirs to rename or retire; a standard role is never deactivated
   const actions: MenuItem[] =
     !r || !canGive(r, held)
@@ -187,8 +186,8 @@ export function RoleEditorPage() {
                   label: 'Deactivate role',
                   text: 'Deactivate role',
                   tone: 'danger' as const,
-                  disabled: people > 0 || copies > 0 || retire.isPending,
-                  reason: people > 0 ? 'Give the people who hold it another role first' : copies > 0 ? 'Deactivate the roles copied from it first' : 'Saving',
+                  disabled: people > 0 || retire.isPending,
+                  reason: people > 0 ? 'Give the people who hold it another role first' : 'Saving',
                   onSelect: () => void setInUse(false),
                 },
               ]
@@ -216,7 +215,6 @@ export function RoleEditorPage() {
                 {r && !r.active && <Badge tone="slate">Deactivated</Badge>}
                 <span>
                   {people === 0 ? 'Nobody holds it' : `${countOf(people, 'person holds', 'people hold')} it`}
-                  {copies > 0 && ` · copied as ${countOf(copies, 'role', 'roles')}`}
                 </span>
                 <span className="font-mono text-xs text-slate-400">{r?.code}</span>
               </span>
@@ -377,7 +375,7 @@ function RoleDetails({
 }) {
   const fromId = useId();
   const [from, setFrom] = useState('');
-  const roles = useQuery({ queryKey: ['roles', 'start-from'], queryFn: ({ signal }) => rolesApi.list({ page: 1, limit: 100 }, signal) });
+  const roles = useQuery({ queryKey: ['roles', 'start-from'], queryFn: ({ signal }) => rolesApi.list({ limit: 100 }, signal) });
   const options = useMemo<SelectOption[]>(
     () =>
       (roles.data?.items ?? [])

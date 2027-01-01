@@ -1,5 +1,5 @@
 // The documents' trails (0.2.0 part 5-20b; LISTS-AND-QUERIES section 5: each audit index has its history route): one shape for
-// every service's history route, read part by part by components/HistoryPanel.tsx. Each route answers newest first, the first
+// every service's history route, read a page at a time by components/HistoryPanel.tsx. Each route answers newest first, the first
 // page with a count and `nextCursor`, a later page by its cursor alone (`totalItems: null`). The services differ only in what a
 // row carries beside `id`, `action` and `at`, so the schema names every field as optional (read 11 Dec 2026 from the code):
 //   - customer (receivables): detail, reason, actorId, actorName, actorRole, refs
@@ -59,7 +59,7 @@ export interface HistoryTarget {
   id?: string;
 }
 
-/** A part of a trail: 20 rows, inside every service's cap (support's is 50, the others' 100). */
+/** A page of a trail: 20 rows, inside every service's cap (support's is 50, the others' 100). */
 export const HISTORY_PAGE = 20;
 
 /** Exactly the query each route takes: the limit, the cursor after page 1, and the record where it is a filter. */
@@ -78,6 +78,6 @@ export function historyPath(t: HistoryTarget): string {
   return path.includes(':id') ? pathOf(path, { id: t.id ?? '' }) : path;
 }
 
-/** One part of a trail, newest first. */
+/** One page of a trail, newest first. */
 export const readHistory = (t: HistoryTarget, cursor: string | undefined, signal?: AbortSignal, limit = HISTORY_PAGE): Promise<ApiHistoryPage> =>
   request(historyPath(t), { query: historyQuery(t, cursor, limit), signal, schema: HistoryPageSchema });

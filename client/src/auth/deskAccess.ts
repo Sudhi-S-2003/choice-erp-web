@@ -331,7 +331,7 @@ export const DESK_ACCESS = {
   creditAllowanceManage: route('PUT /orders/credit-allowances/:id', 'POST /orders/credit-allowances/:id/revoke'),
   /** 0.1.0 (S2): what a customer's allowance has left today, on order entry and the order: GET /orders/credit-allowances/left. */
   creditAllowanceLeft: route('GET /orders/credit-allowances/left'),
-  /** 0.1.0 (A7): order entry's batch picker on a line: GET /inventory/order-batches (order:create or inventory:stock_read). */
+  /** 0.1.0 (A7): order entry's batch picker on a line: GET /inventory/order-batches (order:create). */
   orderBatches: route('GET /inventory/order-batches'),
   /** 0.1.0 (A7): on a WRONG_BATCH line, take the picked batch or pick again: POST /orders/:id/lines/:lineId/use-picked-batch, /pick-again. */
   wrongBatchResolve: route('POST /orders/:id/lines/:lineId/use-picked-batch', 'POST /orders/:id/lines/:lineId/pick-again'),

@@ -45,7 +45,7 @@ afterEach(() => {
   session.state = { ...session.state, me: null };
 });
 
-const ME = { id: 'u1', username: 'anjali', fullName: 'Anjali', actingRole: 'BILLING', roles: [], permissions: [], companies: ['CTL'], businessTimeZone: 'Asia/Kolkata', displayTimeZone: 'Asia/Dubai', displayTimeZoneSet: true };
+const ME = { id: 'u1', username: 'anjali', fullName: 'Anjali', actingRole: 'BILLING', roles: [], permissions: [], companies: ['CTL'], godowns: { CTL: 'ALL' }, businessTimeZone: 'Asia/Kolkata', displayTimeZone: 'Asia/Dubai', displayTimeZoneSet: true };
 
 describe('the session’s zones (GET /auth/me)', () => {
   it('reads the business and display zones, which the service always sends', async () => {

@@ -4,11 +4,11 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type { SelectOption } from '../components/SearchSelect';
+import type { CursorQuery } from '../api/paging';
 import type { ApiTaxon, TaxonBody, TaxonKind } from '../api/taxa';
-import { totalOf } from '../api/paging';
 import { invalidateLive } from './liveCache';
 import { useSourced } from './useApi';
-import type { PageOf } from './usePagedLists';
+import { cursorPageOf, type CursorPageOf } from './useServerList';
 
 const loadTaxa = () => import('../api/taxa');
 type TaxonPage = Awaited<ReturnType<Awaited<ReturnType<typeof loadTaxa>>['listTaxa']>>;
@@ -17,22 +17,22 @@ const PICKER_PAGE = 50;
 const termOf = (text: string) => text.trim().slice(0, 100);
 
 /** The master: one page of a kind by name, the inactive ones too when asked for. */
-export const useTaxonPage = (q: { kind: TaxonKind; page: number; limit: number; search: string; includeInactive: boolean }) =>
-  useSourced<PageOf<ApiTaxon>, TaxonPage>({
+export const useTaxonPage = (q: CursorQuery & { kind: TaxonKind; search: string; includeInactive: boolean }) =>
+  useSourced<CursorPageOf<ApiTaxon>, TaxonPage>({
     route: 'GET /inventory/taxa',
-    key: ['taxa', q.kind, 'page', termOf(q.search), q.includeInactive, q.page, q.limit],
-    live: async (_b, signal) => (await loadTaxa()).listTaxa({ ...q, search: termOf(q.search), limit: Math.min(Math.max(1, q.limit), 100) }, signal),
-    adapt: (r) => ({ rows: r.items, ...totalOf(r.pagination) }),
+    key: ['taxa', q.kind, 'page', termOf(q.search), q.includeInactive, q.cursor ?? '', q.limit],
+    live: async (_b, signal) => (await loadTaxa()).listTaxa({ ...q, search: termOf(q.search), }, signal),
+    adapt: (r) => cursorPageOf(r, (x) => x),
     keepPrevious: true,
   });
 
 /** The first 50 active names of a kind matching `text`, and how many match in all. */
 export const useTaxonSearch = (kind: TaxonKind, text: string, enabled = true) =>
-  useSourced<PageOf<ApiTaxon>, TaxonPage>({
+  useSourced<CursorPageOf<ApiTaxon>, TaxonPage>({
     route: 'GET /inventory/taxa',
     key: ['taxa', kind, 'search', termOf(text)],
-    live: async (_b, signal) => (await loadTaxa()).listTaxa({ kind, page: 1, limit: PICKER_PAGE, search: termOf(text) }, signal),
-    adapt: (r) => ({ rows: r.items, ...totalOf(r.pagination) }),
+    live: async (_b, signal) => (await loadTaxa()).listTaxa({ kind, limit: PICKER_PAGE, search: termOf(text) }, signal),
+    adapt: (r) => cursorPageOf(r, (x) => x),
     enabled,
     keepPrevious: true,
   });

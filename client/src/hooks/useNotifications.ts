@@ -70,7 +70,7 @@ export function useUnreadCount() {
 export function useMyNotifications(query: InboxQuery, enabled = true) {
   const { ready, root } = useNotificationScope();
   return useQuery({
-    queryKey: [...root, 'inbox', query.isRead ?? 'any', query.category?.join(',') ?? '', query.from ?? '', query.to ?? '', query.page ?? 1, query.limit ?? 25],
+    queryKey: [...root, 'inbox', query.isRead ?? 'any', query.category?.join(',') ?? '', query.from ?? '', query.to ?? '', query.cursor ?? '', query.limit],
     queryFn: ({ signal }) => listMyNotifications(query, signal),
     enabled: ready && enabled,
     staleTime: 15_000,

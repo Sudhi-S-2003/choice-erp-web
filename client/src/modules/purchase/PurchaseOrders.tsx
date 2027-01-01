@@ -7,7 +7,7 @@
 // 0.2.0 step 2a-2: the register pages by cursor (useServerList: the cursor, sort and size in the address too), sorts on the
 // server by raised date, expected date or total where the filters serve it, and its rows carry a line count, never the lines.
 import { ChevronRight, ClipboardList, FilePlus2, PackagePlus } from 'lucide-react';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed } from '../../components/messages';
@@ -194,7 +194,7 @@ export default function PurchaseOrders() {
                 Fixed column widths: a search or a filter changes the rows, never where the columns are */}
             <TableScroll label="Purchase orders" stickyFirst className="card hidden md:block" scrollRef={tableBox}>
               <Table className="min-w-[940px]">
-                <THead tint="order">
+                <THead>
                   <TH width="8rem" {...sort.th('createdAt')}>
                     PO
                   </TH>
@@ -239,7 +239,7 @@ export default function PurchaseOrders() {
                         <TD nowrap>
                           <PoStatusBadge status={p.status} />
                         </TD>
-                        <TD className="text-slate-600">
+                        <TD data-arrow className="text-slate-600">
                           <ChevronRight className="h-4 w-4" aria-hidden="true" />
                         </TD>
                       </TR>
@@ -256,10 +256,14 @@ export default function PurchaseOrders() {
   );
 }
 
+/** Items shown per supplier before "Show all": the orders below are what the page is for. */
+const REORDER_SHOWN = 3;
+
 /** Low-stock items grouped by the supplier they were last bought from; one PO per supplier, pre-filled. */
 function ReorderPanel({ canRaise }: { canRaise: boolean }) {
   const { data: reorder, error, refetch } = useReorderCounted();
   const navigate = useNavigate();
+  const [all, setAll] = useState(false);
   const list = reorder?.rows ?? [];
   if (error && !reorder) return <LoadFailed error={error} onRetry={refetch} what="the low-stock list" />;
   if (list.length === 0) return null;
@@ -303,7 +307,7 @@ function ReorderPanel({ canRaise }: { canRaise: boolean }) {
                     <TH numeric>Suggested</TH>
                   </THead>
                   <TBody>
-                    {g.items.map((r) => (
+                    {(all ? g.items : g.items.slice(0, REORDER_SHOWN)).map((r) => (
                       <TR key={r.itemId}>
                         <TD className="min-w-[12rem]">
                           <span className="font-mono text-xs text-slate-600">{r.sku}</span> {r.name}
@@ -326,6 +330,13 @@ function ReorderPanel({ canRaise }: { canRaise: boolean }) {
           );
         })}
       </div>
+      {[...groups.values()].some((g) => g.items.length > REORDER_SHOWN) && (
+        <div className="border-t border-slate-100 px-2 py-1 text-center">
+          <Button size="sm" variant="ghost" aria-expanded={all} onClick={() => setAll(!all)}>
+            {all ? 'Show fewer' : `Show all ${list.length.toLocaleString('en-IN')} items`}
+          </Button>
+        </div>
+      )}
     </section>
   );
 }

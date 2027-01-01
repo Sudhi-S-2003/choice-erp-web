@@ -205,6 +205,14 @@
   .kbd {
     @apply inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-slate-300 bg-white px-1 font-mono text-[11px] font-medium text-slate-500 shadow-[0_1px_0_rgba(15,23,42,0.08)];
   }
+  /* A touch screen without a keyboard: a button does not name its key, nor a form its keys (`key-hint`) (the shortcuts page still does) */
+  @media (hover: none) and (pointer: coarse) {
+    button .kbd,
+    a .kbd,
+    .key-hint {
+      @apply !hidden;
+    }
+  }
   .num {
     @apply tabular-nums;
   }
@@ -215,7 +223,7 @@
     background-color: var(--table-head-bg);
     @apply text-left text-label-sm font-semibold uppercase tracking-wider text-slate-500;
   }
-  /* Type tints (tonal palette, tailwind.config.js): add to a .card or list row, or to a .table-head. */
+  /* Type tints (tonal palette, tailwind.config.js): add to a .card or list row. A table's header has none. */
   .tint-order {
     @apply border-order-200 bg-order-50;
   }
@@ -227,22 +235,6 @@
   }
   .tint-cash {
     @apply border-cash-200 bg-cash-100;
-  }
-  .table-head.tint-order {
-    --table-head-bg: theme(colors.order.100);
-    background-color: var(--table-head-bg);
-  }
-  .table-head.tint-trip {
-    --table-head-bg: theme(colors.trip.100);
-    background-color: var(--table-head-bg);
-  }
-  .table-head.tint-alert {
-    --table-head-bg: theme(colors.alert.100);
-    background-color: var(--table-head-bg);
-  }
-  .table-head.tint-cash {
-    --table-head-bg: theme(colors.cash.100);
-    background-color: var(--table-head-bg);
   }
   /* The table pieces (components/Table.tsx). A header cell keeps a line under it, drawn inside the cell so it stays with a
      pinned header (a collapsed table's borders stay behind when the cell is sticky). */
@@ -259,6 +251,135 @@
   }
   .table-foot > tr:first-child > * {
     box-shadow: inset 0 1px 0 theme(colors.slate.200);
+  }
+
+  /* A table of four columns or more on a phone (components/Table.tsx, `data-stack`): each row is a card of its own lines. The
+     first cell is the title; every other cell has its column's name on the left (--h2, --h3 … on the table) and its value
+     beside it, wrapping in its own column. The header row keeps only what can be pressed: the sort buttons, a select-all tick. */
+  @media screen and (max-width: 767.98px) {
+    table[data-stack],
+    table[data-stack] > tbody,
+    table[data-stack] > tfoot,
+    table[data-stack] > * > tr {
+      display: block;
+      width: 100% !important;
+      min-width: 0 !important;
+    }
+    table[data-stack] > colgroup,
+    table[data-stack] > thead:not(:has(button, input)),
+    table[data-stack] > thead th:not(:has(button, input)),
+    table[data-stack] > * > tr > td[data-blank],
+    table[data-stack] > * > tr > td:empty {
+      display: none;
+    }
+    table[data-stack] > thead,
+    table[data-stack] > thead > tr {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0 0.5rem;
+    }
+    table[data-stack] > thead {
+      padding: 0.25rem 1rem;
+    }
+    table[data-stack] > thead:has(button) > tr::before {
+      content: 'Sort by';
+    }
+    table[data-stack] > thead th {
+      position: static !important;
+      width: auto !important;
+      padding: 0 !important;
+      box-shadow: none !important;
+    }
+    table[data-stack] > tbody > tr,
+    table[data-stack] > tfoot > tr {
+      padding: 0.75rem 1rem;
+    }
+    table[data-stack] > tfoot > tr {
+      background-color: var(--table-foot-bg);
+    }
+    table[data-stack] > * > tr > td {
+      display: flow-root;
+      position: static !important;
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: none !important;
+      padding: 0.125rem 0 0.125rem var(--room) !important;
+      box-shadow: none !important;
+      text-align: left !important;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    table[data-stack] > * > tr > td:nth-child(1) { --label: var(--h1, none); --room: var(--p1, 40%); }
+    table[data-stack] > * > tr > td:nth-child(2) { --label: var(--h2, none); --room: var(--p2, 40%); }
+    table[data-stack] > * > tr > td:nth-child(3) { --label: var(--h3, none); --room: var(--p3, 40%); }
+    table[data-stack] > * > tr > td:nth-child(4) { --label: var(--h4, none); --room: var(--p4, 40%); }
+    table[data-stack] > * > tr > td:nth-child(5) { --label: var(--h5, none); --room: var(--p5, 40%); }
+    table[data-stack] > * > tr > td:nth-child(6) { --label: var(--h6, none); --room: var(--p6, 40%); }
+    table[data-stack] > * > tr > td:nth-child(7) { --label: var(--h7, none); --room: var(--p7, 40%); }
+    table[data-stack] > * > tr > td:nth-child(8) { --label: var(--h8, none); --room: var(--p8, 40%); }
+    table[data-stack] > * > tr > td:nth-child(9) { --label: var(--h9, none); --room: var(--p9, 40%); }
+    table[data-stack] > * > tr > td:nth-child(10) { --label: var(--h10, none); --room: var(--p10, 40%); }
+    table[data-stack] > * > tr > td:nth-child(11) { --label: var(--h11, none); --room: var(--p11, 40%); }
+    table[data-stack] > * > tr > td:nth-child(12) { --label: var(--h12, none); --room: var(--p12, 40%); }
+    table[data-stack] > * > tr > td:nth-child(13) { --label: var(--h13, none); --room: var(--p13, 40%); }
+    table[data-stack] > * > tr > td:nth-child(14) { --label: var(--h14, none); --room: var(--p14, 40%); }
+    table[data-stack] > * > tr > td:nth-child(15) { --label: var(--h15, none); --room: var(--p15, 40%); }
+    table[data-stack] > * > tr > td:nth-child(16) { --label: var(--h16, none); --room: var(--p16, 40%); }
+    table[data-stack] > * > tr > td:nth-child(17) { --label: var(--h17, none); --room: var(--p17, 40%); }
+    table[data-stack] > * > tr > td:nth-child(18) { --label: var(--h18, none); --room: var(--p18, 40%); }
+    table[data-stack] > * > tr > td:nth-child(19) { --label: var(--h19, none); --room: var(--p19, 40%); }
+    table[data-stack] > * > tr > td:nth-child(20) { --label: var(--h20, none); --room: var(--p20, 40%); }
+    table[data-stack] > * > tr > td:nth-child(21) { --label: var(--h21, none); --room: var(--p21, 40%); }
+    table[data-stack] > * > tr > td:nth-child(22) { --label: var(--h22, none); --room: var(--p22, 40%); }
+    table[data-stack] > * > tr > td:nth-child(23) { --label: var(--h23, none); --room: var(--p23, 40%); }
+    table[data-stack] > * > tr > td:nth-child(24) { --label: var(--h24, none); --room: var(--p24, 40%); }
+    /* What the table sets to the right edge of its column starts where the values of a card start */
+    table[data-stack] > * > tr > td .text-right { text-align: left; }
+    table[data-stack] > * > tr > td .justify-end { justify-content: flex-start; }
+    table[data-stack] > * > tr > td .items-end { align-items: flex-start; }
+    /* The name hangs in the room kept on the left: 60% of the row is the value's, so 2/3 of that is the 40% */
+    table[data-stack] > * > tr > td::before {
+      content: var(--label);
+      float: left;
+      width: 60%;
+      margin-left: -66.66%;
+      margin-right: 6.66%;
+      overflow-wrap: break-word;
+      font-family: theme(fontFamily.sans);
+      font-size: 0.75rem;
+      font-weight: 500;
+      line-height: 1.25rem;
+      color: theme(colors.slate.500);
+    }
+    table[data-stack] > * > tr > td:first-child,
+    table[data-stack] > * > tr > td[colspan] {
+      --label: none;
+      --room: 0%;
+    }
+    /* The arrow of a row that opens: at the card's top right, beside its title */
+    table[data-stack] > tbody > tr:has(> td[data-arrow]) {
+      position: relative;
+    }
+    table[data-stack] > tbody > tr:has(> td[data-arrow]) > td:first-child {
+      padding-right: 1.5rem !important;
+    }
+    table[data-stack] > tbody > tr > td[data-arrow] {
+      position: absolute !important;
+      top: 0.875rem;
+      right: 0.875rem;
+      width: auto !important;
+      padding: 0 !important;
+    }
+    /* A title of plain words is set bold; one that has its own lines (a name, a note under it) keeps their own weights */
+    table[data-stack] > * > tr > td:first-child:not(:has(> div, > p, > ul)),
+    table[data-stack] > * > tr > td[colspan]:not(:has(> div, > p, > ul)) {
+      font-weight: 600;
+    }
+    table[data-stack] > * > tr > td[colspan].p-0 {
+      padding: 0 !important;
+      font-weight: inherit;
+    }
   }
 
   /* Wide tables (components/TableScroll.tsx). The pinned first column: opaque, so the rows scroll under it, with a line on
@@ -407,10 +528,10 @@
   }
   .metric-grid {
     display: grid;
-    gap: 1rem;
+    gap: 0.75rem;
     grid-template-columns: minmax(0, 1fr);
   }
-  @container (min-width: 28rem) {
+  @container (min-width: 20rem) {
     .metric-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -458,7 +579,7 @@
       display: flex;
     }
   }
-  @container (min-width: 44rem) {
+  @container (min-width: 36rem) {
     .pager-label {
       display: inline;
     }

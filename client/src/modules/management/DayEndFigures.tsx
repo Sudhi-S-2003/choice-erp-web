@@ -17,7 +17,7 @@ import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { Badge, EmptyState, PageHeader, PageLoadingIndicator, Pagination, ResultsRegion, SkeletonTable } from '../../components/ui';
 import { oneOf, rangeParam, withParam, withRange } from '../../domain/listParams';
 import { useActor } from '../../hooks/useActor';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useSnapshotPage } from '../../hooks/useScreens010';
 import { countText, formatINR } from '../../lib/format';
 import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time';
@@ -35,8 +35,10 @@ export default function DayEndFigures() {
   const reportType = oneOf(params, 'type', types);
   const { from, to } = rangeParam(params);
   const filters = useMemo(() => ({ reportType, from, to }), [reportType, from, to]);
-  const pager = usePageState(JSON.stringify(filters), 10);
-  const { data, error, isLoading, isFetching, refetch } = useSnapshotPage(filters, pager.page, pager.pageSize);
+  const pager = useKeysetPages(JSON.stringify(filters), 10);
+  const { data, error, isLoading, isFetching, isPlaceholderData, refetch } = useSnapshotPage(filters, { cursor: pager.cursor, limit: pager.pageSize });
+  useLearnNext(pager, data, !isPlaceholderData);
+  const { total, capped } = pager.count(data);
   const refreshing = isFetching && !isLoading;
 
   const setType = useCallback((v: string) => setParams((p) => withParam(p, 'type', v), { replace: true }), [setParams]);
@@ -61,7 +63,7 @@ export default function DayEndFigures() {
       <SearchFilterBar
         filters={[{ id: 'type', label: 'Kind of figures', value: reportType, onChange: setType, allLabel: 'Every kind', options: typeOptions }]}
         dates={[{ id: 'day', label: 'Day', value: rangeValue, onChange: setRange, max: businessToday() }]}
-        count={data ? { total: data.total, capped: data.capped, noun: ['day-end record', 'day-end records'] } : undefined}
+        count={data ? { total, capped, noun: ['day-end record', 'day-end records'] } : undefined}
         onClear={clear}
         keysName="Day-end figures"
       />
@@ -83,14 +85,14 @@ export default function DayEndFigures() {
             <PageLoadingIndicator active={refreshing} />
             {error && <LoadFailed error={error} onRetry={refetch} what="the latest figures" />}
             <p className="text-xs text-slate-600">
-              <b className="text-slate-800">{countText(data.total, data.capped)}</b> kept, newest day first
+              <b className="text-slate-800">{countText(total ?? data.rows.length, capped)}</b> kept, newest day first
             </p>
             <ul className="grid grid-cols-[minmax(0,1fr)] gap-3 xl:grid-cols-2" aria-label="Day-end figures">
               {rows.map((r) => (
                 <SnapshotCard key={r.id} row={r} />
               ))}
             </ul>
-            <Pagination page={pager.page} pageSize={pager.pageSize} total={data.total} more={data.capped} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} pageSizeOptions={PAGE_SIZES} noun="days" loading={refreshing} />
+            <Pagination {...pager.bar(data, refreshing)} pageSizeOptions={PAGE_SIZES} noun="days" />
           </div>
         )}
       </ResultsRegion>

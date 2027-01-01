@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
 import { ItemPageSchema, LiveItemSchema } from './masters';
+import { cursorQuery, type CursorQuery } from './paging';
 import { TAXON_KINDS } from './taxa';
 
 export const STORAGE_ZONES = ['DRY', 'CHILLED', 'FROZEN'] as const;
@@ -18,9 +19,9 @@ const ItemViewSchema = LiveItemSchema.omit({ stock: true });
 export type ItemView = z.infer<typeof ItemViewSchema>;
 
 /** GET /inventory/items: one page, searched on the server (each word in name, SKU, brand, HSN or code; a barcode whole). */
-export const listItemPage = (q: { page: number; limit: number; search: string; showDormant: boolean }, signal?: AbortSignal) =>
+export const listItemPage = (q: CursorQuery & { search: string; showDormant: boolean }, signal?: AbortSignal) =>
   request(ENDPOINTS.inventory.items, {
-    query: { page: q.page, limit: q.limit, search: q.search.trim() || undefined, showDormant: q.showDormant, sortBy: 'name', sortOrder: 'asc' },
+    query: { ...cursorQuery(q), search: q.search.trim() || undefined, showDormant: q.showDormant, sortBy: 'name', sortOrder: 'asc' },
     signal,
     schema: ItemPageSchema,
   });
@@ -109,7 +110,7 @@ export type ItemImportPreview = z.infer<typeof ImportPreviewSchema>;
  * not have is refused, unless `createMissing` (confirmed in the dialog) adds it with the import.
  */
 export const previewItemImport = (csv: string, createMissing = false) =>
-  request(ENDPOINTS.inventory.itemsImportPreview, { body: { csv, ...(createMissing ? { createMissing } : {}) }, query: { page: 1, limit: 100 }, schema: ImportPreviewSchema });
+  request(ENDPOINTS.inventory.itemsImportPreview, { body: { csv, ...(createMissing ? { createMissing } : {}) }, query: { limit: 100 }, schema: ImportPreviewSchema });
 
 export interface ItemImportOptions {
   createMissing?: boolean;

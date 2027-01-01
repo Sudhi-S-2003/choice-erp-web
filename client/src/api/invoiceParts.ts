@@ -1,6 +1,6 @@
 // The invoices of one order, one per godown its goods leave from, as order-sales (GET /orders, GET /orders/:id, the counter sale) and
 // logistics (a trip's stops, the staging rows) answer them. Both send the same fields under the same names, each with some the other
-// leaves out; an older service sends none of it, and logistics says nothing of an order with one invoice. The screens read
+// leaves out, and logistics says nothing of an order with one invoice. The screens read
 // domain/orderInvoices.ts OrderInvoice.
 import { z } from 'zod';
 import type { OrderInvoice } from '../domain/orderInvoices';
@@ -29,7 +29,7 @@ const InvoicePartSchema = z.object({
 });
 export type ApiInvoicePart = z.infer<typeof InvoicePartSchema>;
 
-/** An order's (or a stop's) `invoices`: absent from an older service, one entry for an order with one invoice. */
+/** An order's (or a stop's) `invoices`: one entry, or none said, for an order with one invoice. */
 export const InvoicePartsSchema = z.array(InvoicePartSchema).nullish();
 
 /**

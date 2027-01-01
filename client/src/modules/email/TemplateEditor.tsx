@@ -623,9 +623,9 @@ function DetailsDialog({ t, onClose }: { t: ApiTemplate; onClose: () => void }) 
   const email = useEmailActions();
   const ids = useId();
   const [f, setF] = useState({ name: t.name, description: t.description, layoutKey: t.layoutKey, enabled: t.enabled, callers: t.allowedCallers });
-  const layouts = useEmailLayouts('ACTIVE', 1, 100);
+  const layouts = useEmailLayouts('ACTIVE', { limit: 100 });
   const layoutOptions = useMemo<SelectOption[]>(() => {
-    const listed = (layouts.data?.items ?? []).map((l) => ({ value: l.key, label: l.name, hint: `${l.key}${l.isDefault ? ' · default' : ''}` }));
+    const listed = (layouts.data?.rows ?? []).map((l) => ({ value: l.key, label: l.name, hint: `${l.key}${l.isDefault ? ' · default' : ''}` }));
     return listed.some((l) => l.value === t.layoutKey) ? listed : [{ value: t.layoutKey, label: t.layoutKey }, ...listed];
   }, [layouts.data, t.layoutKey]);
   const callersChanged = [...f.callers].sort().join(',') !== [...t.allowedCallers].sort().join(',');

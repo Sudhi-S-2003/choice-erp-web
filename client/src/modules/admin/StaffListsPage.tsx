@@ -14,7 +14,9 @@ import { ACCESS } from '../../auth/access';
 import { useAllows } from '../../auth/useAccess';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { Badge, Button, ButtonKey, EmptyState, ErrorBox, PageHeader, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
-import { oneOf, text, useListFilters } from '../../hooks/useListFilters';
+import { Pagination } from '../../components/Pagination';
+import { oneOf, text } from '../../hooks/useListFilters';
+import { cursorPageOf, useServerList } from '../../hooks/useServerList';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
 import { formatInstant } from '../../lib/time';
@@ -23,7 +25,7 @@ import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import { withStaffWords } from './words';
 
-const PAGE_SIZE = 25;
+const BY_NAME = { by: 'name', order: 'asc' } as const;
 const NAME_MAX = 100;
 /** Trimmed, single spaces: as the service keeps a name. */
 export const cleanEntryName = (v: string) => v.trim().replace(/\s+/g, ' ');
@@ -79,14 +81,12 @@ function StaffListScreen({ kind }: { kind: StaffListKind }) {
   const may = useAllows();
   const canManage = may(kind === 'designations' ? ACCESS.designationsManage : ACCESS.leavingReasonsManage);
   const qc = useQueryClient();
-  const f = useListFilters({ q: text(undefined, 100), status: oneOf(['inactive', 'all'] as const, 'status') });
-  const [page, setPage] = useState(1);
+  const f = useServerList({ filters: { q: text(undefined, 100), status: oneOf(['inactive', 'all'] as const, 'status') }, sorts: ['name'], sort: BY_NAME });
   const [busy, setBusy] = useState<string | null>(null);
   const query = f.values.q.trim();
   const status = f.values.status === 'inactive' ? 'INACTIVE' : f.values.status === 'all' ? 'ALL' : 'ACTIVE';
-  const params = { search: query || undefined, status, page, limit: PAGE_SIZE } as const;
-  const list = useQuery({ queryKey: ['staff', 'lists', kind, 'page', params], queryFn: ({ signal }) => api.list(params, signal), placeholderData: keepPreviousData });
-  const pagination = list.data?.pagination;
+  const params = { search: query || undefined, status, cursor: f.cursor, limit: f.pageSize } as const;
+  const list = useQuery({ queryKey: ['staff', 'lists', kind, 'page', params], queryFn: async ({ signal }) => cursorPageOf(await api.list(params, signal), (r) => r), placeholderData: keepPreviousData });
   // Every list of this kind (this screen's pages and the pickers) is asked again after a change
   const refresh = useCallback(() => void qc.invalidateQueries({ queryKey: ['staff', 'lists', kind] }), [qc, kind]);
 
@@ -204,17 +204,9 @@ function StaffListScreen({ kind }: { kind: StaffListKind }) {
 
   useKeys(words.title, [
     ...(canManage ? [{ id: 'create' as const, run: () => void create() }] : []),
-    {
-      id: 'pageMove',
-      run: (e) => {
-        if ((e.key === 'PageDown' || e.key === ']') && pagination?.hasNextPage) setPage((p) => p + 1);
-        else if ((e.key === 'PageUp' || e.key === '[') && pagination?.hasPrevPage) setPage((p) => p - 1);
-        else return false;
-      },
-    },
   ]);
 
-  const rows = list.data?.items;
+  const rows = list.data?.rows;
   const filtered = !!(query || f.values.status);
   const Icon = kind === 'designations' ? BadgeCheck : LogOut;
 
@@ -238,10 +230,7 @@ function StaffListScreen({ kind }: { kind: StaffListKind }) {
         className="mb-3"
         search={{
           value: f.values.q,
-          onChange: (v) => {
-            f.set('q', v.slice(0, 100));
-            setPage(1);
-          },
+          onChange: (v) => f.set('q', v.slice(0, 100)),
           placeholder: 'Name',
           label: `Search the ${words.many}`,
         }}
@@ -254,16 +243,10 @@ function StaffListScreen({ kind }: { kind: StaffListKind }) {
             { value: 'inactive', label: 'Deactivated' },
             { value: 'all', label: 'All' },
           ],
-          onChange: (v) => {
-            f.set('status', v as 'inactive' | 'all' | '');
-            setPage(1);
-          },
+          onChange: (v) => f.set('status', v as 'inactive' | 'all' | ''),
         }}
-        count={{ total: pagination ? pagination.totalItems : null, capped: pagination?.totalCapped, noun: [words.one, words.many] }}
-        onClear={() => {
-          f.clear();
-          setPage(1);
-        }}
+        count={{ ...f.count(list.data), noun: [words.one, words.many] }}
+        onClear={f.clear}
         keysName={words.title}
       />
       <ResultsRegion aria-busy={list.isFetching || undefined}>
@@ -315,21 +298,7 @@ function StaffListScreen({ kind }: { kind: StaffListKind }) {
             </Table>
           </TableScroll>
         ) : null}
-        {pagination && pagination.totalPages > 1 && (
-          <div className="mt-3 flex items-center justify-between text-sm text-slate-600">
-            <span>
-              Page {pagination.page} of {pagination.totalPages}
-            </span>
-            <div className="flex gap-2">
-              <Button variant="secondary" size="sm" offline="ok" disabled={!pagination.hasPrevPage} onClick={() => setPage((p) => p - 1)}>
-                Previous <kbd className="kbd ml-1">PgUp</kbd>
-              </Button>
-              <Button variant="secondary" size="sm" offline="ok" disabled={!pagination.hasNextPage} onClick={() => setPage((p) => p + 1)}>
-                Next <kbd className="kbd ml-1">PgDn</kbd>
-              </Button>
-            </div>
-          </div>
-        )}
+        {list.data && (list.data.rows.length > 0 || !!f.cursor) && <Pagination {...f.bar(list.data, list.isFetching)} noun={words.many} />}
       </ResultsRegion>
     </>
   );

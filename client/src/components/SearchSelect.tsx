@@ -77,8 +77,8 @@ export interface SearchSelectProps {
 export const filterOptions = <T extends SelectOption>(options: readonly T[], text: string): readonly T[] => (text.trim() ? options.filter((o) => tokenMatch(text, o.label, o.hint)) : options);
 
 /** Server search's footer: "Showing 50 of 1,240: type to narrow" when the server holds more matches than it sent. */
-export const moreMatches = (shown: number, total: number | undefined, capped = false) =>
-  total !== undefined && (total > shown || capped) ? `Showing ${shown.toLocaleString('en-IN')} of ${total.toLocaleString('en-IN')}${capped ? '+' : ''}: type to narrow` : undefined;
+export const moreMatches = (shown: number, total: number | null | undefined, capped = false) =>
+  typeof total === 'number' && (total > shown || capped) ? `Showing ${shown.toLocaleString('en-IN')} of ${total.toLocaleString('en-IN')}${capped ? '+' : ''}: type to narrow` : undefined;
 
 const POPOVER_AUTO = { popover: 'auto' } as Record<string, string>;
 const coarse = () => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;

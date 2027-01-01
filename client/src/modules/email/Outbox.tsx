@@ -195,8 +195,8 @@ function Messages({ base, counts, all, allCapped }: { base: string; counts: Reco
   // 50 custom ones were offered); a chosen key named by any answer seen, else by its built-in name or its key
   const mayList = actor.can(DESK_ACCESS.emailTemplates);
   const [templateText, setTemplateText] = useState<string | null>(null);
-  const templateSearch = useEmailTemplates({ q: templateText || undefined }, 1, TEMPLATE_PICKER_PAGE, mayList && templateText !== null);
-  const found = templateSearch.data?.items;
+  const templateSearch = useEmailTemplates({ q: templateText || undefined }, { limit: TEMPLATE_PICKER_PAGE }, mayList && templateText !== null);
+  const found = templateSearch.data?.rows;
   const template = filters.template;
   const templateOptions = useMemo(() => {
     const keys = new Map<string, string>(filterOptions(BUILT_IN_TEMPLATES, templateText ?? '').map((o) => [o.value, o.label]));
@@ -206,7 +206,7 @@ function Messages({ base, counts, all, allCapped }: { base: string; counts: Reco
   const templateNames = useRef(new Map<string, string>());
   for (const t of found ?? []) templateNames.current.set(t.key, t.name);
   const templateName = template ? (templateNames.current.get(template) ?? templateLabel(template)) : null;
-  const templateTotal = templateSearch.data?.pagination.totalItems;
+  const templateTotal = templateSearch.data?.total ?? undefined;
   const moreTemplates = templateTotal !== undefined && templateTotal > (found?.length ?? 0) ? templateTotal : undefined;
 
   const chosenStatus = filters.statuses?.[0];
@@ -334,7 +334,7 @@ export function MessageRows({ rows, onOpen }: { rows: readonly MessageRowView[];
                 <div className="break-words">{m.triggeredByName}</div>
                 <div className="whitespace-nowrap text-slate-500">{formatInstant(m.createdAt)}</div>
               </TD>
-              <TD className="text-slate-600">
+              <TD data-arrow className="text-slate-600">
                 <ChevronRight className="h-4 w-4" aria-hidden="true" />
               </TD>
             </TR>

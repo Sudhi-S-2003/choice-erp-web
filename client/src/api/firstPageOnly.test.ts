@@ -6,7 +6,7 @@ import { setConfigForTests } from '../config';
 import { configureClient } from './client';
 import { searchCustomers } from './masters';
 import { toCustomerView } from './masterViews';
-import { listReceivablesPageFor, readLedgerPeriod } from './receivables';
+import { listReceivablesPage, readLedgerPeriod } from './receivables';
 
 let fetchMock: ReturnType<typeof vi.fn>;
 const JSON_TYPE = { 'Content-Type': 'application/json' };
@@ -84,11 +84,12 @@ describe('customers and dues (Q3)', () => {
   it('a later page has no summary or filtered figures: null, not an error', async () => {
     const summary = { totalOutstanding: 300, customersWithOutstanding: 1, overdueTotal: 100, buckets: [{ key: 'CURRENT', label: 'Not yet due', amount: 200, bills: 2 }] };
     answer({ items: [], pagination: pageMeta(1, 2), summary, filtered: null, nextCursor: 'c2' });
-    const first = await listReceivablesPageFor({ page: 1, limit: 1 });
-    answer({ items: [], pagination: { ...pageMeta(2, 2), totalCapped: false }, summary: null, filtered: null, nextCursor: null });
-    const second = await listReceivablesPageFor({ page: 2, limit: 1 });
-    expect(first.unsupported || first.summary?.totalOutstanding).toBe(300);
-    // The numbered paging keeps page 1's summary on a later page of the same list (api/paging.ts)
-    expect(second.unsupported || second.summary?.totalOutstanding).toBe(300);
+    const first = await listReceivablesPage({ limit: 1 });
+    answer({ items: [], pagination: { limit: 1, totalItems: null }, summary: null, filtered: null, nextCursor: null });
+    const second = await listReceivablesPage({ cursor: 'c2', limit: 1 });
+    expect(first.summary?.totalOutstanding).toBe(300);
+    expect(queryOf(1)).toEqual({ cursor: 'c2', limit: '1' });
+    expect(second.summary).toBeNull();
+    expect(second.filtered).toBeNull();
   });
 });

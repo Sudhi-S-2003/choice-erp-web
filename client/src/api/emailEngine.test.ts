@@ -298,8 +298,8 @@ const CONTENT = {
 
 describe('templates, drafts and versions', () => {
   it('lists with the service filters and reads its rows', async () => {
-    answer({ items: [TEMPLATE], pagination: meta(1) });
-    const page = await listTemplates({ category: 'TRANSACTIONAL', origin: 'SYSTEM', q: ' inv ' }, 1, 25);
+    answer({ items: [TEMPLATE], pagination: meta(1), nextCursor: null });
+    const page = await listTemplates({ category: 'TRANSACTIONAL', origin: 'SYSTEM', q: ' inv ' }, { limit: 25 });
     expect(urlOf().searchParams.get('category')).toBe('TRANSACTIONAL');
     expect(urlOf().searchParams.get('origin')).toBe('SYSTEM');
     expect(urlOf().searchParams.get('q')).toBe('inv');
@@ -313,8 +313,9 @@ describe('templates, drafts and versions', () => {
     answer({
       items: [{ number: 3, state: 'PUBLISHED', live: true, changeNote: 'Shorter subject', contentHash: 'h3', createdBy: 'usr-divya', createdByName: 'Divya R', createdAt: '', publishedBy: 'usr-ravi', publishedByName: 'Ravi K', publishedAt: '2026-11-23T05:00:00.000Z' }],
       pagination: meta(1, 10),
+      nextCursor: null,
     });
-    const page = await listVersions('invoice.copy', 1, 10);
+    const page = await listVersions('invoice.copy', { limit: 10 });
     expect(urlOf().pathname).toBe('/api/email/templates/invoice.copy/versions');
     expect(page.items[0]).toMatchObject({ createdByName: 'Divya R', publishedByName: 'Ravi K' });
   });
@@ -403,8 +404,9 @@ describe('layouts, suppressions, opt-outs and notices', () => {
     answer({
       items: [{ id: 'n1', companyId: 'CTL', noticeNo: 'NTC-0001', title: 'Holiday', body: 'Closed', audience: { kind: 'ALL' }, status: 'FAILED', cursor: 'x', attempts: 5, nextAttemptAt: null, lastErrorCode: 'DB', parkedAt: '2026-11-23T06:00:00.000Z', recipients: 10, queued: 4, skipped: 1, createdBy: 'usr-ravi', createdAt: '2026-11-23T05:00:00.000Z', completedAt: null }],
       pagination: meta(1, 10),
+      nextCursor: null,
     });
-    const page = await listNotices(1, 10);
+    const page = await listNotices({ limit: 10 });
     expect(urlOf(0).searchParams.get('sortOrder')).toBe('desc');
     expect(toNoticeView(page.items[0])).toMatchObject({ parked: true, audience: { kind: 'ALL', types: [], customers: 0 } });
     answer({ matchingCustomerCount: 30, withEmailCount: 25, subject: 'Holiday', preheader: '', body: 'Closed', html: '<html></html>', frameUrl: FRAME, sample: [{ customerId: 'a', name: 'A', hasEmail: false }, { customerId: 'b', name: 'B', hasEmail: true }] });

@@ -38,7 +38,7 @@ describe('expired e-Way Bills on the loading bay', () => {
     expect(expiredOnStops(orders, {}, NOW)).toEqual([]);
   });
 
-  it('reads the new board fields, and leaves them empty from an older service', () => {
+  it('reads the new board fields, and leaves them empty when not said', () => {
     const base = { invoiceNo: 'CW-1', invoicedAt: null, irn: null, ewbNo: '1', ewayBillNeeded: true, ewayStatus: 'ACTIVE' };
     expect(toStopDocuments({ ...base, ewayBillId: 'w1', ewayValidUpto: 'a', ewayExtendableUntil: 'b', ewayExpired: true, invoicedByEarlierAttempt: true })).toMatchObject({ ewayBillId: 'w1', ewayExpired: true, invoicedByEarlierAttempt: true });
     expect(toStopDocuments(base)).toMatchObject({ ewayBillId: null, ewayExpired: null, invoicedByEarlierAttempt: false });

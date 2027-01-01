@@ -1,9 +1,10 @@
 // C1 security app, screen 2: one truck. Every order's lines with item, batch, quantity and unit; security
 // ticks each line as loaded, flags a short or missing line (the order goes back to the godown as a
 // RECHECK), and signs the load off once every order is on the truck with every line ticked.
-import { AlertTriangle, ArrowLeft, Check, CheckCheck, Loader2, RotateCcw, ShieldCheck, Truck, Undo2 } from 'lucide-react';
+import { AlertTriangle, Check, CheckCheck, Loader2, RotateCcw, ShieldCheck, Truck, Undo2 } from 'lucide-react';
 import { useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
+import { BackLink } from '../../components/BackLink';
 import { SyncChip } from '../../components/Offline';
 import { countOf, plural, shortName } from '../../lib/format';
 import { Badge, HeroStat, Button, EmptyState, NumberInput, Segmented, StatusBadge, TextArea, TripBadge, cx } from '../../components/ui';
@@ -53,6 +54,44 @@ interface Flag {
   reason: string;
 }
 
+/** What is wrong with one line. It keeps what is typed to itself, so a full truck's list is not drawn again at each letter. */
+function FlagForm({ line, sending, onCancel, onSend }: { line: OrderLineView; sending: boolean; onCancel: () => void; onSend: (flag: Flag) => void }) {
+  const [issue, setIssue] = useState<Flag['issue']>('SHORT');
+  const [found, setFound] = useState('');
+  const [reason, setReason] = useState('');
+  const valid = reason.trim().length > 0 && (issue === 'MISSING' || (found !== '' && Number(found) >= 0 && Number(found) < line.requestedQty));
+  return (
+    <div className="mt-2 space-y-2 rounded-xl bg-rose-50 p-3">
+      <Segmented
+        value={issue}
+        onChange={setIssue}
+        options={[
+          { value: 'SHORT', label: 'Short' },
+          { value: 'MISSING', label: 'Missing' },
+        ]}
+      />
+      {issue === 'SHORT' && (
+        <label className="block">
+          <span className="label text-rose-700">How many are on the truck?</span>
+          <NumberInput large inputMode="decimal" min={0} className="text-right text-lg font-bold" value={found} onChange={(e) => setFound(e.target.value)} placeholder={`less than ${line.requestedQty}`} />
+        </label>
+      )}
+      <label className="block">
+        <span className="label text-rose-700">Reason for the godown</span>
+        <TextArea large minRows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Only 18 cartons came out of the godown" />
+      </label>
+      <div className="grid grid-cols-2 gap-2">
+        <Button size="lg" variant="secondary" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button size="lg" variant="danger" disabled={!valid} busy={sending} busyLabel="Sending…" onClick={() => onSend({ lineId: line.id, issue, found, reason })}>
+          <AlertTriangle className="h-4 w-4" /> Send to recheck
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export default function LoadCheck() {
   const { id } = useParams();
   const tripQ = useTrip(id);
@@ -60,7 +99,9 @@ export default function LoadCheck() {
   const problem = readProblem(tripQ);
   const actor = useActor();
   const navigate = useNavigate();
-  const [flag, setFlag] = useState<Flag | null>(null);
+  // The line whose flag is being written
+  const [flagged, setFlagged] = useState<string | null>(null);
+  const closeFlag = () => setFlagged(null);
   // Which button's write is on its way ("all:<order>", "tick:<line>", …): that one turns, the others only wait
   const [working, setWorking] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -90,14 +131,10 @@ export default function LoadCheck() {
     return (
       <div>
         <MobileHeader
-          subtitle={
-            <Link to="/security/trips" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
-              <ArrowLeft className="h-3.5 w-3.5" /> Trucks
-            </Link>
-          }
+          subtitle={<BackLink to="/security/trips">Trucks</BackLink>}
           title="Load check"
         />
-        <MobileSheet>
+        <MobileSheet wide>
           {problem === 'loading' ? (
             <PhoneSheetSkeleton lines={4} label="Loading the truck's checklist…" />
           ) : problem === 'offline' || problem === 'failed' ? (
@@ -169,32 +206,28 @@ export default function LoadCheck() {
     recheck.mutate({ orderId: o.id, reason }, { onSuccess: () => toast.warning(`${o.orderNo} sent back to the godown for a recheck.`) });
   };
 
-  const flagValid = (l: OrderLineView, f: Flag) => f.reason.trim().length > 0 && (f.issue === 'MISSING' || (f.found !== '' && Number(f.found) >= 0 && Number(f.found) < l.requestedQty));
 
   return (
     <div className={cx((checkable || signOffQueued) && 'pb-16')}>
       <MobileHeader
-        subtitle={
-          <Link to="/security/trips" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
-            <ArrowLeft className="h-3.5 w-3.5" /> Trucks · {trip.tripNumber}
-          </Link>
-        }
+        subtitle={<BackLink to="/security/trips">Trucks · {trip.tripNumber}</BackLink>}
         title={trip.vehicle.regNumber}
         right={
           <HeroStat label="loaded" value={<>{p.ticked}/{p.lines}</>} />
         }
       />
-      <MobileSheet>
+      <MobileSheet wide>
         <div className="space-y-3">
           <section className="card tint-trip p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start justify-between gap-2">
               <div className="min-w-0 text-sm">
                 <div className="font-semibold text-slate-900">{trip.vehicle.model}</div>
-                <div className="text-xs text-slate-600">
-                  Driver {shortName(trip.driver.fullName)} · {trip.routeName}
-                </div>
+                <div className="text-slate-600">Driver {shortName(trip.driver.fullName)}</div>
+                <div className="break-words text-slate-600">{trip.routeName}</div>
               </div>
-              <TripBadge status={trip.status} />
+              <span className="shrink-0">
+                <TripBadge status={trip.status} />
+              </span>
             </div>
             <div className="mt-3 h-2 overflow-hidden rounded-full bg-white ring-1 ring-inset ring-black/5">
               <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${p.lines ? (p.ticked / p.lines) * 100 : 0}%` }} />
@@ -220,20 +253,18 @@ export default function LoadCheck() {
             const allTicked = o.items.every(isLoaded);
             return (
               <section key={o.id} className={cx('card overflow-hidden', note ? 'border-alert-200 ring-1 ring-rose-200' : 'border-order-200')}>
-                <header className={cx('flex flex-wrap items-start justify-between gap-2 border-b px-4 py-3', note ? 'border-alert-200 bg-alert-50' : 'border-order-200 bg-order-50')}>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">{o.tripStopPriority}</span>
-                      <span className="font-mono text-sm font-semibold text-slate-600">{o.orderNo}</span>
-                      <StatusBadge status={o.status} />
-                      <SyncChip refKey={`order:${o.id}`} />
-                    </div>
-                    <div className="mt-0.5 break-words text-base font-semibold text-slate-900">{o.customer.name}</div>
+                <header className={cx('flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b px-4 py-3', note ? 'border-alert-200 bg-alert-50' : 'border-order-200 bg-order-50')}>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">{o.tripStopPriority}</span>
+                    <span className="font-mono text-sm font-semibold text-slate-600">{o.orderNo}</span>
+                    <StatusBadge status={o.status} />
+                    <SyncChip refKey={`order:${o.id}`} />
                   </div>
                   {checkable && o.status === 'LOADING' && onTruck && (
                     <Button
                       size="lg"
                       variant="secondary"
+                      className="shrink-0"
                       disabled={allTicked}
                       busy={mark.isPending && working === `all:${o.id}`}
                       busyLabel="Ticking…"
@@ -242,6 +273,8 @@ export default function LoadCheck() {
                       <CheckCheck className="h-4 w-4" /> Tick all
                     </Button>
                   )}
+                  {/* Under both, so a long name has the whole width of a small phone */}
+                  <div className="w-full break-words text-base font-semibold text-slate-900">{o.customer.name}</div>
                 </header>
                 {note && (
                   <div className="flex items-start gap-2 bg-rose-50 px-4 py-2.5 text-sm text-rose-800">
@@ -250,7 +283,6 @@ export default function LoadCheck() {
                 )}
                 <ul className="divide-y divide-slate-100">
                   {o.items.map((l) => {
-                    const f = flag?.lineId === l.id ? flag : null;
                     const canTick = checkable && o.status === 'LOADING' && onTruck;
                     const loaded = isLoaded(l);
                     const ticking = mark.isPending && working === `tick:${l.id}`;
@@ -293,62 +325,33 @@ export default function LoadCheck() {
                               <SyncChip refKey={`line:${l.id}`} />
                             </div>
                           </div>
-                          {onTruck && checkable && !f && (
+                          {onTruck && checkable && flagged !== l.id && (
                             <button
                               type="button"
                               className="min-h-[48px] shrink-0 rounded-lg px-2 text-xs font-semibold text-rose-700 active:bg-rose-50"
-                              onClick={() => setFlag({ lineId: l.id, issue: 'SHORT', found: '', reason: '' })}
+                              onClick={() => setFlagged(l.id)}
                             >
                               Flag
                             </button>
                           )}
                         </div>
-                        {f && (
-                          <div className="mt-2 space-y-2 rounded-xl bg-rose-50 p-3">
-                            <Segmented
-                              value={f.issue}
-                              onChange={(v) => setFlag({ ...f, issue: v })}
-                              options={[
-                                { value: 'SHORT', label: 'Short' },
-                                { value: 'MISSING', label: 'Missing' },
-                              ]}
-                            />
-                            {f.issue === 'SHORT' && (
-                              <label className="block">
-                                <span className="label text-rose-700">How many are on the truck?</span>
-                                <NumberInput large inputMode="decimal" min={0} className="text-right text-lg font-bold" value={f.found} onChange={(e) => setFlag({ ...f, found: e.target.value })} placeholder={`less than ${l.requestedQty}`} />
-                              </label>
-                            )}
-                            <label className="block">
-                              <span className="label text-rose-700">Reason for the godown</span>
-                              <TextArea large minRows={2} value={f.reason} onChange={(e) => setFlag({ ...f, reason: e.target.value })} placeholder="Only 18 cartons came out of the godown" />
-                            </label>
-                            <div className="grid grid-cols-2 gap-2">
-                              <Button size="lg" variant="secondary" onClick={() => setFlag(null)}>
-                                Cancel
-                              </Button>
-                              <Button
-                                size="lg"
-                                variant="danger"
-                                disabled={!flagValid(l, f)}
-                                busy={sendFlag.isPending}
-                                busyLabel="Sending…"
-                                onClick={() =>
-                                  sendFlag.mutate(
-                                    { orderId: o.id, flag: f },
-                                    {
-                                      onSuccess: () => {
-                                        setFlag(null);
-                                        toast.warning(`${o.orderNo} sent back to the godown for a recheck.`);
-                                      },
-                                    },
-                                  )
-                                }
-                              >
-                                <AlertTriangle className="h-4 w-4" /> Send to recheck
-                              </Button>
-                            </div>
-                          </div>
+                        {flagged === l.id && (
+                          <FlagForm
+                            line={l}
+                            sending={sendFlag.isPending}
+                            onCancel={closeFlag}
+                            onSend={(f) =>
+                              sendFlag.mutate(
+                                { orderId: o.id, flag: f },
+                                {
+                                  onSuccess: () => {
+                                    setFlagged(null);
+                                    toast.warning(`${o.orderNo} sent back to the godown for a recheck.`);
+                                  },
+                                },
+                              )
+                            }
+                          />
                         )}
                       </li>
                     );
@@ -397,7 +400,7 @@ export default function LoadCheck() {
       )}
       {checkable && (
         <div data-action-bar className="fixed inset-x-0 bottom-[calc(60px+env(safe-area-inset-bottom,0px))] z-20 border-t border-slate-200/80 bg-white/90 p-3 backdrop-blur">
-          <div className="mx-auto max-w-md">
+          <div className="mx-auto max-w-3xl">
             <Button
               size="xl"
               variant="success"

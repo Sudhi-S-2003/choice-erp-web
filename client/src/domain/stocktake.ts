@@ -33,9 +33,10 @@ export interface CountSheet {
   countedLines: number;
   /** One page of the sheet, in its order; `id` is the batch. */
   lines: { id: string; lineNo: number; batchNumber: string; lot?: number | null; expiryDate: string; binCode: string | null; itemName: string; sku: string; uom: string; precision: number; countedQty: number | null }[];
-  /** The lines of the page's filter. */
-  total: number;
+  /** The lines of the page's filter, counted with the first page; null on a later one. */
+  total: number | null;
   capped: boolean;
+  nextCursor: string | null;
 }
 
 /** A count line with its batch and item, and the variance's value at cost. */
@@ -100,9 +101,3 @@ export interface CountOpen {
   counted: number;
 }
 
-/** Godown app: counts due (with a badge) and counts in progress. */
-export interface GodownCounts {
-  due: CountDue[];
-  open: CountOpen[];
-  count: number;
-}

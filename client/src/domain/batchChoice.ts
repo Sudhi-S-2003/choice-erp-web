@@ -39,11 +39,10 @@ export const dayWords = (n: number) => countOf(n, 'day');
 /** The customer's minimum in words: "No minimum" or "At least 30 days left". */
 export const minShelfLifeWords = (min: number | null | undefined) => (!min || min <= 0 ? 'No minimum' : `At least ${dayWords(min)} left`);
 
-/** Days left in words: "Expired", "Last day to sell (expires tomorrow)", "12 days left". */
+/** A batch's days in words: "12 days left", "Last day: expires tomorrow", "Expired 2 days ago" (expired from its expiry day). */
 export function daysLeftWords(daysLeft: number): string {
-  if (daysLeft <= 0) return 'Expired';
-  if (daysLeft === 1) return 'Last day to sell (expires tomorrow)';
-  return `${dayWords(daysLeft)} left`;
+  if (daysLeft <= 0) return daysLeft === 0 ? 'Expired today' : `Expired ${dayWords(-daysLeft)} ago`;
+  return daysLeft === 1 ? 'Last day: expires tomorrow' : `${dayWords(daysLeft)} left`;
 }
 
 // ---------------------------------------------------------------- the batch picker on an order line

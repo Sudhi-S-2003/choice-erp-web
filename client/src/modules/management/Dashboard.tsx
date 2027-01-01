@@ -234,13 +234,13 @@ export default function Dashboard() {
             icon={<Percent className="h-5 w-5" />}
             accent="emerald"
             label="Gross margin MTD"
-            value={
+            value={pct(k.marginMtd.pct)}
+            sub={
               <>
-                {pct(k.marginMtd.pct)}
+                {`${formatINR(k.marginMtd.margin)} on ${formatINR(k.marginMtd.revenue)} taxable${k.marginToday ? ` · today ${pct(k.marginToday.pct)}` : ''}`}
                 <Estimate d={d} />
               </>
             }
-            sub={`${formatINR(k.marginMtd.margin)} on ${formatINR(k.marginMtd.revenue)} taxable${k.marginToday ? ` · today ${pct(k.marginToday.pct)}` : ''}`}
             onClick={orders({ from: monthStart })}
           />
         )}
@@ -288,7 +288,7 @@ export default function Dashboard() {
                 </>
               ),
             }))}
-            xLabel={(date, i) => (i % 2 === 1 || i === 13 ? formatBusinessDate(date, 'dayMonth') : '')}
+            xLabel={(date) => formatBusinessDate(date, 'dayMonth')}
             onSelect={may(DESK_ACCESS.ordersView) ? (date) => orders({ from: date, to: date })?.() : undefined}
           />
           <p className="mt-1 text-xs text-slate-400">Invoiced value incl. GST by day; Sundays are closed. Hover a day for the split{may(DESK_ACCESS.ordersView) ? ', click it for the invoices' : ''}.</p>
@@ -698,7 +698,7 @@ export default function Dashboard() {
         </div>
       </Card>
 
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+      <div className="grid grid-cols-1 gap-5 2xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
         <Card missing={off('fleet') && off('custody') ? off('fleet') : null} title="Fleet today" action={<DrillLink onClick={go(DESK_ACCESS.tripsView, '/billing/dispatch')}>Dispatch</DrillLink>}>
           <div className="grid grid-cols-1 gap-2 text-center min-[400px]:grid-cols-2 sm:grid-cols-4">
             {[
@@ -951,7 +951,7 @@ function MarginCard({
 function StaffTable({ head, rows, onRow }: { head: string[]; rows: { id: string; name: string; cells: ReactNode[]; sub?: string }[]; onRow?: (id: string) => void }) {
   return (
     <TableScroll label="Staff figures">
-      <Table density="compact" className="min-w-[420px]">
+      <Table density="compact">
         <THead>
           {head.map((h, i) => (
             <TH key={h} numeric={i > 0}>

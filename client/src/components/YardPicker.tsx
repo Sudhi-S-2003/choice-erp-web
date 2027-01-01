@@ -1,11 +1,24 @@
 // D: big tap targets to choose a yard — "taken from" when a journey starts, "parked at" when it ends.
 import { MapPin } from 'lucide-react';
 import { useYards } from '../hooks/useApi';
-import { cx } from './ui';
+import { cx, Select } from './ui';
+
+/** More yards than this are a list to choose from: as buttons they would push the rest of the form off a phone. */
+const BUTTONS = 6;
 
 /** The yards as buttons, one chosen (`aria-pressed`). `label` names the group for a screen reader: its visible label. */
 export function YardPicker({ value, onChange, recordedId, label }: { value: string; onChange: (id: string) => void; recordedId?: string | null; label: string }) {
   const { data: yards = [] } = useYards();
+  if (yards.length > BUTTONS)
+    return (
+      <Select
+        large
+        ariaLabel={label}
+        value={value}
+        onChange={onChange}
+        options={[{ value: '', label: 'Choose the yard…' }, ...yards.map((y) => ({ value: y.id, label: recordedId === y.id ? `${y.name} (on record)` : y.name }))]}
+      />
+    );
   return (
     <div role="group" aria-label={label} className="grid grid-cols-2 gap-2">
       {yards.map((y) => (

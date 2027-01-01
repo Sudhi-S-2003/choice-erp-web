@@ -16,6 +16,8 @@ export const MeSchema = z.object({
   roles: z.array(RoleRef),
   permissions: z.array(z.string()),
   companies: z.array(z.string()),
+  /** Their godowns, book by book (0.5.0): every one, or a list of ids. */
+  godowns: z.record(z.union([z.literal('ALL'), z.array(z.string())])),
   // P9 (choice-doc plans/DATES-AND-TIME.md section 12): the company's IANA business zone, which decides the day, and the
   // person's display zone (the business zone when they have not chosen one), which decides how times are shown
   businessTimeZone: z.string(),

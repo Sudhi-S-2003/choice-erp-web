@@ -571,7 +571,7 @@ function ReportTable({
           follow the window. Every column has its width (reportColumns.ts), so another range never reshuffles them; a
           header that does not fit its column wraps rather than running into the next one. */}
       <TableScroll label="Report rows" className="card" scrollRef={box}>
-        <Table className="min-w-[960px]" widths={columns.map(reportColumnWidth)}>
+        <Table widths={columns.map(reportColumnWidth)}>
           <THead>
             {columns.map((c) => (
               <TH key={c.key} align={numeric(c.kind) ? 'right' : undefined} {...(sorts.includes(c.key) && { sort: sortOf(c.key), onSort: () => onSort(c.key) })}>
@@ -588,7 +588,7 @@ function ReportTable({
                     const v = r[c.key];
                     const content = c.key === 'expiryState' ? <Badge tone={expiryTone(v)}>{String(v)}</Badge> : cell(c.kind, v, r);
                     return (
-                      <TD key={c.key} numeric={numeric(c.kind)} className={reportCellLayout(c)}>
+                      <TD key={c.key} data-blank={v == null || v === '' ? '' : undefined} numeric={numeric(c.kind)} className={reportCellLayout(c)}>
                         {go && v ? (
                           <button type="button" onClick={go} className="cursor-pointer text-left font-medium text-brand-700 hover:underline">
                             {content}

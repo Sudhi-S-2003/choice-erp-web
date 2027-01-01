@@ -9,33 +9,9 @@
 // the company profiles need admin:settings:view or manage; the numbering series need admin:numbering:manage (the
 // supervisor only, not billing and not the MD). Callers check before they ask (hooks/useApi.ts).
 import { z } from 'zod';
-import { request, type Query } from './client';
+import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema, totalOf } from './paging';
-
-/** The most a list returns per page: these services refuse `limit` above 100. */
-export const MASTER_PAGE_SIZE = 100;
-/** A directory is read whole for the pickers, page by page, up to this many pages (5,000 rows). */
-const MAX_PAGES = 50;
-
-// Customer, inventory and compliance services page as `currentPage`, not auth-staff-service's `page`.
-const ServicePaginationSchema = PageMetaSchema;
-
-type ServicePagination = z.infer<typeof ServicePaginationSchema>;
-
-/**
- * Every page of a list, in order. Stops at the last page, or at MAX_PAGES so a runaway list cannot hang a screen. Each
- * caller passes its own concrete page schema: request() types its answer from the schema, which a generic one would blur.
- */
-async function allPages<T>(fetchPage: (query: Query) => Promise<{ items: T[]; pagination: ServicePagination }>, query: Query): Promise<T[]> {
-  const out: T[] = [];
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    const res = await fetchPage({ ...query, page, limit: MASTER_PAGE_SIZE });
-    out.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return out;
-}
+import { cursorList, cursorQuery, everyRow, totalOf, type CursorQuery } from './paging';
 
 const text = z.string().nullish();
 
@@ -114,7 +90,7 @@ export const LiveCustomerSchema = z.object({
   creditDays: z.number(),
   /** Null for Days (`creditDays` per bill). */
   creditCycle: CreditCycleSchema.nullable(),
-  /** 0.1.0 (A7): the fewest days of shelf life a batch must have left for this customer, 0 to 365 (0: none). An older service leaves it out. */
+  /** 0.1.0 (A7): the fewest days of shelf life a batch must have left for this customer, 0 to 365 (0: none). */
   minShelfLifeDays: z.number().nullish(),
   /** 0.1.0 (M3): false once deactivated (left out of lists, pickers and new orders, kept for history). */
   active: z.boolean(),
@@ -272,7 +248,7 @@ export const LivePrintedCompanySchema = LiveCompanySchema.pick({
   bankAccount: true,
   bankIfsc: true,
 }).extend({
-  /** An order from several godowns takes an invoice for each (compliance's INVOICE_PER_GODOWN). Absent from an older service: it does not. */
+  /** An order from several godowns takes an invoice for each (compliance's INVOICE_PER_GODOWN). */
   invoicePerGodown: z.boolean().nullish(),
 });
 export type LivePrintedCompany = z.infer<typeof LivePrintedCompanySchema>;
@@ -312,9 +288,9 @@ export type LiveNumbering = z.infer<typeof LiveNumberingSchema>;
 
 // ---------------------------------------------------------------- the calls
 
-const CustomerPageSchema = z.object({ items: z.array(LiveCustomerSchema), pagination: ServicePaginationSchema });
-export const ItemPageSchema = z.object({ items: z.array(LiveItemSchema), pagination: ServicePaginationSchema });
-const GodownPageSchema = z.object({ items: z.array(LiveGodownSchema), pagination: ServicePaginationSchema });
+const CustomerPageSchema = cursorList(LiveCustomerSchema);
+export const ItemPageSchema = cursorList(LiveItemSchema);
+const GodownPageSchema = cursorList(LiveGodownSchema);
 const CompanyListSchema = z.array(LiveCompanySchema);
 
 /** An empty search is no search: the service would match everything anyway, and the URL stays cacheable. */
@@ -325,16 +301,14 @@ export function getCustomer(customerId: string, signal?: AbortSignal): Promise<L
   return request(pathOf(ENDPOINTS.customers.detail, { id: customerId }), { signal, schema: LiveCustomerSchema });
 }
 
-/** GET /inventory/items, one page by name with the server's filters (SearchItemsQueryDto: search, brandId, categoryId, showDormant) and the total. */
-export async function listItemStockPage(q: { page: number; limit: number; search?: string; brandId?: string; categoryId?: string; showDormant?: boolean; godownId?: string; heldIn?: string }, signal?: AbortSignal) {
-  const res = await request(ENDPOINTS.inventory.items, {
+/** GET /inventory/items, one page by name with the server's filters (SearchItemsQueryDto: search, brandId, categoryId, showDormant) and page 1's total. */
+export const listItemStockPage = (q: CursorQuery & { search?: string; brandId?: string; categoryId?: string; showDormant?: boolean; godownId?: string; heldIn?: string }, signal?: AbortSignal) =>
+  request(ENDPOINTS.inventory.items, {
     // godownId (0.1.0, A8): the order line's godown, for each item's earliest expiry there
-    query: { page: q.page, limit: q.limit, search: searchOf(q.search), brandId: q.brandId, categoryId: q.categoryId, showDormant: q.showDormant ?? true, ...(q.godownId ? { godownId: q.godownId } : {}), ...(q.heldIn ? { heldIn: q.heldIn } : {}), sortBy: 'name', sortOrder: 'asc' },
+    query: { ...cursorQuery(q), search: searchOf(q.search), brandId: q.brandId, categoryId: q.categoryId, showDormant: q.showDormant ?? true, ...(q.godownId ? { godownId: q.godownId } : {}), ...(q.heldIn ? { heldIn: q.heldIn } : {}), sortBy: 'name', sortOrder: 'asc' },
     signal,
     schema: ItemPageSchema,
   });
-  return { rows: res.items, ...totalOf(res.pagination) };
-}
 
 // ---------------------------------------------------------------- searchable dropdowns (one page of matches)
 // A dropdown that searches the server asks for one page of matches per term typed (the field waits 250 ms after the last
@@ -353,13 +327,13 @@ export interface PickerPage<T> {
 
 /** GET /customers?search= (customer:read): name, code, phone or GSTIN; the first PICKER_PAGE by name. */
 export async function searchCustomers(query: string, signal?: AbortSignal): Promise<PickerPage<LiveCustomer>> {
-  const res = await request(ENDPOINTS.customers.list, { query: { search: searchOf(query), sortBy: 'name', sortOrder: 'asc', page: 1, limit: PICKER_PAGE }, signal, schema: CustomerPageSchema });
+  const res = await request(ENDPOINTS.customers.list, { query: { search: searchOf(query), sortBy: 'name', sortOrder: 'asc', limit: PICKER_PAGE }, signal, schema: CustomerPageSchema });
   return { rows: res.items, ...totalOf(res.pagination) };
 }
 
 /** GET /inventory/items?search= (inventory:stock_read or order:create): each word in name, SKU, brand, HSN or 3-letter code. */
 export async function searchItems(query: string, signal?: AbortSignal): Promise<PickerPage<LiveItem>> {
-  const res = await request(ENDPOINTS.inventory.items, { query: { search: searchOf(query), showDormant: true, sortBy: 'name', sortOrder: 'asc', page: 1, limit: PICKER_PAGE }, signal, schema: ItemPageSchema });
+  const res = await request(ENDPOINTS.inventory.items, { query: { search: searchOf(query), showDormant: true, sortBy: 'name', sortOrder: 'asc', limit: PICKER_PAGE }, signal, schema: ItemPageSchema });
   return { rows: res.items, ...totalOf(res.pagination) };
 }
 
@@ -368,9 +342,9 @@ export function getItem(itemId: string, signal?: AbortSignal): Promise<LiveItemD
   return request(pathOf(ENDPOINTS.inventory.item, { id: itemId }), { signal, schema: LiveItemDetailSchema });
 }
 
-/** GET /inventory/godowns: this book's godowns, inactive ones too (they keep their history; screens show the active ones). */
-export function listGodowns(signal?: AbortSignal): Promise<LiveGodown[]> {
-  return allPages((q) => request(ENDPOINTS.inventory.godowns, { query: q, signal, schema: GodownPageSchema }), { includeInactive: true });
+/** GET /inventory/godowns: the open book's godowns (or another book's, for the staff screen), inactive ones too (they keep their history; screens show the active ones). */
+export function listGodowns(signal?: AbortSignal, company?: string): Promise<LiveGodown[]> {
+  return everyRow((q) => request(ENDPOINTS.inventory.godowns, { query: { ...q, includeInactive: true }, signal, company, schema: GodownPageSchema }));
 }
 
 /** GET /compliance/companies: every book the caller may work in, whichever book is open. */

@@ -74,8 +74,8 @@ describe('auth: the staff audit log and account security', () => {
     expect(r.nextCursor).toBeNull();
   });
 
-  it('names all 42 actions of the service (36, and the six of the staff groups since 0.2.0 part 3), and an unknown one as it came', () => {
-    expect(STAFF_AUDIT_ACTIONS).toHaveLength(42);
+  it('names all 43 actions of the service (36, the six of the staff groups since 0.2.0 part 3, and the godowns of a person since 0.5.0), and an unknown one as it came', () => {
+    expect(STAFF_AUDIT_ACTIONS).toHaveLength(43);
     expect(staffAuditActionLabel('STAFF_GROUP_MEMBERS_ADDED')).toBe('People added to a staff group');
     expect(staffAuditActionLabel('STAFF_LEFT')).toBe('Left the company');
     expect(staffAuditActionLabel('HANDOVER_FORCED')).toBe('Handover forced');
@@ -150,11 +150,11 @@ describe('analytics: the activity catalogue and day-end figures', () => {
   });
 
   it('asks day-end figures with only the filters set', async () => {
-    expect(snapshotQuery({ reportType: '', from: '', to: '2026-11-25' }, 1, 10)).toEqual({ page: 1, limit: 10, reportType: undefined, from: undefined, to: '2026-11-25' });
+    expect(snapshotQuery({ reportType: '', from: '', to: '2026-11-25' }, { limit: 10 })).toEqual({ limit: 10, reportType: undefined, from: undefined, to: '2026-11-25' });
     stub(answer(page([{ id: 's1', snapshotDate: '2026-11-25', reportType: 'KPIS', salesBasis: 'NET', payload: {}, asOf: '2026-11-25T18:00:00.000Z' }])));
-    const r = await listSnapshots({ reportType: 'KPIS' }, 1, 10);
+    const r = await listSnapshots({ reportType: 'KPIS' }, { limit: 10 });
     expect(sent()).toMatchObject({ path: '/analytics/snapshots', query: { reportType: 'KPIS' } });
-    expect(r.rows[0].salesBasis).toBe('NET');
+    expect(r.items[0].salesBasis).toBe('NET');
   });
 
   it('shows a day’s figures by type; a figure the row lacks is left out, never zero', () => {
@@ -230,7 +230,7 @@ describe('inventory: the discrepancy log and the code lookup', () => {
 describe('logistics: a vehicle’s history and the stop order', () => {
   it('asks the history with its kind and dates', async () => {
     stub(answer(page([{ id: 'h1', eventType: 'RELOCATED', tripId: null, tripNumber: null, fromYard: 'North', toYard: 'South', odometer: 120400, reason: 'Parking', byUserId: 'u1', at: '2026-11-26T05:00:00.000Z' }])));
-    await listVehicleHistory('veh-1', { eventType: 'RELOCATED', from: '2026-11-01' }, { page: 1, limit: 10 });
+    await listVehicleHistory('veh-1', { eventType: 'RELOCATED', from: '2026-11-01' }, { limit: 10 });
     expect(sent()).toMatchObject({ path: '/fleet/vehicles/veh-1/history', query: { eventType: 'RELOCATED', from: '2026-11-01', sortOrder: 'desc' } });
   });
 

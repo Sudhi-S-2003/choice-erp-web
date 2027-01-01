@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient, type QueryKey, type UseQueryResult } from '@tanstack/react-query';
 import { searchCustomers, searchItems } from '../api/masters';
 import { isApiError } from '../api/errors';
-import { pollWhile, retryRead, type Poll } from './readPolicy';
+import { pollWhile, retryRead, WAITING_WORK, type Poll } from './readPolicy';
 import { useReadMeta } from './readScope';
 import { useCallback, useMemo, useRef } from 'react';
 import {
@@ -27,7 +27,7 @@ import { pickTaskToOrderView, toCountSheet, toReturnView, toTransferVehicle, toY
 import type { ApiBill, ApiBillCheck, ApiExpectedLine, ApiGrn, ApiPayment, ApiPo, ApiReorderRow, ApiRules, ApiSupplier, ApiUnbilledGrn, BillBody } from '../api/procurement';
 import { toBillCheck, toBillView, toExpectedLine, toGrnView, toPaymentView, toPoView, toReorderSuggestion, toRules, type CompanyRules } from '../api/procurementViews';
 import type { CrewBoardView, CrewOrderLines, DutyHandover, HandoverQuery, MyHandover } from '../api/staff';
-import type { ApiCreditOverride, ApiPriceReview, ApiStockTake, CreditOverridePageQuery } from '../api/approvals';
+import type { ApiPriceReview, ApiStockTake, CreditOverridePageQuery, listCreditOverridePage } from '../api/approvals';
 import type { ApiAllowanceLeft } from '../api/creditAllowances';
 import type { AllSettings, ApiAdminGodown, ApiGstStatus, ApiPriceHistory } from '../api/settings';
 import { toCreditHoldRow, toManageGodowns, toPriceHistory, toPriceReview, toSettings, toStockTake, type CreditHoldRow, type ManageGodownsView, type PriceHistoryView, type PriceReviewView, type StockTakeView } from '../api/adminViews';
@@ -60,7 +60,7 @@ import type { OfficeCashOverview } from '../domain/officeCash';
 import type { BillCheck, BillView } from '../domain/payables';
 import type { BillCostQuestion } from '../domain/costRule';
 import type { GrnView, PoView } from '../domain/purchase';
-import type { CountSheet, GodownCounts } from '../domain/stocktake';
+import type { CountSheet } from '../domain/stocktake';
 import type { VehicleHistory } from '../domain/yards';
 import { toast } from '../store/toast';
 import type { ApiDashboard, ApiReportMeta } from '../api/analytics';
@@ -76,6 +76,8 @@ import type { PriceCheckInput } from '../domain/pricing';
 import type { Company, CompanyCode, Godown, ScanKind, Settings, TallyJobKind, User } from '../types';
 // Stage 9: the supervisor's lists, World Market links, opening balances and item movements
 import type { ApiItemMovements } from '../api/inventory';
+import type { CursorQuery } from '../api/paging';
+import { cursorPageOf, type CursorPageOf } from './useServerList';
 import type { ApiOpeningStatus } from '../api/opening';
 import type { ApiCashLists } from '../api/settings';
 import { hasNumber, isInvoiced } from '../lib/docNo';
@@ -443,6 +445,7 @@ export function useSourced<T, R>(o: Sourced<T, R>): UseQueryResult<T, Error> {
     enabled: asked,
     ...(o.keepPrevious && { placeholderData: (prev: unknown) => prev }),
     staleTime: 30_000,
+    ...(WAITING_WORK.has(String(o.key[0])) && { refetchOnWindowFocus: true }),
     retry: o.noRetry ? false : retryRead,
     networkMode: 'online',
     meta,
@@ -682,7 +685,7 @@ export const useMyCash = (userId: string) =>
     route: 'GET /counter/my-cash',
     key: ['my-cash', userId],
     live: (b, signal) => b.getMyCash(signal),
-    // No directories: the answer names the drivers and collectors itself, and that is all MyDesk (on every desk page)
+    // No directories: the answer names the drivers and collectors itself, and that is all MyDesk (Home), the bell
     // and the run sheet show; it loaded every customer, item and person on each desk page for those names
     adapt: (c) => toMyCash(c),
     enabled: !!userId,
@@ -730,11 +733,11 @@ export interface ReportRequest {
 
 // E: stock-take (the purchase hooks are at the end: Stage 4).
 /** GET /inventory/items/:id/movements (inventory:stock_read): what changed the item's physical stock, one page, newest first. */
-export const useItemMovements = (itemId: string | null, godownId: string | null, page: number, limit: number, range: { from: string; to: string } = { from: '', to: '' }) =>
+export const useItemMovements = (itemId: string | null, godownId: string | null, q: CursorQuery, range: { from: string; to: string } = { from: '', to: '' }) =>
   useSourced<ApiItemMovements, ApiItemMovements>({
     route: 'GET /inventory/items/:id/movements',
-    key: ['item-movements', itemId, godownId, range.from, range.to, page, limit],
-    live: (b, signal) => b.getItemMovements(itemId!, godownId, page, limit, signal, range),
+    key: ['item-movements', itemId, godownId, range.from, range.to, q.cursor ?? '', q.limit],
+    live: (b, signal) => b.getItemMovements(itemId!, godownId, q, signal, range),
     adapt: (m) => m,
     enabled: !!itemId,
     keepPrevious: true,
@@ -743,12 +746,12 @@ export const useItemMovements = (itemId: string | null, godownId: string | null,
 // D: trip overrides, yards, the fleet board and vehicle location history.
 /**
  * GET /dispatch/override-options (dispatch:trip_override): one page of the orders a stop can be added from and one page of
- * the open trips a stop can move to, each list paged on its own (the 19 Nov 2026 update; api/logistics.ts getOverrideOptions).
+ * the open trips a stop can move to, each list by its own cursor.
  */
 export const useOverrideOptions = (q: OverrideOptionsQuery, enabled = true) =>
   useSourced<OverrideOptionsView, ApiOverrideOptions>({
     route: 'GET /dispatch/override-options',
-    key: ['override-options', q.page, q.limit, q.addablePage, q.addableLimit],
+    key: ['override-options', q.cursor ?? '', q.limit, q.addableCursor ?? '', q.addableLimit],
     live: (b, signal) => b.getOverrideOptions(q, signal),
     lookups: true,
     adapt: (o, lookups) => toOverrideOptions(o, lookups),
@@ -929,32 +932,19 @@ export const useReturnInspection = (id: string | undefined) =>
     enabled: !!id,
   });
 
-/** GET /inventory/stocktake/counts-due: schedules due and counts in progress, the person's own. */
-export const useGodownCounts = () =>
-  useSourced<GodownCounts, ApiCountsDue>({
-    route: 'GET /inventory/stocktake/counts-due',
-    key: ['godown-counts'],
-    live: (b, signal) => b.getCountsDue(signal),
-    // A count or schedule names its person; where the answer has no name, the loaded staff record's
-    lookups: ['users'],
-    adapt: (c, lookups) => {
-      const who = (r: { assignedTo: string; assigneeName?: string | null }) => r.assigneeName ?? lookups.users?.get(r.assignedTo)?.fullName ?? 'another person';
-      return { ...c, open: c.open.map((r) => ({ ...r, assigneeName: who(r) })), due: c.due.map((r) => ({ ...r, assigneeName: who(r) })) };
-    },
-  });
-/** How many counts due or open are this person's, for the godown's tab badge: useGodownCounts' read, no names. */
-export const useMyCountsCount = (userId: string) =>
+/** How many counts are due to this person or being counted by them, for the godown's tab badge and the page's header: one row asked for. */
+export const useMyCountsCount = () =>
   useSourced<number, ApiCountsDue>({
     route: 'GET /inventory/stocktake/counts-due',
-    key: ['godown-counts'],
-    live: (b, signal) => b.getCountsDue(signal),
-    adapt: (c) => [...c.due, ...c.open].filter((r) => r.assignedTo === userId).length,
+    key: ['godown-counts', 'count'],
+    live: (b, signal) => b.getCountsDue({ limit: 1 }, signal),
+    adapt: (c) => c.count ?? 0,
   });
 /** One page of a count sheet (blind for the counter). Each line's id is its batch, which the saved parts are keyed by. */
-export const useCountSheet = (id: string | undefined, q: { page: number; limit: number; only?: CountSheetFilter }) =>
+export const useCountSheet = (id: string | undefined, q: CursorQuery & { only?: CountSheetFilter }) =>
   useSourced<CountSheet, ApiCountSheet>({
     route: 'GET /inventory/stocktake/counts/:id',
-    key: ['count-sheet', id, q.only ?? '', q.page, q.limit],
+    key: ['count-sheet', id, q.only ?? '', q.cursor ?? '', q.limit],
     live: (b, signal) => b.getCount(id!, q, signal),
     lookups: ['users'],
     adapt: (s, lookups) => ({ ...toCountSheet(s), assigneeName: s.assigneeName ?? lookups.users?.get(s.assignedTo)?.fullName ?? 'another person' }),
@@ -1037,7 +1027,7 @@ export const useMyInspectionsCount = (userId: string) =>
   useSourced<number, number>({
     route: 'GET /purchase/receiving/inspection-queue',
     key: ['inspection-queue', 'count', userId],
-    live: async (b, signal) => (await b.listInspectionQueuePage({ page: 1, limit: 1, assignedTo: userId }, signal)).pagination.totalItems ?? 0,
+    live: async (b, signal) => (await b.listInspectionQueuePage({ limit: 1, assignedTo: userId }, signal)).pagination.totalItems ?? 0,
     adapt: (n) => n,
     enabled: !!userId,
   });
@@ -1232,11 +1222,11 @@ export const useGstStatus = () =>
  * days and its count (each card reads its order for the lines). The last page stays on screen while the next loads.
  */
 export const useCreditOverridePage = (q: CreditOverridePageQuery) =>
-  useSourced<{ rows: CreditHoldRow[]; total: number; capped: boolean }, { items: ApiCreditOverride[]; total: number; capped: boolean }>({
+  useSourced<CursorPageOf<CreditHoldRow>, Awaited<ReturnType<typeof listCreditOverridePage>>>({
     route: 'GET /orders/credit-overrides',
-    key: ['credit-overrides', q.customerId ?? '', q.from ?? '', q.to ?? '', q.page, q.limit],
+    key: ['credit-overrides', q.customerId ?? '', q.from ?? '', q.to ?? '', q.cursor ?? '', q.limit],
     live: (b, signal) => b.listCreditOverridePage(q, signal),
-    adapt: (r) => ({ rows: r.items.map(toCreditHoldRow), total: r.total, capped: r.capped }),
+    adapt: (r) => cursorPageOf(r, toCreditHoldRow),
     keepPrevious: true,
   });
 

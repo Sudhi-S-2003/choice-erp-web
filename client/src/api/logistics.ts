@@ -17,25 +17,15 @@
 //   (`sourceRequestId`: a replay returns the first result). Start and complete answer a replay with 409 TRIP_INVALID_STATE.
 //   No time from the phone is accepted: a delivery made offline is stamped when it syncs.
 import { z } from 'zod';
-import { request, type Query } from './client';
+import { request } from './client';
 import { ApiError } from './errors';
 import { ENDPOINTS, pathOf } from './endpoints';
 import { InvoicePartsSchema, toOrderInvoices } from './invoiceParts';
-import { PageMetaSchema, pagedGet } from './paging';
+import { CursorMetaSchema, cursorList, cursorQuery, everyRow } from './paging';
 import { invoiceNos, namedInvoices } from '../domain/orderInvoices';
 
 const text = z.string().nullish();
 const byId = (id: string) => ({ id });
-
-async function everyPage<T>(fetchPage: (page: number) => Promise<{ items: T[]; pagination: { hasNextPage: boolean } }>, max = 10): Promise<T[]> {
-  const out: T[] = [];
-  for (let page = 1; page <= max; page++) {
-    const res = await fetchPage(page);
-    out.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return out;
-}
 
 export const TRIP_STATUSES = ['LOADING', 'LOAD_CHECKED', 'STAGED', 'OUT_FOR_DELIVERY', 'TRIP_CLOSED', 'CANCELLED'] as const;
 export type ApiTripStatus = (typeof TRIP_STATUSES)[number];
@@ -59,14 +49,14 @@ const StagingRowSchema = z.object({
   collectable: z.number(),
   wantedBy: text,
   lineCount: z.number(),
-  /** The godowns its lines leave from; null when not known, absent from an older service. */
+  /** The godowns its lines leave from; null when not known, absent on a stop already invoiced. */
   godownCount: z.number().nullish(),
   /** Already put on a loading truck here, before the order service caught up: not to be offered again. */
   assignedTrip: z.object({ id: z.string(), tripNumber: z.string() }).nullish(),
   createdAt: z.string(),
 });
 export type ApiStagingRow = z.infer<typeof StagingRowSchema>;
-const StagingPageSchema = z.object({ items: z.array(StagingRowSchema), pagination: PageMetaSchema });
+const StagingPageSchema = cursorList(StagingRowSchema);
 
 const ActiveRefSchema = z.object({ tripId: z.string(), tripNumber: z.string(), status: z.string() });
 const DispatchFleetSchema = z.object({
@@ -144,8 +134,8 @@ const StopSchema = z.object({
   ewayStatus: text,
   /**
    * 0.2.0 step 5-11b: an issued bill's id (for Extend), its validity, the end of its extend window, and whether it has expired
-   * (EXPIRED, or ACTIVE past its validity); and whether a release of this trip that did not finish invoiced the stop. Absent from
-   * an older service: then nothing is said.
+   * (EXPIRED, or ACTIVE past its validity); and whether a release of this trip that did not finish invoiced the stop. Absent
+   * where the board does not say it.
    */
   ewayBillId: text,
   ewayValidUpto: text,
@@ -238,8 +228,8 @@ const BoardStopSchema = z.object({
   ewayStatus: text,
   /**
    * 0.2.0 step 5-11b: an issued bill's id (for Extend), its validity, the end of its extend window, and whether it has expired
-   * (EXPIRED, or ACTIVE past its validity); and whether a release of this trip that did not finish invoiced the stop. Absent from
-   * an older service: then nothing is said.
+   * (EXPIRED, or ACTIVE past its validity); and whether a release of this trip that did not finish invoiced the stop. Absent
+   * where the board does not say it.
    */
   ewayBillId: text,
   ewayValidUpto: text,
@@ -328,9 +318,9 @@ const ReleasedSchema = z.object({
 
 /** GET /dispatch/staging (dispatch:manifest_assign): urgent first, then the soonest wanted-by. */
 export const getDispatchStaging = (signal?: AbortSignal) =>
-  everyPage((page) => request(ENDPOINTS.dispatch.staging, { query: { page, limit: 100 }, signal, schema: StagingPageSchema }), 5);
+  everyRow((q) => request(ENDPOINTS.dispatch.staging, { query: { ...q }, signal, schema: StagingPageSchema }), 5);
 export const getCounterPickups = (signal?: AbortSignal) =>
-  everyPage((page) => request(ENDPOINTS.dispatch.counterPickups, { query: { page, limit: 100 }, signal, schema: StagingPageSchema }), 5);
+  everyRow((q) => request(ENDPOINTS.dispatch.counterPickups, { query: { ...q }, signal, schema: StagingPageSchema }), 5);
 /** GET /dispatch/fleet: vehicles, drivers and collectors of both books (no query keys accepted). */
 export const getDispatchFleet = (signal?: AbortSignal) => request(ENDPOINTS.fleet.dispatchFleet, { signal, schema: DispatchFleetSchema });
 export const getTrip = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.dispatch.trip, byId(id)), { signal, schema: TripDetailSchema });
@@ -360,60 +350,26 @@ const OverrideTripSchema = z.object({
   driverName: text,
   collectorName: text,
 });
-/**
- * The trips are paged by `page` / `limit` (`pagination`), the orders that can be added by `addablePage` / `addableLimit`
- * (`addablePagination`, the 19 Nov 2026 update). An older service gives no addable paging: then the one list it gives is all there is.
- */
-const OverrideOptionsSchema = z.object({
-  items: z.array(OverrideTripSchema),
-  pagination: PageMetaSchema.optional(),
+/** The trips go on by `cursor`, the orders that can be added by `addableCursor`: two lists in one answer. */
+const OverrideOptionsSchema = cursorList(OverrideTripSchema).extend({
   addable: z.array(StagingRowSchema),
-  addableTotal: z.number().nullish(),
-  // By cursor it says no total and no page; getOverrideOptions gives the numbered envelope again
-  addablePagination: z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]).optional(),
-  addableNextCursor: z.string().nullish(),
+  addablePagination: CursorMetaSchema,
+  addableNextCursor: z.string().nullable(),
 });
-const AddablePageSchema = z.object({ items: z.array(StagingRowSchema), pagination: PageMetaSchema });
 export type ApiOverrideOptions = z.infer<typeof OverrideOptionsSchema>;
 
-/** Which page of each override list to read. */
+/** Which page of each override list to read: its cursor (none for page 1) and its rows, at most 100. */
 export interface OverrideOptionsQuery {
-  page: number;
+  cursor?: string;
   limit: number;
-  addablePage: number;
+  addableCursor?: string;
   addableLimit: number;
 }
 
-/** The query one override-options read sends: both lists paged, at most 100 a page. */
-export const overrideOptionsQuery = (q: OverrideOptionsQuery): Query => ({
-  page: q.page,
-  limit: Math.min(Math.max(1, q.limit), 100),
-  addablePage: q.addablePage,
-  addableLimit: Math.min(Math.max(1, q.addableLimit), 100),
-});
-
-/**
- * GET /dispatch/override-options (dispatch:trip_override): one page of the open trips and one page of the orders a stop can be
- * added from. The trips go on past the numbered pages as every list does (paging.ts); the orders have a page and a cursor of
- * their own (addablePage, addableCursor), so a read for them alone (one trip asked for) is paged here the same way.
- */
-export async function getOverrideOptions(q: OverrideOptionsQuery, signal?: AbortSignal): Promise<ApiOverrideOptions> {
-  const path = ENDPOINTS.dispatch.overrideOptions;
-  const query = overrideOptionsQuery(q);
-  if (q.limit > 1 || q.page > 1) return request(path, { query, signal, schema: OverrideOptionsSchema });
-  let trips: Pick<ApiOverrideOptions, 'items' | 'pagination'> = { items: [] };
-  const page = await pagedGet({
-    company: null,
-    path: `${path} addable`,
-    query: { page: q.addablePage, limit: query.addableLimit },
-    send: async ({ page: addablePage, limit: addableLimit, cursor }) => {
-      const o = await request(path, { query: { limit: 1, addableLimit, ...(cursor ? { addableCursor: cursor } : { addablePage }) }, signal, schema: OverrideOptionsSchema });
-      trips = { items: o.items, pagination: o.pagination };
-      return { items: o.addable, pagination: o.addablePagination ?? { totalItems: o.addableTotal ?? o.addable.length }, nextCursor: o.addableNextCursor ?? null };
-    },
-  });
-  const addable = AddablePageSchema.parse(page);
-  return { ...trips, addable: addable.items, addablePagination: addable.pagination };
+/** GET /dispatch/override-options (dispatch:trip_override): one page of the open trips and one page of the orders a stop can be added from. */
+export function getOverrideOptions(q: OverrideOptionsQuery, signal?: AbortSignal): Promise<ApiOverrideOptions> {
+  const addable = cursorQuery({ cursor: q.addableCursor, limit: q.addableLimit });
+  return request(ENDPOINTS.dispatch.overrideOptions, { query: { ...cursorQuery(q), addableCursor: addable.cursor, addableLimit: addable.limit }, signal, schema: OverrideOptionsSchema });
 }
 
 // 0.2.0 piece 13a: ewayBillTallyAlter is REQUESTED when the e-Way Bill's Part B moved and the sale in Tally waits for its change
@@ -442,20 +398,18 @@ export const moveStop = (orderId: string, toTripId: string, reason: string) =>
   request(pathOf(ENDPOINTS.dispatch.moveStop, byId(orderId)), { body: { toTripId, reason: reason.trim() }, schema: StopMovedSchema });
 
 /**
- * POST /dispatch/orders/:id/remove-stop: an undelivered stop back to the depot, keeping its invoice. The 19 Nov 2026 update answers
- * the order and invoice numbers too (optional: an older service gives only the status).
+ * POST /dispatch/orders/:id/remove-stop: an undelivered stop back to the depot, keeping its invoice. Answers the order and invoice numbers too.
  */
-export const RemoveStopResultSchema = z.object({ orderId: z.string(), status: z.string(), orderNo: z.string().optional(), invoiceNo: text, invoices: InvoicePartsSchema, message: z.string().optional() });
+export const RemoveStopResultSchema = z.object({ orderId: z.string(), status: z.string(), orderNo: z.string(), invoiceNo: text, invoices: InvoicePartsSchema, message: z.string().optional() });
 export type ApiRemoveStopResult = z.infer<typeof RemoveStopResultSchema>;
 export const removeStop = (orderId: string, reason: string) =>
   request(pathOf(ENDPOINTS.dispatch.removeStop, byId(orderId)), { body: { reason: reason.trim() }, schema: RemoveStopResultSchema });
 
-/** The remove-stop success message: the order and its invoice (or each of its invoices) by number when known, else `fallback`'s. */
-export function stopRemovedMessage(r: Pick<ApiRemoveStopResult, 'orderNo' | 'invoiceNo' | 'invoices'>, fallback: { orderNo: string; tripNumber: string }): string {
-  const orderNo = r.orderNo || fallback.orderNo;
+/** The remove-stop success message: the order and its invoice (or each of its invoices) by number. */
+export function stopRemovedMessage(r: Pick<ApiRemoveStopResult, 'orderNo' | 'invoiceNo' | 'invoices'>, tripNumber: string): string {
   const kept = { invoiceNo: r.invoiceNo, ...toOrderInvoices(r.invoices) };
   const invoice = invoiceNos(kept) ? ` with ${namedInvoices(kept)}` : '';
-  return `${orderNo} taken off ${fallback.tripNumber}: it returns to the depot${invoice}.`;
+  return `${r.orderNo} taken off ${tripNumber}: it returns to the depot${invoice}.`;
 }
 
 // ---------------------------------------------------------------- the security gate
@@ -544,7 +498,7 @@ export const BoardVehicleSchema = z.object({
 export type ApiBoardVehicle = z.infer<typeof BoardVehicleSchema>;
 const FleetBoardSchema = z.object({
   items: z.array(BoardVehicleSchema),
-  pagination: PageMetaSchema,
+  pagination: CursorMetaSchema,
   yards: z.array(z.object({ id: z.string(), name: z.string(), vehicles: z.array(BoardVehicleSchema) })),
   onRoad: z.array(BoardVehicleSchema),
   unplaced: z.array(BoardVehicleSchema),
@@ -570,7 +524,7 @@ const LocationRowSchema = z.object({
   note: text,
 });
 export type ApiLocationRow = z.infer<typeof LocationRowSchema>;
-const LocationsPageSchema = z.object({ vehicle: BoardVehicleSchema, items: z.array(LocationRowSchema), pagination: PageMetaSchema });
+const LocationsPageSchema = cursorList(LocationRowSchema).extend({ vehicle: BoardVehicleSchema });
 
 /** GET /fleet/board: every vehicle (the yards, the road and the unplaced always cover the whole fleet). */
 export const getFleetBoard = (signal?: AbortSignal) => request(ENDPOINTS.fleet.board, { query: { limit: 100 }, signal, schema: FleetBoardSchema });
@@ -579,15 +533,13 @@ export const getFleetBoard = (signal?: AbortSignal) => request(ENDPOINTS.fleet.b
 export async function getVehicleLocations(vehicleId: string, signal?: AbortSignal, range: { from?: string; to?: string } = {}): Promise<{ vehicle: ApiBoardVehicle; rows: ApiLocationRow[] }> {
   const path = pathOf(ENDPOINTS.fleet.vehicleLocations, byId(vehicleId));
   const dates = { from: range.from || undefined, to: range.to || undefined };
-  const first = await request(path, { query: { page: 1, limit: 100, ...dates }, signal, schema: LocationsPageSchema });
-  const rows = [...first.items];
-  let more = first.pagination.hasNextPage;
-  for (let page = 2; more && page <= 5; page++) {
-    const res = await request(path, { query: { page, limit: 100, ...dates }, signal, schema: LocationsPageSchema });
-    rows.push(...res.items);
-    more = res.pagination.hasNextPage;
-  }
-  return { vehicle: first.vehicle, rows };
+  let vehicle: ApiBoardVehicle | undefined;
+  const rows = await everyRow(async (q) => {
+    const page = await request(path, { query: { ...q, ...dates }, signal, schema: LocationsPageSchema });
+    vehicle = page.vehicle;
+    return page;
+  }, 5);
+  return { vehicle: vehicle!, rows };
 }
 /** logistics:yard_manage: corrects the yard on record (an active parking yard). */
 export const setVehicleYard = (vehicleId: string, yardId: string, reason: string) =>

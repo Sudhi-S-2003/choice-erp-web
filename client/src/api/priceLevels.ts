@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { CursorMetaSchema } from './paging';
 
 const text = z.string().nullish();
 
@@ -28,10 +28,10 @@ const LevelSchema = z.object({
   deactivateReason: text,
 });
 export type ApiPriceLevel = z.infer<typeof LevelSchema>;
-const LevelPageSchema = z.object({ items: z.array(LevelSchema), pagination: PageMetaSchema });
+const LevelPageSchema = z.object({ items: z.array(LevelSchema), pagination: CursorMetaSchema });
 
 /** GET /inventory/price-levels, in their order; a book holds at most 40, so one page of 100 is all of them. */
-export const listPriceLevels = (signal?: AbortSignal) => request(ENDPOINTS.settings.priceLevels, { query: { includeInactive: true, page: 1, limit: 100 }, signal, schema: LevelPageSchema });
+export const listPriceLevels = (signal?: AbortSignal) => request(ENDPOINTS.settings.priceLevels, { query: { includeInactive: true, limit: 100 }, signal, schema: LevelPageSchema });
 
 export interface PriceLevelBody {
   name: string;

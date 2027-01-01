@@ -18,7 +18,7 @@ import type { AllowanceGrant } from '../domain/creditAllowance';
 import { request } from './client';
 import { CreditAllowanceSchema } from './creditAllowances';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema, totalOf } from './paging';
+import { cursorList, cursorQuery, type CursorQuery } from './paging';
 import { PriceCheckSchema } from './orders';
 import { CountHeadSchema, CountSheetSchema, getCount } from './inventory';
 import { countOf } from '../lib/format';
@@ -46,15 +46,13 @@ const CreditOverrideSchema = z.object({
   createdAt: z.string(),
 });
 export type ApiCreditOverride = z.infer<typeof CreditOverrideSchema>;
-const CreditOverridePageSchema = z.object({ items: z.array(CreditOverrideSchema), pagination: PageMetaSchema });
+const CreditOverridePageSchema = cursorList(CreditOverrideSchema);
 
 /** The decided order, as far as the queue needs it (the screens reload the order itself). */
 const DecidedOrderSchema = z.object({ id: z.string(), orderNo: z.string(), status: z.string() });
 
 /** What GET /orders/credit-overrides filters the waiting requests on (ListCreditOverridesQueryDto); days are on createdAt. */
-export interface CreditOverridePageQuery {
-  page: number;
-  limit: number;
+export interface CreditOverridePageQuery extends CursorQuery {
   customerId?: string;
   from?: string;
   to?: string;
@@ -64,14 +62,12 @@ export interface CreditOverridePageQuery {
  * GET /orders/credit-overrides (order:credit_override): one page of the waiting requests, oldest first, with the server's count
  * of every one matching (29 Nov 2026: up to 500 were read at once and paged in the browser).
  */
-export async function listCreditOverridePage(q: CreditOverridePageQuery, signal?: AbortSignal): Promise<{ items: ApiCreditOverride[]; total: number; capped: boolean }> {
-  const res = await request(ENDPOINTS.approvals.creditOverrides, {
-    query: { status: 'PENDING', page: q.page, limit: Math.min(Math.max(1, q.limit), 100), customerId: q.customerId || undefined, from: q.from || undefined, to: q.to || undefined },
+export const listCreditOverridePage = (q: CreditOverridePageQuery, signal?: AbortSignal) =>
+  request(ENDPOINTS.approvals.creditOverrides, {
+    query: { status: 'PENDING', ...cursorQuery(q), customerId: q.customerId || undefined, from: q.from || undefined, to: q.to || undefined },
     signal,
     schema: CreditOverridePageSchema,
   });
-  return { items: res.items, ...totalOf(res.pagination) };
-}
 
 /** The approved order and the allowance given with the approval (release 0.1.0, S2), or null for this bill only. */
 const CreditApprovedSchema = DecidedOrderSchema.extend({ creditAllowance: CreditAllowanceSchema.nullable() });
@@ -136,7 +132,8 @@ export const rejectStockDoc = (id: string, note: string, key: string) =>
 /** A count in the supervisor's lists: its head, with its first variances where the answer carries them (the overview). */
 export const SupervisorCountSchema = CountHeadSchema.extend({ lines: z.array(CountSheetSchema.shape.lines.element).optional() });
 export type ApiSupervisorCount = z.infer<typeof SupervisorCountSchema>;
-const CountPageSchema = z.object({ items: z.array(SupervisorCountSchema), pagination: PageMetaSchema });
+const CountPageSchema = cursorList(SupervisorCountSchema);
+export type ApiCountPage = z.infer<typeof CountPageSchema>;
 
 export const ScheduleSchema = z.object({
   id: z.string(),
@@ -162,7 +159,7 @@ export const ScheduleSchema = z.object({
   openCount: z.object({ id: z.string(), countNo: z.string() }).nullish(),
 });
 export type ApiSchedule = z.infer<typeof ScheduleSchema>;
-const SchedulePageSchema = z.object({ items: z.array(ScheduleSchema), pagination: PageMetaSchema });
+const SchedulePageSchema = cursorList(ScheduleSchema);
 const OverviewSchema = z.object({
   health: z.object({ approving: z.number(), heldCounts: z.number() }),
   /** The first 20 waiting, each with its first 20 variances. */
@@ -192,8 +189,8 @@ export const getStockTake = (signal?: AbortSignal) => request(ENDPOINTS.approval
 
 /** GET /inventory/stocktake/schedules, one page: active first, the next due first. */
 // `from`, `to`: the next due day (nextDue), business days, both included
-export const listSchedulePage = (q: { page: number; limit: number; from?: string; to?: string }, signal?: AbortSignal) =>
-  request(ENDPOINTS.approvals.schedules, { query: { page: q.page, limit: Math.min(Math.max(1, q.limit), 100), from: q.from || undefined, to: q.to || undefined }, signal, schema: SchedulePageSchema });
+export const listSchedulePage = (q: CursorQuery & { from?: string; to?: string }, signal?: AbortSignal) =>
+  request(ENDPOINTS.approvals.schedules, { query: { ...cursorQuery(q), from: q.from || undefined, to: q.to || undefined }, signal, schema: SchedulePageSchema });
 
 /** The counts the supervisor decides, and the rest (open on the godown desk, going into stock, matched, approved, rejected). */
 export const COUNTS_WAITING = 'AWAITING_APPROVAL';
@@ -206,15 +203,15 @@ const CARD_LINES = 20;
  * page comes with its first variances: from the overview when it holds it, else a page of its sheet.
  */
 // `from`, `to`: the day the count started (startedAt), business days, both included
-export async function listCountPage(params: { status: string; page: number; limit: number; from?: string; to?: string }, signal?: AbortSignal): Promise<{ items: ApiSupervisorCount[]; total: number; capped?: boolean }> {
-  const res = await request(ENDPOINTS.approvals.counts, { query: { status: params.status, page: params.page, limit: Math.min(Math.max(1, params.limit), 100), from: params.from || undefined, to: params.to || undefined }, signal, schema: CountPageSchema });
+export async function listCountPage(params: CursorQuery & { status: string; from?: string; to?: string }, signal?: AbortSignal): Promise<ApiCountPage> {
+  const res = await request(ENDPOINTS.approvals.counts, { query: { status: params.status, ...cursorQuery(params), from: params.from || undefined, to: params.to || undefined }, signal, schema: CountPageSchema });
   const waiting = res.items.filter((c) => c.status === 'AWAITING_APPROVAL');
-  if (!waiting.length) return { items: res.items, ...totalOf(res.pagination) };
+  if (!waiting.length) return res;
   const overview = await getStockTake(signal);
   const lines = new Map(overview.awaitingApproval.map((c) => [c.id, c.lines ?? []] as const));
-  const read = await Promise.all(waiting.filter((c) => !lines.has(c.id)).map((c) => getCount(c.id, { page: 1, limit: CARD_LINES, only: 'VARIANCE' }, signal)));
+  const read = await Promise.all(waiting.filter((c) => !lines.has(c.id)).map((c) => getCount(c.id, { limit: CARD_LINES, only: 'VARIANCE' }, signal)));
   for (const c of read) lines.set(c.id, c.lines);
-  return { items: res.items.map((c) => (lines.has(c.id) ? { ...c, lines: lines.get(c.id) } : c)), ...totalOf(res.pagination) };
+  return { ...res, items: res.items.map((c) => (lines.has(c.id) ? { ...c, lines: lines.get(c.id) } : c)) };
 }
 
 /**

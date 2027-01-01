@@ -7,7 +7,7 @@ import { configureClient } from './client';
 import type { ApiPickTask } from './inventory';
 import { allows } from '../auth/can';
 import { ROUTES } from '../auth/routes.generated';
-import { getTransferVehicles, countParts } from './inventory';
+import { getTransferVehicles } from './inventory';
 import { liveOutboxOps } from './inventoryLive';
 import { pickTaskToOrderView, toAlerts, toCountSheet, toTransferVehicle } from './inventoryViews';
 
@@ -46,6 +46,13 @@ describe('the outbox’s live calls', () => {
     });
   });
 
+  it('an answer that another godown is still to check its share is no error, and names it', async () => {
+    const answer = { orderId: 'ord-1', orderNo: 'ORD-1', status: 'PENDING', waitingFor: ['World Market'], quarantinedQty: 0, shortageQty: 0, releasedQty: 0, notification: '' };
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ success: true, data: answer, timestamp: '' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const r = await liveOutboxOps.verifyOrder(ctx, 'ord-1', { verificationResults: [{ orderItemId: 'pl-1', verifiedQty: 5, isDiscrepancy: false }] }, 'usr-manoj');
+    expect(r.waitingFor).toEqual(['World Market']);
+  });
+
   it('a part of a count is saved by batch under its own key; the submit has no body', async () => {
     const part = { sourceRequestId: 'cl-1', countedLines: [{ batchId: 'bat-1', countedQty: 12 }, { batchId: 'bat-2', countedQty: 0 }] };
     refuse();
@@ -53,17 +60,22 @@ describe('the outbox’s live calls', () => {
     expect(urlOf().pathname).toBe('/api/inventory/stocktake/counts/cnt-1/lines');
     expect(sent()).toEqual(part);
     refuse();
-    await liveOutboxOps.submitCount(ctx, 'cnt-1', null, 'usr-manoj').catch(() => undefined);
+    await liveOutboxOps.submitCount(ctx, 'cnt-1', 'usr-manoj').catch(() => undefined);
     const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(url).toContain('/inventory/stocktake/counts/cnt-1/submit');
     expect(init.method).toBe('POST');
     expect(init.body).toBeUndefined();
   });
 
-  it('a sheet goes in parts of 200, each under a key of its own', () => {
-    const lines = Array.from({ length: 401 }, (_, i) => ({ batchId: `b${i}`, countedQty: 1 }));
-    expect(countParts(lines, 'k').map((p) => [p.sourceRequestId, p.countedLines.length])).toEqual([['k-1', 200], ['k-2', 200], ['k-3', 1]]);
-    expect(countParts(lines.slice(0, 2), 'k').map((p) => p.sourceRequestId)).toEqual(['k']);
+  it('work that waited goes to the godown it was done in, whichever is open now', async () => {
+    configureClient({ activeCompany: () => 'CTL', activeGodown: () => 'gdn-wm' });
+    const part = { sourceRequestId: 'cl-1', countedLines: [{ batchId: 'bat-1', countedQty: 12 }] };
+    const godownOf = (call: number) => ((fetchMock.mock.calls[call][1] as RequestInit).headers as Record<string, string>)['X-Godown-Id'];
+    refuse();
+    await liveOutboxOps.saveCountLines({ ...ctx, godown: 'gdn-chk' }, 'cnt-1', part, 'usr-manoj').catch(() => undefined);
+    refuse();
+    await liveOutboxOps.saveCountLines(ctx, 'cnt-1', part, 'usr-manoj').catch(() => undefined);
+    expect([godownOf(0), godownOf(1)]).toEqual(['gdn-chk', 'gdn-wm']);
   });
 
   it('a stock document and a return carry the outbox item’s key, so a replay is not a duplicate', async () => {
@@ -89,7 +101,7 @@ describe('the godown’s screens read live answers', () => {
   const card: ApiPickTask = {
     id: 'task-1', orderId: 'ord-1', orderNo: 'ORD-2026-0090', customerId: 'cust-002', customerName: 'ABC Food Services', customerArea: 'Kazhakkoottam',
     priority: 'URGENT', deliveryRequired: true, wantedBy: '2026-11-17', dueToday: false, status: 'PENDING', billingAgentId: 'usr-anjali', billingAgentName: 'Anjali',
-    claimedBy: 'usr-manoj', claimedAt: '2026-11-16T05:00:00Z', recheckReason: null, recheckBy: null, verifiedBy: null, verifiedAt: null, discrepancyNote: null,
+    claimedBy: 'usr-manoj', claimedAt: '2026-11-16T05:00:00Z', godowns: [{ godownId: 'gdn-chk', godownName: 'Main (Chackai)', linesToPick: 2, done: false, claimedBy: 'usr-manoj', verifiedBy: null, verifiedAt: null }], recheckReason: null, recheckBy: null, verifiedBy: null, verifiedAt: null, discrepancyNote: null,
     linesToPick: 2, createdAt: '2026-11-16T04:00:00Z', updatedAt: '2026-11-16T05:00:00Z',
     items: [
       { lineId: 'pl-1', orderItemId: 'oi-1', itemId: 'item-mcc9mm', sku: 'MCC-9MM', barcode: '8901234510035', itemName: 'MCCAIN 9MM', uom: 'Kg', uomPrecision: 3, batchId: 'bat-1', batchNumber: 'MC-881', expiryDate: '2027-10-31', daysToExpiry: 349, godownId: 'gdn-chk', godownName: 'Main (Chackai)', binCode: 'CHK-FZ-02', zone: 'FROZEN', requestedQty: 3, reservedQty: 3, verifiedQty: null, isDiscrepancy: false, reason: null, notes: null },
@@ -104,6 +116,8 @@ describe('the godown’s screens read live answers', () => {
     expect(o.items.map((l) => l.id)).toEqual(['pl-1', 'pl-2']);
     expect(o.items[0].batch?.batchNumber).toBe('MC-881');
     expect(o.pickerId).toBe('usr-manoj');
+    expect(o.shares).toEqual([{ godownId: 'gdn-chk', name: 'Chackai', linesToPick: 2, done: false, person: null, checkedAt: null }]);
+    expect(o.items[0].binCode).toBe('CHK-FZ-02');
     expect(o.customer.area).toBe('Kazhakkoottam');
   });
 
@@ -111,7 +125,7 @@ describe('the godown’s screens read live answers', () => {
     const s = toCountSheet({
       id: 'cnt-1', countNo: 'SC-00004/26-27', scheduleId: 'sch-1', name: 'Oils', scope: 'GROUP', scopeText: 'Oils at Main (Chackai)', godown: { id: 'gdn-chk', code: 'MAIN', name: 'Main (Chackai)' },
       dueDate: '2026-11-16', status: 'OPEN', assignedTo: 'usr-manoj', assigneeName: 'Manoj', startedAt: '2026-11-16T05:00:00Z', submittedBy: null, submittedAt: null, blind: true, lineCount: 1, countedLines: 0,
-      pagination: { totalItems: 1, totalPages: 1, currentPage: 1, limit: 50, hasNextPage: false, hasPrevPage: false, totalCapped: false }, nextCursor: null,
+      pagination: { totalItems: 1, limit: 50, totalCapped: false }, nextCursor: null,
       lines: [{ id: 'cl-1', lineNo: 1, batchId: 'bat-1', batchNumber: 'MC-881', expiryDate: '2027-10-31', binCode: null, itemId: 'i1', sku: 'S1', itemName: 'Oil', uom: 'Ltr', uomPrecision: 0, countedQty: null }],
     });
     expect(s.godown).toBe('Main (Chackai)');
@@ -170,11 +184,13 @@ describe('stock alerts', () => {
       count: 9,
       lowStock: {
         items: [{ itemId: 'i1', sku: 'S1', name: 'Oil', uom: 'Ltr', uomPrecision: 0, currentStock: 5, available: 4, reorderLevel: 10, shortfall: 6, onOrder: 0, byGodown: [{ godownId: 'gdn-chk', godown: 'Main', available: 4 }] }],
-        pagination: { totalItems: 1, totalPages: 1, currentPage: 1, limit: 100, hasNextPage: false, hasPrevPage: false },
+        pagination: { totalItems: 1, limit: 100 },
+        nextCursor: null,
       },
       nearExpiry: {
         items: [{ batchId: 'b1', batchNumber: 'MC-1', itemId: 'i2', sku: 'S2', itemName: 'Fries', uom: 'Kg', uomPrecision: 3, godownId: 'gdn-chk', godownName: 'Main', binCode: null, expiryDate: '2026-11-20', daysRemaining: 4, expired: false, onShelf: 10, physical: 10, reserved: 2, quarantined: 0, available: 8 }],
-        pagination: { totalItems: 1, totalPages: 1, currentPage: 1, limit: 100, hasNextPage: false, hasPrevPage: false },
+        pagination: { totalItems: 1, limit: 100 },
+        nextCursor: null,
       },
     });
     expect(a.count).toBe(2);

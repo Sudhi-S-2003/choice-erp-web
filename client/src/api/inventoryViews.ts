@@ -17,10 +17,11 @@ import { companyOf, toOrderView, type OrderLookups } from './billingViews';
 import type { ApiAlerts, ApiBatchRow, ApiCountSheet, ApiDamageRow, ApiPickedTask, ApiPickTask, ApiReturnInspection, ApiStockDoc, ApiTransfer, ApiTransferListItem, ApiTransferVehicle, ApiYard } from './inventory';
 import type { ApiOrder } from './orders';
 import { EXPIRY_STAGES, type ApiNearExpiryPage, type ExpiryStage } from './billingStock';
-import { totalOf } from './paging';
+import { shortGodown } from '../lib/godown';
 
+/** The person named by id; while the name is read, or where this book does not have them, "Colleague", never the id. */
 const userStub = (id: string | null | undefined, lookups: OrderLookups, fullName?: string | null): User | null =>
-  id ? (lookups.users?.get(id) ?? { id, username: id, fullName: fullName || id, roles: [] as UserRole[], phone: '' }) : null;
+  id ? (lookups.users?.get(id) ?? { id, username: id, fullName: fullName || 'Colleague', roles: [] as UserRole[], phone: '' }) : null;
 
 // ---------------------------------------------------------------- picking
 
@@ -120,6 +121,14 @@ export function pickTaskToOrderView(t: ApiPickTask, lookups: OrderLookups = {}):
     customer: { ...view.customer, name: t.customerName, area: t.customerArea ?? view.customer.area },
     pickerId: t.claimedBy ?? null,
     picker: userStub(t.claimedBy, lookups),
+    shares: t.godowns.map((g) => ({
+      godownId: g.godownId,
+      name: shortGodown(g.godownName),
+      linesToPick: g.linesToPick,
+      done: g.done,
+      person: lookups.users?.get((g.done ? g.verifiedBy : g.claimedBy) ?? '')?.fullName ?? null,
+      checkedAt: g.verifiedAt ?? null,
+    })),
     items: t.items.map((l) => ({
       id: l.lineId,
       orderId: t.orderId,
@@ -203,29 +212,32 @@ export const toCountSheet = (s: ApiCountSheet) => ({
   lineCount: s.lineCount,
   countedLines: s.countedLines,
   lines: s.lines.map((l) => ({ id: l.batchId, lineNo: l.lineNo, batchNumber: l.batchNumber, lot: l.lot ?? null, expiryDate: l.expiryDate, binCode: l.binCode ?? null, itemName: l.itemName, sku: l.sku, uom: l.uom, precision: l.uomPrecision, countedQty: l.countedQty })),
-  ...totalOf(s.pagination),
+  total: s.pagination.totalItems,
+  capped: s.pagination.totalCapped === true,
+  nextCursor: s.nextCursor,
 });
 
 // ---------------------------------------------------------------- alerts, damage
 
-/** GET /inventory/alerts as the alerts screen reads it. */
+export const toLowStock = (l: NonNullable<ApiAlerts['lowStock']>['items'][number]): LowStockAlert => ({
+  itemId: l.itemId,
+  sku: l.sku,
+  name: l.name,
+  uom: l.uom,
+  precision: l.uomPrecision,
+  reorderLevel: l.reorderLevel,
+  available: l.available,
+  shortfall: l.shortfall,
+  onOrder: l.onOrder,
+  byGodown: l.byGodown,
+});
+
 /**
  * The alerts as the alerts screen and the MD dashboard read them: `lowStock` and
  * `expiring`, each row with its unit's precision. Typed against those rows, so a renamed field fails the typecheck.
  */
 export function toAlerts(a: ApiAlerts): { nearExpiryDays: number; count: number; lowStock: LowStockAlert[]; expiring: ExpiryAlert[] } {
-  const lowStock: LowStockAlert[] = (a.lowStock?.items ?? []).map((l) => ({
-    itemId: l.itemId,
-    sku: l.sku,
-    name: l.name,
-    uom: l.uom,
-    precision: l.uomPrecision,
-    reorderLevel: l.reorderLevel,
-    available: l.available,
-    shortfall: l.shortfall,
-    onOrder: l.onOrder,
-    byGodown: l.byGodown,
-  }));
+  const lowStock = (a.lowStock?.items ?? []).map(toLowStock);
   const expiring: ExpiryAlert[] = (a.nearExpiry?.items ?? []).map((n) => ({
     batchId: n.batchId,
     batchNumber: n.batchNumber,
@@ -250,31 +262,7 @@ export function toAlerts(a: ApiAlerts): { nearExpiryDays: number; count: number;
   return { nearExpiryDays: a.nearExpiryWindowDays, count: lowStock.length + expiring.length, lowStock, expiring };
 }
 
-/** A batch near or past expiry on a paged alerts list: the value at cost is null when the answer left it out (no cost view). */
-export type ExpiryAlertRow = Omit<ExpiryAlert, 'valueAtCost'> & { valueAtCost: number | null };
 
-/** One page of one alerts list (GET /inventory/alerts?type=), with the list's own total across its pages. */
-export interface AlertsPage {
-  nearExpiryDays: number;
-  lowStock: LowStockAlert[];
-  expiring: ExpiryAlertRow[];
-  /** Every row of the list asked for, across the pages (the other list's is 0: it was not asked). */
-  total: number;
-  capped: boolean;
-}
-
-/** A paged alerts answer: like toAlerts, but cost stays null where the service left it out instead of turning into 0. */
-export function toAlertsPage(a: ApiAlerts): AlertsPage {
-  const { lowStock, expiring } = toAlerts(a);
-  const values = new Map((a.nearExpiry?.items ?? []).map((n) => [n.batchId, n.valueAtCost ?? null] as const));
-  return {
-    nearExpiryDays: a.nearExpiryWindowDays,
-    lowStock,
-    expiring: expiring.map((e) => ({ ...e, valueAtCost: values.get(e.batchId) ?? null })),
-    total: (a.lowStock?.pagination.totalItems ?? 0) + (a.nearExpiry?.pagination.totalItems ?? 0),
-    capped: a.lowStock?.pagination.totalCapped === true || a.nearExpiry?.pagination.totalCapped === true,
-  };
-}
 
 /** A damage-log row as the damage screen reads it: the item, godown, batch and person as objects. */
 export const toDamageLog = (d: ApiDamageRow, lookups: OrderLookups = {}): DamageLogView => ({

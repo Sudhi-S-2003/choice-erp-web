@@ -8,14 +8,14 @@ import { createPortal } from 'react-dom';
 import { appBarElement, appTop, onAppTopChange } from '../../lib/appTop';
 import type { ApiFindHit, ApiOutlineSection } from '../../api/blogs';
 import { Disclosure } from '../../components/Disclosure';
-import { LoadMore } from '../../components/LoadMore';
 import { LoadFailed } from '../../components/messages';
+import { Pagination } from '../../components/Pagination';
 import { Button, cx } from '../../components/ui';
 import { blockSpacer, VirtualList, type RowMeasure } from '../../components/VirtualList';
 import { firstBelow, progressFromOutline } from '../../domain/guideSections';
 import { highlightParts } from '../../domain/guides';
 import { useFindInGuide } from '../../hooks/useGuides';
-import { useRows } from '../../hooks/useInfiniteKeyset';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useKeys } from '../../keyboard/useKeys';
 
 export const sectionDomId = (id: string) => `sec-${id}`;
@@ -122,15 +122,16 @@ const OutlineLink = memo(function OutlineLink({ row: r, current, onJump, measure
 });
 
 const hitKey = (h: ApiFindHit) => `${h.sectionId}:${h.position}`;
-const HIT_NOUN = ['place', 'places'] as const;
+const HITS_PAGE = 20;
 
 /** "Search in this guide": the service's search over every section (loaded or not); a hit opens its section. */
 export function FindInGuide({ slug, onOpen }: { slug: string; onOpen: (sectionId: string) => void }) {
   const [typed, setTyped] = useState('');
   const [asked, setAsked] = useState('');
   const input = useRef<HTMLInputElement>(null);
-  const find = useFindInGuide(slug, asked);
-  const hits = useRows(find.data, hitKey);
+  const pages = useKeysetPages(`${slug}:${asked}`, HITS_PAGE);
+  const find = useFindInGuide(slug, asked, { cursor: pages.cursor, limit: pages.pageSize });
+  useLearnNext(pages, find.data, !find.isPlaceholderData);
   useKeys('Post', [{ id: 'findInGuide', run: () => input.current?.focus() }]);
   return (
     <section className="no-print space-y-2" aria-label="Search in this post">
@@ -160,12 +161,12 @@ export function FindInGuide({ slug, onOpen }: { slug: string; onOpen: (sectionId
           <LoadFailed error={find.error} onRetry={find.refetch} what="the search" />
         ) : !find.data ? (
           <p className="text-sm text-slate-500">Searching…</p>
-        ) : hits.length === 0 ? (
+        ) : find.data.rows.length === 0 ? (
           <p className="text-sm text-slate-600">Not found in this post.</p>
         ) : (
           <div className="max-w-[70ch] rounded-2xl bg-white p-3 ring-1 ring-slate-200">
             <ul className="divide-y divide-slate-100">
-              {hits.map((h) => (
+              {find.data.rows.map((h) => (
                 <li key={hitKey(h)}>
                   <button type="button" onClick={() => onOpen(h.sectionId)} className="block w-full rounded-lg px-2 py-2 text-left hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
                     <span className="block font-medium text-slate-900">{h.title}</span>
@@ -178,7 +179,7 @@ export function FindInGuide({ slug, onOpen }: { slug: string; onOpen: (sectionId
                 </li>
               ))}
             </ul>
-            <LoadMore hasNextPage={!!find.hasNextPage} isFetchingNextPage={find.isFetchingNextPage} isFetchNextPageError={find.isFetchNextPageError} error={find.error} fetchNextPage={find.fetchNextPage} shown={hits.length} noun={HIT_NOUN} />
+            <Pagination {...pages.bar(find.data, find.isFetching)} onPageSizeChange={undefined} keyboard={false} noun="places" />
           </div>
         ))}
     </section>

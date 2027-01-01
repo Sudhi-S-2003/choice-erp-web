@@ -129,7 +129,7 @@ export function CustomerPriceImport({ customerId, name, onClose }: { customerId:
             <Pagination
               page={page}
               pageSize={size}
-              total={preview.pagination.totalItems}
+              total={preview.pagination.totalItems ?? 0}
               onPageChange={(p) => read({ page: p })}
               onPageSizeChange={(n) => {
                 setSize(n);

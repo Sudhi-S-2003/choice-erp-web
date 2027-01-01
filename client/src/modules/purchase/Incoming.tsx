@@ -240,7 +240,7 @@ function IncomingCard({ row }: { row: Row }) {
             </div>
           )}
         </div>
-        <div className="text-right">
+        <div className="sm:text-right">
           <div className="text-lg font-bold tabular-nums text-slate-900">{formatINR(row.grandTotal)}</div>
           <div className="text-[11px] text-slate-600">
             Taxable {formatINR(row.subtotal)} · GST {formatINR(row.cgstAmount + row.sgstAmount + row.igstAmount)}

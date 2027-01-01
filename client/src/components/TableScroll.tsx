@@ -277,7 +277,8 @@ function FloatingHeader({ box, stickyFirst, firstWidth, edges, scrollBy, onHeigh
     /** Reads where the header and the table are (two rects, one layout) and shows or hides the copy. */
     const update = () => {
       frame = 0;
-      if (!table || !head || !near || el.getClientRects().length === 0) return show(false);
+      // A phone's cards (Table `data-stack`) have no columns to name, so nothing floats over them
+      if (!table || !head || !near || el.getClientRects().length === 0 || getComputedStyle(table).display === 'block') return show(false);
       const h = head.getBoundingClientRect();
       const height = Math.round(h.height);
       if (height !== headHeight) {

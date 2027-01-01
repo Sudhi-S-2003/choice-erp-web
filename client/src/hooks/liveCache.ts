@@ -98,9 +98,6 @@ export const LIVE_SCOPES = {
   guides: ['guides', 'guide', 'guides-manage', 'guide-manage', 'guide-revisions', 'guide-audience', 'guide-feedback', 'guide-sections', 'guide-sections-from', 'guide-find', 'guide-draft-outline', 'guide-draft-section', 'guide-history', 'guide-linked-from', 'guide-revision-sections'],
   // Section 12: a tag made, renamed, (de)activated or merged: the pickers, the manage page, and every list or guide that shows tags
   guideTags: ['guide-tags', 'guide-tags-manage', 'guide-tags-list', 'guides', 'guide', 'guides-manage', 'guide-manage'],
-  // 0.2.0 part 5-20b (D2-59 B12): a reader's search followed to a guide (POST /blogs/searches/:id/click) takes it off the managers'
-  // "found guides, none opened" list
-  guideSearches: ['guide-search-misses'],
   // 0.2.0 piece 13a (hooks/useTallyRequestActions.ts): a receipt reversed (at once, or requested until Tally confirms) or its request
   // withdrawn: the receipt and its list, the bills it reopens (ledger, dues, credit, the customer's outstanding), the cash it gives
   // back (the counter's day, office cash, a collector's cash) and its Tally chip

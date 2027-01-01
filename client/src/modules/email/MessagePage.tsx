@@ -281,9 +281,9 @@ export function MessageBody({ m, onRefresh, refreshing }: { m: MessageView; onRe
 function ValueTable({ label, rows }: { label: string; rows: ValueRow[] }) {
   return (
     <TableScroll label={label} className="rounded-xl border border-slate-200">
-      <Table density="compact" className="min-w-[480px]">
+      <Table density="compact" className="sm:min-w-[480px]">
         <THead>
-          <TH width="14rem">Value</TH>
+          <TH width="45%">Value</TH>
           <TH>As sent</TH>
         </THead>
         <TBody>

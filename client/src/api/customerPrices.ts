@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { CursorMetaSchema } from './paging';
 
 const text = z.string().nullish();
 const n = z.number();
@@ -150,7 +150,7 @@ const FileRowSchema = z.object({
   before: FileKindSchema.optional(),
   after: FileKindSchema.optional(),
 });
-const PreviewSchema = z.object({ valid: n, invalid: n, set: n, removed: n, unchanged: n, items: z.array(FileRowSchema), pagination: PageMetaSchema });
+const PreviewSchema = z.object({ valid: n, invalid: n, set: n, removed: n, unchanged: n, items: z.array(FileRowSchema), pagination: CursorMetaSchema });
 export type ApiPriceFilePreview = z.infer<typeof PreviewSchema>;
 export type ApiPriceFileRow = z.infer<typeof FileRowSchema>;
 

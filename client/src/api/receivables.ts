@@ -17,14 +17,13 @@
 import { z } from 'zod';
 import { request, type Query } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema, totalOf } from './paging';
+import { cursorList, CursorMetaSchema, cursorQuery as pageByCursor, type CursorQuery } from './paging';
 import { LiveCustomerSchema } from './masters';
-import { isApiError, refusesParam } from './errors';
+import { isApiError } from './errors';
 import { TallyRequestShape } from './tallyRequests';
 
 const text = z.string().nullish();
 
-const ListPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]);
 
 /** A new idempotency key (lib/requestId.ts), here for the callers that took it from this module. */
 export { newRequestId } from '../lib/requestId';
@@ -161,7 +160,7 @@ const ReceiptListItemSchema = ReceiptSchema.extend({
   user: z.object({ id: z.string(), fullName: z.string() }).nullable(),
 });
 export type ApiReceiptListItem = z.infer<typeof ReceiptListItemSchema>;
-const ReceiptPageSchema = z.object({ items: z.array(ReceiptListItemSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullable() });
+const ReceiptPageSchema = z.object({ items: z.array(ReceiptListItemSchema), pagination: CursorMetaSchema, nextCursor: z.string().nullable() });
 
 const CollectionResultSchema = z.object({ receipt: ReceiptSchema, standing: StandingSchema, change: z.number() });
 
@@ -202,7 +201,7 @@ const TripSchema = z.object({
     z.object({ receiptId: z.string(), receiptNo: text, orderId: text, number: z.string(), bankName: z.string(), chequeDate: z.string(), amount: z.number(), photoUrl: z.string() }),
   ),
   chequeTotal: z.number(),
-  /** The 19 Nov 2026 update: when the trip closed (null while on the road). An older service leaves it out. */
+  /** When the trip closed (null while on the road). */
   closedAt: text,
 });
 export type ApiTrip = z.infer<typeof TripSchema>;
@@ -349,8 +348,8 @@ export const CreditNoteSchema = z.object({
   origin: text,
   kind: z.enum(['GOODS_RETURN', 'PRICE_CORRECTION', 'ON_ACCOUNT']),
   kindLabel: z.string(),
-  /** 0.2.0 D2-52: false on a note without reference, with gstNote its words; optional, so an older service's answer still reads */
-  withReference: z.boolean().optional(),
+  /** 0.2.0 D2-52: false on a note without reference, with gstNote its words. */
+  withReference: z.boolean(),
   gstNote: text.optional(),
   status: z.enum(['AWAITING_APPROVAL', 'ISSUED', 'REJECTED', 'REVERSED']),
   customerId: z.string(),
@@ -403,12 +402,12 @@ export type ApiCreditNote = z.infer<typeof CreditNoteSchema>;
 const CreditNoteRowSchema = CreditNoteSchema.omit({ lines: true, allocations: true }).extend({ lineCount: z.number(), allocationCount: z.number() });
 export type ApiCreditNoteRow = z.infer<typeof CreditNoteRowSchema>;
 /**
- * A page of credit notes. The 19 Nov 2026 update adds `summary`, how many notes match the filters and what they come to (null on the
- * cursor path): optional, so an older service's answer still reads.
+ * A page of credit notes. `summary`: how many notes match the filters and what they come to (null on the
+ * cursor path).
  */
 const CreditNotePageSchema = z.object({
   items: z.array(CreditNoteRowSchema),
-  pagination: ListPaginationSchema,
+  pagination: CursorMetaSchema,
   nextCursor: z.string().nullable(),
   summary: z.object({ count: z.number(), total: z.number() }).nullish(),
 });
@@ -416,7 +415,7 @@ const CreditNotePageSchema = z.object({
 const CreditableInvoiceSchema = z.object({
   // The invoice's own id: the order's, or for the second invoice on of an order invoiced godown by godown, its docId
   id: z.string(),
-  // The order it is of, and which of the order's invoices it is; absent from an older service (then `id` is the order's)
+  // The order it is of, and which of the order's invoices it is
   orderId: text,
   partNo: z.number().nullish(),
   partCount: z.number().nullish(),
@@ -441,7 +440,7 @@ export type ApiCreditableInvoice = z.infer<typeof CreditableInvoiceSchema>;
 /** A row of the creditable invoices: its lineCount, not its lines (0.2.0 A8, since step 2a-2): those come with the invoice chosen. */
 const CreditableInvoiceRowSchema = CreditableInvoiceSchema.omit({ lines: true });
 export type ApiCreditableInvoiceRow = z.infer<typeof CreditableInvoiceRowSchema>;
-const CreditableInvoicePageSchema = z.object({ items: z.array(CreditableInvoiceRowSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullable() });
+const CreditableInvoicePageSchema = z.object({ items: z.array(CreditableInvoiceRowSchema), pagination: CursorMetaSchema, nextCursor: z.string().nullable() });
 
 const CreditNotePreviewSchema = z.object({
   subtotal: z.number(),
@@ -602,38 +601,24 @@ export async function findReceipt(id: string, signal?: AbortSignal): Promise<Api
  * One period of a customer's running ledger, newest entry first (B7): `entriesOrder=desc`, page after page
  * by cursor (at most `maxPages` of 100), each entry with the balance after it; `openingBalance` is the balance before the
  * oldest entry read (the last page's). `complete` is false when the period has more entries than were read (then its
- * oldest are left out). A service from before 19 Nov 2026 refuses `entriesOrder` (400): the period is read oldest first, as
- * before, and turned round; `newestRead` is false then (an incomplete period lacks its newest entries instead).
+ * oldest are left out).
  */
 export async function readLedgerPeriod(
   customerId: string,
   period: { from?: string; to?: string },
   maxPages: number,
   signal?: AbortSignal,
-): Promise<{ ledger: ApiLedger; complete: boolean; newestRead: boolean }> {
-  try {
-    const first = await getCustomerLedger(customerId, { limit: 100, from: period.from, to: period.to, entriesOrder: 'desc' }, signal);
-    const entries = [...first.entries];
-    let { nextCursor: cursor, openingBalance } = first;
-    for (let i = 1; cursor && i < maxPages; i++) {
-      const next = await getLedgerCursorPage(customerId, { limit: 100, cursor, from: period.from, entriesOrder: 'desc' }, signal);
-      entries.push(...next.entries);
-      cursor = next.nextCursor;
-      openingBalance = next.openingBalance;
-    }
-    return { ledger: { ...first, entries, openingBalance }, complete: !cursor, newestRead: true };
-  } catch (e) {
-    if (!refusesParam(e, 'entriesOrder')) throw e;
-  }
-  const first = await getCustomerLedger(customerId, { limit: 100, from: period.from, to: period.to }, signal);
+): Promise<{ ledger: ApiLedger; complete: boolean }> {
+  const first = await getCustomerLedger(customerId, { limit: 100, from: period.from, to: period.to, entriesOrder: 'desc' }, signal);
   const entries = [...first.entries];
-  let cursor = first.nextCursor;
+  let { nextCursor: cursor, openingBalance } = first;
   for (let i = 1; cursor && i < maxPages; i++) {
-    const next = await getLedgerCursorPage(customerId, { limit: 100, cursor, to: period.to }, signal);
+    const next = await getLedgerCursorPage(customerId, { limit: 100, cursor, from: period.from, entriesOrder: 'desc' }, signal);
     entries.push(...next.entries);
     cursor = next.nextCursor;
+    openingBalance = next.openingBalance;
   }
-  return { ledger: { ...first, entries: entries.reverse() }, complete: !cursor, newestRead: false };
+  return { ledger: { ...first, entries, openingBalance }, complete: !cursor };
 }
 
 /** GET /counter/day: the cash counter's day (today unless `date`). */
@@ -682,16 +667,16 @@ const DriverTripCashSchema = z.object({
 export type ApiDriverTripCash = z.infer<typeof DriverTripCashSchema>;
 
 const MyCashSchema = z.object({
-  /** Closed trips whose driver's cash this person collects. Never null since the 19 Nov 2026 update; an older service may send null. */
-  toReceive: z.array(TripSchema.nullable()),
+  /** Closed trips whose driver's cash this person collects. */
+  toReceive: z.array(TripSchema),
   /** Trips on the road whose cash this person will collect. */
-  onRoad: z.array(TripSchema.nullable()),
+  onRoad: z.array(TripSchema),
   /** Drivers' cash this person received and holds until billing receives it. */
   holding: z.array(HandoverViewSchema),
   /** The cash of the caller's own delivery receipts still held (a driver's, until the trip's cash is received). */
-  unhandedAmount: z.number().optional(),
-  /** The 19 Nov 2026 update: the caller's own trips as the driver, each with its handover state. Absent from an older service. */
-  driverTrips: z.array(DriverTripCashSchema).optional(),
+  unhandedAmount: z.number(),
+  /** The caller's own trips as the driver, each with its handover state. */
+  driverTrips: z.array(DriverTripCashSchema),
 });
 export type ApiMyCash = z.infer<typeof MyCashSchema>;
 
@@ -709,9 +694,7 @@ export const listCreditNotes = (params: Query = {}, signal?: AbortSignal) =>
 export type CreditNoteFlag = 'OPEN' | 'ACKNOWLEDGED';
 
 export interface CreditNotePageQuery {
-  /** A numbered page (the supervisor's queues); a register sends `cursor` instead, and neither on its first page. */
-  page?: number;
-  /** The page after the one that gave this cursor (0.2.0 step 2a-2); never with `page`. */
+  /** The page after the one that gave this cursor; none on page 1. */
   cursor?: string;
   limit: number;
   status?: string;
@@ -726,9 +709,9 @@ export interface CreditNotePageQuery {
   sortOrder?: 'asc' | 'desc';
 }
 
-/** The query of one credit-note page: the cursor or the page (never both: a 400), the filters set, at most 100 rows. */
+/** The query of one credit-note page: the cursor, the filters set, at most 100 rows. */
 export const creditNotePageParams = (q: CreditNotePageQuery): Query => ({
-  ...(q.cursor ? { cursor: q.cursor } : q.page !== undefined ? { page: q.page } : {}),
+  ...(q.cursor && { cursor: q.cursor }),
   limit: Math.min(Math.max(1, q.limit), 100),
   status: q.status || undefined,
   flag: q.flag,
@@ -739,31 +722,8 @@ export const creditNotePageParams = (q: CreditNotePageQuery): Query => ({
   sortOrder: q.sortOrder,
 });
 
-/**
- * One page of credit notes with the summary, or `unsupported` when the service is older and refuses
- * `flag` (400): the screen then says the list comes with the update instead of an empty one. `summary` is null from an
- * older service (the screen then shows no totals rather than the page's own), and on a page read by cursor, as `pagination.totalItems`.
- */
-export async function listCreditNotePage(
-  q: CreditNotePageQuery,
-  signal?: AbortSignal,
-): Promise<{
-  items: ApiCreditNoteRow[];
-  total: number;
-  capped: boolean;
-  pagination: { totalItems: number | null; totalCapped?: boolean } | null;
-  nextCursor: string | null;
-  summary: { count: number; total: number } | null;
-  unsupported: boolean;
-}> {
-  try {
-    const r = await listCreditNotes(creditNotePageParams(q), signal);
-    return { items: r.items, ...totalOf(r.pagination), pagination: r.pagination, nextCursor: r.nextCursor ?? null, summary: r.summary ?? null, unsupported: false };
-  } catch (e) {
-    if (q.flag && refusesParam(e, 'flag')) return { items: [], total: 0, capped: false, pagination: null, nextCursor: null, summary: null, unsupported: true };
-    throw e;
-  }
-}
+/** One page of credit notes. `summary` comes with a counted page only, as `pagination.totalItems` does: null on a page read by cursor. */
+export const listCreditNotePage = (q: CreditNotePageQuery, signal?: AbortSignal) => listCreditNotes(creditNotePageParams(q), signal);
 
 export const getCreditNote = (noteId: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.receivables.creditNote, byId(noteId)), { signal, schema: CreditNoteSchema });
 
@@ -838,7 +798,7 @@ const ReceivableRowSchema = z.object({
   lastReceiptAt: text,
 });
 export type ApiReceivableRow = z.infer<typeof ReceivableRowSchema>;
-const ReceivablePageSchema = z.object({ items: z.array(ReceivableRowSchema), pagination: PageMetaSchema });
+const ReceivablePageSchema = cursorList(ReceivableRowSchema);
 
 /**
  * The book's receivables as GET /receivables sums them (receivables.service.ts getOverview): the whole book, whatever page or
@@ -852,7 +812,7 @@ const ReceivablesSummarySchema = z.object({
 });
 /**
  * The 19 Nov 2026 update: the same figures for the customers the filters select (`customers` is the page's total), with customers
- * per bucket. Optional: an older service leaves it out.
+ * per bucket.
  */
 const ReceivablesFilteredSchema = z.object({
   customers: z.number(),
@@ -862,13 +822,10 @@ const ReceivablesFilteredSchema = z.object({
   overdueTotal: z.number(),
   buckets: z.array(z.object({ key: z.enum(AGE_BUCKET_KEYS), label: z.string(), amount: z.number(), bills: z.number(), customers: z.number() })),
 });
-// summary and filtered come with page 1 only (Q3, 0.2.0 step 2a-2): null on any later page (api/paging.ts keeps page 1's)
+// summary and filtered come with page 1 only (Q3, 0.2.0 step 2a-2): null on any later page (the screen keeps page 1's: useFirstPageOf)
 const ReceivablesOverviewSchema = ReceivablePageSchema.extend({ summary: ReceivablesSummarySchema.nullish(), filtered: ReceivablesFilteredSchema.nullish() });
 
-export interface ReceivablesPageParams {
-  page: number;
-  /** 1 to 100. */
-  limit: number;
+export interface ReceivablesPageParams extends CursorQuery {
   /** Customer name or code. */
   search?: string;
   /** A collection owner's id, or UNASSIGNED for customers with none (the sister company's ledger is left out then). */
@@ -885,10 +842,9 @@ export interface ReceivablesPageParams {
   includeInactive?: boolean;
 }
 
-/** The query one customers-and-dues page sends: empty filters left out, so an older service sees only what it knows. */
+/** The query one customers-and-dues page sends: empty filters left out. */
 export const receivablesPageQuery = (params: ReceivablesPageParams): Query => ({
-  page: params.page,
-  limit: Math.min(Math.max(1, params.limit), 100),
+  ...pageByCursor(params),
   search: params.search?.trim() || undefined,
   ownerId: params.ownerId || undefined,
   customerType: params.customerType || undefined,
@@ -900,19 +856,6 @@ export const receivablesPageQuery = (params: ReceivablesPageParams): Query => ({
 /** GET /receivables (customer:read): one page, largest outstanding first, with the book's summary (and the filtered one, the 19 Nov 2026 update). */
 export const listReceivablesPage = (params: ReceivablesPageParams, signal?: AbortSignal) =>
   request(ENDPOINTS.receivables.outstanding, { query: receivablesPageQuery(params), signal, schema: ReceivablesOverviewSchema });
-
-/**
- * listReceivablesPage, or `unsupported` when the service is from before 19 Nov 2026 and refuses the age-bucket or overdue filter
- * (400): the screen then says the filter comes with the update instead of filtering one page in the browser.
- */
-export async function listReceivablesPageFor(params: ReceivablesPageParams, signal?: AbortSignal) {
-  try {
-    return { ...(await listReceivablesPage(params, signal)), unsupported: false as const };
-  } catch (e) {
-    if ((params.bucket?.length || params.overdue !== undefined) && refusesParam(e, 'bucket', 'overdue')) return { unsupported: true as const };
-    throw e;
-  }
-}
 
 // ---------------------------------------------------------------- the customer's channel and collection owner (A2)
 

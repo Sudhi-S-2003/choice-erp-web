@@ -8,6 +8,7 @@
 // - cost: billing's answers leave lastPurchaseRate out; it reads 0 here, and every screen that shows cost checks
 //   pricing:cost_view first;
 // - a godown's companyId is the book's code (CTL, FS), as the API sends it.
+import { totalOf } from './paging';
 import type { CustomerView, ItemView } from '../domain/views';
 import type { EditableSeries } from '../domain/schemas';
 import type { Channel, ChannelSource, Company, CompanyCode, CustomerType, Godown, GodownTallyPosting, ItemBatch, WmLink } from '../types';
@@ -25,10 +26,10 @@ export interface NumberingRow {
   lastUsed: string | null;
   /**
    * Whether the screen may set the series (0.2.0 step 4-1): false for a series Tally numbers, or whose numbering is not known
-   * yet. An older service that does not say is taken as settable (it numbers every series itself).
+   * yet.
    */
   editable: boolean;
-  /** Who numbers it: TALLY, ERP or UNKNOWN; null from an older service. */
+  /** Who numbers it: TALLY, ERP or UNKNOWN; null when not said. */
   numberedBy: 'TALLY' | 'ERP' | 'UNKNOWN' | null;
   tallyVoucherType: string | null;
   /** The last number Tally gave on the series, and its voucher date (YYYY-MM-DD). */
@@ -76,7 +77,7 @@ export function toCustomerView(c: LiveCustomer): CustomerView {
     currentOutstanding: c.currentOutstanding,
     creditDays: c.creditDays,
     creditCycle: c.creditCycle,
-    // 0.1.0 (A7): absent from an older service, so the screens say nothing rather than "no minimum"
+    // 0.1.0 (A7): absent when not said, so the screens say nothing rather than "no minimum"
     ...(c.minShelfLifeDays != null ? { minShelfLifeDays: c.minShelfLifeDays } : {}),
     active: c.active,
     priceLevelId: c.priceLevelId ?? null,
@@ -159,7 +160,7 @@ export function toItemView(item: LiveItem | LiveItemDetail): ItemView {
     batches,
     nextExpiry: 'nextExpiry' in item ? (item.nextExpiry ?? null) : null,
     // 0.1.0 (A8): the item search's near-expiry badge (the earliest unexpired batch with free stock in the godown asked for);
-    // absent on an item read by id, and from an older service
+    // absent on an item read by id
     ...(item.earliestDaysLeft !== undefined ? { earliestExpiry: item.earliestExpiry ?? null, earliestDaysLeft: item.earliestDaysLeft } : {}),
   };
 }
@@ -243,8 +244,8 @@ export const liveMasters = {
     return { rows: r.rows.map(toCustomerView), total: r.total, capped: r.capped };
   },
   itemPicker: async (search: string, f: { showDormant?: boolean; godownId?: string }, signal?: AbortSignal) => {
-    const r = await listItemStockPage({ page: 1, limit: PICKER_PAGE, search, showDormant: f.showDormant ?? false, godownId: f.godownId || undefined }, signal);
-    return { rows: r.rows.map(toItemView), total: r.total, capped: r.capped };
+    const r = await listItemStockPage({ limit: PICKER_PAGE, search, showDormant: f.showDormant ?? false, godownId: f.godownId || undefined }, signal);
+    return { rows: r.items.map(toItemView), ...totalOf(r.pagination) };
   },
   godowns: async (signal?: AbortSignal) => (await listGodowns(signal)).map(toGodown),
   companies: async (signal?: AbortSignal) => (await getCompanies(signal)).map(toCompany),

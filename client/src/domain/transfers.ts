@@ -23,11 +23,13 @@ export interface TransferView extends Omit<StockTransfer, 'lines'> {
 
 /**
  * A transfer's e-Way Bill in words (0.2.0 D2-52, D5): compliance's real number and its state, or why there is none yet. Never a
- * number of inventory's own: it mints none. `ready` is when the e-Way Bill PDF can be opened (a number, not cancelled).
+ * number of inventory's own: it mints none. `ready` is when the e-Way Bill PDF can be opened (a number, not cancelled). `arrived`:
+ * the goods are in, so what the vehicle needed on the road (valid today, Part B) no longer asks for anything.
  */
-export function transferEwayWords(ewb: StockTransfer['ewayBill']): { text: string; tone: 'emerald' | 'amber' | 'rose' | 'slate'; ready: boolean } {
+export function transferEwayWords(ewb: StockTransfer['ewayBill'], arrived = false): { text: string; tone: 'emerald' | 'amber' | 'rose' | 'slate'; ready: boolean } {
   if (!ewb) return { text: 'e-Way Bill pending', tone: 'amber', ready: false };
   const no = ewb.ewbNo ? groupNo(ewb.ewbNo) : null;
+  if (arrived && no && ewb.status !== 'CANCELLED') return { text: `e-Way Bill ${no}`, tone: 'slate', ready: true };
   switch (ewb.status) {
     case 'ACTIVE':
       return { text: `e-Way Bill ${no}`, tone: 'emerald', ready: !!no };

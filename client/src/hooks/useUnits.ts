@@ -3,12 +3,12 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type { SelectOption } from '../components/SearchSelect';
+import type { CursorQuery } from '../api/paging';
 import type { ApiUnit, UnitBody } from '../api/units';
-import { totalOf } from '../api/paging';
 import { countOf } from '../lib/format';
 import { invalidateLive } from './liveCache';
 import { useSourced } from './useApi';
-import type { PageOf } from './usePagedLists';
+import { cursorPageOf, type CursorPageOf } from './useServerList';
 
 const loadUnits = () => import('../api/units');
 type UnitPage = Awaited<ReturnType<Awaited<ReturnType<typeof loadUnits>>['listUnits']>>;
@@ -20,22 +20,22 @@ const termOf = (text: string) => text.trim().slice(0, 100);
 export const decimalsWords = (n: number) => (n === 0 ? 'whole numbers' : countOf(n, 'decimal'));
 
 /** The master: one page by code, the inactive ones too when asked for. */
-export const useUnitPage = (q: { page: number; limit: number; search: string; includeInactive: boolean }) =>
-  useSourced<PageOf<ApiUnit>, UnitPage>({
+export const useUnitPage = (q: CursorQuery & { search: string; includeInactive: boolean }) =>
+  useSourced<CursorPageOf<ApiUnit>, UnitPage>({
     route: 'GET /inventory/units',
-    key: ['units', 'page', termOf(q.search), q.includeInactive, q.page, q.limit],
-    live: async (_b, signal) => (await loadUnits()).listUnits({ ...q, search: termOf(q.search), limit: Math.min(Math.max(1, q.limit), 100) }, signal),
-    adapt: (r) => ({ rows: r.items, ...totalOf(r.pagination) }),
+    key: ['units', 'page', termOf(q.search), q.includeInactive, q.cursor ?? '', q.limit],
+    live: async (_b, signal) => (await loadUnits()).listUnits({ ...q, search: termOf(q.search), }, signal),
+    adapt: (r) => cursorPageOf(r, (x) => x),
     keepPrevious: true,
   });
 
 /** The first 50 active units matching `text` (code or name), as a SearchSelect's options. */
 export function useUnitOptions(text: string, enabled = true) {
-  const q = useSourced<PageOf<ApiUnit>, UnitPage>({
+  const q = useSourced<CursorPageOf<ApiUnit>, UnitPage>({
     route: 'GET /inventory/units',
     key: ['units', 'search', termOf(text)],
-    live: async (_b, signal) => (await loadUnits()).listUnits({ page: 1, limit: PICKER_PAGE, search: termOf(text) }, signal),
-    adapt: (r) => ({ rows: r.items, ...totalOf(r.pagination) }),
+    live: async (_b, signal) => (await loadUnits()).listUnits({ limit: PICKER_PAGE, search: termOf(text) }, signal),
+    adapt: (r) => cursorPageOf(r, (x) => x),
     enabled,
     keepPrevious: true,
   });

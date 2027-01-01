@@ -9,10 +9,12 @@ import { ApiError } from './errors';
 import { recheckOrder } from './orders';
 import { completeTrip, deliverOrder, flagLoadLine, getRunSheet, getTrip, markLoaded, signOffLoad, startTrip, type DeliverBody } from './logistics';
 import { inspectGrn, type InspectBody } from './procurement';
-import { createStockDoc, createTransfer, type CreateTransferBody, inspectReturn, type InspectReturnBody, logDamage, type LogDamageBody, type RaiseStockDocBody, receiveTransfer, countParts, saveCountLines, submitCount, type CountPart, type VerifyBody, verifyPick } from './inventory';
+import { createStockDoc, createTransfer, type CreateTransferBody, inspectReturn, type InspectReturnBody, logDamage, type LogDamageBody, type RaiseStockDocBody, receiveTransfer, saveCountLines, submitCount, type CountPart, type VerifyBody, verifyPick } from './inventory';
 
 export interface LiveCallContext {
   requestKey: string;
+  /** The godown the change was made in: one that waited is sent there, whichever is open by then. */
+  godown?: string;
 }
 
 /** The verify form as the screen fills it: one result per line, whose `orderItemId` is the pick lineId. */
@@ -139,27 +141,23 @@ export const liveOutboxOps = {
   // the assignee can inspect a note, so nobody else did it).
   inspectGrn: async (ctx: LiveCallContext, grnId: string, body: unknown, _actorId: string) => {
     try {
-      return await inspectGrn(grnId, inspectBody(body as InspectForm));
+      return await inspectGrn(grnId, inspectBody(body as InspectForm), ctx.godown);
     } catch (e) {
       if (isReplay(ctx) && e instanceof ApiError && e.code === 'GRN_ALREADY_INSPECTED') return null;
       throw e;
     }
   },
-  verifyOrder: (_ctx: LiveCallContext, orderId: string, body: unknown, _actorId: string) => verifyPick(orderId, verifyBody(body as VerifyForm)),
+  verifyOrder: (ctx: LiveCallContext, orderId: string, body: unknown, _actorId: string) => verifyPick(orderId, verifyBody(body as VerifyForm), ctx.godown),
   requestRecheck: (_ctx: LiveCallContext, orderId: string, reason: string, _actorId: string) => recheckOrder(orderId, reason),
-  inspectReturn: (ctx: LiveCallContext, returnId: string, body: unknown, _actorId: string) => inspectReturn(returnId, body as InspectReturnBody, ctx.requestKey),
-  raiseStockDoc: (ctx: LiveCallContext, body: unknown, _actorId: string) => createStockDoc(body as RaiseStockDocBody, ctx.requestKey),
+  inspectReturn: (ctx: LiveCallContext, returnId: string, body: unknown, _actorId: string) => inspectReturn(returnId, body as InspectReturnBody, ctx.requestKey, ctx.godown),
+  raiseStockDoc: (ctx: LiveCallContext, body: unknown, _actorId: string) => createStockDoc(body as RaiseStockDocBody, ctx.requestKey, ctx.godown),
   // A part of the sheet as it was counted, under the part's own key: a replay changes nothing
-  saveCountLines: (_ctx: LiveCallContext, countId: string, part: CountPart, _actorId: string) => saveCountLines(countId, part),
-  // The sheet is saved in parts before; the submit carries no lines. An item queued by an older version of the app carries
-  // the whole sheet instead ({ lines }): its lines are saved first, in parts under the item's key, then it is submitted
-  submitCount: async (ctx: LiveCallContext, countId: string, body: { lines: { lineId: string; countedQty: number }[] } | null, _actorId: string) => {
-    for (const part of countParts((body?.lines ?? []).map((l) => ({ batchId: l.lineId, countedQty: l.countedQty })), ctx.requestKey)) await saveCountLines(countId, part);
-    return submitCount(countId);
-  },
-  logDamage: (ctx: LiveCallContext, body: unknown, _actorId: string) => logDamage(body as LogDamageBody, ctx.requestKey),
-  createTransfer: (ctx: LiveCallContext, body: unknown, _actorId: string) => createTransfer(body as CreateTransferBody, ctx.requestKey),
-  receiveTransfer: (_ctx: LiveCallContext, transferId: string, parkedAtYardId: string, _actorId: string) => receiveTransfer(transferId, parkedAtYardId),
+  saveCountLines: (ctx: LiveCallContext, countId: string, part: CountPart, _actorId: string) => saveCountLines(countId, part, ctx.godown),
+  // The sheet is saved in parts before; the submit carries no lines
+  submitCount: (ctx: LiveCallContext, countId: string, _actorId: string) => submitCount(countId, ctx.godown),
+  logDamage: (ctx: LiveCallContext, body: unknown, _actorId: string) => logDamage(body as LogDamageBody, ctx.requestKey, ctx.godown),
+  createTransfer: (ctx: LiveCallContext, body: unknown, _actorId: string) => createTransfer(body as CreateTransferBody, ctx.requestKey, ctx.godown),
+  receiveTransfer: (ctx: LiveCallContext, transferId: string, parkedAtYardId: string, _actorId: string) => receiveTransfer(transferId, parkedAtYardId, ctx.godown),
 };
 
 

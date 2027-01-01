@@ -43,8 +43,8 @@ export const ORDER_COLUMNS = {
 
 /** Credit notes: the customer takes the rest. */
 export const CREDIT_NOTE_COLUMNS = {
-  min: 'min-w-[1200px]',
-  widths: { note: '11rem', date: '7.5rem', kind: '9.5rem', reason: '9rem', total: '8rem', onAccount: '7.25rem', status: '11.5rem' },
+  min: 'min-w-[1232px]',
+  widths: { note: '11rem', date: '9.5rem', kind: '9.5rem', reason: '9rem', total: '8rem', onAccount: '7.25rem', status: '11.5rem' },
   flexMin: '11rem',
 } as const satisfies RegisterColumns<string>;
 
@@ -57,14 +57,14 @@ export const RECEIPT_COLUMNS = {
 
 /** A customer's ledger: the particulars take the rest. */
 export const LEDGER_COLUMNS = {
-  min: 'min-w-[760px]',
-  widths: { date: '8rem', debit: '8rem', credit: '8rem', balance: '9.5rem' },
+  min: 'min-w-[784px]',
+  widths: { date: '9.5rem', debit: '8rem', credit: '8rem', balance: '9.5rem' },
   flexMin: '12rem',
 } as const satisfies RegisterColumns<string>;
 
 /** The office cash book: the details take the rest. */
 export const CASH_BOOK_COLUMNS = {
-  min: 'min-w-[1120px]',
+  min: 'min-w-[1104px]',
   widths: { date: '7rem', document: '8.5rem', entry: '9rem', cashIn: '8rem', cashOut: '8rem', balance: '8.5rem', by: '8rem' },
   flexMin: '12rem',
 } as const satisfies RegisterColumns<string>;

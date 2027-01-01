@@ -55,16 +55,16 @@ describe('Table', () => {
 });
 
 describe('THead and TH', () => {
-  it('draws the header band, one row of column headers, with a tint when asked', () => {
+  it('draws the header band, one row of column headers, the same on every table', () => {
     const markup = html(
       <Table>
-        <THead tint="order">
+        <THead>
           <TH>PO</TH>
           <TH numeric>Total</TH>
         </THead>
       </Table>,
     );
-    expect(classOf(markup, 'thead')).toEqual(expect.arrayContaining(['table-head', 'tint-order']));
+    expect(classOf(markup, 'thead')).toEqual(['table-head']);
     expect(markup).toMatch(/<thead[^>]*><tr><th/);
     expect(markup.match(/scope="col"/g)).toHaveLength(2);
   });

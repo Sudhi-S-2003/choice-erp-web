@@ -8,7 +8,8 @@ import { useState } from 'react';
 import type { ApiGstr1, ApiGstr2b } from '../../api/compliance';
 import { Badge, Button, MappedBadge, MonthField, Select, Pagination, ResultsRegion, SkeletonMetricGrid, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
 import { ErrorRef } from '../../components/messages';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
+import { cursorPageOf } from '../../hooks/useServerList';
 import { useSession } from '../../auth/session';
 import { LIVE, useAction } from '../../hooks/useApi';
 import { invalidateLive } from '../../hooks/liveCache';
@@ -58,20 +59,22 @@ export function GstReturns() {
     retry: false,
     placeholderData: (p) => p,
   });
-  // The match pages on the server (page and limit; past 1,000 lines by cursor, api/paging.ts); its summary badges cover every row.
+  // The match pages on the server by cursor; its summary badges cover every row.
   // Web 0.1.0: filtered by
   // status there too, and a month's 2B imported from here
   const [matchStatus, setMatchStatus] = useState('');
   const [importing, setImporting] = useState(false);
   const can = useRouteCan();
-  const twoB = usePageState(`${period}|${matchStatus}`);
+  const twoB = useKeysetPages(`${period}|${matchStatus}`);
   const gstr2b = useQuery<ApiGstr2b, Error>({
-    queryKey: [LIVE, company, 'gstr2b', period, matchStatus, twoB.page, twoB.pageSize],
-    queryFn: async ({ signal }) => (await loadLive()).getGstr2bMatch(period, signal, { page: twoB.page, limit: twoB.pageSize }, { status: matchStatus }),
+    queryKey: [LIVE, company, 'gstr2b', period, matchStatus, twoB.cursor ?? '', twoB.pageSize],
+    queryFn: async ({ signal }) => (await loadLive()).getGstr2bMatch(period, signal, { cursor: twoB.cursor, limit: twoB.pageSize }, { status: matchStatus }),
     enabled: !!company && valid,
     retry: false,
     placeholderData: (p) => p,
   });
+  const matches = gstr2b.data && cursorPageOf(gstr2b.data, (r) => r);
+  useLearnNext(twoB, matches, !gstr2b.isPlaceholderData);
   // Match again (0.2.0 step 5-15): the stored match worked out anew against the purchase bills as they are now; the 2B rows stay.
   // A month with no import, or one imported again meanwhile, is said in plain words; either way the match is read again
   const qc = useQueryClient();
@@ -307,7 +310,7 @@ export function GstReturns() {
                 </TableScroll>
               )}
               {m.items.length === 0 && <p className="card p-4 text-sm text-slate-600">No invoice of {monthWords(m.period)} has this status.</p>}
-              <Pagination page={twoB.page} pageSize={twoB.pageSize} total={m.pagination.totalItems} more={m.pagination.totalCapped} onPageChange={twoB.setPage} onPageSizeChange={twoB.setPageSize} noun="invoices" loading={gstr2b.isFetching} />
+              <Pagination {...twoB.bar(matches, gstr2b.isFetching)} noun="invoices" />
             </div>
           )}
         </div>

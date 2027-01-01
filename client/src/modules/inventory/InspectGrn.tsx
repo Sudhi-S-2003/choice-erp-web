@@ -2,15 +2,16 @@
 // person checks every line: quantity received, batch and expiry from the label, condition, and how much
 // is accepted. Only the accepted quantity enters stock; excess over the PO is flagged and never accepted;
 // any other quantity not accepted needs a reason (damaged, wrong item / brand, short expiry).
-import { AlertTriangle, ArrowLeft, CheckCircle2, PackageCheck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, PackageCheck } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { BackLink } from '../../components/BackLink';
 import { SyncChip } from '../../components/Offline';
 import { Badge, HeroStat, Button, DateField, EmptyState, NumberInput, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { useCompanyRules, useReceivingNote } from '../../hooks/useApi';
 import { round3 } from '../../lib/calc';
-import { countOf, formatQty } from '../../lib/format';
+import { countOf, formatQty, shortName } from '../../lib/format';
 import { daysUntil, expiryText, isExpired } from '../../lib/time';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { REJECT_REASON_LABEL, type GrnView } from '../../domain/purchase';
@@ -103,11 +104,7 @@ export default function InspectGrn() {
     return (
       <>
         <MobileHeader
-          subtitle={
-            <Link to="/inventory/receiving" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
-              <ArrowLeft className="h-3.5 w-3.5" /> Receiving
-            </Link>
-          }
+          subtitle={<BackLink to="/inventory/receiving">Receiving</BackLink>}
           title="Inspect delivery"
         />
         <MobileSheet wide>
@@ -183,11 +180,7 @@ export default function InspectGrn() {
   return (
     <div className="pb-28">
       <MobileHeader
-        subtitle={
-          <Link to="/inventory/receiving" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
-            <ArrowLeft className="h-3.5 w-3.5" /> Receiving · {grn.grnNo}
-          </Link>
-        }
+        subtitle={<BackLink to="/inventory/receiving">Receiving · {grn.grnNo}</BackLink>}
         title={grn.supplier.name}
         right={
           <HeroStat label="checked" value={<>{done}/{grn.lines.length}</>} />
@@ -198,7 +191,7 @@ export default function InspectGrn() {
           <div className="text-slate-600">
             {grn.supplierDocNo} · {grn.po.poNo} · into <b>{grn.godown.name}</b>
           </div>
-          {!mine && <p className="mt-2 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">Assigned to {grn.assignee?.fullName.split(' (')[0]}. Ask purchase to reassign it to you.</p>}
+          {!mine && <p className="mt-2 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{grn.assignee ? shortName(grn.assignee.fullName) : 'Someone else'} is to inspect this. Ask purchase to give it to you instead.</p>}
           <p className="mt-2 text-xs text-slate-600">Count what actually arrived, read the batch and expiry off the label, and accept only sound goods. Nothing enters stock until you complete the inspection.</p>
         </div>
         <ul className="space-y-3">

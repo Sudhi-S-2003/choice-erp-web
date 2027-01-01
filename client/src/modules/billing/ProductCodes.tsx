@@ -20,7 +20,7 @@ import { Pagination } from '../../components/Pagination';
 import { useAction } from '../../hooks/useApi';
 import { useItemMasterPage } from '../../hooks/useItemMaster';
 import { invalidateLive } from '../../hooks/liveCache';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { toast } from '../../store/toast';
 import { useActor } from '../../hooks/useActor';
 import { DESK_ACCESS } from '../../auth/deskAccess';
@@ -114,8 +114,10 @@ export default function ProductCodes() {
   const f = useListFilters({ q: text() });
   const search = f.values.q;
   const settled = search.trim();
-  const pages = usePageState(settled);
-  const { data, isLoading, isFetching, error, refetch } = useItemMasterPage({ page: pages.page, limit: pages.pageSize, search: settled, showDormant: false });
+  const pages = useKeysetPages(settled);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useItemMasterPage({ cursor: pages.cursor, limit: pages.pageSize, search: settled, showDormant: false });
+  useLearnNext(pages, data, !isPlaceholderData);
+  const { total, capped } = pages.count(data);
   const items = data?.rows ?? NO_ITEMS;
   // Setting a code needs PUT /inventory/items/:id/shortcode; reading the list does not
   const editable = useActor().can(DESK_ACCESS.shortcodes);
@@ -132,7 +134,7 @@ export default function ProductCodes() {
         onClear={f.clear}
         className="mb-4"
         search={{ value: search, onChange: (v) => f.set('q', v), placeholder: 'Product, SKU or code…', label: 'Search products' }}
-        count={{ total: isLoading ? null : data?.total, capped: data?.capped, noun: ['product', 'products'] }}
+        count={{ total, capped, noun: ['product', 'products'] }}
         keysName="Product codes"
       />
       {/* The results keep their place under the search: a shorter answer never pulls the page up */}
@@ -172,7 +174,7 @@ export default function ProductCodes() {
               </TBody>
             </Table>
           </TableScroll>
-          <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="products" loading={isFetching && !isLoading} />
+          <Pagination {...pages.bar(data, isFetching && !isLoading)} noun="products" />
         </div>
       )}
       </ResultsRegion>

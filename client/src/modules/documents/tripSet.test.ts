@@ -2,18 +2,18 @@
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { joinPdfs, type LoadedPdf } from '../../lib/documentPdf';
-import { readTripSet, type TripPaper } from './tripSet';
+import { isNoPaper, readTripSet, type TripPaper } from './tripSet';
 
 /** A paper whose pages are `width` wide, so they can be told apart in the joined file; width 0: there is none */
-const paper = (group: string, one: string, width: number): TripPaper => ({ group, label: group, one, find: async () => (width ? { path: String(width), docKey: `${group}:${one}` } : null) });
+const paper = (group: string, one: string, width: number): TripPaper => ({ group, label: group, one, find: async () => (width ? { path: String(width), docKey: `${group}:${one}` } : { why: 'not needed', due: false }) });
 const pdf = async (width: number) => {
   const doc = await PDFDocument.create();
   for (let i = 0; i < 2; i++) doc.addPage([width, 500]);
   return new Blob([await doc.save()], { type: 'application/pdf' });
 };
-const read = async (p: TripPaper): Promise<LoadedPdf | null> => {
+const read: Parameters<typeof readTripSet>[1]['read'] = async (p) => {
   const doc = await p.find();
-  return doc && { blob: await pdf(Number(doc.path)), fileName: 'x.pdf', offline: false, note: null };
+  return isNoPaper(doc) ? doc : { blob: await pdf(Number(doc.path)), fileName: 'x.pdf', offline: false, note: null };
 };
 const widths = async (files: LoadedPdf[]) => {
   const joined = await joinPdfs(files.map((f) => f.blob), 'All documents, TRIP-1');
@@ -35,7 +35,7 @@ describe("a trip's papers in one preview", () => {
         return read(p);
       },
     });
-    expect(set.none.map((p) => p.label)).toEqual(['CW-1']);
+    expect(set.none.map(({ paper: p, no }) => [p.label, no.why])).toEqual([['CW-1', 'not needed']]);
     expect(set.failed.map((f) => [f.paper.label, f.error.message])).toEqual([['CW-2', 'Try again']]);
     expect(await widths(set.files)).toEqual([103, 103]);
   });

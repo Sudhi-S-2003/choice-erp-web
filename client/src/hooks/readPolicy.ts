@@ -6,6 +6,13 @@
 // By hand, a person reads any screen again with the top bar's Refresh (hooks/useScreenRefresh.ts).
 import { isApiError } from '../api/errors';
 
+/**
+ * The work other people send a person (orders to pick, returns, transfers, deliveries, counts, handovers, drivers' cash), by the name in its reads' keys:
+ * the tabs' counts and the list on screen. Read again together, each minute and when the window is looked at again
+ * (useBadgeCounts.ts), so a count and its list never disagree for long and new work shows without a reload.
+ */
+export const WAITING_WORK: ReadonlySet<string> = new Set(['picking-queue', 'returns-page', 'transfers-page', 'inspection-queue', 'godown-counts', 'my-handovers', 'my-cash']);
+
 /** A poll: again every `ms` while the last answer says work is still moving (mail queued, a scan being read, Tally's queue). */
 export interface Poll<R> {
   ms: number;

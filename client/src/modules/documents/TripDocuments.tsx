@@ -11,7 +11,7 @@ import { useSession } from '../../auth/session';
 import { LoadFailed, Notice } from '../../components/messages';
 import { fillsDialog, PdfPreview, SWITCH_ROW } from '../../components/preview';
 import { SearchSelect } from '../../components/SearchSelect';
-import { Button, Modal, Segmented } from '../../components/ui';
+import { Button, cx, Modal, Segmented } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
 import { joinPdfs, loadDocumentPdf, saveBlob, type DocumentRef, type LoadedPdf } from '../../lib/documentPdf';
 import { einvoiceDoc, ewayBillDoc, invoiceDoc, manifestDoc, withoutPaidCall } from '../../lib/documentRefs';
@@ -19,7 +19,8 @@ import { countOf } from '../../lib/format';
 import { hasNumber, isInvoiced } from '../../lib/docNo';
 import { invoiceGodown, rowOf, severalInvoices, type OrderInvoice } from '../../domain/orderInvoices';
 import type { OrderView, TripView } from '../../domain/views';
-import { readTripSet, type TripPaper, type TripSet } from './tripSet';
+import { whyNoEInvoice, whyNoEwayBill, type NoPaper } from './noPaper';
+import { isNoPaper, readTripSet, type TripPaper, type TripSet } from './tripSet';
 
 const loadLive = () => import('../../api/billingLive');
 
@@ -40,40 +41,35 @@ export const invoicesOf = (orders: readonly OrderView[]): StopInvoice[] =>
 interface TripKind {
   title: string;
   one: string;
-  /** Why a stop may have none */
-  missing: string;
   icon: LucideIcon;
-  find: (s: StopInvoice) => Promise<DocumentRef | null>;
+  find: (s: StopInvoice) => Promise<DocumentRef | NoPaper>;
 }
 
-/** The three kinds of statutory PDF a trip's invoices have on the server, and how to find each one's (null: it has none). */
+/** The three kinds of statutory PDF a trip's invoices have on the server, and how to find each one's, or why it has none. */
 export const INVOICES: TripKind = {
   title: 'Tax invoices',
   one: 'tax invoice',
-  missing: '',
   icon: FileText,
   find: async (s) => invoiceDoc(s.invoice?.docId ?? s.o.id, 'ALL'),
 };
 export const EINVOICES: TripKind = {
   title: 'e-Invoices',
   one: 'e-Invoice',
-  missing: 'no buyer GSTIN, or not registered yet',
   icon: QrCode,
   find: async ({ o, invoice }) => {
     const rows = await (await loadLive()).findOrderEInvoiceRows(o.id);
     const e = invoice ? rowOf(invoice, rows) : rows[0];
-    return e?.irn ? withoutPaidCall(einvoiceDoc(e.id)) : null;
+    return e?.irn ? withoutPaidCall(einvoiceDoc(e.id)) : whyNoEInvoice(e);
   },
 };
 export const EWAY_BILLS: TripKind = {
   title: 'e-Way Bills',
   one: 'e-Way Bill',
-  missing: 'under the value that needs one, or not generated yet',
   icon: Truck,
   find: async ({ o, invoice }) => {
     const rows = await (await loadLive()).findOrderEwayBills(o.id);
     const w = invoice ? rowOf(invoice, rows) : rows[0];
-    return w?.ewbNo ? withoutPaidCall(ewayBillDoc(w.id)) : null;
+    return w?.ewbNo ? withoutPaidCall(ewayBillDoc(w.id)) : whyNoEwayBill(w);
   },
 };
 
@@ -96,13 +92,21 @@ export const papersFor = (invoices: StopInvoice[], kinds: TripKind[]): TripPaper
 /** What a set is counted in: stops, or invoices once a stop has more than one. */
 type Unit = 'stop' | 'invoice';
 
-/** "2 stops have no e-Way Bill (…).": what the set does not hold, in words. */
-function missingWords(none: TripPaper[], unit: Unit): string {
-  return [INVOICES, EINVOICES, EWAY_BILLS]
-    .map((k) => ({ k, n: none.filter((p) => p.one === k.one).length }))
-    .filter(({ n }) => n > 0)
-    .map(({ k, n }) => `${countOf(n, unit)} ${n === 1 ? 'has' : 'have'} no ${k.one}${k.missing && ` (${k.missing})`}.`)
-    .join(' ');
+/**
+ * What the set does not hold, a line for each reason: "2 stops have no e-Invoice: not needed, the customer has no GSTIN." One that is
+ * due is named by its invoice, "CW-12 has no e-Invoice: …", and comes first.
+ */
+export function missingLines(none: TripSet['none'], unit: Unit): { text: string; due: boolean }[] {
+  const reasons = new Map<string, { one: string; no: NoPaper; labels: string[] }>();
+  for (const { paper, no } of none) {
+    const key = `${paper.one}:${no.why}`;
+    const reason = reasons.get(key) ?? { one: paper.one, no, labels: [] };
+    reason.labels.push(paper.label);
+    reasons.set(key, reason);
+  }
+  return [...reasons.values()]
+    .sort((a, b) => Number(b.no.due) - Number(a.no.due))
+    .map(({ one, no, labels }) => ({ due: no.due, text: `${no.due ? labels.join(', ') : countOf(labels.length, unit)} ${labels.length === 1 ? 'has' : 'have'} no ${one}: ${no.why}.` }));
 }
 
 /** Several files as one, each set joined once; null when they could not be (undefined while that is under way). */
@@ -128,7 +132,7 @@ function useJoined(files: LoadedPdf[] | undefined, title: string): Blob | null |
 /** More choices than this are picked from a list with a search box, not from a row of buttons. */
 const SWITCH_MOST = 8;
 
-function TripSetDialog({ title, papers, unit, waiting, read, onClose }: Opened & { unit: Unit; waiting: string; read: (paper: TripPaper) => Promise<LoadedPdf | null>; onClose: () => void }) {
+function TripSetDialog({ title, papers, unit, waiting, read, onClose }: Opened & { unit: Unit; waiting: string; read: (paper: TripPaper) => Promise<LoadedPdf | NoPaper>; onClose: () => void }) {
   const [set, setSet] = useState<TripSet | null>(null);
   const [done, setDone] = useState(0);
   const [attempt, setAttempt] = useState(0);
@@ -155,7 +159,8 @@ function TripSetDialog({ title, papers, unit, waiting, read, onClose }: Opened &
   const files = one?.files ?? set?.files ?? [];
   const shown = useJoined(one?.files ?? set?.files, title);
   const notes = [...new Set(files.flatMap((f) => (f.note ? [f.note] : [])))].join(' ');
-  const words = set ? [missingWords(set.none, unit), waiting].filter(Boolean).join(' ') : '';
+  const lines = set ? [...missingLines(set.none, unit), ...(waiting ? [{ text: waiting, due: true }] : [])] : [];
+  const words = lines.map((l) => <span key={l.text} className={cx('mt-1 block break-words first:mt-0', l.due && 'text-amber-800')}>{l.text}</span>);
   // Everything together is one file; one stop's are the originals, which the document check knows
   const together = shown ? { blob: shown, fileName: `${title.replace(/[^A-Za-z0-9-]+/g, '-')}.pdf` } : null;
   const save = () => (!one && together && files.length > 1 ? [together] : files).forEach((f) => saveBlob(f.blob, f.fileName));
@@ -165,7 +170,7 @@ function TripSetDialog({ title, papers, unit, waiting, read, onClose }: Opened &
         {set && set.failed.length > 0 && (
           <LoadFailed error={set.failed[0].error} onRetry={() => setAttempt((n) => n + 1)} what={set.failed.map(({ paper }) => `${paper.one} ${paper.label}`).join(', ')} />
         )}
-        {words && <p className="text-xs text-slate-600">{words}</p>}
+        {words.length > 0 && (files.length > 0 ? <p className="text-xs text-slate-600">{words}</p> : <Notice tone="neutral">{words}</Notice>)}
         {groups.length > SWITCH_MOST ? (
           <SearchSelect
             ariaLabel="Show"
@@ -183,7 +188,7 @@ function TripSetDialog({ title, papers, unit, waiting, read, onClose }: Opened &
           <PdfPreview
             file={together}
             title={one ? `${title}, ${one.label}` : title}
-            height={fillsDialog(SWITCH_ROW + (words ? 2 : 0))}
+            height={fillsDialog(SWITCH_ROW + (words.length && words.length + 1))}
             waiting={set ? 'Putting the pages together…' : papers.length > 1 ? `Preparing the PDFs: ${done} of ${papers.length}…` : undefined}
             note={notes}
             cannotShow={shown === null && 'These files could not be put together here; use Download to open them.'}
@@ -192,7 +197,6 @@ function TripSetDialog({ title, papers, unit, waiting, read, onClose }: Opened &
             printLabel={!one && groups.length > 1 ? 'Print all' : undefined}
           />
         )}
-        {set && files.length === 0 && set.failed.length === 0 && <Notice tone="neutral">There is no document here yet.</Notice>}
       </div>
     </Modal>
   );
@@ -203,17 +207,17 @@ export function TripDocuments({ trip }: { trip: TripView }) {
   const actor = useActor();
   const userId = useSession((s) => s.me?.id ?? '');
   // The papers already read while this window is open: "Tax invoices" after "All documents" opens at once
-  const papersRead = useRef(new Map<string, Promise<LoadedPdf | null>>());
+  const papersRead = useRef(new Map<string, Promise<LoadedPdf | NoPaper>>());
   const read = useCallback(
     (paper: TripPaper) => {
       const key = `${paper.one}:${paper.group}`;
       const known = papersRead.current.get(key);
       if (known) return known;
-      const reading = paper.find().then((doc) => doc && loadDocumentPdf(doc, userId));
+      const reading = paper.find().then(async (doc) => (isNoPaper(doc) ? doc : loadDocumentPdf(doc, userId)));
       papersRead.current.set(key, reading);
       // None yet, or failed: asked for again the next time
       const forget = () => papersRead.current.delete(key);
-      reading.then((file) => file ?? forget(), forget);
+      reading.then((got) => isNoPaper(got) && forget(), forget);
       return reading;
     },
     [userId],

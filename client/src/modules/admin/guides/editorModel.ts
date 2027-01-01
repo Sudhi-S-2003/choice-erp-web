@@ -5,7 +5,7 @@
 // A block that did not change keeps its object, so the preview redraws only the block being typed in (ArticleBody memoizes per
 // block).
 import { GUIDE_BOOKS, GUIDE_KINDS, TAGS_PER_GUIDE, type ApiAudience, type ApiManagedGuide, type ApiSection, type ArticleBlock, type BlockType, type GuideFields, type GuideKind, type GuideVisibility, type SectionFields } from '../../../api/blogs';
-import { GUIDE_LIMITS, slugFromTitle } from '../../../domain/guides';
+import { slugFromTitle } from '../../../domain/guides';
 
 let seq = 0;
 /** A new block id, unique on this page (never sent to the service). */
@@ -356,12 +356,3 @@ export function audienceChangeOf(a: EditorAction): { add: boolean; change: { gro
   }
 }
 
-/**
- * A new post's editor (0.2.0 part 5-20b): empty, or starting from a title (a search that found nothing, `?title=`), its spaces
- * tidied and cut to the longest title, its address following it as when typed.
- */
-export function newGuideState(title: string | undefined): EditorState {
-  const start = newEditorState();
-  const t = (title ?? '').replace(/\s+/g, ' ').trim().slice(0, GUIDE_LIMITS.title.max);
-  return t ? editorReducer(start, { type: 'title', value: t }) : start;
-}

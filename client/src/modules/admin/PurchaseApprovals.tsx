@@ -59,15 +59,15 @@ export default function PurchaseApprovals() {
                   <div key={po.id} className="card tint-order p-5">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
-                        <button type="button" onClick={() => navigate(`/purchase/orders/${po.id}`)} className="font-mono text-sm font-semibold text-brand-700 hover:underline">
+                        <button type="button" onClick={() => navigate(`/purchase/orders/${po.id}`)} className="inline-flex items-center font-mono text-sm font-semibold text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]">
                           {po.poNo}
                         </button>
                         <div className="font-medium text-slate-900">{po.supplier.name}</div>
                         <div className="text-xs text-slate-500">
-                          Raised by {po.createdByUser ? shortName(po.createdByUser.fullName) : ''} · {formatInstant(po.updatedAt)} · into {po.godown.name}
+                          Raised by {po.createdByUser ? shortName(po.createdByUser.fullName) : 'someone'} · {formatInstant(po.updatedAt)} · into {po.godown.name}
                         </div>
                       </div>
-                      <div className="text-right">
+                      <div className="sm:text-right">
                         <div className="font-display text-xl font-bold tabular-nums">{formatINR(po.grandTotal)}</div>
                         <div className="text-xs text-amber-700">limit {formatINR(po.approvalLimit)}</div>
                       </div>
@@ -123,7 +123,7 @@ export default function PurchaseApprovals() {
                   <div key={b.id} className="card tint-alert p-5">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
-                        <button type="button" onClick={() => navigate(`/purchase/bills?bill=${b.id}`)} className="font-mono text-sm font-semibold text-brand-700 hover:underline">
+                        <button type="button" onClick={() => navigate(`/purchase/bills?bill=${b.id}`)} className="inline-flex items-center font-mono text-sm font-semibold text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]">
                           {docNoText(b.billRef)}
                         </button>
                         <div className="font-medium text-slate-900">{b.supplier.name}</div>

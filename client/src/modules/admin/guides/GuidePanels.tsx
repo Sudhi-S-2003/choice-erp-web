@@ -1,31 +1,32 @@
 // The editor's two lists under the form (web 0.1.0, contract sections 10 and 11): the published versions (each can be loaded
 // into the draft, nothing overwritten until it is saved and published) and what readers said ("Was this guide helpful?"),
-// both read part by part with "Load more", opened on demand so the editor asks for neither until wanted. Past 60 rows only
-// the rows on screen are drawn (components/VirtualList.tsx, the page's own scroll), so a guide with thousands of answers stays light.
+// both a page at a time (Previous, Next), opened on demand so the editor asks for neither until wanted.
 // Renders: a row is memoized on its row object; a filter change reads anew under its own key.
 import { History, Link2, MessageSquareText, RotateCcw, ThumbsDown, ThumbsUp, Trash2 } from 'lucide-react';
-import { memo, useRef, useState } from 'react';
-import { VISIBILITY_LABEL, type ApiFeedback, type ApiLinkedFromRow, type ApiRevision, type ApiSection, type GuideVisibility } from '../../../api/blogs';
+import { memo, useState } from 'react';
+import { VISIBILITY_LABEL, type ApiFeedback, type ApiRevision, type ApiSection, type GuideVisibility } from '../../../api/blogs';
 import { ArticleBody } from '../../../components/ArticleBody';
 import { LoadMore } from '../../../components/LoadMore';
-import { blockSpacer, VirtualList, type RowMeasure } from '../../../components/VirtualList';
 import { LoadFailed } from '../../../components/messages';
+import { Pagination } from '../../../components/Pagination';
 import { Badge, Button, Disclosure, Modal, Segmented } from '../../../components/ui';
 import { useGuideFeedbackList, useGuideRevisionList, useLinkedFrom, useRevisionSections } from '../../../hooks/useGuides';
 import { guidePath } from '../../help/guideParts';
-import { sameMeasure, useRows } from '../../../hooks/useInfiniteKeyset';
+import { useRows } from '../../../hooks/useInfiniteKeyset';
+import { useKeysetPages, useLearnNext } from '../../../hooks/useKeysetPages';
 import { countOf } from '../../../lib/format';
 import { formatInstant } from '../../../lib/time';
 
-const versionKey = (r: ApiRevision) => String(r.version);
-const VERSION_NOUN = ['version', 'versions'] as const;
+/** Rows of a panel's page, and of the one-line note of linking posts. */
+const PANEL_PAGE = 20;
+const LINKED_PAGE = 10;
 
 /** The published versions, newest first; "Load into the draft" on each. */
 export function RevisionsPanel({ id, onRestore, restoring }: { id: string; onRestore: (version: number) => void; restoring: number | null }) {
   const [open, setOpen] = useState(false);
-  const list = useGuideRevisionList(id, 20, open);
-  const rows = useRows(list.data, versionKey);
-  const box = useRef<HTMLDivElement>(null);
+  const pages = useKeysetPages(id, PANEL_PAGE);
+  const list = useGuideRevisionList(id, { cursor: pages.cursor, limit: pages.pageSize }, open);
+  useLearnNext(pages, list.data, !list.isPlaceholderData);
   return (
     <section className="card p-5">
       <Disclosure
@@ -42,16 +43,16 @@ export function RevisionsPanel({ id, onRestore, restoring }: { id: string; onRes
             <LoadFailed error={list.error} onRetry={list.refetch} what="the published versions" />
           ) : !list.data ? (
             <p className="text-sm text-slate-500">Loading the versions…</p>
-          ) : rows.length === 0 ? (
+          ) : list.data.rows.length === 0 ? (
             <p className="text-sm text-slate-600">Not published yet.</p>
           ) : (
             <>
-              <div ref={box} role="list" className="divide-y divide-slate-100">
-                <VirtualList rows={rows} scrollRef={box} estimate={52} getKey={versionKey} spacer={blockSpacer}>
-                  {(r, measure) => <RevisionRow key={r.version} row={r} onRestore={onRestore} busy={restoring === r.version} measure={measure} />}
-                </VirtualList>
+              <div role="list" className="divide-y divide-slate-100">
+                {list.data.rows.map((r) => (
+                  <RevisionRow key={r.version} row={r} onRestore={onRestore} busy={restoring === r.version} />
+                ))}
               </div>
-              <LoadMore hasNextPage={!!list.hasNextPage} isFetchingNextPage={list.isFetchingNextPage} isFetchNextPageError={list.isFetchNextPageError} error={list.error} fetchNextPage={list.fetchNextPage} shown={rows.length} noun={VERSION_NOUN} />
+              <Pagination {...pages.bar(list.data, list.isFetching)} onPageSizeChange={undefined} keyboard={false} noun="versions" />
             </>
           )}
         </div>
@@ -64,12 +65,11 @@ interface RevisionRowProps {
   row: ApiRevision;
   onRestore: (version: number) => void;
   busy: boolean;
-  measure?: RowMeasure;
 }
 
-const RevisionRow = memo(function RevisionRow({ row: r, onRestore, busy, measure = {} }: RevisionRowProps) {
+const RevisionRow = memo(function RevisionRow({ row: r, onRestore, busy }: RevisionRowProps) {
   return (
-    <div {...measure} role="listitem" className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
+    <div role="listitem" className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
       <span className="font-mono text-xs font-semibold text-slate-700">Version {r.version}</span>
       <span className="min-w-0 flex-1 break-words text-slate-900">{r.title}</span>
       <span className="text-xs text-slate-600">
@@ -82,19 +82,18 @@ const RevisionRow = memo(function RevisionRow({ row: r, onRestore, busy, measure
       </Button>
     </div>
   );
-}, (a, b) => a.row === b.row && a.onRestore === b.onRestore && a.busy === b.busy && sameMeasure(a.measure, b.measure));
+});
 
 type HelpfulFilter = 'all' | 'yes' | 'no';
 const feedbackKey = (f: ApiFeedback) => `${f.userId ?? f.name ?? ''}:${f.updatedAt}`;
-const FEEDBACK_NOUN = ['answer', 'answers'] as const;
 
 /** What readers said, newest first, with the counts kept on the guide. */
 export function FeedbackPanel({ id, helpful, notHelpful }: { id: string; helpful: number; notHelpful: number }) {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<HelpfulFilter>('all');
-  const list = useGuideFeedbackList(id, filter === 'all' ? undefined : filter === 'yes', open);
-  const rows = useRows(list.data, feedbackKey);
-  const box = useRef<HTMLDivElement>(null);
+  const pages = useKeysetPages(`${id}:${filter}`, PANEL_PAGE);
+  const list = useGuideFeedbackList(id, filter === 'all' ? undefined : filter === 'yes', { cursor: pages.cursor, limit: pages.pageSize }, open);
+  useLearnNext(pages, list.data, !list.isPlaceholderData);
   return (
     <section className="card p-5">
       <Disclosure
@@ -127,16 +126,16 @@ export function FeedbackPanel({ id, helpful, notHelpful }: { id: string; helpful
             <LoadFailed error={list.error} onRetry={list.refetch} what="the readers' answers" />
           ) : !list.data ? (
             <p className="text-sm text-slate-500">Loading the answers…</p>
-          ) : rows.length === 0 ? (
+          ) : list.data.rows.length === 0 ? (
             <p className="text-sm text-slate-600">No answer yet{filter === 'all' ? '' : ' of this kind'}.</p>
           ) : (
             <>
-              <div ref={box} role="list" className="divide-y divide-slate-100">
-                <VirtualList rows={rows} scrollRef={box} estimate={64} getKey={feedbackKey} spacer={blockSpacer}>
-                  {(f, measure) => <FeedbackRow key={feedbackKey(f)} row={f} measure={measure} />}
-                </VirtualList>
+              <div role="list" className="divide-y divide-slate-100">
+                {list.data.rows.map((f) => (
+                  <FeedbackRow key={feedbackKey(f)} row={f} />
+                ))}
               </div>
-              <LoadMore hasNextPage={!!list.hasNextPage} isFetchingNextPage={list.isFetchingNextPage} isFetchNextPageError={list.isFetchNextPageError} error={list.error} fetchNextPage={list.fetchNextPage} shown={rows.length} noun={FEEDBACK_NOUN} />
+              <Pagination {...pages.bar(list.data, list.isFetching)} onPageSizeChange={undefined} keyboard={false} noun="answers" />
             </>
           )}
         </div>
@@ -145,9 +144,9 @@ export function FeedbackPanel({ id, helpful, notHelpful }: { id: string; helpful
   );
 }
 
-const FeedbackRow = memo(function FeedbackRow({ row: f, measure = {} }: { row: ApiFeedback; measure?: RowMeasure }) {
+const FeedbackRow = memo(function FeedbackRow({ row: f }: { row: ApiFeedback }) {
   return (
-    <div {...measure} role="listitem" className="space-y-0.5 py-2 text-sm">
+    <div role="listitem" className="space-y-0.5 py-2 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone={f.helpful ? 'emerald' : 'rose'}>{f.helpful ? 'Helpful' : 'Not helpful'}</Badge>
         <span className="font-medium text-slate-900">{f.fullName || f.name || 'A reader'}</span>
@@ -159,7 +158,7 @@ const FeedbackRow = memo(function FeedbackRow({ row: f, measure = {} }: { row: A
       {f.note && <p className="break-words text-slate-700">{f.note}</p>}
     </div>
   );
-}, (a, b) => a.row === b.row && sameMeasure(a.measure, b.measure));
+});
 
 // ---------------------------------------------------------------- 0.2.0 part 5-20b: the 5-8e manager screens
 
@@ -250,17 +249,17 @@ export const removeOldSlugQuestion = (slug: string) => ({
   effect: 'Links to it will no longer open this post, and another post may take the address. The post and its address now are not changed.',
 });
 
-const linkedKey = (r: ApiLinkedFromRow) => r.id;
-
 /**
  * The published posts linking to this one, in a line that fits a dialog's subtitle (inline only): shown before a post is taken
- * down or a draft deleted, so the writer knows which links will open "no such post". 10 at a time, "show more" for the rest.
+ * down or a draft deleted, so the writer knows which links will open "no such post". 10 at a time, Previous and Next in the line.
  */
 export function LinkedFromNote({ id }: { id: string }) {
-  const list = useLinkedFrom(id);
-  const rows = useRows(list.data, linkedKey);
+  const pages = useKeysetPages(id, LINKED_PAGE);
+  const list = useLinkedFrom(id, { cursor: pages.cursor, limit: pages.pageSize });
+  useLearnNext(pages, list.data, !list.isPlaceholderData);
   if (list.error && !list.data) return <span className="block pt-2 text-xs text-slate-600">The posts linking to it could not be read.</span>;
   if (!list.data) return <span className="block pt-2 text-xs text-slate-500">Checking the posts that link to it…</span>;
+  const { rows, nextCursor } = list.data;
   if (rows.length === 0) return <span className="block pt-2 text-xs text-slate-600">No published post links to it.</span>;
   return (
     <span className="block pt-2 text-xs text-slate-700">
@@ -273,15 +272,21 @@ export function LinkedFromNote({ id }: { id: string }) {
           </a>
         </span>
       ))}
-      {list.hasNextPage && (
-        <>
-          {' '}
-          <button type="button" className="font-medium text-brand-700 hover:underline disabled:opacity-60" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
-            {list.isFetchingNextPage ? 'loading…' : 'show more'}
-          </button>
-        </>
-      )}
+      {pages.page > 1 && <LineStep label="Previous" disabled={list.isFetching} onClick={() => pages.setPage(pages.page - 1)} />}
+      {nextCursor && <LineStep label="Next" disabled={list.isFetching} onClick={() => pages.setPage(pages.page + 1)} />}
       . Those links will open "no such post".
     </span>
+  );
+}
+
+/** A page step inside a line of text, where the full bar has no room. */
+function LineStep({ label, disabled, onClick }: { label: 'Previous' | 'Next'; disabled: boolean; onClick: () => void }) {
+  return (
+    <>
+      {' '}
+      <button type="button" className="font-medium text-brand-700 hover:underline disabled:opacity-60 [@media(pointer:coarse)]:py-2" disabled={disabled} onClick={onClick} aria-label={`${label} posts that link to it`}>
+        {label}
+      </button>
+    </>
   );
 }

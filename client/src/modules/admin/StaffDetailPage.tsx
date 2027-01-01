@@ -26,6 +26,8 @@ import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import { EditDetailsDialog } from './EditDetailsDialog';
 import { CorrectPeriodDialog, LeavingDialog, RecordJoiningDialog, RejoinDialog } from './EmploymentDialogs';
+import { GodownAccessDialog } from './GodownAccessDialog';
+import { GodownsLine } from './GodownsLine';
 import { RolesBooksDialog } from './RolesBooksDialog';
 import { ServiceBadge } from './ServiceBadge';
 import { EmploymentHistory, PhoneLine } from './StaffRecordParts';
@@ -43,7 +45,7 @@ export function StaffDetailPage() {
   const account = useQuery({ queryKey: ['staff', 'one', id], queryFn: ({ signal }) => staffApi.get(id, signal) });
   // The roles dialog searches GET /admin/roles itself (RolePicker.tsx), so only those who may read it change roles
   const canReadRoles = may(ACCESS.rolesScreen);
-  const [editing, setEditing] = useState<null | 'details' | 'contact' | 'access' | 'leave' | 'rejoin' | 'joining'>(null);
+  const [editing, setEditing] = useState<null | 'details' | 'contact' | 'access' | 'godowns' | 'leave' | 'rejoin' | 'joining'>(null);
   const [correcting, setCorrecting] = useState<EmploymentPeriod | null>(null);
   const [reset, setReset] = useState<ResetResult | null>(null);
   const [resetting, setResetting] = useState(false);
@@ -106,6 +108,7 @@ export function StaffDetailPage() {
   const editsRoles = may(ACCESS.staffRoles) && canReadRoles;
   const editsBooks = may(ACCESS.staffBooks);
   const canAccess = editsRoles || editsBooks;
+  const editsGodowns = may(ACCESS.staffGodowns);
   // The API refuses a reset or a disable of your own account (OWN_ACCOUNT): your own password changes under My account
   const own = !!myId && a.id === myId;
   const canReset = may(ACCESS.staffResetPassword) && !own;
@@ -127,6 +130,7 @@ export function StaffDetailPage() {
   const actions: MenuItem[] = [
     ...(canEdit ? [{ key: 'details', label: 'Edit details', text: 'Edit details', hint: 'Name, e-mail, phone, staff no., designation, contact', onSelect: () => setEditing('details') }] : []),
     ...(canAccess ? [{ key: 'access', label: accessLabel, text: accessLabel, onSelect: () => setEditing('access') }] : []),
+    ...(editsGodowns ? [{ key: 'godowns', label: 'Godowns', text: 'Godowns', hint: 'Where they work on the Godown desk', onSelect: () => setEditing('godowns') }] : []),
     ...(canLeave || canRejoin || canRecordJoining ? [{ key: 'sepE', kind: 'separator' as const, label: '' }] : []),
     ...(canRecordJoining ? [{ key: 'joining', label: 'Record joining date', text: 'Record joining date', onSelect: () => setEditing('joining') }] : []),
     ...(canLeave ? [{ key: 'leave', label: 'Record leaving', text: 'Record leaving', hint: 'Ends their access', tone: 'danger' as const, onSelect: () => setEditing('leave') }] : []),
@@ -252,6 +256,18 @@ export function StaffDetailPage() {
           ))}
         </DetailRow>
         <DetailRow label="Books">{a.companies.map((c) => `${companyName(c)} (${c})`).join(', ')}</DetailRow>
+        <DetailRow label="Godowns">
+          <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>
+              <GodownsLine companies={a.companies} godowns={a.godowns} />
+            </span>
+            {editsGodowns && (
+              <Button size="sm" variant="secondary" offline="ok" onClick={() => setEditing('godowns')}>
+                Change
+              </Button>
+            )}
+          </span>
+        </DetailRow>
         <DetailRow label="Signed in on">{a.activeSessions === 0 ? 'No device now' : `${a.activeSessions} ${a.activeSessions === 1 ? 'device' : 'devices'}`}</DetailRow>
         <DetailRow label="Last sign-in">{a.lastLoginAt ? formatInstant(a.lastLoginAt) : 'Never'}</DetailRow>
         <DetailRow label="Password">
@@ -299,6 +315,7 @@ export function StaffDetailPage() {
       </section>
 
       <EditDetailsDialog open={editing === 'details' || editing === 'contact'} focus={editing === 'contact' ? 'contactVia' : undefined} account={a} onClose={() => setEditing(null)} onSaved={saved} />
+      {editing === 'godowns' && <GodownAccessDialog account={a} onClose={() => setEditing(null)} onSaved={saved} />}
       {editing === 'leave' && <LeavingDialog account={a} onClose={() => setEditing(null)} onSaved={saved} />}
       {editing === 'rejoin' && <RejoinDialog account={a} onClose={() => setEditing(null)} onSaved={(next) => (saved(next), refreshStaff(queryClient, { roles: true, except: id }))} />}
       {editing === 'joining' && <RecordJoiningDialog account={a} onClose={() => setEditing(null)} onSaved={saved} />}

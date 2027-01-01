@@ -48,7 +48,7 @@ export interface FilterFacet {
    * filter then folds, sits in the phone's sheet and shows as a pill like any other (29 Nov 2026: such pickers sat outside the
    * bar, never folding or clearing with it).
    */
-  search?: { onSearch: (text: string) => void; loading?: boolean; total?: number; capped?: boolean; selectedName?: string | null; /** The search box's hint ("Name, code, phone or GSTIN"). */ placeholder?: string };
+  search?: { onSearch: (text: string) => void; loading?: boolean; total?: number | null; capped?: boolean; selectedName?: string | null; /** The search box's hint ("Name, code, phone or GSTIN"). */ placeholder?: string };
 }
 
 /** A date range filter: "Bill date", "Due date". */
@@ -182,7 +182,9 @@ const dateKey = (d: DateFacet) => (d.id ?? d.label).replace(/[^A-Za-z0-9_-]/g, '
  * each one drew the whole page again, every row and menu item included (24 Dec 2026: up to 760 components for one letter). The
  * screens wait for nothing of their own.
  */
-function SearchBox({ search, label, inputRef }: { search: SearchBoxOptions; label: string; inputRef: RefObject<HTMLInputElement> }) {
+export function SearchBox({ search, label, inputRef: given, className = SEARCH_BOX, large }: { search: SearchBoxOptions; label: string; inputRef?: RefObject<HTMLInputElement>; className?: string; /** The godown's 48 px field, at every width. */ large?: boolean }) {
+  const own = useRef<HTMLInputElement>(null);
+  const inputRef = given ?? own;
   const [typed, setTyped] = useState(search.value);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   // What this box passed on last: that value coming back is an echo, and must not undo what was typed since
@@ -218,7 +220,7 @@ function SearchBox({ search, label, inputRef }: { search: SearchBoxOptions; labe
   };
 
   return (
-    <div className={SEARCH_BOX}>
+    <div className={className}>
       <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
       <input
         ref={inputRef}
@@ -237,7 +239,7 @@ function SearchBox({ search, label, inputRef }: { search: SearchBoxOptions; labe
         }}
         placeholder={search.placeholder}
         aria-label={label}
-        className="input w-full pl-9 pr-9 [@media(pointer:coarse)]:min-h-[48px]"
+        className={cx('input w-full pl-9 pr-9', large ? 'min-h-[48px]' : '[@media(pointer:coarse)]:min-h-[48px]')}
       />
       {typed && (
         <button

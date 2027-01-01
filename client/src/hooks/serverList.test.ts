@@ -106,7 +106,7 @@ describe('names by id, batched (hooks/useNames.ts)', () => {
     // Answers the people whose ids were asked, except the last id (one the book does not have)
     fetchMock = vi.fn(async (url: string) => {
       const ids = (new URL(String(url), 'http://web').searchParams.get('ids') ?? '').split(',').filter((id) => id !== uuid(999));
-      return ok({ items: ids.map(person), pagination: { page: 1, limit: 100, totalItems: ids.length, totalPages: 1, hasNextPage: false, hasPrevPage: false } });
+      return ok({ items: ids.map(person), pagination: { page: 1, limit: 100, totalItems: ids.length, totalPages: 1, hasNextPage: false, hasPrevPage: false }, nextCursor: null });
     });
     vi.stubGlobal('fetch', fetchMock);
   });

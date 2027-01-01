@@ -240,7 +240,7 @@ export interface NoticePreviewView {
   /** 0.2.0 part 5-20b: a count that stopped at the service's cap (said "or more"). */
   totalCapped: boolean;
   withEmailCapped: boolean;
-  /** False when the unsubscribe link is not set up: the service refuses the send, so Send is held. An older service: true. */
+  /** False when the unsubscribe link is not set up: the service refuses the send, so Send is held. */
   sendable: boolean;
 }
 

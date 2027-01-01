@@ -1,12 +1,10 @@
-// The 19 Nov 2026 update's new routes, filters and fields (19 Nov 2026), without a server: what each call sends, how the new fields
-// adapt, and how each read falls back against an older service (staging on 0.0.3), which refuses a query parameter it does
-// not know (400 "property x should not exist") and has no new route (404 "Cannot GET"). Inventory, purchase, dispatch.
+// The 19 Nov 2026 update's new routes, filters and fields (19 Nov 2026), without a server: what each call sends and how the
+// answers adapt. Inventory, purchase, dispatch.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
-import { countApprovedMessage, CountApprovalSchema, approveCount } from './approvals';
+import { countApprovedMessage, approveCount } from './approvals';
 import { configureClient } from './client';
-import { ApiError, isMissingRoute, refusesParam } from './errors';
-import { alertsQuery, getAlertsPageCompat, listPicked, type ApiPickedTask } from './inventory';
+import { alertsQuery, getAlertsPage, listPicked, type ApiPickedTask } from './inventory';
 import { lowStockItemView, toPickedRow } from './inventoryViews';
 import { toWmLinks } from './adminViews';
 import { BillSchema, billFilterQuery, findBillsFor, findPayment, listSupplierPageFor, supplierFilterQuery } from './procurement';
@@ -20,15 +18,6 @@ const JSON_TYPE = { 'Content-Type': 'application/json' };
 const urlOf = (call = 0) => new URL(fetchMock.mock.calls[call][0] as string, 'http://localhost');
 const queryOf = (call = 0) => Object.fromEntries(urlOf(call).searchParams);
 const answer = (data: unknown) => fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ success: true, data, timestamp: '' }), { status: 200, headers: JSON_TYPE }));
-/** An older service's validation refusal of a parameter it does not know. */
-const unknownParam = (...names: string[]) =>
-  fetchMock.mockResolvedValueOnce(
-    new Response(JSON.stringify({ success: false, error: { code: 'Bad Request', message: names.map((n) => `property ${n} should not exist`).join(', '), details: names.map((n) => `property ${n} should not exist`) } }), {
-      status: 400,
-      headers: JSON_TYPE,
-    }),
-  );
-/** An older service's 404 for a route it does not have. */
 const noRoute = (path: string) =>
   fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ success: false, error: { code: 'Not Found', message: `Cannot GET /api${path}` } }), { status: 404, headers: JSON_TYPE }));
 const refuse = (code: string, message: string, status: number, details: unknown = null) =>
@@ -43,28 +32,11 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-describe('an older service, told apart from a real refusal', () => {
-  it('refusesParam reads the validation sentence for the parameter named, and nothing else', () => {
-    const e = new ApiError({ status: 400, code: 'Bad Request', message: 'property toPay should not exist', details: ['property toPay should not exist'] });
-    expect(refusesParam(e, 'toPay')).toBe(true);
-    expect(refusesParam(e, 'dueBefore', 'toPay')).toBe(true);
-    expect(refusesParam(e, 'flag')).toBe(false);
-    expect(refusesParam(new ApiError({ status: 400, code: 'SORT_NOT_SUPPORTED', message: 'Orders cannot be sorted by deliveredAt with late' }), 'late')).toBe(false);
-    expect(refusesParam(new Error('property toPay should not exist'), 'toPay')).toBe(false);
-  });
-
-  it('isMissingRoute is Nest’s own 404 for a route, never a record not found', () => {
-    expect(isMissingRoute(new ApiError({ status: 404, code: 'Not Found', message: 'Cannot GET /api/inventory/picked' }))).toBe(true);
-    expect(isMissingRoute(new ApiError({ status: 404, code: 'PAYMENT_NOT_FOUND', message: 'Supplier payment p1 does not exist' }))).toBe(false);
-    expect(isMissingRoute(new ApiError({ status: 400, code: 'Bad Request', message: 'Cannot GET it' }))).toBe(false);
-  });
-});
-
 describe('inventory-godown', () => {
   const picked: ApiPickedTask = {
     id: 'task-1', orderId: 'ord-1', orderNo: 'ORD-2026-0090', customerId: 'cust-002', customerName: 'ABC Food Services', customerArea: 'Kazhakkoottam',
     priority: 'URGENT', deliveryRequired: false, wantedBy: '2026-11-19', dueToday: true, status: 'VERIFIED', billingAgentId: 'usr-anjali', billingAgentName: 'Anjali',
-    claimedBy: 'usr-manoj', claimedAt: '2026-11-19T05:00:00Z', recheckReason: null, recheckBy: null, verifiedBy: 'usr-manoj', verifiedAt: '2026-11-19T05:20:00Z', discrepancyNote: null,
+    claimedBy: 'usr-manoj', claimedAt: '2026-11-19T05:00:00Z', godowns: [], recheckReason: null, recheckBy: null, verifiedBy: 'usr-manoj', verifiedAt: '2026-11-19T05:20:00Z', discrepancyNote: null,
     linesToPick: 0, createdAt: '2026-11-19T04:00:00Z', updatedAt: '2026-11-19T05:20:00Z', verifiedByName: 'Manoj K',
     items: [
       { lineId: 'pl-1', orderItemId: 'oi-1', itemId: 'item-1', sku: 'MCC-9MM', barcode: null, itemName: 'MCCAIN 9MM', uom: 'Kg', uomPrecision: 3, batchId: 'bat-1', batchNumber: 'MC-881', expiryDate: '2027-10-31', daysToExpiry: 349, godownId: 'gdn-chk', godownName: 'Main', binCode: null, zone: null, requestedQty: 3, reservedQty: 3, verifiedQty: 3, isDiscrepancy: false, reason: null, notes: null },
@@ -72,7 +44,7 @@ describe('inventory-godown', () => {
   };
 
   it('GET /inventory/picked sends its filters, page 1 counted and a later page by its cursor alone; each row is the order with who picked it and when', async () => {
-    answer({ items: [picked], pagination: meta(31, 2, 10) });
+    answer({ items: [picked], pagination: { totalItems: 31, limit: 10 }, nextCursor: 'c2' });
     const r = await listPicked({ limit: 500, search: ' ABC ', godownId: 'gdn-chk', deliveryRequired: false, from: '2026-11-01', to: '' });
     expect(urlOf().pathname).toBe('/api/inventory/picked');
     expect(queryOf()).toEqual({ limit: '100', search: 'ABC', godownId: 'gdn-chk', deliveryRequired: 'false', from: '2026-11-01' });
@@ -91,13 +63,7 @@ describe('inventory-godown', () => {
     expect(next.pagination.totalItems).toBeNull();
   });
 
-  it('an older godown service has no picked route: the 404 is told apart', async () => {
-    noRoute('/inventory/picked');
-    const e = await listPicked({ limit: 10 }).catch((x: unknown) => x);
-    expect(isMissingRoute(e)).toBe(true);
-  });
-
-  it('a stock-take approval names the ADJ- it posted, says when nothing changed, and keeps the old words for an older service', async () => {
+  it('a stock-take approval names the ADJ- it posted, and says when nothing changed', async () => {
     answer({ id: 'cnt-1', countNo: 'CNT-0007', status: 'APPROVED', adjustmentDocId: 'doc-9', adjustmentDocNo: 'ADJ-00012/26-27' });
     const r = await approveCount('cnt-1', '');
     expect(r.adjustmentDocNo).toBe('ADJ-00012/26-27');
@@ -105,44 +71,29 @@ describe('inventory-godown', () => {
     expect(countApprovedMessage({ countNo: 'CNT-0007', status: 'APPROVING' })).toContain('going into stock');
     expect(countApprovedMessage({ countNo: 'CNT-0007', status: 'APPROVED', adjustmentDocNo: 'ADJ-1', heldLines: 3, adjustments: [{ docId: 'a', docNo: 'ADJ-1', run: 1, lines: 500 }, { docId: 'b', docNo: 'ADJ-2', run: 1, lines: 2 }] })).toBe('CNT-0007 approved: physical stock adjusted by 2 documents, ADJ-1 to ADJ-2. 3 batches held back: see why under Held.');
     expect(countApprovedMessage({ countNo: 'CNT-0008', adjustmentDocNo: null })).toBe('CNT-0008 approved: the count matched the books, so no adjustment was posted.');
-    const old = CountApprovalSchema.parse({ id: 'cnt-2', countNo: 'CNT-0009', status: 'APPROVED' });
-    expect(countApprovedMessage(old)).toBe('CNT-0009 approved: physical stock adjusted.');
   });
 
-  it('World Market rows carry their own unit precision and GST rate; an older service’s rows fall back to the loaded items', () => {
+  it('World Market rows carry their own unit precision and GST rate', () => {
     const row = { itemId: 'i1', sku: 'S1', name: 'Fries', primaryUom: 'Kg', link: 'EXACT' as const, mainTallyName: 'Fries', wmTallyName: 'WM-Fries', check: false, note: null, stockMain: 12.5, stockWm: 3 };
-    const known = { id: 'i1', gstRate: 12, uomPrecision: 2 } as ItemView;
     const counts = { EXACT: 1, NORMALISED: 0, MANUAL: 0, WM_ONLY: 0, NONE: 0, check: 0 };
-    const fresh = toWmLinks({ applies: true, counts, rows: [{ ...row, uomPrecision: 3, gstRate: 18 }] }, { items: new Map([['i1', known]]) });
+    const fresh = toWmLinks({ applies: true, counts, rows: [{ ...row, uomPrecision: 3, gstRate: 18 }] });
     expect(fresh.rows[0]).toMatchObject({ gstRate: 18, precision: 3 });
     expect('uomPrecision' in fresh.rows[0]).toBe(false);
-    const old = toWmLinks({ applies: true, counts, rows: [row] }, { items: new Map([['i1', known]]) });
-    expect(old.rows[0]).toMatchObject({ gstRate: 12, precision: 2 });
-    expect(toWmLinks({ applies: true, counts, rows: [row] }, {}).rows[0]).toMatchObject({ gstRate: null, precision: 3 });
   });
 
   const lowRow = { itemId: 'i1', sku: 'S1', name: 'Fries', uom: 'Kg', uomPrecision: 3, currentStock: 2, available: 2, reorderLevel: 10, shortfall: 8, onOrder: 0, byGodown: [{ godownId: 'g1', godown: 'Main', available: 2 }] };
-  const alerts = (items: unknown[], total: number) => ({ nearExpiryWindowDays: 30, lowStock: { items, pagination: meta(total) }, count: total });
+  const alerts = (items: unknown[], total: number) => ({ nearExpiryWindowDays: 30, lowStock: { items, pagination: { totalItems: total, limit: 25 }, nextCursor: null }, count: total });
 
   it('the low-stock drill-down sends one item, the search, brand, category and godown, leaving empty ones out', async () => {
-    expect(alertsQuery({ type: 'LOW_STOCK', page: 1, limit: 250, itemId: 'i1', search: '  fri ', brandId: '', categoryId: 'cat-1', godownId: '' })).toEqual({
-      type: 'LOW_STOCK', page: 1, limit: 100, godownId: undefined, itemId: 'i1', search: 'fri', brandId: undefined, categoryId: 'cat-1',
+    expect(alertsQuery({ type: 'LOW_STOCK', limit: 250, itemId: 'i1', search: '  fri ', brandId: '', categoryId: 'cat-1', godownId: '' })).toEqual({
+      type: 'LOW_STOCK', cursor: undefined, limit: 100, godownId: undefined, itemId: 'i1', search: 'fri', brandId: undefined, categoryId: 'cat-1',
     });
     answer(alerts([lowRow], 1));
-    const r = await getAlertsPageCompat({ type: 'LOW_STOCK', page: 1, limit: 25, itemId: 'i1' });
-    expect(queryOf()).toEqual({ type: 'LOW_STOCK', page: '1', limit: '25', itemId: 'i1' });
-    expect(r.itemFiltered).toBe(true);
+    const r = await getAlertsPage({ type: 'LOW_STOCK', limit: 25, itemId: 'i1' });
+    expect(queryOf()).toEqual({ type: 'LOW_STOCK', limit: '25', itemId: 'i1' });
+    expect(r.lowStock?.items).toHaveLength(1);
   });
 
-  it('an older service refuses itemId: the same page is read without it, and says the item was not picked out', async () => {
-    unknownParam('itemId');
-    answer(alerts([lowRow], 4));
-    const r = await getAlertsPageCompat({ type: 'LOW_STOCK', page: 1, limit: 25, itemId: 'i1' });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(queryOf(1)).toEqual({ type: 'LOW_STOCK', page: '1', limit: '25' });
-    expect(r.itemFiltered).toBe(false);
-    expect(r.lowStock?.pagination.totalItems).toBe(4);
-  });
 
   it('a low-stock row is the loaded item’s card with the server’s available figure, or the row’s own facts', () => {
     const alert = { itemId: 'i1', sku: 'S1', name: 'Fries', uom: 'Kg', precision: 3, reorderLevel: 10, available: 2, shortfall: 8, onOrder: 0, byGodown: [] };
@@ -173,9 +124,9 @@ describe('procurement-payables', () => {
 
   it('a bill a payer reads has no rates: the line and difference values are null, never 0', async () => {
     answer({ items: [bill], pagination: meta(1) });
-    const r = await findBillsFor({ page: 1, limit: 25, filter: 'OVERDUE', today: '2026-11-19', search: 'KF' });
-    expect(queryOf()).toEqual({ page: '1', limit: '25', search: 'KF', toPay: 'true', dueBefore: '2026-11-19' });
-    expect(r).toMatchObject({ pagination: { totalItems: 1 }, unsupported: false });
+    const r = await findBillsFor({ limit: 25, filter: 'OVERDUE', today: '2026-11-19', search: 'KF' });
+    expect(queryOf()).toEqual({ limit: '25', search: 'KF', toPay: 'true', dueBefore: '2026-11-19' });
+    expect(r).toMatchObject({ pagination: { totalItems: 1 } });
     const view = toBillView(r.items[0]);
     expect(view.lines[0]).toMatchObject({ qty: 10, rate: null, lineTotal: null, expectedRate: null, taxableAmount: null });
     expect(view.flags[0]).toEqual({ kind: 'RATE', itemId: 'i1', expected: null, billed: null, amount: null });
@@ -184,18 +135,13 @@ describe('procurement-payables', () => {
   it('a bill brought in from Tally has no order: its line has no PO line, and the list still loads (M-10, 18 Dec 2026)', async () => {
     const tally = { ...bill, id: 'b2', billRef: '1316', origin: 'TALLY', grnIds: [], grns: [], status: 'NOTED', payable: false, pending: 0, lines: [{ ...bill.lines[0], poLineId: null }] };
     answer({ items: [tally, bill], pagination: meta(2) });
-    const r = await findBillsFor({ page: 1, limit: 25, filter: 'ALL', today: '2026-11-19' });
+    const r = await findBillsFor({ limit: 25, filter: 'ALL', today: '2026-11-19' });
     expect(r.items.map((b) => b.billRef)).toEqual(['1316', 'PB-00002/26-27']);
     expect(toBillView(r.items[0]).lines[0]).toMatchObject({ poLineId: null, qty: 10 });
     // An app bill without its PO line is still refused: the null is allowed only on a bill from Tally
     expect(BillSchema.safeParse(tally).success).toBe(true);
     expect(BillSchema.safeParse({ ...tally, origin: 'CHOICE_ERP' }).success).toBe(false);
     expect(BillSchema.safeParse({ ...bill, origin: 'CHOICE_ERP' }).success).toBe(true);
-  });
-
-  it('an older service refuses toPay: the filter says unsupported instead of an empty list', async () => {
-    unknownParam('toPay');
-    expect(await findBillsFor({ page: 1, limit: 25, filter: 'TO_PAY', today: '2026-11-19' })).toEqual({ items: [], pagination: { limit: 25, totalItems: null }, nextCursor: null, unsupported: true });
   });
 
   const payment = {
@@ -218,16 +164,14 @@ describe('procurement-payables', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('the suppliers’ payables filters run on the server, and an older service says unsupported', async () => {
+  it('the suppliers’ payables filters run on the server', async () => {
     expect(supplierFilterQuery('OVERDUE')).toEqual({ overdue: true });
     expect(supplierFilterQuery('PAYABLE')).toEqual({ hasPayables: true });
     expect(supplierFilterQuery('IGST')).toEqual({ interState: true });
     expect(supplierFilterQuery(null)).toEqual({});
-    answer({ items: [], pagination: meta(0) });
-    await listSupplierPageFor({ page: 1, limit: 25, filter: 'PAYABLE', search: 'kerala' });
-    expect(queryOf()).toEqual({ page: '1', limit: '25', search: 'kerala', hasPayables: 'true' });
-    unknownParam('hasPayables');
-    expect(await listSupplierPageFor({ page: 1, limit: 25, filter: 'PAYABLE' })).toEqual({ items: [], total: 0, unsupported: true });
+    answer({ items: [], pagination: meta(0), nextCursor: null });
+    await listSupplierPageFor({ limit: 25, filter: 'PAYABLE', search: 'kerala' });
+    expect(queryOf()).toEqual({ limit: '25', search: 'kerala', hasPayables: 'true' });
   });
 });
 
@@ -247,7 +191,7 @@ describe('logistics-dispatch: each stop’s documents on the board', () => {
   it('toTripView keeps each stop’s invoice, IRN and e-Way Bill, and counts only what is present', () => {
     const view = toTripView(trip([stop('o1', { invoiceNo: 'CW-1', irn: 'IRN-ABCDEF123456', ewbNo: '3210' }), stop('o2', { invoiceNo: 'CW-2' })]));
     expect(view.stopDocuments.o1).toEqual({ invoiceNo: 'CW-1', invoicedAt: null, irn: 'IRN-ABCDEF123456', ewbNo: '3210', ewayBillNeeded: null, ewayStatus: null, ewayBillId: null, ewayValidUpto: null, ewayExtendableUntil: null, ewayExpired: null, invoicedByEarlierAttempt: false });
-    // An older service says nothing about need: no "still needed" is invented
+    // Nothing said about need: no "still needed" is invented
     expect(tripDocumentCounts(view)).toEqual({ stops: 2, invoiced: 2, einvoices: 1, ewayBills: 1, ewayNeeded: null, ewayMissing: 0 });
   });
 

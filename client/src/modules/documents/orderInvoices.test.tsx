@@ -21,7 +21,10 @@ import { InvoiceModal } from '../billing/shared';
 import { deliveryReview } from '../driver/driverReviews';
 import RunSheet from '../driver/RunSheet';
 import StopDelivery from '../driver/StopDelivery';
-import { EINVOICES, EWAY_BILLS, INVOICES, invoicesOf, papersFor } from './TripDocuments';
+import { whyNoEInvoice, whyNoEwayBill } from './noPaper';
+import { einvoiceLookOf } from './StatutoryDialogs';
+import { EINVOICES, EWAY_BILLS, INVOICES, invoicesOf, missingLines, papersFor } from './TripDocuments';
+import { isNoPaper } from './tripSet';
 
 const session = vi.hoisted(() => ({ state: { me: { id: 'u1', fullName: 'Test', username: 'u1', roles: [] } as unknown, activeCompany: 'CTL' as string | null, permissions: new Set<string>() as ReadonlySet<string> } }));
 vi.mock('../../auth/session', async (importOriginal) => {
@@ -182,11 +185,36 @@ describe("a released trip's documents", () => {
     const kinds = [INVOICES, EINVOICES, EWAY_BILLS];
     const papers = papersFor(invoicesOf(views([part(1), part(2)]).orders), kinds);
     expect(papers.map((p) => [p.group, p.label, p.customer])).toEqual([...Array(3).fill(['o1', 'CW-11', 'ABC Foods · Chackai']), ...Array(3).fill(['doc-2', 'CW-12', 'ABC Foods · World Market'])]);
-    expect((await Promise.all(papers.map((p) => p.find()))).map((d) => d?.docKey ?? null)).toEqual(['invoice:o1:ALL', 'einvoice:e1', null, 'invoice:doc-2:ALL', 'einvoice:doc-2', 'eway-bill:w2']);
+    expect((await Promise.all(papers.map((p) => p.find()))).map((d) => (isNoPaper(d) ? null : d.docKey))).toEqual(['invoice:o1:ALL', 'einvoice:e1', null, 'invoice:doc-2:ALL', 'einvoice:doc-2', 'eway-bill:w2']);
     // One invoice: found by the order, the first row of each, as before
     const one = papersFor(invoicesOf(views(null).orders), kinds);
     expect(one.map((p) => [p.group, p.label, p.customer])).toEqual(Array(3).fill(['o1', 'CW-11', 'ABC Foods']));
-    expect((await one[0].find())?.docKey).toBe('invoice:o1:ALL');
+    expect(await one[0].find()).toMatchObject({ docKey: 'invoice:o1:ALL' });
+  });
+
+  it('a paper there is none of says its own reason: what is due comes first, by invoice number; what is not needed is counted', () => {
+    const row = { status: 'NOT_APPLICABLE', errorText: null, lastError: null };
+    const none = (label: string, one: string, no: ReturnType<typeof whyNoEInvoice>) => ({ paper: { group: label, label, one, find: async () => no }, no });
+    const lines = missingLines(
+      [
+        none('CW-1', 'e-Invoice', whyNoEInvoice(row)),
+        none('CW-2', 'e-Invoice', whyNoEInvoice(row)),
+        none('CW-3', 'e-Invoice', whyNoEInvoice({ ...row, status: 'DEAD_LETTER', errorText: 'The pincode is wrong.' })),
+        none('CW-1', 'e-Way Bill', whyNoEwayBill(undefined)),
+      ],
+      'stop',
+    );
+    expect(lines).toEqual([
+      { due: true, text: 'CW-3 has no e-Invoice: the registration failed (The pincode is wrong); try again in e-Invoices & e-Way Bills.' },
+      { due: false, text: '2 stops have no e-Invoice: not needed, the customer has no GSTIN.' },
+      { due: false, text: '1 stop has no e-Way Bill: not needed (under the value that needs one, or brought in from Tally).' },
+    ]);
+    expect(whyNoEInvoice({ ...row, status: 'PENDING_RETRY' })).toEqual({ why: 'waiting to register with the GST portal', due: true });
+    expect(whyNoEwayBill({ ...row, status: 'PENDING_RETRY', waitingFor: 'IRN' }).due).toBe(true);
+    // The register's status gives the same reason; Tally's comes before the GSTIN, which the buyer may well have
+    expect(einvoiceLookOf({ origin: 'TALLY' }).NOT_APPLICABLE.label).toBe('Not needed (from Tally)');
+    expect(einvoiceLookOf({ billOfSupply: true }).NOT_APPLICABLE.label).toBe('Not needed (bill of supply)');
+    expect(einvoiceLookOf({}).NOT_APPLICABLE.label).toBe('Not needed (no buyer GSTIN)');
   });
 
   it("a release and an added stop answer every invoice of the order, on the order's id", async () => {

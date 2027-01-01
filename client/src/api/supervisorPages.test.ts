@@ -39,7 +39,7 @@ describe('World Market links, one page by cursor', () => {
     expect(worldMarketQuery({ ...base, search: '   ', show: 'ALL' }).search).toBeUndefined();
   });
 
-  const row = { itemId: 'i1', sku: 'S1', name: 'Mayo', primaryUom: 'Kg', link: 'NORMALISED', mainTallyName: 'MAYO', wmTallyName: 'WM-MAYO', check: true, note: null, stockMain: 2, stockWm: 1 };
+  const row = { itemId: 'i1', sku: 'S1', name: 'Mayo', primaryUom: 'Kg', link: 'NORMALISED', mainTallyName: 'MAYO', wmTallyName: 'WM-MAYO', check: true, note: null, stockMain: 2, stockWm: 1, gstRate: 5, uomPrecision: 3 };
   it('page 1: no cursor and no page; the count of every matching link, the counts and the next cursor', async () => {
     answer({ applies: true, counts: { EXACT: 4, NORMALISED: 2, MANUAL: 0, WM_ONLY: 1, NONE: 3, check: 2 }, items: [row], pagination: meta(1, 3, 51), nextCursor: 'c2' });
     const w = await listWorldMarketPage({ ...base, search: 'mayo', show: 'CHECK' });
@@ -120,27 +120,28 @@ describe('stock-take counts, one page', () => {
   });
   const line = { id: 'l1', lineNo: 1, sku: 'S1', batchId: 'b1', batchNumber: 'MC-881', expiryDate: '2027-10-31', itemId: 'i1', itemName: 'Fries', uom: 'Kg', uomPrecision: 3, countedQty: 102, systemQty: 101, variance: 1 };
 
-  it('asks for the waiting status by page; a waiting count gets its lines from the overview, else on its own', async () => {
-    answer({ items: [count('c1', 'AWAITING_APPROVAL'), count('c2', 'AWAITING_APPROVAL')], pagination: meta(1, 3, 23, 10) });
+  it('asks for one page of the waiting status; a waiting count gets its lines from the overview, else on its own', async () => {
+    answer({ items: [count('c1', 'AWAITING_APPROVAL'), count('c2', 'AWAITING_APPROVAL')], pagination: meta(1, 3, 23, 10), nextCursor: 'c-2' });
     answer({ health: { approving: 0, heldCounts: 0 }, awaitingApproval: [count('c1', 'AWAITING_APPROVAL', { lines: [line] })], approving: [], held: [] });
     answer(count('c2', 'AWAITING_APPROVAL', { lines: [{ ...line, id: 'l2' }], pagination: meta(1, 1, 1, 20), nextCursor: null }));
-    const r = await listCountPage({ status: COUNTS_WAITING, page: 1, limit: 10 });
+    const r = await listCountPage({ status: COUNTS_WAITING, limit: 10 });
     expect(urlOf(0).pathname).toBe('/api/inventory/stocktake/counts');
-    expect(Object.fromEntries(urlOf(0).searchParams)).toEqual({ status: 'AWAITING_APPROVAL', page: '1', limit: '10' });
+    expect(Object.fromEntries(urlOf(0).searchParams)).toEqual({ status: 'AWAITING_APPROVAL', limit: '10' });
     expect(urlOf(1).pathname).toBe('/api/inventory/stocktake/overview');
     expect(urlOf(2).pathname).toBe('/api/inventory/stocktake/counts/c2');
     expect(urlOf(2).searchParams.get('only')).toBe('VARIANCE');
-    expect(r.total).toBe(23);
+    expect(r.pagination.totalItems).toBe(23);
     expect(r.items.map((c) => c.lines?.[0]?.id)).toEqual(['l1', 'l2']);
     expect(r.items[0].assigneeName).toBe('Manoj K');
   });
 
   it('the counts done are one call: open, going into stock, matched, approved and rejected', async () => {
-    answer({ items: [count('c3', 'APPROVED'), count('c4', 'OPEN')], pagination: meta(2, 2, 12, 10) });
-    const r = await listCountPage({ status: COUNTS_DONE, page: 2, limit: 10 });
+    answer({ items: [count('c3', 'APPROVED'), count('c4', 'OPEN')], pagination: { limit: 10, totalItems: null }, nextCursor: null });
+    const r = await listCountPage({ status: COUNTS_DONE, cursor: 'c-2', limit: 10 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(urlOf().searchParams.get('status')).toBe('OPEN,APPROVING,MATCHED,APPROVED,REJECTED');
-    expect(r.total).toBe(12);
+    expect(urlOf().searchParams.get('cursor')).toBe('c-2');
+    expect(urlOf().searchParams.has('page')).toBe(false);
     expect(r.items).toHaveLength(2);
   });
 });

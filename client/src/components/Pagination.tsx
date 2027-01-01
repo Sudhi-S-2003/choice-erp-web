@@ -1,9 +1,11 @@
-// The page bar under every list (Stage 8). The register screens page on the server (`page`/`limit`, limit at most 100,
-// the answer's `pagination.totalItems` is `total`); a bounded queue pages what it already holds (hooks/usePager.ts).
+// The page bar under every list: Previous and Next (owner, 1 Jan 2027), never page numbers and never "show more". A list read from the
+// server goes by cursor (useServerList, useKeysetPages); one the screen holds whole is paged here (usePager).
 // - Layout follows the room the bar has (a container query on .pager, index.css), not the screen: a list in a narrow side
 //   card gets the compact bar even on a wide screen.
-// - Room for it (480 px and up): "Showing 26–50 of 1,240 orders", rows per page, Prev, page numbers, Next; the words Prev
-//   and Next from 704 px. The row wraps rather than squeezing the count.
+// - Room for it (480 px and up): "Showing 26–50 of 1,240 orders", rows per page, Prev, "Page 2 of 50", Next; the words Prev
+//   and Next from 576 px. The row wraps rather than squeezing the count.
+// - Where it sits: under the list's own card. A list that shares its card with a heading or other parts passes `inCard`: the bar
+//   stays in the card, under a line. No screen styles it otherwise (owner, 1 Jan 2027: every list looks the same).
 // - Less room: one row, [Prev] Page 2 of 50 [Next], 48 px targets on touch screens, nothing to scroll sideways.
 // - Keys: [ and ] or PageUp and PageDown turn the page, unless typing in a field (or on a dropdown, open or closed, the
 //   rows-per-page one included) or a dialog is open. With two bars on one screen the one mounted last answers the keys;
@@ -32,34 +34,18 @@ export interface PaginationProps {
   pageSizeOptions?: readonly number[];
   /** More rows exist past `total` (a cursor list not read to the end): "of 200+", and Next stays on. */
   more?: boolean;
-  /** Pages are turned one at a time, the total being known (a list too deep to jump into: a report of thousands of rows). */
-  stepOnly?: boolean;
   /** The next page is on its way: the buttons wait. */
   loading?: boolean;
   /** What the rows are, plural: "orders". */
   noun?: string;
   /** Answer [ ] PageUp PageDown (default on). */
   keyboard?: boolean;
-  className?: string;
+  /** The list shares its card with a heading or other parts: the bar sits inside the card, under a line. */
+  inCard?: boolean;
 }
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
 const num = (n: number) => n.toLocaleString('en-IN');
-
-/** 1 … 4 5 6 … 20: the first, the last, and the pages either side of this one. */
-export function pageList(page: number, pages: number): (number | 'gap')[] {
-  if (pages <= 7) return Array.from({ length: pages }, (_, i) => i + 1);
-  const keep = new Set([1, pages, page - 1, page, page + 1]);
-  if (page <= 3) [2, 3, 4].forEach((p) => keep.add(p));
-  if (page >= pages - 2) [pages - 3, pages - 2, pages - 1].forEach((p) => keep.add(p));
-  const sorted = [...keep].filter((p) => p >= 1 && p <= pages).sort((a, b) => a - b);
-  const out: (number | 'gap')[] = [];
-  sorted.forEach((p, i) => {
-    if (i > 0 && p - sorted[i - 1] > 1) out.push('gap');
-    out.push(p);
-  });
-  return out;
-}
 
 // The bars on screen, newest last: only the newest answers the keys.
 const keyOwners: symbol[] = [];
@@ -90,11 +76,10 @@ export function Pagination({
   onPageSizeChange,
   pageSizeOptions = PAGE_SIZE_OPTIONS,
   more = false,
-  stepOnly = false,
   loading = false,
   noun = 'items',
   keyboard = true,
-  className,
+  inCard = false,
 }: PaginationProps) {
   const sizeId = useId();
   const navRef = useRef<HTMLElement>(null);
@@ -166,9 +151,10 @@ export function Pagination({
       aria-label={`Pages of ${noun}`}
       aria-keyshortcuts={keyboard ? '[ ] PageUp PageDown' : undefined}
       aria-busy={loading || undefined}
-      className={cx('pager no-print px-1 py-3 text-sm text-slate-600', className)}
+      className={cx('pager no-print py-3 text-sm text-slate-600', inCard ? 'border-t border-slate-100 px-4' : 'px-1')}
     >
-      {/* Little room: [Prev] Page 2 of 50 [Next] */}
+      {/* Little room: [Prev] Page 2 of 50 [Next]; nothing when one page holds everything */}
+      {(pages > 1 || more || current > 1) && (
       <div className="pager-compact w-full items-center justify-between gap-2">
         <button type="button" onClick={() => go(current - 1)} disabled={!canPrev} className={cx(navButton, 'h-10 bg-white ring-1 ring-slate-200 [@media(pointer:coarse)]:min-h-[48px] [@media(pointer:coarse)]:min-w-[48px]')} aria-label="Previous page">
           <ChevronLeft className="h-4 w-4" aria-hidden /> Prev
@@ -180,8 +166,9 @@ export function Pagination({
           Next <ChevronRight className="h-4 w-4" aria-hidden />
         </button>
       </div>
+      )}
 
-      {/* Room for it: the count, rows per page, and every page within reach */}
+      {/* Room for it: the count, rows per page, Previous and Next */}
       <div className="pager-full w-full flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <p className="min-w-0 whitespace-nowrap tabular-nums" aria-live="polite">
           Showing{' '}
@@ -212,32 +199,10 @@ export function Pagination({
                 <span className="pager-label">Prev</span>
               </button>
             </Tooltip>
-            {more || stepOnly ? (
-              <span className="px-2 tabular-nums">
-                Page <b className="text-slate-900">{num(current)}</b>
-                {!more && ` of ${pagesText}`}
-              </span>
-            ) : (
-              pageList(current, pages).map((p, i) =>
-                p === 'gap' ? (
-                  <span key={`gap-${i}`} className="px-1 text-slate-400" aria-hidden>
-                    …
-                  </span>
-                ) : (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => go(p)}
-                    disabled={loading && p !== current}
-                    aria-current={p === current ? 'page' : undefined}
-                    aria-label={`Page ${p}`}
-                    className={cx(navButton, 'h-8 tabular-nums', p === current ? 'bg-slate-900 text-white shadow' : 'hover:bg-slate-100')}
-                  >
-                    {num(p)}
-                  </button>
-                ),
-              )
-            )}
+            <span className="px-2 tabular-nums">
+              Page <b className="text-slate-900">{num(current)}</b>
+              {!more && ` of ${pagesText}`}
+            </span>
             <Tooltip content="Next page ( ] or PageDown )">
               <button type="button" onClick={() => go(current + 1)} disabled={!canNext} className={cx(navButton, 'h-8 hover:bg-slate-100')} aria-label="Next page">
                 <span className="pager-label">Next</span>

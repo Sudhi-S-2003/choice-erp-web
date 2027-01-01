@@ -274,12 +274,13 @@ describe('the template editor by permission', () => {
 
   it('the version history names who published each version, and who drafted it when that was someone else', () => {
     holding('email:template_manage');
-    put(['email-versions', TEMPLATE.key, 1, 10], {
+    put(['email-versions', TEMPLATE.key, '', 10], {
       items: [
         { number: 2, state: 'PUBLISHED', live: true, changeNote: 'Shorter subject', contentHash: 'h2', createdBy: 'usr-divya', createdByName: 'Divya R', createdAt: '', publishedBy: 'usr-ravi', publishedByName: 'Ravi K', publishedAt: '2026-11-23T05:00:00.000Z' },
         { number: 1, state: 'PUBLISHED', live: false, changeNote: 'First', contentHash: 'h1', createdBy: 'usr-ravi', createdByName: 'Ravi K', createdAt: '', publishedBy: 'usr-ravi', publishedByName: 'Ravi K', publishedAt: '2026-11-21T05:00:00.000Z' },
       ],
-      pagination: { totalItems: 2, totalPages: 1, currentPage: 1, limit: 10, hasNextPage: false, hasPrevPage: false },
+      pagination: { totalItems: 2, limit: 10 },
+      nextCursor: null,
     });
     const html = render(<VersionHistory templateKey={TEMPLATE.key} name={TEMPLATE.name} onRestore={() => undefined} restoring={null} mayRestore onClose={() => undefined} />);
     expect(html).toMatch(/published [^<]*by Ravi K/);

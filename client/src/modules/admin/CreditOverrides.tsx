@@ -19,7 +19,8 @@ import { SearchedSelect } from '../../components/MasterPicker';
 import type { SelectOption } from '../../components/SearchSelect';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { isRangeSet } from '../../components/DateRangeField';
-import { usePageState, useStayOnLastPage } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
+import { useLeaveEmptyPage } from '../../hooks/useServerList';
 import { formatINR } from '../../lib/format';
 import { businessToday, formatInstant } from '../../lib/time';
 import { useAdminActions } from '../../hooks/useAdminActions';
@@ -100,11 +101,12 @@ export default function CreditOverrides() {
   const f = useListFilters({ customer: id('customer'), requested: range('requestedFrom', 'requestedTo') });
   const { customer, requested } = f.values;
   const filtered = !!customer || isRangeSet(requested);
-  const pages = usePageState(`${customer}|${requested.from}~${requested.to}`, CARD_PAGE_SIZES[0]);
-  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useCreditOverridePage({ page: pages.page, limit: pages.pageSize, customerId: customer, from: requested.from, to: requested.to });
+  const pages = useKeysetPages(`${customer}|${requested.from}~${requested.to}`, CARD_PAGE_SIZES[0]);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useCreditOverridePage({ cursor: pages.cursor, limit: pages.pageSize, customerId: customer, from: requested.from, to: requested.to });
   const holds = data?.rows ?? NO_HOLDS;
-  const total = data?.total ?? 0;
-  useStayOnLastPage(pages, total, !!data && !isPlaceholderData && holds.length === 0);
+  useLearnNext(pages, data, !isPlaceholderData);
+  const { total, capped } = pages.count(data);
+  useLeaveEmptyPage(!!data && !isPlaceholderData && holds.length === 0, pages.page, () => pages.setPage(pages.page - 1));
   return (
     <div>
       <PageHeader
@@ -112,13 +114,13 @@ export default function CreditOverrides() {
         title="Credit approvals"
         subtitle="Credit orders blocked by the limit or by bills overdue past the grace period. Stock stays reserved while you decide."
       />
-      {(total > 0 || filtered) && (
+      {((total ?? 0) > 0 || filtered) && (
         <SearchFilterBar
           className="mb-4"
           dates={[{ id: 'requested', label: 'Requested', placeholder: 'Requested any day', value: requested, onChange: (r) => f.set('requested', r), max: businessToday() }]}
           // The customer is searched on the server, so it sits in the bar's actions slot, on every width
           actions={<CustomerFilter value={customer} onChange={(v) => f.set('customer', v)} />}
-          count={{ total: isLoading ? null : total, capped: data?.capped, noun: ['credit hold', 'credit holds'] }}
+          count={{ total, capped, noun: ['credit hold', 'credit holds'] }}
           onClear={f.clear}
           keysName="Credit approvals"
         />
@@ -144,17 +146,7 @@ export default function CreditOverrides() {
               <HoldCard key={h.orderId} hold={h} />
             ))}
           </div>
-          <Pagination
-            page={pages.page}
-            pageSize={pages.pageSize}
-            total={total}
-            more={data?.capped}
-            onPageChange={pages.setPage}
-            onPageSizeChange={pages.setPageSize}
-            loading={isFetching && !isLoading}
-            pageSizeOptions={CARD_PAGE_SIZES}
-            noun="credit holds"
-          />
+          <Pagination {...pages.bar(data, isFetching && !isLoading)} pageSizeOptions={CARD_PAGE_SIZES} noun="credit holds" />
         </div>
       )}
     </div>
@@ -209,7 +201,7 @@ function HoldCard({ hold }: { hold: CreditHoldRow }) {
             {countOf(order.items.length, 'line')} · {order.deliveryRequired ? 'route delivery' : 'counter pickup'} · {formatInstant(order.updatedAt)}
           </div>
         </div>
-        <div className="text-right">
+        <div className="sm:text-right">
           <div className="text-[11px] font-medium uppercase tracking-wider text-slate-600">Order value</div>
           <div className="font-display text-2xl font-semibold tracking-tight tabular-nums">{formatINR(order.grandTotal)}</div>
         </div>

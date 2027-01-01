@@ -194,9 +194,7 @@ const cursorPage = <T extends z.ZodTypeAny>(row: T) =>
     pagination: z.object({ totalItems: z.number().nullish(), totalCapped: z.boolean().nullish(), limit: z.number().nullish() }).passthrough().nullish(),
     nextCursor: z.string().nullish(),
   });
-// `searchId` (0.2.0 part 5-20b, D2-59 B12): on the first page of a signed-in reader's search only; a guide opened from the
-// answer is told back by it (sendSearchClick). A manager's search, a later page and the public list carry none.
-const GuidePageSchema = cursorPage(GuideRowSchema).extend({ searchId: text });
+const GuidePageSchema = cursorPage(GuideRowSchema);
 export type ApiGuidePage = z.infer<typeof GuidePageSchema>;
 const ManagedPageSchema = cursorPage(ManagedRowSchema);
 export type ApiManagedPage = z.infer<typeof ManagedPageSchema>;
@@ -334,58 +332,12 @@ const LinkedFromRowSchema = z.object({ id: z.string(), slug: z.string(), title: 
 export type ApiLinkedFromRow = z.infer<typeof LinkedFromRowSchema>;
 const LinkedFromPageSchema = cursorPage(LinkedFromRowSchema);
 export type ApiLinkedFromPage = z.infer<typeof LinkedFromPageSchema>;
-export const LINKED_FROM_PAGE = 10;
-export const listLinkedFrom = (id: string, cursor: string | undefined, signal?: AbortSignal) =>
-  request(pathOf(ENDPOINTS.blogs.linkedFrom, { id }), { query: { limit: LINKED_FROM_PAGE, ...(cursor ? { cursor } : {}) }, signal, schema: LinkedFromPageSchema });
+export const listLinkedFrom = (id: string, cursor: string | undefined, limit: number, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.blogs.linkedFrom, { id }), { query: { limit, ...(cursor ? { cursor } : {}) }, signal, schema: LinkedFromPageSchema });
 
 /** An old address taken off: it no longer opens the post (404 OLD_SLUG_NOT_FOUND when it was already gone). Answers what is left. */
 export const removeOldSlug = (id: string, slug: string) =>
   request(pathOf(ENDPOINTS.blogs.oldSlug, { id, slug }), { method: 'DELETE', schema: z.object({ removed: z.string().nullish(), oldSlugs: z.array(z.string()) }) });
-
-/**
- * A guide opened from a search's answer (D2-59 B12): fire and forget. Never awaited by the screen, never shown, never retried:
- * a failure (offline, an old search, a refused id) is swallowed. The service always answers 204.
- */
-export function sendSearchClick(searchId: string): Promise<void> {
-  try {
-    return request(pathOf(ENDPOINTS.blogs.searchClick, { id: searchId }), { method: 'POST' }).then(
-      () => undefined,
-      () => undefined,
-    );
-  } catch {
-    // A path that cannot be built is no reason to stop the reader
-    return Promise.resolve();
-  }
-}
-
-/** The searches that found nothing (`none`) or found guides no one opened (`no-click`). */
-export type SearchMissKind = 'none' | 'no-click';
-export interface SearchMissQuery {
-  kind: SearchMissKind;
-  /** IST days, YYYY-MM-DD. */
-  from?: string;
-  to?: string;
-}
-const SearchMissSchema = z.object({
-  id: z.string(),
-  at: z.string(),
-  query: z.string(),
-  /** How many guides it found (0 for `none`); `more` when the count stopped at its cap. */
-  found: z.number().nullish(),
-  more: z.boolean().nullish(),
-  /** The searcher's staff groups; a group the service could not name comes with `name: null`. */
-  groups: z.array(z.object({ id: z.string(), name: z.string().nullish() })).nullish(),
-});
-export type ApiSearchMiss = z.infer<typeof SearchMissSchema>;
-const SearchMissPageSchema = cursorPage(SearchMissSchema);
-export type ApiSearchMissPage = z.infer<typeof SearchMissPageSchema>;
-export const SEARCH_MISS_PAGE = 20;
-/** Exactly the keys the route takes; `none` is the service's default and is still sent, so the address says what is shown. */
-export function searchMissQuery(q: SearchMissQuery, cursor: string | undefined) {
-  return { kind: q.kind, limit: SEARCH_MISS_PAGE, ...(q.from ? { from: q.from } : {}), ...(q.to ? { to: q.to } : {}), ...(cursor ? { cursor } : {}) };
-}
-export const listSearchMisses = (q: SearchMissQuery, cursor: string | undefined, signal?: AbortSignal) =>
-  request(ENDPOINTS.blogs.searchMisses, { query: searchMissQuery(q, cursor), signal, schema: SearchMissPageSchema });
 
 // ---------------------------------------------------------------- sections (contract section 14)
 

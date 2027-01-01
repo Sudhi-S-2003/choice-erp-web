@@ -3,21 +3,21 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type { ApiExternalAppDetail, ApiExternalAppPage, ApiExternalApp } from '../api/externalApps';
-import { totalOf } from '../api/paging';
+import type { CursorQuery } from '../api/paging';
 import { invalidateLive } from './liveCache';
 import { useSourced } from './useApi';
-import type { PageOf } from './usePagedLists';
+import { cursorPageOf, type CursorPageOf } from './useServerList';
 
 const load = () => import('../api/externalApps');
 type Api = Awaited<ReturnType<typeof load>>;
 
 /** GET /auth/external-clients, one page; the apps reach every book, so the book on screen is not a filter. */
-export const useExternalAppPage = (q: { status?: string; page: number; limit: number }, enabled = true) =>
-  useSourced<PageOf<ApiExternalApp>, ApiExternalAppPage>({
+export const useExternalAppPage = (q: CursorQuery & { status?: string }, enabled = true) =>
+  useSourced<CursorPageOf<ApiExternalApp>, ApiExternalAppPage>({
     route: 'GET /auth/external-clients',
     key: ['external-apps', q],
     live: async (_b, signal) => (await load()).listExternalApps(q, signal),
-    adapt: (p) => ({ rows: p.items, ...totalOf(p.pagination) }),
+    adapt: (p) => cursorPageOf(p, (a) => a),
     enabled,
     keepPrevious: true,
   });

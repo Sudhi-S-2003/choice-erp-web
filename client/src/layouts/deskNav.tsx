@@ -47,7 +47,6 @@ import {
   ScanLine,
   Settings2,
   ShieldCheck,
-  SearchX,
   Tags,
   TrendingUp,
   Truck,
@@ -154,6 +153,8 @@ export interface NavCounts {
   incomingOpen: number;
   creditNoteFlags: number;
   cashStockWaiting: number;
+  /** Handovers to answer and drivers' cash to receive (hooks/useTasksForMe.ts): on Home, where they are answered. */
+  forYou: number;
   /** Tally jobs waiting to be sent, and those that failed and need a person (that count shows first, in rose). */
   tally: { count: number; needsPerson: number };
   /** 0.1.0 (A9): rate changes nobody has marked seen (GET /inventory/rate-changes/unseen-count). */
@@ -311,7 +312,7 @@ function groups(checks: NavChecks, c: NavCounts): NavGroup[] {
       title: 'You',
       rule: [],
       items: [
-        { to: '/', label: 'Home', icon: <Home className={icon} />, rule: [] },
+        { to: '/', label: 'Home', icon: <Home className={icon} />, rule: [], count: c.forYou },
         { to: '/notifications', label: 'Notifications', icon: <Bell className={icon} />, rule: [] },
         { to: '/account', label: 'My account', icon: <UserRound className={icon} />, rule: [] },
         { to: '/help/shortcuts', label: 'Keyboard shortcuts', icon: <Command className={icon} />, rule: [] },
@@ -328,8 +329,6 @@ function groups(checks: NavChecks, c: NavCounts): NavGroup[] {
         { to: '/blogs', label: 'Posts', icon: <BookOpen className={icon} />, rule: [] },
         { to: '/admin/blogs', label: 'Manage posts', icon: <FilePen className={icon} />, reads: ['GET /blogs/manage'], rule: DESK_ACCESS.guidesManage, children: [{ to: '/admin/blogs/new', label: 'New post', keywords: 'write blog' }] },
         { to: '/admin/blogs/tags', label: 'Tags', icon: <Tags className={icon} />, reads: ['GET /blogs/manage/tags'], rule: DESK_ACCESS.guidesManage },
-        // 0.2.0 part 5-20b (D2-59 B12): what readers searched for and did not find, beside the manage list and the tags
-        { to: '/admin/blogs/search-misses', label: 'No-result searches', icon: <SearchX className={icon} />, reads: ['GET /blogs/manage/search-misses'], rule: DESK_ACCESS.guidesManage },
       ],
     },
   ];
@@ -349,6 +348,7 @@ export const NO_COUNTS: NavCounts = {
   incomingOpen: 0,
   creditNoteFlags: 0,
   cashStockWaiting: 0,
+  forYou: 0,
   tally: { count: 0, needsPerson: 0 },
 };
 

@@ -10,7 +10,7 @@ import { moreMatches, SearchSelect, type SearchSelectProps, type SelectOption } 
 /** One page of a server search, as a field shows it. */
 export interface SearchedOptions {
   options: SelectOption[];
-  total?: number;
+  total?: number | null;
   capped?: boolean;
   loading: boolean;
 }

@@ -1,12 +1,11 @@
 // 0.2.0 part 5-20b without a server: the records' trails (one reader for ten history routes: the path, the record as a filter
 // where the route takes one, the limit and the cursor), the blog's manager reads and writes (a version's words, the posts linking
-// to one, an old address removed, the searches that found nothing), the search click (fire and forget: a failure is swallowed,
-// nothing waits), and the notices' duplicate protection (a resend's Idempotency-Key, a notice's clientRequestId, the preview's
+// to one, an old address removed), and the notices' duplicate protection (a resend's Idempotency-Key, a notice's clientRequestId, the preview's
 // capped counts and `sendable`).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
 import { ROUTES } from '../auth/routes.generated';
-import { listLinkedFrom, listRevisionSections, listSearchMisses, removeOldSlug, searchMissQuery, sendSearchClick } from './blogs';
+import { listLinkedFrom, listRevisionSections, removeOldSlug } from './blogs';
 import { configureClient } from './client';
 import { resendMessage, sendNotice } from './email';
 import { NOTICE_NOT_SENDABLE, toNoticePreview } from './emailViews';
@@ -83,7 +82,7 @@ describe('the blog managers', () => {
 
   it('reads the posts linking to one, by cursor', async () => {
     answer({ items: [{ id: 'a2', slug: 'other', title: 'Other post', lastPublishedAt: null }], pagination: { totalItems: 1 }, nextCursor: null });
-    const page = await listLinkedFrom('a1', 'c1');
+    const page = await listLinkedFrom('a1', 'c1', 10);
     expect(urlOf().pathname).toBe('/api/blogs/manage/a1/linked-from');
     expect(Object.fromEntries(urlOf().searchParams)).toEqual({ limit: '10', cursor: 'c1' });
     expect(page.items[0].slug).toBe('other');
@@ -95,35 +94,6 @@ describe('the blog managers', () => {
     expect(urlOf().pathname).toBe('/api/blogs/manage/a1/old-slugs/old-name');
     expect(initOf().method).toBe('DELETE');
     expect(left.oldSlugs).toEqual(['older-name']);
-  });
-
-  it('asks for the searches that found nothing with exactly the keys the route takes', async () => {
-    expect(searchMissQuery({ kind: 'none' }, undefined)).toEqual({ kind: 'none', limit: 20 });
-    expect(searchMissQuery({ kind: 'no-click', from: '2026-12-01', to: '2026-12-10' }, 'c2')).toEqual({ kind: 'no-click', limit: 20, from: '2026-12-01', to: '2026-12-10', cursor: 'c2' });
-    answer({ items: [{ id: 'm1', at: '2026-12-10T05:00:00.000Z', query: 'tally port', found: 0, more: false, groups: [{ id: 'g1', name: null }] }], pagination: { limit: 20, totalItems: null }, nextCursor: null });
-    const page = await listSearchMisses({ kind: 'none' }, undefined);
-    expect(urlOf().pathname).toBe('/api/blogs/manage/search-misses');
-    expect(page.items[0].groups?.[0].name).toBeNull();
-    expect(page.pagination?.totalItems).toBeNull();
-  });
-});
-
-describe('the search click is fire and forget', () => {
-  it('posts to the search, and a refused or failed call is swallowed', async () => {
-    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-    const done = sendSearchClick('s-1');
-    expect(done).toBeInstanceOf(Promise);
-    await expect(done).resolves.toBeUndefined();
-    expect(urlOf().pathname).toBe('/api/blogs/searches/s-1/click');
-    expect(initOf().method).toBe('POST');
-
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ success: false, error: { code: 'NOT_FOUND', message: 'No such search' } }), { status: 404, headers: JSON_TYPE }));
-    await expect(sendSearchClick('s-2')).resolves.toBeUndefined();
-  });
-
-  it('answers 204 with nothing to read', async () => {
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
-    await expect(sendSearchClick('s-3')).resolves.toBeUndefined();
   });
 });
 
@@ -153,7 +123,7 @@ describe('the notices are sent once', () => {
     const base = { matchingCustomerCount: 10000, withEmailCount: 9000, subject: 'S', preheader: '', body: 'B', frameUrl: null, sample: [] };
     const v = toNoticePreview({ ...base, matchingCustomerCountCapped: true, withEmailCountCapped: false, sendable: false });
     expect(v).toMatchObject({ totalCapped: true, withEmailCapped: false, sendable: false });
-    // An older service sends neither: nothing capped, and Send is not held
+    // Neither said: nothing capped, and Send is not held
     expect(toNoticePreview(base)).toMatchObject({ totalCapped: false, withEmailCapped: false, sendable: true });
     expect(NOTICE_NOT_SENDABLE).toMatch(/unsubscribe link/);
   });

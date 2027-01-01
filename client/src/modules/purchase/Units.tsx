@@ -14,7 +14,7 @@ import { Badge, Button, ButtonKey, Dialog, ErrorBox, Pagination, ResultsRegion, 
 import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { decimalsWords, useUnitActions, useUnitPage, useUqcList } from '../../hooks/useUnits';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
@@ -33,8 +33,10 @@ export function Units() {
   const f = useListFilters({ q: text(), includeInactive: flag('inactive') });
   const { q: search, includeInactive } = f.values;
   const settled = search.trim();
-  const pages = usePageState(`${settled}|${includeInactive}`);
-  const { data, isLoading, isFetching, error, refetch } = useUnitPage({ search: settled, includeInactive, page: pages.page, limit: pages.pageSize });
+  const pages = useKeysetPages(`${settled}|${includeInactive}`);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useUnitPage({ search: settled, includeInactive, cursor: pages.cursor, limit: pages.pageSize });
+  useLearnNext(pages, data, !isPlaceholderData);
+  const { total, capped } = pages.count(data);
   const rows = data?.rows ?? [];
   const units = useUnitActions();
   const off = useAction((v: { id: string; reason: string }) => units.deactivate(v.id, v.reason));
@@ -57,7 +59,7 @@ export function Units() {
         onClear={f.clear}
         search={{ value: search, onChange: (v) => f.set('q', v), placeholder: 'Code or name', label: 'Search units' }}
         toggles={[{ id: 'inactive', label: 'Show inactive ones', value: includeInactive, onChange: (v) => f.set('includeInactive', v) }]}
-        count={{ total: isLoading ? null : data?.total, capped: data?.capped, noun: ['unit', 'units'] }}
+        count={{ total, capped, noun: ['unit', 'units'] }}
         keysName="Units"
         actions={
           canManage && (
@@ -146,7 +148,7 @@ export function Units() {
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="units" loading={isFetching} />
+            <Pagination {...pages.bar(data, isFetching)} noun="units" />
           </div>
         )}
       </ResultsRegion>

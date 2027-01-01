@@ -18,6 +18,6 @@ export const suppliersSampleCsv = () => request(ENDPOINTS.purchase.supplierSampl
 
 /** The customers' preview shape: nothing is saved; refused rows first (the first 100 rows of the answer). */
 export type SupplierImportPreview = CustomerImportPreview;
-export const previewSupplierImport = (csv: string) => request(ENDPOINTS.purchase.supplierImportPreview, { body: { csv }, query: { page: 1, limit: 100 }, schema: ImportPreviewSchema });
+export const previewSupplierImport = (csv: string) => request(ENDPOINTS.purchase.supplierImportPreview, { body: { csv }, query: { limit: 100 }, schema: ImportPreviewSchema });
 /** All or nothing: a refused row refuses the file (400 ROWS_REFUSED). */
 export const importSuppliers = (csv: string) => request(ENDPOINTS.purchase.supplierImport, { body: { csv }, schema: z.object({ created: z.number(), updated: z.number() }) });

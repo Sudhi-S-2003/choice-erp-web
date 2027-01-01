@@ -3,8 +3,7 @@
 // ?bill=<id> opens one (activity log links), read on its own when it is not on the page on screen.
 // Review 19 Nov 2026 (U7): every filter pages on the server (GET /payables/bills with `status`, `search` and, since release
 // the 19 Nov 2026 update, `toPay` and `dueBefore`: To pay is what a voucher can pay now, Overdue is that past its due date); each chip's
-// count is that filter's `totalItems`. A service from before 19 Nov 2026 refuses `toPay` / `dueBefore`: those two filters then
-// say they come with the update (never an empty list), and Awaiting supervisor and All work as before.
+// count is that filter's `totalItems`.
 // A payer without the rate permissions reads bills without their lines' rates and amounts: a dash there.
 // 27 Nov 2026: the filters live in the address (?q=, ?status=, ?from=&to= bill date, ?dueFrom=&dueTo=), so Back from a bill
 // keeps the view; the status is chips in the one filter bar ("All" first), with the count under it.
@@ -17,7 +16,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { countOf, shortName } from '../../lib/format';
 import { DocumentTotals, TotalRow } from '../../components/DocumentTotals';
 import { PageLoadingIndicator, SkeletonTable } from '../../components/LoadingStates';
-import { ErrorBox, ErrorRef, LoadFailed, Notice } from '../../components/messages';
+import { ErrorBox, ErrorRef, LoadFailed } from '../../components/messages';
 import { HistoryPanel } from '../../components/HistoryPanel';
 import { Pagination } from '../../components/Pagination';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
@@ -116,8 +115,6 @@ export default function Bills() {
   const supervisorCount = useBillCount('AWAITING_SUPERVISOR', today, settled, dates).data;
   const allCount = useBillCount('ALL', today, settled, dates).data;
   const view = { rows: active.data?.rows ?? NO_BILLS, counted: f.count(active.data) };
-  // An older purchase service does not know To pay and Overdue yet
-  const unsupported = active.data?.unsupported === true;
   const loading = active.isLoading;
   const refreshing = active.isFetching && !loading;
   const canEnter = actor.heldCan(DESK_ACCESS.billWork);
@@ -163,16 +160,12 @@ export default function Bills() {
             { value: 'AWAITING_SUPERVISOR', label: 'Awaiting supervisor', count: supervisorCount ?? null },
           ],
         }}
-        count={{ total: loading || unsupported ? null : view.counted.total, capped: view.counted.capped, noun: ['bill', 'bills'] }}
+        count={{ total: loading ? null : view.counted.total, capped: view.counted.capped, noun: ['bill', 'bills'] }}
         keysName="Supplier bills"
       />
       {/* The results keep their place while the search or the filter changes: the filter bar never moves */}
       <ResultsRegion aria-busy={refreshing || undefined}>
-        {unsupported ? (
-          <Notice>
-            {filter === 'OVERDUE' ? 'Overdue' : 'To pay'} comes with the next update of the purchase service. Until then pick All: each bill there shows what is still to pay and when it is due.
-          </Notice>
-        ) : active.error && !active.data ? (
+        {active.error && !active.data ? (
           <LoadFailed error={active.error} onRetry={active.refetch} what="the supplier bills" />
         ) : loading ? (
           <SkeletonTable columns={7} rows={8} widths={[1.3, 2, 1.1, 1.1, 1.1, 1.1, 1.3]} label="Loading supplier bills…" />
@@ -234,7 +227,7 @@ export default function Bills() {
                 Fixed column widths: a search or a filter changes the rows, never where the columns are */}
             <TableScroll label="Supplier bills" stickyFirst className="card hidden md:block" scrollRef={tableBox}>
               <Table className="min-w-[940px]">
-                <THead tint="cash">
+                <THead>
                   <TH width="9rem" {...sort.th('createdAt')}>
                     Ref
                   </TH>
@@ -444,7 +437,7 @@ interface LineRow {
   poLineId: string | null;
   name: string;
   precision: number;
-  /** S3 A6: a saved line's cost rule and its reason (null before 0.1.0); absent on the entry form's preview. */
+  /** S3 A6: a saved line's cost rule and its reason; absent on the entry form's preview. */
   costRule?: CostRule | null;
   costRuleReason?: string | null;
   qty: number;
@@ -462,7 +455,7 @@ const amountOrDash = (n: number | null) => (n == null ? '—' : formatINR(n));
 /** The same for a rate per unit. */
 const rateOrDash = (n: number | null) => (n == null ? '—' : formatRate(n));
 
-/** A saved line's cost rule in words (S3 A6), and the reason when it is not the average; nothing before 0.1.0. */
+/** A saved line's cost rule in words (S3 A6), and the reason when it is not the average. */
 function RuleNote({ rule, reason }: { rule: CostRule | null; reason: string | null }) {
   const words = savedRuleWords(rule, reason);
   return words ? <div className="mt-0.5 break-words text-[11px] text-slate-600">{words}</div> : null;

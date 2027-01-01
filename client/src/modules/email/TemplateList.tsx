@@ -41,7 +41,7 @@ import { useAction } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useEmailLayouts, useEmailTemplates } from '../../hooks/useEmail';
 import { useEmailActions } from '../../hooks/useEmailActions';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
 import { toast } from '../../store/toast';
@@ -82,9 +82,11 @@ export default function TemplateList() {
   const filters = templateFiltersOf(params);
   const q = filters.q ?? '';
   const asked = useMemo(() => ({ ...filters, q: q || undefined }), [JSON.stringify({ ...filters, q })]); // eslint-disable-line react-hooks/exhaustive-deps
-  const pages = usePageState(JSON.stringify(asked));
+  const pages = useKeysetPages(JSON.stringify(asked));
   const may = actor.can(DESK_ACCESS.emailTemplates);
-  const { data, isLoading, isFetching, error, refetch } = useEmailTemplates(asked, pages.page, pages.pageSize, may);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useEmailTemplates(asked, { cursor: pages.cursor, limit: pages.pageSize }, may);
+  useLearnNext(pages, data, !isPlaceholderData);
+  const { total, capped } = pages.count(data);
   const refreshing = isFetching && !isLoading;
   const [creating, setCreating] = useState(false);
   const set = (key: keyof TemplateFilters, value: string | null) =>
@@ -135,7 +137,7 @@ export default function TemplateList() {
         toggles={[{ id: 'origin', label: ONLY_CUSTOM, value: filters.origin === 'CUSTOM', onChange: (on) => set('origin', on ? 'CUSTOM' : null) }]}
         pills={filters.origin === 'SYSTEM' ? [{ id: 'origin', text: `Only ${ORIGIN_LABEL.SYSTEM.toLowerCase()}`, onRemove: () => set('origin', null) }] : undefined}
         chips={{ id: 'status', label: 'Status', value: filters.status ?? '', onChange: (v) => set('status', v || null), options: STATUS_OPTIONS }}
-        count={data ? { total: data.pagination.totalItems, capped: data.pagination.totalCapped, noun: ['template', 'templates'] } : undefined}
+        count={data ? { total, capped, noun: ['template', 'templates'] } : undefined}
         onClear={clear}
         keysName="E-mail templates"
       />
@@ -144,7 +146,7 @@ export default function TemplateList() {
           <LoadFailed error={error} onRetry={refetch} what="the e-mail templates" />
         ) : !data ? (
           <SkeletonTable columns={5} rows={8} widths={[2.6, 1.2, 1.4, 1, 1]} label="Loading the e-mail templates…" />
-        ) : data.items.length === 0 ? (
+        ) : data.rows.length === 0 ? (
           <EmptyState
             icon={FileText}
             title={filtered ? 'No template matches these filters' : 'No templates yet'}
@@ -154,8 +156,8 @@ export default function TemplateList() {
         ) : (
           <div className="relative">
             <PageLoadingIndicator active={refreshing} />
-            <TemplateRows rows={data.items} onOpen={(t) => navigate(`/admin/email/templates/${encodeURIComponent(t.key)}`)} />
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data.pagination.totalItems} more={data.pagination.totalCapped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="templates" loading={refreshing} />
+            <TemplateRows rows={data.rows} onOpen={(t) => navigate(`/admin/email/templates/${encodeURIComponent(t.key)}`)} />
+            <Pagination {...pages.bar(data, refreshing)} noun="templates" />
           </div>
         )}
       </ResultsRegion>
@@ -272,9 +274,9 @@ function NewTemplateDialog({ onClose, onCreated }: { onClose: () => void; onCrea
   const ids = useId();
   const [f, setF] = useState({ key: '', name: '', description: '', audience: 'CUSTOMER' as TemplateAudience, layoutKey: '', callers: [] as string[] });
   const [tried, setTried] = useState(false);
-  const layouts = useEmailLayouts('ACTIVE', 1, 100);
+  const layouts = useEmailLayouts('ACTIVE', { limit: 100 });
   const layoutOptions = useMemo<SelectOption[]>(
-    () => [{ value: '', label: 'The default layout' }, ...(layouts.data?.items ?? []).map((l) => ({ value: l.key, label: l.name, hint: `${l.key}${l.isDefault ? ' · default' : ''}` }))],
+    () => [{ value: '', label: 'The default layout' }, ...(layouts.data?.rows ?? []).map((l) => ({ value: l.key, label: l.name, hint: `${l.key}${l.isDefault ? ' · default' : ''}` }))],
     [layouts.data],
   );
   const problem = newTemplateProblem(f);

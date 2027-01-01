@@ -17,7 +17,7 @@
 import { z } from 'zod';
 import { download, request, upload } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema, totalOf } from './paging';
+import { cursorList, CursorMetaSchema, cursorQuery, totalOf, type CursorQuery } from './paging';
 import { OPEN_STATUSES } from './scanViews';
 import type { CostRule } from './procurement';
 import type { ProductRequestStatus } from '../types';
@@ -71,7 +71,7 @@ export type ApiDocumentRow = z.infer<typeof DocumentRowSchema>;
 const DocumentPageSchema = z.object({
   items: z.array(DocumentRowSchema),
   // Page 1 numbered (the count); a page read by cursor has no total (0.2.0 step 2a-2)
-  pagination: z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null(), totalCapped: z.boolean().optional() })]),
+  pagination: CursorMetaSchema,
   nextCursor: text,
 });
 
@@ -103,7 +103,7 @@ export async function listDocuments(type: ApiDeskType, statuses: readonly ApiDoc
 
 /** How many of the desk's documents are still open (the badge and the "to confirm" count). */
 export async function countOpenDocuments(type: ApiDeskType, signal?: AbortSignal): Promise<number> {
-  const res = await request(ENDPOINTS.scan.documents, { query: { documentType: type, status: OPEN_STATUSES.join(','), page: 1, limit: 1 }, signal, schema: DocumentPageSchema });
+  const res = await request(ENDPOINTS.scan.documents, { query: { documentType: type, status: OPEN_STATUSES.join(','), limit: 1 }, signal, schema: DocumentPageSchema });
   return res.pagination.totalItems ?? 0;
 }
 
@@ -372,31 +372,26 @@ const ProductRequestSchema = z.object({
   scanKind: text,
 });
 export type ApiProductRequest = z.infer<typeof ProductRequestSchema>;
-const ProductRequestPageSchema = z.object({
-  items: z.array(ProductRequestSchema),
-  pagination: PageMetaSchema,
-});
+const ProductRequestPageSchema = cursorList(ProductRequestSchema);
 
-/** GET /products/requests, one page, newest first, with one status (ListProductRequestsQueryDto: status, page, limit) and the total. */
+/** GET /products/requests, one page, newest first, with one status (ListProductRequestsQueryDto: status, cursor, limit); page 1 counts. */
 // `from`, `to`: business days it was asked for (requestedAt, the one sort)
-export async function listProductRequestPage(q: { page: number; limit: number; status?: ProductRequestStatus; from?: string; to?: string }, signal?: AbortSignal) {
-  const res = await request(ENDPOINTS.scan.productRequests, { query: { page: q.page, limit: q.limit, status: q.status, sortOrder: 'desc', from: q.from || undefined, to: q.to || undefined }, signal, schema: ProductRequestPageSchema });
-  return { items: res.items, ...totalOf(res.pagination) };
-}
+export const listProductRequestPage = (q: CursorQuery & { status?: ProductRequestStatus; from?: string; to?: string }, signal?: AbortSignal) =>
+  request(ENDPOINTS.scan.productRequests, { query: { ...cursorQuery(q), status: q.status, sortOrder: 'desc', from: q.from || undefined, to: q.to || undefined }, signal, schema: ProductRequestPageSchema });
 
-const GroupPageSchema = z.object({ items: z.array(z.object({ id: z.string(), name: z.string() })), pagination: PageMetaSchema });
-const ProductUnitPageSchema = z.object({ items: z.array(z.object({ id: z.string(), code: z.string(), name: z.string(), decimals: z.number() })), pagination: PageMetaSchema });
+const GroupPageSchema = z.object({ items: z.array(z.object({ id: z.string(), name: z.string() })), pagination: CursorMetaSchema });
+const ProductUnitPageSchema = z.object({ items: z.array(z.object({ id: z.string(), code: z.string(), name: z.string(), decimals: z.number() })), pagination: CursorMetaSchema });
 export type ApiProductUnit = z.infer<typeof ProductUnitPageSchema>['items'][number];
 
 /** GET /products/groups (document:scan_upload or product:approval_manage): the first `limit` groups in use matching `search`, by name. */
 export async function searchProductGroups(search: string, limit: number, signal?: AbortSignal) {
-  const res = await request(ENDPOINTS.scan.productGroups, { query: { search: search.trim() || undefined, page: 1, limit }, signal, schema: GroupPageSchema });
+  const res = await request(ENDPOINTS.scan.productGroups, { query: { search: search.trim() || undefined, limit }, signal, schema: GroupPageSchema });
   return { items: res.items, ...totalOf(res.pagination) };
 }
 
 /** GET /products/units: the first `limit` units in use matching `search` (code or name), by code, with the decimals each allows. */
 export async function searchProductUnits(search: string, limit: number, signal?: AbortSignal) {
-  const res = await request(ENDPOINTS.scan.productUnits, { query: { search: search.trim() || undefined, page: 1, limit }, signal, schema: ProductUnitPageSchema });
+  const res = await request(ENDPOINTS.scan.productUnits, { query: { search: search.trim() || undefined, limit }, signal, schema: ProductUnitPageSchema });
   return { items: res.items, ...totalOf(res.pagination) };
 }
 

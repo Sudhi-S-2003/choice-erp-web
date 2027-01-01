@@ -9,8 +9,8 @@ import { useLoadingBoard } from '../../hooks/useApi';
 import { usePager } from '../../hooks/usePager';
 import { formatInstant } from '../../lib/time';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
-import { MyDesk } from '../staff/MyDesk';
 import { boardLoad, type TripBoardView } from '../../api/logisticsViews';
+import { Facts } from '../inventory/GodownPage';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from '../inventory/PhoneSkeletons';
 
 const NO_TRIPS: TripBoardView[] = [];
@@ -33,10 +33,9 @@ export default function LoadingTrips() {
           <HeroStat label="to check" value={tripsQ.data ? waiting : '–'} />
         }
       />
-      <MobileSheet>
-        <MyDesk className="mb-3" />
+      <MobileSheet wide>
         {trips.length > 0 && (
-          <div className="mb-3 rounded-2xl bg-white px-4 py-2.5 text-xs text-slate-600 shadow-card">
+          <div className="mb-3 rounded-2xl bg-white px-4 py-3 text-sm text-slate-600 shadow-card">
             Tick every line as it goes on the truck. Flag anything short or missing: the order goes back to the godown. Billing can release the trip only after you sign it off.
           </div>
         )}
@@ -57,12 +56,12 @@ export default function LoadingTrips() {
           />
         ) : (
           <div className="relative">
-          <ul className="space-y-3">
+          <ul className="grid gap-3 md:grid-cols-2">
             {pager.rows.map((t) => {
               const p = boardLoad(t);
               return (
                 <li key={t.id}>
-                  <Link to={`/security/trips/${t.id}`} className={cx('card flex min-h-[96px] items-center gap-3 p-4 transition active:scale-[0.99]', p.away > 0 ? 'tint-alert' : 'tint-trip', t.status === 'LOADING' && 'ring-1 ring-amber-200')}>
+                  <Link to={`/security/trips/${t.id}`} className={cx('card flex h-full min-h-[96px] items-center gap-3 p-4 transition active:scale-[0.99]', p.away > 0 ? 'tint-alert' : 'tint-trip', t.status === 'LOADING' && 'ring-1 ring-amber-200')}>
                     <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/80 text-slate-600 ring-1 ring-inset ring-black/5">
                       <Truck className="h-5 w-5" />
                     </span>
@@ -73,9 +72,7 @@ export default function LoadingTrips() {
                         {p.away > 0 && <Badge tone="rose">{p.away} with godown</Badge>}
                         {t.securityUser && t.status === 'LOADING' && <Badge tone={t.securityUser.id === user?.id ? 'emerald' : 'slate'}>{t.securityUser.id === user?.id ? 'You' : shortName(t.securityUser.fullName)}</Badge>}
                       </div>
-                      <div className="mt-0.5 text-xs text-slate-600">
-                        {t.tripNumber} · {shortName(t.driver.fullName)} · {countOf(t.stopCount, 'order')} · {countOf(p.lines, 'line')} on the truck
-                      </div>
+                      <Facts className="mt-1" of={[<span className="font-mono">{t.tripNumber}</span>, shortName(t.driver.fullName), countOf(t.stopCount, 'order'), countOf(p.lines, 'line')]} />
                       <div className="mt-2 flex items-center gap-2">
                         <div className="h-2 flex-1 overflow-hidden rounded-full bg-white ring-1 ring-inset ring-black/5">
                           <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${p.lines ? (p.ticked / p.lines) * 100 : 0}%` }} />
@@ -84,9 +81,9 @@ export default function LoadingTrips() {
                           {p.ticked}/{p.lines}
                         </span>
                       </div>
-                      {t.status === 'LOAD_CHECKED' && t.loadCheckedAt && <div className="mt-1 text-[11px] text-violet-700">Signed off {formatInstant(t.loadCheckedAt)} · waiting for billing to release</div>}
+                      {t.status === 'LOAD_CHECKED' && t.loadCheckedAt && <div className="mt-1 text-xs text-violet-700">Signed off {formatInstant(t.loadCheckedAt)}. Waiting for billing to release.</div>}
                     </div>
-                    <ChevronRight className="h-6 w-6 shrink-0 text-slate-300" />
+                    <ChevronRight className="h-6 w-6 shrink-0 text-slate-400" aria-hidden />
                   </Link>
                 </li>
               );

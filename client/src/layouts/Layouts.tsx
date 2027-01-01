@@ -15,12 +15,15 @@ import {
   ShieldOff,
   Truck,
   UsersRound,
+  Warehouse,
 } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { DESKS, type DeskKey } from '../auth/desks';
 import { ROUTES, type RouteKey } from '../auth/routes.generated';
+import { useSession } from '../auth/session';
 import { ScreenBoundary } from '../components/ErrorScreen';
+import { GodownChoice } from '../components/GodownChoice';
 import { NetworkPill } from '../components/Offline';
 import { Button, Dialog, EmptyState, cx } from '../components/ui';
 import { useActor } from '../hooks/useActor';
@@ -32,7 +35,6 @@ import { PageReads } from '../hooks/readScope';
 import { keyHint } from '../keyboard/keys';
 import { listCount } from '../lib/format';
 import { usePageTitle } from '../lib/pageTitle';
-import { MyDesk } from '../modules/staff/MyDesk';
 import { CountBadge } from './CountBadge';
 import { pageOpens, PHONE_NAV, type PhoneDesk } from './deskNav';
 import { useToastLift } from './toastLift';
@@ -113,13 +115,11 @@ const INVENTORY_BADGES: readonly BadgeKey[] = ['stockAlerts'];
 const SECURITY_BADGES: readonly BadgeKey[] = ['loadingTrips'];
 
 /**
- * The pages of one desktop desk, inside the shared frame (./DesktopFrame.tsx): its permission gate, what waits for the person,
- * and the page. The desk brings no frame of its own, so moving between desks changes only what is inside.
+ * The pages of one desktop desk, inside the shared frame (./DesktopFrame.tsx): its permission gate and the page. The desk brings no frame of its own, so moving between desks changes only what is inside.
  */
 export function DeskPages({ desk }: { desk: DeskKey }) {
   return (
     <DeskGate desk={desk}>
-      <MyDesk className="mb-5" />
       <ScreenBoundary>
         <PageAccess>
           <Outlet />
@@ -162,12 +162,12 @@ function MobileNav({ items }: { items: TabItem[] }) {
   // The tab's page names the browser tab (the longest match, as the desktop menu)
   usePageTitle(items.reduce<TabItem | undefined>((best, i) => ((pathname === i.to || pathname.startsWith(`${i.to}/`)) && (!best || i.to.length > best.to.length) ? i : best), undefined)?.label ?? null);
   const badge = (count: number | undefined) =>
-    !!count && <CountBadge count={count} className="absolute right-[calc(50%-26px)] top-1.5 rounded-full bg-rose-500 px-1.5 text-[11px] font-bold leading-4 text-white" />;
+    !!count && <CountBadge count={count} className="absolute left-[calc(50%+4px)] top-1 rounded-full bg-rose-500 px-1.5 text-[11px] font-bold leading-4 text-white" />;
   // Five tabs share the width (at 320 px about 62 px each); a long label wraps onto a second line, never cut
   const tab = 'relative flex min-h-[60px] min-w-0 flex-1 flex-col items-center justify-center gap-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-500';
   const pill = (active: boolean) => cx('flex h-8 w-14 items-center justify-center rounded-full transition-colors', active && 'bg-brand-100');
   return (
-    <nav ref={navRef} aria-label="Desk tabs" className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/80 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur no-print">
+    <nav ref={navRef} aria-label="Desk tabs" className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/80 bg-white pb-[env(safe-area-inset-bottom)] no-print">
       <div className="mx-auto flex max-w-3xl px-1">
         {items.map((i, n) => (
           <NavLink
@@ -229,17 +229,21 @@ function MobileNav({ items }: { items: TabItem[] }) {
   );
 }
 
+/** How wide a phone app's page grows: the same for its header and its sheet, so their edges line up. */
+const SHEET_WIDTH = { narrow: 'max-w-md', wide: 'max-w-3xl', desk: 'max-w-3xl lg:max-w-6xl' } as const;
+type SheetWidth = keyof typeof SHEET_WIDTH;
+
 /** Gradient app header for the phone/tablet apps. */
-export function MobileHeader({ title, subtitle, variant = 'brand', right }: { title: string; subtitle?: ReactNode; variant?: 'brand' | 'driver'; right?: ReactNode }) {
+export function MobileHeader({ title, subtitle, variant = 'brand', right, width = 'wide' }: { title: string; subtitle?: ReactNode; variant?: 'brand' | 'driver'; right?: ReactNode; width?: SheetWidth }) {
   return (
-    <header className={cx('relative overflow-hidden px-4 pb-16 pt-5 text-white no-print', variant === 'driver' ? 'bg-driver-gradient' : 'bg-brand-gradient')}>
+    <header className={cx('relative overflow-hidden px-3 pb-16 pt-5 text-white no-print', variant === 'driver' ? 'bg-driver-gradient' : 'bg-brand-gradient')}>
       <div className="pointer-events-none absolute -right-10 -top-16 h-48 w-48 rounded-full bg-white/10" />
       <div className="pointer-events-none absolute -bottom-20 left-10 h-40 w-40 rounded-full bg-white/5" />
-      <div className="relative mx-auto flex max-w-3xl items-start justify-between gap-3">
+      <div className={cx('relative mx-auto flex items-start justify-between gap-3 px-1', SHEET_WIDTH[width])}>
         <div className="min-w-0">
           {/* A back link in the subtitle gets a finger-sized target */}
           <div className="text-label-md font-medium uppercase tracking-wider text-white/70 [&_a]:inline-flex [&_a]:min-h-[48px] [&_a]:items-center">{subtitle}</div>
-          <h1 className="mt-0.5 text-headline-sm font-bold">{title}</h1>
+          <h1 className="mt-1.5 text-headline-sm font-bold">{title}</h1>
         </div>
         {/* D: connection state and the outbox count, on every phone screen. */}
         <div className="flex shrink-0 flex-col items-end gap-2">
@@ -253,21 +257,45 @@ export function MobileHeader({ title, subtitle, variant = 'brand', right }: { ti
 
 const mIcon = 'h-5 w-5';
 
+/** The godown desk works in one godown: without one, which it is comes first and no list is asked for. */
 export function InventoryLayout() {
+  const godown = useSession((s) => s.activeGodown);
+  const holdsOne = useSession((s) => !!s.activeCompany && !!s.me?.godowns[s.activeCompany]?.length);
+  if (godown) return <InventoryDesk />;
+  return (
+    <DeskGate desk="inventory">
+      <main id="main" tabIndex={-1} className="mx-auto max-w-lg p-4 focus:outline-none">
+        {holdsOne ? (
+          <section aria-labelledby="which-godown">
+            <h1 id="which-godown" className="text-title-lg font-semibold text-slate-900">
+              Which godown?
+            </h1>
+            <p className="mb-4 mt-1 text-sm text-slate-600">The Godown desk shows one godown at a time. You can switch at the top of the screen.</p>
+            <GodownChoice />
+          </section>
+        ) : (
+          <EmptyState icon={Warehouse} title="No godown is set for you" description="Everything here belongs to a godown. Ask the supervisor to choose yours in Staff, then sign in again." />
+        )}
+      </main>
+    </DeskGate>
+  );
+}
+
+function InventoryDesk() {
   const canRead = useCanRead();
   // The tab badges read numbers alone (no directories): the lists they count are the same cached answers the screens read
   const { data: queued = 0 } = usePickingQueueCount();
   // The low items and the batches near expiry, counted by the service (GET /inventory/alerts/count), not a page of alerts
   const { stockAlerts } = useBadgeCounts(INVENTORY_BADGES);
   // Badge counts from the server's own total for that status (a one-row page), not from a first page of mixed rows
-  const { data: transfersInTransit = 0 } = useTransferCount('IN_TRANSIT');
+  const { data: toReceive = 0 } = useTransferCount('IN');
   // A1: transfers stay within one company, so a company with one godown has none.
   const { data: godowns = [] } = useGodowns();
-  const canTransfer = godowns.filter((g) => g.active !== false).length > 1 || transfersInTransit > 0;
+  const canTransfer = godowns.filter((g) => g.active !== false).length > 1 || toReceive > 0;
   // E: receiving inspections and stock counts for this person (badges match the "for you" on each page).
   const { id: me } = useActor();
   const { data: myInspections = 0 } = useMyInspectionsCount(me);
-  const { data: myCounts = 0 } = useMyCountsCount(me);
+  const { data: myCounts = 0 } = useMyCountsCount();
   // A4: returned goods waiting for the godown's sign-off.
   const { data: returnsWaiting = 0 } = useReturnCount('AWAITING_INSPECTION');
   return (
@@ -289,7 +317,7 @@ export function InventoryLayout() {
             '/inventory/returns': [<PackageOpen className={mIcon} />, returnsWaiting],
             '/inventory/counts': [<CalendarCheck className={mIcon} />, myCounts],
             '/inventory/alerts': [<BellRing className={mIcon} />, stockAlerts?.count],
-            '/inventory/transfers': [<ArrowRightLeft className={mIcon} />, transfersInTransit],
+            '/inventory/transfers': [<ArrowRightLeft className={mIcon} />, toReceive],
             '/inventory/damaged': [<PackageX className={mIcon} />],
             '/inventory/stock-docs': [<Eraser className={mIcon} />],
             '/inventory/stock': [<Package className={mIcon} />],
@@ -303,8 +331,13 @@ export function InventoryLayout() {
 }
 
 /** Content sheet that overlaps the gradient header, app-style. */
-export function MobileSheet({ children, wide }: { children: ReactNode; wide?: boolean }) {
-  return <div className={cx('relative mx-auto -mt-12 px-3', wide ? 'max-w-3xl' : 'max-w-md')}>{children}</div>;
+export function MobileSheet({ children, wide, desk }: { children: ReactNode; wide?: boolean; desk?: boolean }) {
+  // The sheet starts over the header, so a title that comes first lies on its colour and is white
+  return (
+    <div className="relative -mt-12 px-3">
+      <div className={cx('mx-auto [&>section:first-child>h2]:text-white', SHEET_WIDTH[desk ? 'desk' : wide ? 'wide' : 'narrow'])}>{children}</div>
+    </div>
+  );
 }
 
 /** C1 security load check: a phone app like the godown's, one screen per loading trip. */

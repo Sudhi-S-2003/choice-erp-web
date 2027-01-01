@@ -15,7 +15,7 @@ import { DESK_ACCESS, DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useBillingActions } from '../../hooks/useBillingActions';
 import { useAction, useOfficeCash } from '../../hooks/useApi';
-import { useOfficeCashBook, useOfficeCashRange } from '../../hooks/usePagedLists';
+import { useOfficeCashBook } from '../../hooks/usePagedLists';
 import { usePager } from '../../hooks/usePager';
 import { SkeletonMetricGrid, SkeletonTable } from '../../components/LoadingStates';
 import { LoadFailed } from '../../components/messages';
@@ -25,7 +25,8 @@ import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { SectionNav } from '../../components/SectionNav';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
-import { range, useListFilters } from '../../hooks/useListFilters';
+import { range } from '../../hooks/useListFilters';
+import { useServerList } from '../../hooks/useServerList';
 import { CONTRA_TYPE_LABEL } from '../../domain/officeCash';
 import { toast } from '../../store/toast';
 import { askReason } from '../../store/noteDialog';
@@ -270,6 +271,7 @@ function PettyForm({ balance, limit, heads }: { balance: number; limit: number; 
 }
 
 const NO_ROWS: never[] = [];
+const NEWEST_FIRST = { by: 'at', order: 'desc' } as const;
 
 export default function OfficeCash() {
   const { data, error, refetch } = useOfficeCash();
@@ -280,16 +282,12 @@ export default function OfficeCash() {
   const [params] = useSearchParams();
   const tab = officeCashPart(params.get('part'));
   const sections = useMemo(() => officeCashSections(pathname), [pathname]);
-  // The book: the summary's newest lines, then older ones by cursor (hooks/usePagedLists.ts). The voucher lists hold at
-  // most 100 each and page here.
-  const [bookSize, setBookSize] = useState(25);
-  const newest = useOfficeCashBook(data, bookSize);
-  // Posted between two business days: the book read from the entries with the dates instead (the balances stay the book's own)
-  // In the address (?from=&to=; 27 Nov 2026), so a refresh keeps the dates
-  const bookFilters = useListFilters({ posted: range('from', 'to') });
-  const posted = bookFilters.values.posted;
-  const dated = useOfficeCashRange(posted, bookSize);
-  const book = dated.on ? dated : newest;
+  // The book by cursor, the days it was posted in the address (?from=&to=); the balances stay the book's own. The voucher lists hold
+  // at most 100 each and page here.
+  const bookList = useServerList({ filters: { posted: range('from', 'to') }, sorts: ['at'], sort: NEWEST_FIRST });
+  const posted = bookList.values.posted;
+  const dated = bookList.active > 0;
+  const book = useOfficeCashBook({ cursor: bookList.cursor, limit: bookList.pageSize, from: posted.from, to: posted.to }, tab === 'BOOK');
   const petty = usePager(data?.petty ?? NO_ROWS, 'petty');
   const md = usePager(data?.mdVouchers ?? NO_ROWS, 'md');
   const contras = usePager(data?.contras ?? NO_ROWS, 'contra');
@@ -329,7 +327,7 @@ export default function OfficeCash() {
   return (
     <div className="space-y-5">
       {header}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 sm:gap-4 xl:grid-cols-4">
         <KpiTile icon={<Banknote className="h-5 w-5" />} accent="violet" label="Office cash now" value={formatINR(data.balance)} sub={`${data.ledgers.office} · ${countOf(data.entries, 'entry', 'entries')}`} />
         <KpiTile icon={<ArrowDownToLine className="h-5 w-5" />} accent="emerald" label="In today" value={formatINR(data.inToday)} sub="Counter closing, withdrawals" />
         <KpiTile icon={<Coins className="h-5 w-5" />} accent="amber" label="Out today" value={formatINR(data.outToday)} sub="MD, bank, petty cash, refunds" />
@@ -354,21 +352,23 @@ export default function OfficeCash() {
       {tab === 'BOOK' && (
         <div>
         <SearchFilterBar
-        onClear={bookFilters.clear}
+        onClear={bookList.clear}
           className="mb-3"
-          dates={[{ id: 'posted', label: 'Posted', placeholder: 'Posted any day', value: posted, onChange: (r) => bookFilters.set('posted', r), max: businessToday() }]}
-          actions={dated.on && <span className="text-xs text-slate-500">Balances are the book's own, after each line.</span>}
+          dates={[{ id: 'posted', label: 'Posted', placeholder: 'Posted any day', value: posted, onChange: (r) => bookList.set('posted', r), max: businessToday() }]}
+          actions={dated && <span className="text-xs text-slate-500">Balances are the book's own, after each line.</span>}
           keysName="Office cash"
         />
-        {dated.on && dated.error && !dated.rows.length ? (
-          <LoadFailed error={dated.error} onRetry={() => void dated.refetch()} what="the cash book for these dates" />
-        ) : dated.on && !dated.firstLoad && !dated.rows.length ? (
-          <FilteredEmpty filtered noun="cash book lines" onClear={bookFilters.clear} hint="Choose other dates, or clear the filters for the newest lines." empty={{ icon: Banknote, title: 'No cash book lines' }} />
+        {book.error && !book.data ? (
+          <LoadFailed error={book.error} onRetry={() => void book.refetch()} what="the cash book" />
+        ) : !book.data ? (
+          <SkeletonTable columns={8} rows={10} widths={[1, 1.3, 1.2, 2.4, 1, 1, 1, 1]} tableOnly label="Loading the cash book…" />
+        ) : !book.data.rows.length ? (
+          <FilteredEmpty filtered={dated} noun="cash book lines" onClear={bookList.clear} hint="Choose other dates, or clear the filters for the newest lines." empty={{ icon: Banknote, title: 'No cash book lines' }} />
         ) : (
         <>
         <TableScroll label="Office cash book" className="card" floatingHeader>
           <Table className={cx(CASH_BOOK_COLUMNS.min, 'tabular-nums')}>
-            <THead tint="cash">
+            <THead>
               <TH width={CASH_BOOK_COLUMNS.widths.date}>Date</TH>
               <TH width={CASH_BOOK_COLUMNS.widths.document}>Document</TH>
               <TH width={CASH_BOOK_COLUMNS.widths.entry}>Entry</TH>
@@ -385,7 +385,7 @@ export default function OfficeCash() {
               <TH width={CASH_BOOK_COLUMNS.widths.by}>By</TH>
             </THead>
             <TBody>
-              {book.rows.map((r) => (
+              {book.data.rows.map((r) => (
                 <TR key={r.id} hover={false}>
                   <TD nowrap className="text-xs text-slate-500">
                     {formatBusinessDate(r.date)}
@@ -412,7 +412,7 @@ export default function OfficeCash() {
             </TBody>
           </Table>
         </TableScroll>
-        <Pagination page={book.page} pageSize={bookSize} total={book.total} more={book.more} loading={book.loading} onPageChange={book.setPage} onPageSizeChange={setBookSize} noun="book lines" />
+        <Pagination {...bookList.bar(book.data, book.isFetching)} noun="book lines" />
         </>
         )}
         </div>
@@ -422,7 +422,7 @@ export default function OfficeCash() {
         <div>
         <TableScroll label="Petty cash vouchers" className="card" floatingHeader>
           <Table className={cx(PETTY_COLUMNS.min, 'tabular-nums')}>
-            <THead tint="cash">
+            <THead>
               <TH width={PETTY_COLUMNS.widths.voucher}>Voucher</TH>
               <TH width={PETTY_COLUMNS.widths.date}>Date</TH>
               <TH width={PETTY_COLUMNS.widths.head}>Expense head</TH>
@@ -473,7 +473,7 @@ export default function OfficeCash() {
         <div>
         <TableScroll label="Cash to MD vouchers" className="card" floatingHeader>
           <Table className={cx(MD_COLUMNS.min, 'tabular-nums')}>
-            <THead tint="cash">
+            <THead>
               <TH width={MD_COLUMNS.widths.voucher}>Voucher</TH>
               <TH width={MD_COLUMNS.widths.date}>Date</TH>
               <TH>Posting</TH>
@@ -522,7 +522,7 @@ export default function OfficeCash() {
           <div>
           <TableScroll label="Contra vouchers" className="card" floatingHeader>
             <Table className={cx(CONTRA_COLUMNS.min, 'tabular-nums')}>
-              <THead tint="cash">
+              <THead>
                 <TH width={CONTRA_COLUMNS.widths.voucher}>Voucher</TH>
                 <TH width={CONTRA_COLUMNS.widths.date}>Date</TH>
                 <TH width={CONTRA_COLUMNS.widths.type}>Type</TH>

@@ -103,7 +103,7 @@ describe("a trip's stop whose order has two invoices", () => {
   it('a stop taken off the trip keeps every number, in the run sheet and in the message', () => {
     const view = toTripView(trip([], [{ orderId: 'o1', orderNo: 'SO-1', invoiceNo: 'CW-11', invoices, customer: 'ABC', detail: '', at: '' }]));
     expect(view.removedStops[0].invoices).toHaveLength(2);
-    expect(stopRemovedMessage({ orderNo: 'SO-1', invoiceNo: 'CW-11', invoices }, { orderNo: 'SO-1', tripNumber: 'TRIP-1' })).toBe(
+    expect(stopRemovedMessage({ orderNo: 'SO-1', invoiceNo: 'CW-11', invoices }, 'TRIP-1')).toBe(
       'SO-1 taken off TRIP-1: it returns to the depot with invoices CW-11, CW-12.',
     );
   });
@@ -138,7 +138,7 @@ describe('the invoices a credit note can go against', () => {
     expect(toCreditableInvoice(row)).toMatchObject({ id: 'doc-2', orderId: 'o1', partNo: 2, partCount: 2 });
   });
 
-  it('from an older service the id is the order', () => {
+  it('with no order named, the id is the order', () => {
     expect(toCreditableInvoice({ ...row, id: 'o1', orderId: undefined, partNo: undefined, partCount: undefined }).orderId).toBe('o1');
   });
 });

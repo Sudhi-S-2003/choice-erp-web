@@ -151,7 +151,7 @@ export interface TallyConsoleView {
   lanes: { MASTER: number; VOUCHER: number };
   oldestAgeMs: number | null;
   averageDelayMs: number | null;
-  /** The app's vouchers still waiting for Tally's number (0.2.0 step 3-3); null from an older service. */
+  /** The app's vouchers still waiting for Tally's number (0.2.0 step 3-3); null when not known. */
   numbersWaiting: { count: number; atLeast: boolean; oldestAgeMs: number | null } | null;
   /** In Tally: sent (synced and verified); `direct` (entered straight into Tally) is always null. */
   inTally: { sent: number; direct: number | null };

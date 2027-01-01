@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { cursorList, cursorQuery, type CursorQuery } from './paging';
 
 export const TAXON_KINDS = ['BRAND', 'CATEGORY', 'GROUP'] as const;
 export type TaxonKind = (typeof TAXON_KINDS)[number];
@@ -31,12 +31,12 @@ export const TaxonSchema = z.object({
   deactivateReason: text,
 });
 export type ApiTaxon = z.infer<typeof TaxonSchema>;
-const TaxonPageSchema = z.object({ items: z.array(TaxonSchema), pagination: PageMetaSchema });
+const TaxonPageSchema = cursorList(TaxonSchema);
 
 /** GET /inventory/taxa: one page of one kind, by name. */
-export const listTaxa = (q: { kind: TaxonKind; page: number; limit: number; search?: string; includeInactive?: boolean }, signal?: AbortSignal) =>
+export const listTaxa = (q: CursorQuery & { kind: TaxonKind; search?: string; includeInactive?: boolean }, signal?: AbortSignal) =>
   request(ENDPOINTS.inventory.taxa, {
-    query: { kind: q.kind, page: q.page, limit: q.limit, search: q.search?.trim() || undefined, includeInactive: q.includeInactive || undefined },
+    query: { kind: q.kind, ...cursorQuery(q), search: q.search?.trim() || undefined, includeInactive: q.includeInactive || undefined },
     signal,
     schema: TaxonPageSchema,
   });

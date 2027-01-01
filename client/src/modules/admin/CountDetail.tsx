@@ -6,7 +6,7 @@ import { LoadFailed } from '../../components/messages';
 import type { CountSheetFilter } from '../../api/inventory';
 import { COUNT_STATUS_LABEL, type CountLineView, type CountView } from '../../domain/stocktake';
 import { batchLabel } from '../../domain/inventory';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useCountDetail } from '../../hooks/useSupervisorPages';
 import { countOf, formatINR, formatQty } from '../../lib/format';
 import { docNoText, hasNumber } from '../../lib/docNo';
@@ -43,7 +43,7 @@ export function CountLines({ lines, withValue, withReason = false }: { lines: re
   return (
     <TableScroll label="Count lines">
       <Table density="compact" className="min-w-[480px] tabular-nums">
-        <THead tint="alert">
+        <THead>
           <TH>Item · batch</TH>
           <TH numeric>System</TH>
           <TH numeric>Counted</TH>
@@ -79,9 +79,10 @@ export function CountDetail({ countId, show: first = 'VARIANCE', onClose }: { co
     setOpenedFor(countId);
     setShow(first);
   }
-  const pages = usePageState(`${countId}|${show}`, 50);
-  const { data, error, isFetching, refetch } = useCountDetail(countId, { page: pages.page, limit: pages.pageSize, only: show === 'ALL' ? undefined : (show as CountSheetFilter) });
+  const pages = useKeysetPages(`${countId}|${show}`, 50);
+  const { data, error, isFetching, isPlaceholderData, refetch } = useCountDetail(countId, { cursor: pages.cursor, limit: pages.pageSize, only: show === 'ALL' ? undefined : (show as CountSheetFilter) });
   const count = data && data.id === countId ? data : undefined;
+  useLearnNext(pages, count, !isPlaceholderData);
   // The latest approval's documents first; an earlier approval's under them
   const docs = count?.adjustments ?? [];
   return (
@@ -139,7 +140,7 @@ export function CountDetail({ countId, show: first = 'VARIANCE', onClose }: { co
           ) : (
             <div className="relative" aria-busy={isFetching || undefined}>
               <CountLines lines={count.lines} withValue={count.varianceValue !== null} withReason={show === 'HELD'} />
-              <Pagination page={pages.page} pageSize={pages.pageSize} total={count.total} more={count.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} pageSizeOptions={[25, 50, 100]} noun="batches" loading={isFetching} keyboard={false} />
+              <Pagination {...pages.bar({ rows: count.lines, nextCursor: count.nextCursor }, isFetching)} pageSizeOptions={[25, 50, 100]} noun="batches" keyboard={false} />
             </div>
           )}
         </div>

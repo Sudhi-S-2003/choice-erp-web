@@ -3,7 +3,7 @@
 // The waiting notes and documents are asked of the server by status, a page at a time, so none hides behind the newest 100.
 import { CheckCircle2, ClipboardCheck, ShieldAlert, XCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { LoadFailed, Notice } from '../../components/messages';
+import { LoadFailed } from '../../components/messages';
 import { Badge, Button, EmptyState, PageHeader, Pagination, SectionTitle } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
@@ -116,8 +116,6 @@ export default function CashStockApprovals() {
   const flagsCount = flagList.count(flagQuery.data);
   // Shown while a flag waits, or on a later page of them (a cursor page counts nothing)
   const flagsShown = flags.length > 0 || !!flagList.cursor;
-  // An older receivables service does not know the flag filter yet
-  const flagsUnsupported = flagQuery.data?.unsupported === true;
   const waitingDocs = docsQuery.data?.rows ?? [];
   const docsCount = docList.count(docsQuery.data);
   const petty = cash?.pettyWaiting ?? [];
@@ -193,12 +191,6 @@ export default function CashStockApprovals() {
         <section>
           <SectionTitle>Goods credited but not received</SectionTitle>
           <LoadFailed error={flagQuery.error} onRetry={flagQuery.refetch} what="the goods credited but not received" />
-        </section>
-      )}
-      {flagsUnsupported && (
-        <section>
-          <SectionTitle>Goods credited but not received</SectionTitle>
-          <Notice>This list comes with the next update of the receivables service. Until then open such a note from the credit notes register.</Notice>
         </section>
       )}
       {flagsShown && (

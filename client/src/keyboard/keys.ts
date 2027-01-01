@@ -33,6 +33,7 @@ export const KEYS = {
   goTo: { keys: ['Ctrl+K', 'Alt+G'], does: 'Go To: find a screen or a command and open it (Alt+G too, where the browser leaves it free: Chrome keeps it for Gemini)', tally: 'Go To', group: 'Everywhere', inFields: true },
   switchTo: { keys: ['Ctrl+G'], does: 'Switch To: the same search, opening in place of this screen', tally: 'Switch To', group: 'Everywhere', inFields: true },
   switchBook: { keys: ['F3'], does: 'Switch book (CTL or FS), for a person with both', tally: 'Switch company', group: 'Everywhere', inFields: true },
+  switchGodown: { keys: ['Ctrl+F3'], does: 'Switch godown, on the Godown desk, for a person with more than one', group: 'Everywhere', inFields: true },
   help: { keys: ['F1', 'Ctrl+F1', '?'], does: 'The keys that work on this screen', tally: 'Help', group: 'Everywhere', inFields: ['F1', 'Ctrl+F1'] },
   // Owner, 15 Dec 2026. TallyPrime has no refresh key and uses Alt+R mostly to repeat a narration while entering a voucher; a page
   // that makes a new record has no Refresh, so it takes nothing away there. Ctrl+R stays the browser's, and F5 is Payment.

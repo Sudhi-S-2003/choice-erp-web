@@ -14,6 +14,7 @@ import { useDeskEntry } from '../layouts/deskNav';
 import { useMenuHere, waitingIn } from '../layouts/menuHere';
 import { shortName } from '../lib/format';
 import { businessToday, dayPart, formatDayLong } from '../lib/time';
+import { MyDesk } from '../modules/staff/MyDesk';
 import { companyName } from './companies';
 
 /** What each desk is for, in a line, and its picture. */
@@ -83,6 +84,7 @@ function WaitingForYou() {
   return (
     <section aria-busy={(reading && waiting.length === 0) || undefined}>
       <SectionTitle>Waiting for you</SectionTitle>
+      <MyDesk className="mb-3" />
       {waiting.length === 0 ? (
         <p className="card flex min-h-[64px] items-center gap-3 px-4 text-sm text-slate-600" role="status">
           {reading ? (

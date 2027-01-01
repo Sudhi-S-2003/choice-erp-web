@@ -11,17 +11,17 @@ import { shortName } from '../../lib/format';
 import { DormantBadge } from '../../components/ItemFilters';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { TaxonPicker } from '../../components/MasterPicker';
-import { SearchFilterBar } from '../../components/SearchFilterBar';
-import { id, range, text, useListFilters } from '../../hooks/useListFilters';
+import { SearchBox, SearchFilterBar } from '../../components/SearchFilterBar';
+import { id, range, text } from '../../hooks/useListFilters';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useServerList } from '../../hooks/useServerList';
-import { Badge, Button, Modal, Notice, PageHeader, Pagination, ResultsRegion, Segmented, cx, Table, TableEmpty, TableScroll, TBody, TD, TH, THead, TR, Tooltip } from '../../components/ui';
+import { Badge, Button, Modal, PageHeader, Pagination, ResultsRegion, Segmented, cx, Table, TableEmpty, TableScroll, TBody, TD, TH, THead, TR, Tooltip } from '../../components/ui';
 import { PageLoadingIndicator } from '../../components/LoadingStates';
-import { usePageState } from '../../hooks/usePager';
-import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAdminActions } from '../../hooks/useAdminActions';
 import { useAction, useGodowns, useItemMovements } from '../../hooks/useApi';
+import { useOpenGodown } from '../../hooks/useOpenGodown';
 import { useDamagePage, useEstimatedStockExists, useItemBatchesAt, useItemBatchesEverywhere, useItemStockPage, useLowStockItemPage } from '../../hooks/useGodownPages';
 import { round2, round3 } from '../../lib/calc';
 import { formatINR, formatQty } from '../../lib/format';
@@ -37,15 +37,20 @@ import { askNote } from '../../store/noteDialog';
 import { toast } from '../../store/toast';
 import { DAMAGE_CATEGORIES } from './DamageLogger';
 import { ExpiryBadge } from './PickVerify';
+import { CARDS, GodownPage, PageBar } from './GodownPage';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 import { batchLabel } from '../../domain/inventory';
 import { TallyFreshness } from '../../components/TallyFreshness';
 import { ErrorRef } from '../../components/messages';
 import { CodeLookup } from './CodeLookup';
 
+type Batch = NonNullable<ReturnType<typeof useItemBatchesAt>['data']>[number];
+
+const availableOf = (b: Batch) => round3(b.qtyPhysical - b.qtyReservedInProgress - b.qtyQuarantinedDamaged);
+
 type View = 'ALL' | 'LOW' | 'DAMAGE';
 /** The brand and category pickers: as the shared ItemFilters' fields, 48 px under a finger (the godown desk). */
-const TAXON_FIELD = 'h-9 w-auto min-w-[9rem] max-w-[14rem] py-1 text-sm [@media(pointer:coarse)]:h-12';
+const TAXON_FIELD = { desktop: 'h-9 w-auto min-w-[9rem] max-w-[14rem] py-1 text-sm [@media(pointer:coarse)]:h-12', phone: 'h-12 w-full min-w-0 text-sm' };
 
 /**
  * Damage logged, valued at the estimated purchase cost (supervisor / MD view). Real write-offs are A4's stock documents.
@@ -110,12 +115,38 @@ function DamageTable() {
  * with the other stock screens). 0.2.0 step 2a-2 (A2): the card no longer takes them from a master of every item with every batch
  * of the book; a one-godown drill-down reads that godown's batches only (the filter is the server's, not the card's).
  */
-function ItemBatches({ item, godownId, godowns }: { item: ItemView; godownId: string | null; godowns: readonly Godown[] }) {
+function ItemBatches({ item, godownId, godowns, desktop }: { item: ItemView; godownId: string | null; godowns: readonly Godown[]; desktop?: boolean }) {
   const here = useItemBatchesAt(item.id, godownId, !!godownId);
   const everywhere = useItemBatchesEverywhere(item.id, !godownId);
   const read = godownId ? here : everywhere;
   const batches = read.data ?? [];
+  const [every, setEvery] = useState(false);
+  const godownOf = (b: Batch) => shortGodown(godowns.find((g) => g.id === b.godownId)?.name ?? '');
+  const more = batches.length > FIRST_BATCHES && (
+    <button type="button" aria-expanded={every} onClick={() => setEvery((v) => !v)} className="inline-flex min-h-[40px] items-center text-sm font-medium text-brand-700 [@media(pointer:coarse)]:min-h-[48px]">
+      {every ? 'Show fewer batches' : `Show all ${batches.length} batches`}
+      <span className="sr-only"> of {item.name}</span>
+    </button>
+  );
+  if (!desktop)
+    return read.isLoading ? (
+      <p className="text-sm text-slate-600">Loading batches…</p>
+    ) : read.error && !read.data ? (
+      <p className="text-sm text-rose-700">The batches could not be read.</p>
+    ) : batches.length === 0 ? (
+      <p className="text-sm text-slate-600">No batch holds stock.</p>
+    ) : (
+      <div>
+      <ul aria-label={`Batches of ${item.name}`} className="divide-y divide-slate-100 border-t border-slate-100">
+        {(every ? batches : batches.slice(0, FIRST_BATCHES)).map((b) => (
+          <PhoneBatch key={b.id} b={b} item={item} godown={godownId ? '' : godownOf(b)} />
+        ))}
+      </ul>
+      {more}
+      </div>
+    );
   return (
+    <>
     <TableScroll label="Batches by godown">
       <Table density="compact" className="min-w-[440px] text-xs tabular-nums">
         <THead>
@@ -133,12 +164,12 @@ function ItemBatches({ item, godownId, godowns }: { item: ItemView; godownId: st
           ) : batches.length === 0 ? (
             <TableEmpty colSpan={5} title="No batch holds stock." />
           ) : (
-            batches.map((b) => {
-              const avail = round3(b.qtyPhysical - b.qtyReservedInProgress - b.qtyQuarantinedDamaged);
+            (every ? batches : batches.slice(0, FIRST_BATCHES)).map((b) => {
+              const avail = availableOf(b);
               return (
                 <TR key={b.id}>
                   <TD>
-                    <span className="font-semibold">{shortGodown(godowns.find((g) => g.id === b.godownId)?.name ?? '')}</span> · {batchLabel(b)} <ExpiryBadge iso={b.expiryDate} />
+                    <span className="font-semibold">{godownOf(b)}</span> · {batchLabel(b)} <ExpiryBadge iso={b.expiryDate} />
                   </TD>
                   <TD numeric>{formatQty(b.qtyPhysical, item.uomPrecision)}</TD>
                   <TD numeric className={cx(b.qtyReservedInProgress > 0 && 'font-semibold text-blue-700')}>
@@ -157,6 +188,37 @@ function ItemBatches({ item, godownId, godowns }: { item: ItemView; godownId: st
         </TBody>
       </Table>
     </TableScroll>
+    {more}
+    </>
+  );
+}
+
+/** Batches shown before "Show all": the soonest to expire, which are picked first. */
+const FIRST_BATCHES = 3;
+
+/** One batch on the phone: where it is and what is free, and what is held only when something is. No sideways scrolling. */
+function PhoneBatch({ b, item, godown }: { b: Batch; item: ItemView; godown: string }) {
+  const avail = availableOf(b);
+  const qty = (n: number) => formatQty(n, item.uomPrecision);
+  const held = [b.qtyReservedInProgress > 0 && `${qty(b.qtyReservedInProgress)} reserved`, b.qtyQuarantinedDamaged > 0 && `${qty(b.qtyQuarantinedDamaged)} quarantined`].filter(Boolean);
+  return (
+    <li className="flex items-center justify-between gap-3 py-2.5 text-sm">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          {godown && <span className="font-semibold text-slate-900">{godown}</span>}
+          <span className="break-all font-mono text-xs text-slate-700">{batchLabel(b)}</span>
+          <ExpiryBadge iso={b.expiryDate} />
+        </div>
+        {held.length > 0 && (
+          <div className="mt-0.5 text-xs text-slate-600 tabular-nums">
+            {qty(b.qtyPhysical)} on the shelf, {held.join(', ')}
+          </div>
+        )}
+      </div>
+      <div className={cx('shrink-0 text-right font-bold tabular-nums', avail <= 0 ? 'text-rose-600' : 'text-emerald-700')}>
+        {qty(avail)} <span className="text-xs font-medium text-slate-600">free</span>
+      </div>
+    </li>
   );
 }
 
@@ -167,7 +229,7 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
   const { data: godowns = [] } = useGodowns();
   const [params, setParams] = useSearchParams();
   // The search, brand and category in the address beside the drill-downs (27 Nov 2026: lost on refresh and Back before)
-  const f = useListFilters({ q: text(), brand: id(), category: id() });
+  const f = useServerList({ filters: { q: text(), brand: id(), category: id() }, sorts: ['name'] as const, sort: { by: 'name', order: 'asc' } });
   const q = f.values.q;
   const [historyFor, setHistoryFor] = useState<string | null>(null);
   const filter: ItemFilter = { brandId: f.values.brand || undefined, categoryId: f.values.category || undefined };
@@ -186,34 +248,33 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
     if (reason.length > 200) return toast.error('Not saved: the reason is at most 200 characters.');
     setDormant.mutate({ id: item.id, dormant, reason }, { onSuccess: () => toast.success(`${item.name} marked ${dormant ? 'dormant' : 'active'}.`) });
   };
-  const godown = desktop ? params.get('godown') : null;
+  const { open } = useOpenGodown(!desktop);
+  const godown = desktop ? params.get('godown') : open;
   // One item's low stock (a dashboard row): GET /inventory/alerts?itemId=
   const itemOnly = desktop ? params.get('item') : null;
   const view: View = !desktop ? 'ALL' : params.get('view') === 'damage' ? 'DAMAGE' : params.get('filter') === 'low' ? 'LOW' : 'ALL';
   const low = (i: ItemView) => i.reorderLevel > 0 && i.totalAvailable <= i.reorderLevel;
-  // The search goes to the server once typing pauses, not on every key
   const search = q.trim();
-  const resetKey = `${search}|${JSON.stringify(filter)}|${view}|${godown ?? ''}|${itemOnly ?? ''}`;
-  // A1: real data has thousands of items: 25 a page from the server, with its search, brand and category and its count
+  // A1: real data has thousands of items: 25 a page by cursor, with the server's search, brand and category and page 1's count
   // (a new filter or search goes back to page 1). Low stock pages on the server too (review P9): GET /inventory/alerts
   // with the same search, brand and category, one godown or one item, most critical first. One godown's stock (a
   // dashboard drill-down) is the item list's heldIn= filter (0.2.0 B5), on the server like the rest.
   const onLow = view === 'LOW';
   const onServer = view === 'ALL';
-  const serverPage = usePageState(resetKey);
   const serverQ = useItemStockPage({
-    page: serverPage.page,
-    limit: serverPage.pageSize,
+    cursor: f.query.cursor,
+    limit: f.query.limit,
     search,
     brandId: filter.brandId,
     categoryId: filter.categoryId,
     showDormant: filter.showDormant !== false,
-    heldIn: godown ?? undefined,
+    // The godown's own list is what is on its shelves; a search finds any product, also one it has none of
+    heldIn: (desktop || !search ? godown : null) ?? undefined,
     enabled: onServer,
   });
   const lowQ = useLowStockItemPage({
-    page: serverPage.page,
-    limit: serverPage.pageSize,
+    cursor: f.query.cursor,
+    limit: f.query.limit,
     search,
     brandId: filter.brandId,
     categoryId: filter.categoryId,
@@ -226,22 +287,21 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
   const problem = readProblem(listQ);
   const isLoading = problem === 'loading';
   const shown = paged.data?.rows ?? [];
-  const bar = { page: serverPage.page, pageSize: serverPage.pageSize, total: paged.data?.total ?? 0, more: paged.data?.capped, onPageChange: serverPage.setPage, onPageSizeChange: serverPage.setPageSize };
+  const counted = f.count(paged.data);
   const refreshing = paged.isFetching && !paged.isLoading;
-  // An older inventory service could not pick out the one item: the list shows every low item, and says so
-  const itemWider = onLow && !!itemOnly && lowQ.data?.itemFiltered === false;
-  const itemName = onLow && itemOnly && !itemWider ? shown.find((i) => i.id === itemOnly)?.name : undefined;
+  const itemName = onLow && itemOnly ? shown.find((i) => i.id === itemOnly)?.name : undefined;
   const taxa = (
     <>
-      <TaxonPicker kind="BRAND" ariaLabel="Brand" className={TAXON_FIELD} value={f.values.brand} none="All brands" onChange={(v) => f.set('brand', v)} />
-      <TaxonPicker kind="CATEGORY" ariaLabel="Category" className={TAXON_FIELD} value={f.values.category} none="All categories" onChange={(v) => f.set('category', v)} />
+      <TaxonPicker kind="BRAND" ariaLabel="Brand" className={TAXON_FIELD[desktop ? 'desktop' : 'phone']} value={f.values.brand} none="All brands" onChange={(v) => f.set('brand', v)} />
+      <TaxonPicker kind="CATEGORY" ariaLabel="Category" className={TAXON_FIELD[desktop ? 'desktop' : 'phone']} value={f.values.category} none="All categories" onChange={(v) => f.set('category', v)} />
     </>
   );
 
+  // Web 0.1.0: a scanned or typed code names the item and its batches (GET /inventory/items/lookup)
+  const lookup = actor.can(DESK_ACCESS.itemLookup) && <CodeLookup large={!desktop} className="mb-3" />;
   const body = (
     <>
-      {/* Web 0.1.0: a scanned or typed code names the item and its batches (GET /inventory/items/lookup) */}
-      {actor.can(DESK_ACCESS.itemLookup) && <CodeLookup large={!desktop} className="mb-3" />}
+      {desktop && lookup}
       {/* 27 Nov 2026: brand and category search inventory's own lists on the server, so they are pickers of their own, each
           with its "All" choice; the bare "Clear filters" link beside them (no padding, under the godown's 48 px) is gone: the
           empty list offers Clear filters at 48 px. The desk gets the shared bar (a real search box with Ctrl+F, the count);
@@ -250,16 +310,17 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
         <SearchFilterBar
           className="mb-3"
           search={{ value: q, onChange: (v) => f.set('q', v), placeholder: 'Filter by SKU or name…', label: 'Filter stock' }}
-          count={{ total: paged.data?.total, capped: !!paged.data?.capped, noun: ['item', 'items'], loading: isLoading }}
+          count={{ total: counted.total ?? undefined, capped: counted.capped, noun: ['item', 'items'], loading: isLoading }}
           onClear={f.clear}
           keysName="Stock"
           actions={taxa}
         />
       ) : (
-        <>
-          <input type="search" className="input-lg mb-3" aria-label="Filter stock" placeholder="Filter by SKU or name…" value={q} onChange={(e) => f.set('q', e.target.value)} />
-          <div className="mb-3 flex flex-wrap items-center gap-2">{taxa}</div>
-        </>
+        <div className="card mb-3 p-4">
+          {lookup}
+          <SearchBox large className="relative mb-3" label="Filter stock" search={{ value: q, onChange: (v) => f.set('q', v), placeholder: 'Filter by SKU or name…' }} />
+          <div className="grid grid-cols-2 gap-2">{taxa}</div>
+        </div>
       )}
       {estimated && (
         <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-inset ring-amber-200">
@@ -277,11 +338,11 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
         ) : (
         <div className="relative">
         <PageLoadingIndicator active={refreshing} />
-        <ul className={cx('gap-3', desktop ? 'grid grid-cols-[minmax(0,1fr)] xl:grid-cols-2' : 'space-y-3')}>
+        <ul className={cx(desktop ? 'grid grid-cols-[minmax(0,1fr)] gap-3 xl:grid-cols-2' : CARDS)}>
           {shown.map((i) => (
             <li key={i.id} className="card p-4">
-              <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-                <span className="font-semibold">
+              <div className={cx('mb-2', desktop && 'flex flex-wrap items-baseline justify-between gap-2')}>
+                <span className={cx('font-semibold', !desktop && 'block break-words leading-snug text-slate-900')}>
                   {i.name} {desktop && low(i) && <Badge tone="rose">Low stock</Badge>}
                   {i.wmLink === 'WM_ONLY' && <Badge tone="violet">World Market only</Badge>}
                   {i.wmCheck && <Badge tone="amber">WM- link: check</Badge>}
@@ -315,9 +376,9 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
                   )}
                 </div>
               )}
-              <ItemBatches item={i} godownId={godown} godowns={godowns} />
-              <div className={cx('flex flex-wrap gap-2', desktop ? 'mt-2' : 'mt-3')}>
-                <Button size={desktop ? 'sm' : 'lg'} variant="secondary" className={desktop ? '' : 'w-full'} aria-label={`Movement history of ${i.name}`} onClick={() => setHistoryFor(i.id)}>
+              <ItemBatches item={i} godownId={godown} godowns={godowns} desktop={desktop} />
+              <div className={cx('flex flex-wrap gap-2', desktop ? 'mt-2' : '-mb-2 mt-1')}>
+                <Button size={desktop ? 'sm' : 'lg'} variant={desktop ? 'secondary' : 'ghost'} className={desktop ? '' : '-ml-3 px-3 text-sm text-brand-700'} aria-label={`Movement history of ${i.name}`} onClick={() => setHistoryFor(i.id)}>
                   <History className="h-4 w-4" /> Movement history
                 </Button>
                 {supervisor && (
@@ -339,7 +400,7 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
         </ul>
         </div>
         )}
-        {!isLoading && shown.length > 0 && <Pagination {...bar} loading={refreshing} noun="items" />}
+        {!isLoading && shown.length > 0 && <PageBar {...f.bar(paged.data, refreshing)} noun="items" />}
       </ResultsRegion>
       <MovementHistory itemId={historyFor} godownId={godown} onClose={() => setHistoryFor(null)} />
     </>
@@ -390,34 +451,24 @@ export default function StockView({ desktop }: { desktop?: boolean }) {
           </button>
         </div>
       )}
-      {itemWider && (
-        <div className="mb-3">
-          <Notice>This list shows every low item: picking out one item comes with the next update of the godown service.</Notice>
-        </div>
-      )}
       {view === 'DAMAGE' ? <DamageTable /> : body}
     </div>
   ) : (
-    <>
-      <MobileHeader subtitle="Godown · live ledger" title="Stock" />
-      <MobileSheet wide>
-        <div className="mb-3 rounded-2xl bg-white px-4 py-2.5 text-xs text-slate-600 shadow-card">Available = Physical − Reserved − Quarantined</div>
-        {body}
-      </MobileSheet>
-    </>
+    <GodownPage title="Stock">{body}</GodownPage>
   );
 }
 
 const signed = (n: number, precision: number) => `${n > 0 ? '+' : '−'}${formatQty(Math.abs(n), precision)}`;
 
-/** Every change to the item's physical stock, oldest first, with the balance after each (the latest 500 of a long history). */
+/** Every change to the item's physical stock, newest first, with the balance after each; a page at a time. */
 function MovementHistory({ itemId, godownId, onClose }: { itemId: string | null; godownId: string | null; onClose: () => void }) {
   // Moved between two business days, asked of the server; held per item and godown, so another item opens on every day
   const place = `${itemId ?? ''}|${godownId ?? ''}`;
   const [chosen, setChosen] = useState<{ place: string; range: DateRange }>({ place, range: EMPTY_RANGE });
   const moved = chosen.place === place ? chosen.range : EMPTY_RANGE;
-  const pages = usePageState(`${place}|${moved.from}~${moved.to}`);
-  const { data, error, isFetching } = useItemMovements(itemId, godownId, pages.page, pages.pageSize, moved);
+  const pages = useKeysetPages(`${place}|${moved.from}~${moved.to}`);
+  const { data, error, isFetching, isPlaceholderData } = useItemMovements(itemId, godownId, { cursor: pages.cursor, limit: pages.pageSize }, moved);
+  useLearnNext(pages, data, !isPlaceholderData);
   const { data: godowns = [] } = useGodowns();
   if (!itemId) return null;
   if (!data || data.item.id !== itemId) {
@@ -474,13 +525,13 @@ function MovementHistory({ itemId, godownId, onClose }: { itemId: string | null;
         ))}
         {data.rows.length > 0 && (
           <li className="flex justify-between gap-3 pt-2 text-slate-600">
-            <span>{data.capped || pages.page * pages.pageSize < data.total ? 'Before the oldest one shown' : 'Before the first movement'}</span>
+            <span>{data.nextCursor ? 'Before the oldest one shown' : 'Before the first movement'}</span>
             <span className="font-semibold tabular-nums text-slate-900">{qty(data.opening)}</span>
           </li>
         )}
       </ul>
       {data.rows.length === 0 && <p className="mt-2 text-sm text-slate-600">{isRangeSet(moved) ? `No movement ${formatRange(moved, 'text')}.` : 'No movements yet.'}</p>}
-      <Pagination page={pages.page} pageSize={pages.pageSize} total={data.total} more={data.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="movements" loading={isFetching} keyboard={false} />
+      <Pagination {...pages.bar(data, isFetching)} noun="movements" keyboard={false} />
     </Modal>
   );
 }

@@ -13,7 +13,7 @@ import { getCreditNoteFlagCount, getLoadingTripCount, getPettyWaitingCount, getS
 import { allows } from '../auth/can';
 import { ROUTES, type RouteKey } from '../auth/routes.generated';
 import { useSession } from '../auth/session';
-import { retryRead } from './readPolicy';
+import { retryRead, WAITING_WORK } from './readPolicy';
 import { useReadMeta } from './readScope';
 import { LIVE } from './useApi';
 
@@ -46,9 +46,9 @@ const BADGE_STALE_MS = 15_000;
 let users = 0;
 let timer: ReturnType<typeof setInterval> | null = null;
 
-/** Every badge query on screen read again, one request each (a query is fetched once, however many components show it). */
+/** Every badge and the waiting work on screen read again, one request each (a query is fetched once, however many components show it). */
 export const refreshBadges = (qc: QueryClient) =>
-  qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE && BADGE_NAMES.has(String(q.queryKey[2])) }, { cancelRefetch: false });
+  qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === LIVE && (BADGE_NAMES.has(String(q.queryKey[2])) || WAITING_WORK.has(String(q.queryKey[2]))) }, { cancelRefetch: false });
 
 /**
  * Holds the one timer while a component shows badges; the returned function lets go (the last one stops it). However many

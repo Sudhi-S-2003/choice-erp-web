@@ -27,8 +27,8 @@ it('a bin: added with its zone, a blank label left out; the list asks for deacti
   await createBin('g1', { code: 'A-01', zone: 'DRY', label: ' ' });
   expect(urlOf().pathname).toBe('/api/inventory/godowns/g1/bins');
   expect(sent()).toEqual({ code: 'A-01', zone: 'DRY' });
-  answer({ items: [bin], pagination: { currentPage: 1, limit: 25, totalItems: 1, totalPages: 1, hasNextPage: false, hasPrevPage: false } });
-  await listBins('g1', { page: 1, limit: 25 });
+  answer({ items: [bin], pagination: { currentPage: 1, limit: 25, totalItems: 1, totalPages: 1, hasNextPage: false, hasPrevPage: false }, nextCursor: null });
+  await listBins('g1', { limit: 25 });
   expect(urlOf(1).searchParams.has('includeInactive')).toBe(false);
   expect(binCodeSchema.parse(' a  01 ')).toBe('A 01');
   expect(binCodeSchema.safeParse('-A').success).toBe(false);

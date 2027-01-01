@@ -24,6 +24,7 @@ export const ACCESS = {
   staffEdit: route('PATCH /staff/users/:id'),
   staffRoles: route('PUT /staff/users/:id/roles'),
   staffBooks: route('PUT /staff/users/:id/companies'),
+  staffGodowns: route('PUT /staff/users/:id/godowns'),
   staffDisable: route('POST /staff/users/:id/disable'),
   staffEnable: route('POST /staff/users/:id/enable'),
   staffResetPassword: route('POST /staff/users/:id/reset-password'),

@@ -1,143 +1,135 @@
 // A4: returned goods on the godown phone. A credit note with goods opens an inspection here: the godown records what actually came back
 // per line. Good goes back to stock in the chosen batch, damaged to quarantine, not received is flagged to billing and the supervisor.
 // Stock moves only at this sign-off (the customer's credit does not wait for it). It can wait offline like any godown work.
-// 0.2.0 step 2a-2: the waiting returns and the signed-off history each page by cursor (useServerList; the waiting list's keys ?waiting.cursor=).
+// Two lists, one at a time, each a page by cursor: what is to check, and what is signed off (`?show=done`).
 import { CheckCircle2, ChevronRight, PackageOpen, Undo2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { BackLink } from '../../components/BackLink';
 import { SyncChip } from '../../components/Offline';
 import { DocNo } from '../../components/DocNo';
 import { namedDoc, numberOr } from '../../lib/docNo';
-import { Badge, HeroStat, Button, DateField, EmptyState, NumberInput, cx } from '../../components/ui';
+import { Badge, Button, DateField, EmptyState, NumberInput, cx } from '../../components/ui';
 import { PageLoadingIndicator } from '../../components/LoadingStates';
-import { Pagination } from '../../components/Pagination';
 import { DESK_BY_NAME } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useGodowns, useReturnInspection } from '../../hooks/useApi';
-import { useReturnPage } from '../../hooks/usePagedLists';
-import { useServerList } from '../../hooks/useServerList';
+import { useOpenGodown } from '../../hooks/useOpenGodown';
+import { useReturnCount, useReturnPage } from '../../hooks/usePagedLists';
+import { useLeaveEmptyPage, useServerList } from '../../hooks/useServerList';
 import { round3 } from '../../lib/calc';
-import { countText, formatQty } from '../../lib/format';
+import { formatQty } from '../../lib/format';
 import { businessToday, expiryText, formatInstant } from '../../lib/time';
 import { DateRangeField, isRangeSet } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
-import { range } from '../../hooks/useListFilters';
+import { oneOf, range } from '../../hooks/useListFilters';
+import { shortGodown } from '../../lib/godown';
+import { ToggleChip } from '../../components/ToggleChip';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import type { ReturnView } from '../../domain/creditNotes';
 import { confirmFinal } from '../../store/confirm';
 import { queued, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import { returnSignOffReview } from './finalReviewsStock';
+import { CARDS, Facts, GodownPage, ListTabs, PageBar } from './GodownPage';
 import { PhoneCardsSkeleton, PhoneReadProblem, PhoneSheetSkeleton, readProblem } from './PhoneSkeletons';
 import { batchLabel } from '../../domain/inventory';
+import { goesBackTo, takesBack } from '../../domain/worldMarket';
 
 export default function Returns() {
-  const navigate = useNavigate();
-  // Waiting, and signed off (the history): each a page at a time from the server by cursor, newest first (the route takes the
-  // order only); the waiting list keeps its own keys in the address (?waiting.cursor=, ?waiting.size=)
-  const waitingList = useServerList({ filters: {}, sorts: ['createdAt'] as const, sort: { by: 'createdAt', order: 'desc' }, prefix: 'waiting', defaultSize: 10 });
-  const queue = useReturnPage({ ...waitingList.query, status: 'AWAITING_INSPECTION' });
-  const waiting = queue.data?.rows ?? [];
-  const toCheckCount = waitingList.count(queue.data);
-  const toCheck = toCheckCount.total ?? waiting.length;
-  // The whole waiting list on this one page: the history's bar may take the [ ] keys
-  const waitingWhole = !waitingList.cursor && !queue.data?.nextCursor;
-  // The history between two business days (the day the credit note sent the goods back), asked of the server
-  // In the address (27 Nov 2026: lost on refresh and Back before), with its cursor and size
-  const f = useServerList({ filters: { credited: range('creditedFrom', 'creditedTo') }, sorts: ['createdAt'] as const, sort: { by: 'createdAt', order: 'desc' }, defaultSize: 10 });
+  // Waiting, and signed off: one list at a time, a page by cursor, newest first (the route takes the order only). The day a credit note
+  // sent the goods back narrows the signed-off ones
+  const f = useServerList({ filters: { show: oneOf(['done'] as const), credited: range('creditedFrom', 'creditedTo') }, sorts: ['createdAt'] as const, sort: { by: 'createdAt', order: 'desc' }, defaultSize: 10 });
+  const signedOff = f.values.show === 'done';
   const credited = f.values.credited;
-  const dated = isRangeSet(credited);
-  const history = useReturnPage({ ...f.query, status: 'INSPECTED', from: credited.from, to: credited.to });
-  const done = history.data?.rows ?? [];
-  const doneCount = f.count(history.data);
-  const historyRefreshing = history.isFetching && !history.isLoading;
-  const queueProblem = readProblem(queue);
-  const historyProblem = readProblem(history);
+  const dated = signedOff && isRangeSet(credited);
+  const toCheck = useReturnCount('AWAITING_INSPECTION').data;
+  const listQ = useReturnPage(signedOff ? { ...f.query, status: 'INSPECTED', from: credited.from, to: credited.to } : { ...f.query, status: 'AWAITING_INSPECTION' });
+  const rows = listQ.data?.rows ?? [];
+  useLeaveEmptyPage(!!listQ.data && !listQ.isPlaceholderData && rows.length === 0, f.page, f.back);
+  const refreshing = listQ.isFetching && !listQ.isLoading;
+  const problem = readProblem(listQ);
   return (
-    <>
-      <MobileHeader
-        subtitle="Godown · returns"
-        title="Returned goods"
-        right={
-          <HeroStat label="to check" value={queue.isLoading ? '–' : countText(toCheck, toCheckCount.capped)} />
-        }
+    <GodownPage title="Returned goods">
+      <ListTabs<'' | 'done'>
+        label="Returns shown"
+        value={f.values.show}
+        onChange={(v) => f.set('show', v)}
+        tabs={[
+          { value: '', label: 'To check', count: toCheck ? toCheck.toLocaleString('en-IN') : null },
+          { value: 'done', label: 'Signed off' },
+        ]}
+        help={signedOff ? 'Returns already counted and signed off, newest first.' : 'Count what came back, then sign off. Only then does stock change.'}
       />
-      <MobileSheet wide>
-        {queueProblem === 'loading' ? (
-          <PhoneCardsSkeleton cards={3} label="Loading returns to check…" />
-        ) : queueProblem === 'offline' || queueProblem === 'failed' ? (
-          <PhoneReadProblem problem={queueProblem} query={queue} what="the returns to check" />
-        ) : toCheck === 0 ? (
-          <EmptyState
-            icon={PackageOpen}
-            title="Nothing to check"
-            description="When billing issues a credit note with goods coming back, it appears here for you to count what actually arrived."
+      {signedOff && <DateRangeField label="Credited" placeholder="Credited any day" value={credited} onChange={(r) => f.set('credited', r)} max={businessToday()} large className="mb-3" />}
+      {problem === 'loading' ? (
+        <PhoneCardsSkeleton cards={3} label="Loading returns…" />
+      ) : problem === 'offline' || problem === 'failed' ? (
+        <PhoneReadProblem problem={problem} query={listQ} what="the returns" />
+      ) : rows.length === 0 ? (
+        <div className="card">
+          <FilteredEmpty
+            compact
+            filtered={dated}
+            noun="signed-off returns"
+            onClear={() => f.set('credited', { from: '', to: '' })}
+            empty={
+              signedOff
+                ? { icon: PackageOpen, title: 'No return is signed off yet' }
+                : { icon: PackageOpen, title: 'Nothing to check', description: 'When billing credits goods coming back, they show here for you to count.' }
+            }
           />
-        ) : (
-          <div className="relative">
-          <ul className="space-y-3">
-            {waiting.map((r) => (
-              <li key={r.id}>
-                <button type="button" onClick={() => navigate(`/inventory/returns/${r.id}`)} className="card tint-trip flex min-h-[96px] w-full items-center gap-3 p-4 text-left transition active:scale-[0.99]">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-bold"><DocNo no={r.cnNo} /></div>
-                    <div className="mt-0.5 break-words font-semibold leading-snug text-slate-900">{r.customer.name}</div>
-                    <div className="text-xs text-slate-600">
-                      {r.invoiceNo ? `Invoice ${r.invoiceNo} · ` : ''}
-                      {r.reasonLabel} · {formatInstant(r.createdAt)}
-                    </div>
-                    <div className="mt-1 text-xs text-slate-600">{r.lines.map((l) => `${formatQty(l.returnedQty, l.item.uomPrecision)} ${l.item.primaryUom} ${l.item.name}`).join(' · ')}</div>
-                  </div>
-                  <ChevronRight className="h-5 w-5 shrink-0 text-slate-600" />
-                </button>
+        </div>
+      ) : (
+        <div className="relative">
+          <PageLoadingIndicator active={refreshing} />
+          <ul className={CARDS}>{rows.map((r) => (signedOff ? <SignedOffCard key={r.id} r={r} /> : <ToCheckCard key={r.id} r={r} />))}</ul>
+          <PageBar {...f.bar(listQ.data, refreshing)} noun="returns" />
+        </div>
+      )}
+    </GodownPage>
+  );
+}
+
+function ToCheckCard({ r }: { r: ReturnView }) {
+  return (
+    <li>
+      <Link to={`/inventory/returns/${r.id}`} className="card tint-trip flex min-h-[96px] w-full items-center gap-3 p-4 text-left transition active:scale-[0.99]">
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-bold">
+            <DocNo no={r.cnNo} />
+          </div>
+          <div className="mt-0.5 break-words font-semibold leading-snug text-slate-900">{r.customer.name}</div>
+          <Facts className="mt-0.5" of={[r.invoiceNo && `Invoice ${r.invoiceNo}`, r.reasonLabel, formatInstant(r.createdAt)]} />
+          <ul className="mt-2 space-y-0.5 text-sm text-slate-700">
+            {r.lines.map((l) => (
+              <li key={l.id} className="flex justify-between gap-3">
+                <span className="min-w-0 break-words">{l.item.name}</span>
+                <span className="shrink-0 font-semibold tabular-nums">
+                  {formatQty(l.returnedQty, l.item.uomPrecision)} {l.item.primaryUom}
+                </span>
               </li>
             ))}
           </ul>
-          {/* The signed-off bar below takes the [ ] keys only when this list fits on one page */}
-          <Pagination {...waitingList.bar(queue.data, queue.isFetching)} noun="returns waiting" />
-          </div>
-        )}
-        {history.isLoading ? (
-          <section className="mt-5">
-            <h2 className="mb-2 px-1 text-sm font-semibold text-slate-700">Signed off</h2>
-            <PhoneCardsSkeleton cards={2} label="Loading signed-off returns…" />
-          </section>
-        ) : (done.length > 0 || dated) && (
-          <section className="mt-5">
-            <h2 className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-slate-700">
-              Signed off <Badge tone="emerald">{countText(doneCount.total ?? done.length, doneCount.capped)}</Badge>
-            </h2>
-            <DateRangeField label="Credited" placeholder="Credited any day" value={credited} onChange={(r) => f.set('credited', r)} max={businessToday()} large className="mb-3" />
-            {dated && done.length === 0 && (
-              <div className="card">
-                <FilteredEmpty compact filtered noun="signed-off returns" onClear={f.clear} empty={{ title: 'No return was signed off.' }} />
-              </div>
-            )}
-            <div className="relative">
-            <PageLoadingIndicator active={historyRefreshing} />
-            <ul className="space-y-2">
-              {done.map((r) => (
-                <li key={r.id} className="card px-4 py-3 text-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold"><DocNo no={r.cnNo} /></span>
-                    {r.notReceivedQty > 0 ? <Badge tone="rose">{r.notReceivedQty} not received</Badge> : <Badge tone="emerald">All back</Badge>}
-                  </div>
-                  <div className="break-words text-slate-700">{r.customer.name}</div>
-                  <div className="text-xs text-slate-600">
-                    {r.inspectedByName} · {formatInstant(r.inspectedAt!)}
-                  </div>
-                </li>
-              ))}
-            </ul>
-            <Pagination {...f.bar(history.data, historyRefreshing)} noun="inspected returns" keyboard={waitingWhole} />
-            </div>
-          </section>
-        )}
-        {(historyProblem === 'offline' || historyProblem === 'failed') && (
-          <PhoneReadProblem className="mt-5" problem={historyProblem} query={history} what="the signed-off returns" />
-        )}
-      </MobileSheet>
-    </>
+        </div>
+        <ChevronRight className="h-5 w-5 shrink-0 text-slate-600" aria-hidden />
+      </Link>
+    </li>
+  );
+}
+
+function SignedOffCard({ r }: { r: ReturnView }) {
+  return (
+    <li className="card p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm font-bold">
+          <DocNo no={r.cnNo} />
+        </span>
+        {r.notReceivedQty > 0 ? <Badge tone="rose">{r.notReceivedQty} not received</Badge> : <Badge tone="emerald">All back</Badge>}
+      </div>
+      <div className="mt-0.5 break-words font-semibold leading-snug text-slate-900">{r.customer.name}</div>
+      <Facts className="mt-0.5" of={[r.inspectedByName && `Checked by ${r.inspectedByName}`, r.inspectedAt && formatInstant(r.inspectedAt)]} />
+    </li>
   );
 }
 
@@ -145,7 +137,8 @@ interface LineCheck {
   good: string;
   damaged: string;
   missing: string;
-  godownId: string;
+  /** The godown it goes back into; null when none this person works in keeps the item. */
+  godownId: string | null;
   batchId: string;
   newBatch: string;
   expiry: string;
@@ -154,32 +147,42 @@ interface LineCheck {
 
 const NEW_BATCH = 'NEW';
 
+/** The batch chosen first at a godown: the one the goods were sold from, else its first, else a new one. */
+const firstBatch = (l: ReturnView['lines'][number], godownId: string | null) => {
+  const there = l.batches.filter((b) => b.godownId === godownId);
+  return (there.find((b) => b.id === l.batchId) ?? there[0])?.id ?? NEW_BATCH;
+};
+
 export function InspectReturn() {
   const { id } = useParams();
   const returnQ = useReturnInspection(id);
   const { data: r } = returnQ;
   const problem = readProblem(returnQ);
-  const { data: godowns = [] } = useGodowns();
+  // Goods go into the godown open now. A line that belongs elsewhere may go into another one this person works in: the whole
+  // return is signed off at once, and an item World Market alone keeps can only go there
+  const { godown, choices } = useOpenGodown();
+  const { data: allGodowns } = useGodowns();
+  const theirs = useMemo(() => (allGodowns ?? []).filter((g) => choices.some((c) => c.id === g.id)), [allGodowns, choices]);
   const actor = useActor();
   // Signing off is the godown's own duty, checked by name (returns.service.ts:117-120): the supervisor's `*` and the MD
   // see the return read-only instead of a form the service would refuse
   const canInspect = actor.heldByName(DESK_BY_NAME.returnInspect);
   const navigate = useNavigate();
   const [checks, setChecks] = useState<Record<string, LineCheck>>({});
+  // Filled in once for this return in this godown: a fresh read keeps what is typed, another godown starts again
+  const filledFor = useRef('');
   useEffect(() => {
-    if (r && r.status === 'AWAITING_INSPECTION')
-      setChecks((cs) =>
-        Object.keys(cs).length
-          ? cs
-          : Object.fromEntries(
-              r.lines.map((l) => {
-                const godownId = l.godownId ?? godowns[0]?.id ?? '';
-                const batch = l.batchId ?? l.batches.find((b) => b.godownId === godownId)?.id ?? NEW_BATCH;
-                return [l.id, { good: String(l.returnedQty), damaged: '0', missing: '0', godownId, batchId: batch, newBatch: '', expiry: '', note: '' }];
-              }),
-            ),
-      );
-  }, [r, godowns]);
+    if (!r || r.status !== 'AWAITING_INSPECTION' || !godown || theirs.length === 0 || filledFor.current === `${r.id}:${godown.id}`) return;
+    filledFor.current = `${r.id}:${godown.id}`;
+    setChecks(
+      Object.fromEntries(
+        r.lines.map((l) => {
+          const godownId = goesBackTo(l.item, godown, theirs)?.id ?? null;
+          return [l.id, { good: String(l.returnedQty), damaged: '0', missing: '0', godownId, batchId: firstBatch(l, godownId), newBatch: '', expiry: '', note: '' }];
+        }),
+      ),
+    );
+  }, [r, godown, theirs]);
 
   const waiting = useOutboxFor(id ? `return:${id}` : null, 'inspectReturn');
   const inspect = useQueuedAction(() =>
@@ -191,7 +194,7 @@ export function InspectReturn() {
           lines: r!.lines.map((l) => {
             const c = checks[l.id];
             const isNew = c.batchId === NEW_BATCH;
-            return { lineId: l.id, goodQty: Number(c.good) || 0, damagedQty: Number(c.damaged) || 0, notReceivedQty: Number(c.missing) || 0, godownId: c.godownId, batchId: isNew ? undefined : c.batchId, batchNumber: isNew ? c.newBatch : undefined, expiryDate: isNew && c.expiry ? c.expiry : undefined, note: c.note };
+            return { lineId: l.id, goodQty: Number(c.good) || 0, damagedQty: Number(c.damaged) || 0, notReceivedQty: Number(c.missing) || 0, godownId: c.godownId ?? undefined, batchId: isNew ? undefined : c.batchId, batchNumber: isNew ? c.newBatch : undefined, expiryDate: isNew && c.expiry ? c.expiry : undefined, note: c.note };
           }),
         },
         actor.id,
@@ -204,7 +207,7 @@ export function InspectReturn() {
   if (!r) {
     return (
       <>
-        <MobileHeader subtitle="Godown · returned goods" title="Return" />
+        <MobileHeader subtitle={<BackLink to="/inventory/returns">Returned goods</BackLink>} title="Return" />
         <MobileSheet wide>
           {problem === 'loading' ? (
             <PhoneSheetSkeleton lines={2} label="Loading the return…" />
@@ -246,7 +249,7 @@ export function InspectReturn() {
     const [g, d, m] = [Number(c.good) || 0, Number(c.damaged) || 0, Number(c.missing) || 0];
     if (g < 0 || d < 0 || m < 0) return 'Quantities cannot be negative.';
     if (round3(g + d + m) !== l.returnedQty) return `Good + damaged + not received must add up to ${l.returnedQty}.`;
-    if (g + d > 0 && !c.godownId) return 'Choose the godown.';
+    if (g + d > 0 && !c.godownId) return 'Only World Market keeps this item. Someone who works there has to take it back.';
     if (g + d > 0 && c.batchId === NEW_BATCH && (!c.newBatch.trim() || !c.expiry)) return 'Enter the new batch number and expiry.';
     return null;
   };
@@ -260,7 +263,7 @@ export function InspectReturn() {
       { cnNo: r.cnNo, customer: r.customer.name },
       r.lines.map((l) => {
         const c = checks[l.id];
-        return { name: l.item.name, precision: l.item.uomPrecision, uom: l.item.primaryUom, good: Number(c.good) || 0, damaged: Number(c.damaged) || 0, missing: Number(c.missing) || 0, godown: godowns.find((g) => g.id === c.godownId)?.name ?? '' };
+        return { name: l.item.name, precision: l.item.uomPrecision, uom: l.item.primaryUom, good: Number(c.good) || 0, damaged: Number(c.damaged) || 0, missing: Number(c.missing) || 0, godown: theirs.find((g) => g.id === c.godownId)?.name ?? '' };
       }),
     );
     if (!(await confirmFinal(review))) return;
@@ -277,7 +280,7 @@ export function InspectReturn() {
 
   return (
     <>
-      <MobileHeader subtitle={`Godown · returned goods`} title={numberOr(r.cnNo, 'Return')} />
+      <MobileHeader subtitle={<BackLink to="/inventory/returns">Returned goods</BackLink>} title={numberOr(r.cnNo, 'Return')} />
       <MobileSheet wide>
         <div className="space-y-4">
           <section className="card p-4 text-sm">
@@ -319,9 +322,10 @@ export function InspectReturn() {
               const c = checks[l.id];
               if (!c) return null;
               const err = lineError(l);
-              const wmOnly = l.item.wmLink === 'WM_ONLY';
-              const usable = godowns.filter((g) => g.active !== false && (!wmOnly || g.tallyPosting === 'WM_ITEMS'));
               const batches = l.batches.filter((b) => b.godownId === c.godownId);
+              const leftFrom = l.godownId && l.godownId !== godown?.id ? allGodowns?.find((g) => g.id === l.godownId) : undefined;
+              const places = theirs.filter((g) => takesBack(l.item, g));
+              const goesTo = theirs.find((g) => g.id === c.godownId);
               const needsPlace = (Number(c.good) || 0) + (Number(c.damaged) || 0) > 0;
               return (
                 <section key={l.id} className={cx('card space-y-3 p-4', err ? 'ring-1 ring-amber-300' : 'ring-1 ring-emerald-300')}>
@@ -330,6 +334,13 @@ export function InspectReturn() {
                     <div className="text-xs text-slate-600">
                       On the credit note: <b>{formatQty(l.returnedQty, l.item.uomPrecision)} {l.item.primaryUom}</b>
                     </div>
+                    {(leftFrom || goesTo?.id !== godown?.id) && goesTo && (
+                      <div className="text-xs text-amber-800">
+                        {leftFrom?.id === goesTo.id
+                          ? `It was sold from ${shortGodown(goesTo.name)} and goes back there.`
+                          : `${leftFrom ? `It was sold from ${shortGodown(leftFrom.name)}. ` : ''}What you count goes into ${shortGodown(goesTo.name)}.`}
+                      </div>
+                    )}
                   </div>
                   <div className="grid grid-cols-3 gap-2">
                     {(
@@ -345,22 +356,16 @@ export function InspectReturn() {
                       </label>
                     ))}
                   </div>
-                  {needsPlace && (
+                  {needsPlace && c.godownId && (
                     <>
-                      {usable.length > 1 && (
-                        <div>
-                          <span className="label">Godown</span>
-                          <div className="grid grid-cols-2 gap-2">
-                            {usable.map((g) => (
-                              <button
-                                key={g.id}
-                                type="button"
-                                aria-pressed={c.godownId === g.id}
-                                onClick={() => patch(l.id, { godownId: g.id, batchId: l.batches.find((b) => b.godownId === g.id)?.id ?? NEW_BATCH })}
-                                className={cx('min-h-[48px] rounded-lg border text-sm font-semibold', c.godownId === g.id ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600')}
-                              >
-                                {g.name}
-                              </button>
+                      {leftFrom && places.length > 1 && (
+                        <div role="group" aria-label={`Godown for ${l.item.name}`}>
+                          <span className="label">Goes into</span>
+                          <div className="flex flex-wrap gap-2">
+                            {places.map((g) => (
+                              <ToggleChip key={g.id} on={g.id === c.godownId} onClick={() => patch(l.id, { godownId: g.id, batchId: firstBatch(l, g.id) })}>
+                                {shortGodown(g.name)}
+                              </ToggleChip>
                             ))}
                           </div>
                         </div>

@@ -68,7 +68,7 @@ const SENT: ApiSentPage = {
       completedAt: '2026-11-26T05:30:04.000Z',
     },
   ],
-  pagination: { totalItems: 1, totalPages: 1, currentPage: 1, limit: 25, hasNextPage: false, hasPrevPage: false },
+  pagination: { totalItems: 1, limit: 25 },
   nextCursor: null,
 };
 // The first page with no filters, as useSentNotifications keys it (0.2.0 step 2a-2: the order, no cursor, the size)

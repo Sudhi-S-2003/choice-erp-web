@@ -99,7 +99,7 @@ describe('POST /orders/price-preview: each line with its godown (A6) and its bat
     expect(c.lines[0]).not.toHaveProperty('cost');
   });
 
-  it('an older service’s answer without the batch fields still reads, as no choice', async () => {
+  it('an answer without the batch fields reads as no choice', async () => {
     answer({
       lines: [{ index: 0, lineId: null, itemId: 'item-rice', name: 'Rice', rate: 2100, listPrice: 2100, source: 'LEVEL', customer: null, deviationPct: 0, needsReason: false, reasonMissing: false, cutHold: false, above: false, belowCost: false, belowMinMargin: false }],
       discount: { amount: 0, reason: null, note: null, gross: 2205, pct: null, limitAmount: 0, limitPct: 0, allowed: null, over: false, reasonMissing: false },
@@ -180,7 +180,7 @@ describe('GET /orders/:id: the batch fields (A7) and the claim tags (A10)', () =
     expect(o.items[0].claim).toMatchObject({ supplierId: null, expectedAmount: 300 });
   });
 
-  it('an older service’s order without the new fields still reads: no choice, no tag, the minimum not said', async () => {
+  it('an order without the batch fields: no choice, no tag, the minimum not said', async () => {
     const old: Record<string, unknown> = detail({ items: [line()] });
     delete old.minShelfLifeDays;
     delete old.claim;
@@ -305,7 +305,7 @@ describe('GET /inventory/order-batches: a line’s batch picker (A7)', () => {
     });
     const r = await listOrderBatches({ itemId: 'item-rice', godownId: 'gdn-chk', minShelfLifeDays: 30 });
     expect(urlOf().pathname).toBe('/api/inventory/order-batches');
-    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ itemId: 'item-rice', godownId: 'gdn-chk', minShelfLifeDays: '30', page: '1', limit: '100' });
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ itemId: 'item-rice', godownId: 'gdn-chk', minShelfLifeDays: '30', limit: '100' });
     expect(r.preselectedBatchId).toBe('bat-130-2');
     expect(r.items[0]).not.toHaveProperty('costRate');
     answer({ items: [], pagination: { totalItems: 0, totalPages: 0, currentPage: 1, limit: 100, hasNextPage: false, hasPrevPage: false }, preselectedBatchId: null });
@@ -362,7 +362,7 @@ describe('PUT /customers/:id/shelf-life: the customer’s minimum shelf life (A7
     expect(toCustomerView(r).minShelfLifeDays).toBe(45);
   });
 
-  it('a customer from an older service has no minimum said (absent), not "none"', () => {
+  it('a customer with no minimum said has none (absent), not "none"', () => {
     const old: Record<string, unknown> = { ...CUSTOMER };
     delete old.minShelfLifeDays;
     expect(toCustomerView(old as never)).not.toHaveProperty('minShelfLifeDays');
@@ -381,20 +381,20 @@ describe('GET /inventory/items: the item search’s near-expiry badge (A8)', () 
     wmCheck: false, wmNote: null, primaryUom: 'BAG', uomPrecision: 0, hsnCode: '1006', gstRate: 5, mrp: 2400, reorderLevel: 10, shortCode: 'BSM', group: 'Rice', storageZone: null,
     prices: { INSTITUTIONAL: 2100 }, stock: { totalPhysical: 40, totalAvailable: 30, godowns: { 'gdn-chk': { godownId: 'gdn-chk', physical: 40, reserved: 10, quarantined: 0, available: 30 } } },
   };
-  const pageOf = (items: unknown[]) => ({ items, pagination: { totalItems: items.length, totalPages: 1, currentPage: 1, limit: 50, hasNextPage: false, hasPrevPage: false } });
+  const pageOf = (items: unknown[]) => ({ items, pagination: { totalItems: items.length, limit: 50 }, nextCursor: null });
 
   it('asks for the order’s godown and reads the earliest expiry and days left', async () => {
     answer(pageOf([{ ...ITEM, earliestExpiry: '2026-11-28', earliestDaysLeft: 5 }]));
-    const r = await listItemStockPage({ page: 1, limit: 50, search: 'rice', godownId: 'gdn-chk' });
+    const r = await listItemStockPage({ limit: 50, search: 'rice', godownId: 'gdn-chk' });
     expect(urlOf().searchParams.get('godownId')).toBe('gdn-chk');
-    expect(toItemView(r.rows[0])).toMatchObject({ earliestExpiry: '2026-11-28', earliestDaysLeft: 5 });
+    expect(toItemView(r.items[0])).toMatchObject({ earliestExpiry: '2026-11-28', earliestDaysLeft: 5 });
   });
 
-  it('no godown asked: none sent; no batch with free stock: null; an older service: not said (absent)', async () => {
+  it('no godown asked: none sent; no batch with free stock: null; not asked: not said (absent)', async () => {
     answer(pageOf([{ ...ITEM, earliestExpiry: null, earliestDaysLeft: null }, ITEM]));
-    const r = await listItemStockPage({ page: 1, limit: 50, search: 'rice' });
+    const r = await listItemStockPage({ limit: 50, search: 'rice' });
     expect(urlOf().searchParams.has('godownId')).toBe(false);
-    expect(toItemView(r.rows[0])).toMatchObject({ earliestExpiry: null, earliestDaysLeft: null });
-    expect(toItemView(r.rows[1])).not.toHaveProperty('earliestDaysLeft');
+    expect(toItemView(r.items[0])).toMatchObject({ earliestExpiry: null, earliestDaysLeft: null });
+    expect(toItemView(r.items[1])).not.toHaveProperty('earliestDaysLeft');
   });
 });

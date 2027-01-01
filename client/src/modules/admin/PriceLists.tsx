@@ -229,25 +229,25 @@ function LevelLists() {
         ) : rows.length === 0 ? (
           <FilteredEmpty filtered={f.active > 0} noun="items" onClear={() => refine(f.clear)} empty={{ icon: <Tags className="h-7 w-7" />, title: 'No items yet' }} />
         ) : (
-          <section className="card overflow-hidden">
-            <TableScroll label="Price list items" floatingHeader>
+          <div>
+            <TableScroll label="Price list items" floatingHeader className="card">
               {/* A book may have up to 20 lists: the table widens with them and scrolls. Four lists and Edit fit beside the menu
-                  at 1276 px (24 Dec 2026: Edit was out of view there) */}
-              <Table>
+                  at 1276 px (24 Dec 2026: Edit was out of view there); 7.5rem holds "INSTITUTIONAL" on one line (1 Jan 2027) */}
+              <Table flexMin="11.5rem">
                 <THead>
                   {/* The two orders the route serves: by SKU (unique) and by name */}
-                  <TH width="7rem" sort={list.sortOf('sku')} onSort={() => list.onSort('sku')}>
+                  <TH width="6.5rem" sort={list.sortOf('sku')} onSort={() => list.onSort('sku')}>
                     SKU
                   </TH>
                   <TH sort={list.sortOf('name')} onSort={() => list.onSort('name')}>
                     Item
                   </TH>
                   {levels.map((l) => (
-                    <TH key={l.code} align="right" className="break-words" width="7rem">
+                    <TH key={l.code} align="right" className="break-words" width="7.5rem">
                       {l.name}
                     </TH>
                   ))}
-                  <TH numeric width="6rem">
+                  <TH numeric width="5.5rem">
                     MRP
                   </TH>
                   <TH width="5.5rem" />
@@ -293,10 +293,8 @@ function LevelLists() {
                 </TBody>
               </Table>
             </TableScroll>
-            <div className="border-t border-slate-100 px-4 py-2">
-              <Pagination {...list.bar(data, isFetching)} noun="items" />
-            </div>
-          </section>
+            <Pagination {...list.bar(data, isFetching)} noun="items" />
+          </div>
         )}
       </ResultsRegion>
 

@@ -1,10 +1,11 @@
 // The guides' reads and writes (api/blogs.ts, a chunk of its own; web 0.1.0, 26 Nov 2026). Signed in, every read goes through
-// useSourced (the lists through useLiveInfinite, part by part: hooks/useInfiniteKeyset.ts), keyed [LIVE, book, name, ...] for liveCache's `guides` scope; without a session the reader screens read the public
+// useSourced (the lists a page at a time by cursor; a post's own text in parts: hooks/useInfiniteKeyset.ts), keyed [LIVE, book, name, ...] for liveCache's `guides` scope; without a session the reader screens read the public
 // routes under their own key (outside LIVE: no book, nothing a write here could change for them). Filters and the cursor are in
 // every key, so a filter change is a new read and Back shows the last answer at once.
 import { keepPreviousData, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
-import type { AudienceChange, ApiDraftOutline, ApiFindHit, ApiLinkedFromRow, ApiSearchMiss, ApiSection, SearchMissQuery, SectionFields, ApiAudience, ApiFeedback, ApiTag, ApiTagPage, TagQuery, ApiGuide, ApiGuideRow, ApiManagedGuide, ApiManagedRow, ApiRevision, GuideFields, GuideQuery, ManageQuery } from '../api/blogs';
+import type { AudienceChange, ApiDraftOutline, ApiFindHit, ApiLinkedFromRow, ApiSection, SectionFields, ApiAudience, ApiFeedback, ApiTag, ApiTagPage, TagQuery, ApiGuide, ApiGuidePage, ApiGuideRow, ApiManagedGuide, ApiManagedRow, ApiRevision, GuideFields, GuideQuery, ManageQuery } from '../api/blogs';
+import type { CursorQuery } from '../api/paging';
 import { useLiveInfinite, useOpenInfinite, type CursorPage } from './useInfiniteKeyset';
 import { allows } from '../auth/can';
 import { ROUTES } from '../auth/routes.generated';
@@ -13,6 +14,7 @@ import { forgetDraft, knownDraftVersion, noteDraftOpened, noteDraftWrite } from 
 import { invalidateLive } from './liveCache';
 import { retryRead } from './readPolicy';
 import { LIVE, useSourced } from './useApi';
+import { cursorPageOf, type CursorPageOf } from './useServerList';
 
 const load = () => import('../api/blogs');
 type Api = Awaited<ReturnType<typeof load>>;
@@ -22,21 +24,27 @@ export const useSignedIn = () => useSession((s) => s.status === 'signed-in' && !
 
 const queryKeyOf = (q: GuideQuery) => [q.q?.trim() ?? '', q.kind ?? '', (q.tags ?? []).join(','), q.from ?? '', q.to ?? ''];
 
-/** The readers' list, part by part: GET /blogs signed in (every guide the person may read), else GET /blogs/public (public guides only). */
-export function useGuideList(q: GuideQuery, limit: number) {
+type GuidePage = CursorPageOf<ApiGuideRow>;
+const guidePage = (r: ApiGuidePage): GuidePage => cursorPageOf(r, (g) => g);
+
+/** One page of the readers' list: GET /blogs signed in (every guide the person may read), else GET /blogs/public (public guides only). */
+export function useGuideList(q: GuideQuery, at: CursorQuery): UseQueryResult<GuidePage, Error> {
   const signedIn = useSignedIn();
-  const staff = useLiveInfinite<ApiGuideRow>({
+  const staff = useSourced<GuidePage, GuidePage>({
     route: 'GET /blogs',
-    key: ['guides', ...queryKeyOf(q), limit],
-    fetch: async (cursor, signal) => (await load()).listGuides(q, cursor, limit, signal),
+    key: ['guides', ...queryKeyOf(q), at.cursor ?? '', at.limit],
+    live: async (_b, signal) => guidePage(await (await load()).listGuides(q, at.cursor, at.limit, signal)),
+    adapt: (p) => p,
     enabled: signedIn,
     keepPrevious: true,
   });
-  const open = useOpenInfinite<ApiGuideRow>({
-    key: ['public-guides', ...queryKeyOf(q), limit],
-    fetch: async (cursor, signal) => (await load()).listPublicGuides(q, cursor, limit, signal),
+  const open = useQuery({
+    queryKey: ['public-guides', ...queryKeyOf(q), at.cursor ?? '', at.limit],
+    queryFn: async ({ signal }) => guidePage(await (await load()).listPublicGuides(q, at.cursor, at.limit, signal)),
     enabled: !signedIn,
-    keepPrevious: true,
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+    retry: retryRead,
   });
   return signedIn ? staff : open;
 }
@@ -84,12 +92,14 @@ export function useRelatedGuides(slug: string, enabled: boolean): UseQueryResult
   return signedIn ? staff : open;
 }
 
-/** The manage list, part by part: GET /blogs/manage, every status (blog:post_manage). */
-export const useManagedGuideList = (q: ManageQuery, limit: number) =>
-  useLiveInfinite<ApiManagedRow>({
+/** One page of the manage list: GET /blogs/manage, every status (blog:post_manage). */
+export const useManagedGuideList = (q: ManageQuery, at: CursorQuery) =>
+  useSourced<CursorPageOf<ApiManagedRow>, CursorPageOf<ApiManagedRow>>({
     route: 'GET /blogs/manage',
-    key: ['guides-manage', ...queryKeyOf(q), q.status ?? '', limit],
-    fetch: async (cursor, signal) => (await load()).listManagedGuides(q, cursor, limit, signal),
+    key: ['guides-manage', ...queryKeyOf(q), q.status ?? '', at.cursor ?? '', at.limit],
+    live: async (_b, signal) => cursorPageOf(await (await load()).listManagedGuides(q, at.cursor, at.limit, signal), (r) => r),
+    adapt: (p) => p,
+    keepPrevious: true,
   });
 
 
@@ -118,13 +128,15 @@ export const useGuideAudienceList = (id: string | undefined, enabled: boolean) =
     enabled: enabled && !!id,
   });
 
-/** The published versions, newest first, part by part. */
-export const useGuideRevisionList = (id: string | undefined, limit: number, enabled = true) =>
-  useLiveInfinite<ApiRevision>({
+/** One page of the published versions, newest first. */
+export const useGuideRevisionList = (id: string, at: CursorQuery, enabled: boolean) =>
+  useSourced<CursorPageOf<ApiRevision>, CursorPageOf<ApiRevision>>({
     route: 'GET /blogs/manage/:id/revisions',
-    key: ['guide-revisions', id, limit],
-    fetch: async (cursor, signal) => (await load()).listRevisions(id!, cursor, limit, signal),
-    enabled: enabled && !!id,
+    key: ['guide-revisions', id, at.cursor ?? '', at.limit],
+    live: async (_b, signal) => cursorPageOf(await (await load()).listRevisions(id, at.cursor, at.limit, signal), (r) => r),
+    adapt: (p) => p,
+    enabled,
+    keepPrevious: true,
   });
 
 
@@ -137,52 +149,25 @@ export const useRevisionSections = (id: string | undefined, revision: number | n
     enabled: !!id && revision !== null,
   });
 
-/** The published posts linking to this one, part by part (0.2.0 part 5-20b): shown before it is taken down or deleted. */
-export const useLinkedFrom = (id: string | undefined, enabled = true) =>
-  useLiveInfinite<ApiLinkedFromRow>({
+/** One page of the published posts linking to this one (0.2.0 part 5-20b): shown before it is taken down or deleted. */
+export const useLinkedFrom = (id: string, at: CursorQuery) =>
+  useSourced<CursorPageOf<ApiLinkedFromRow>, CursorPageOf<ApiLinkedFromRow>>({
     route: 'GET /blogs/manage/:id/linked-from',
-    key: ['guide-linked-from', id],
-    fetch: async (cursor, signal) => (await load()).listLinkedFrom(id!, cursor, signal),
-    enabled: enabled && !!id,
-  });
-
-/**
- * A guide opened from a search's answer, told to the service (0.2.0 part 5-20b, D2-59 B12): fire and forget. The call returns at
- * once, nothing waits for it, and a failure is never shown; once it settles it refreshes the `guideSearches` scope (the managers'
- * "found guides, none opened" list, should this browser hold it).
- */
-export function useSearchClick(): (searchId: string | null | undefined) => void {
-  const qc = useQueryClient();
-  return useCallback(
-    (searchId) => {
-      if (!searchId) return;
-      void load()
-        .then((m) => m.sendSearchClick(searchId))
-        .then(
-          () => void invalidateLive(qc, 'guideSearches'),
-          () => undefined,
-        );
-    },
-    [qc],
-  );
-}
-
-/** The searches that found nothing, or found guides no one opened, newest first, part by part, no total (0.2.0 part 5-20b). */
-export const useSearchMisses = (q: SearchMissQuery) =>
-  useLiveInfinite<ApiSearchMiss>({
-    route: 'GET /blogs/manage/search-misses',
-    key: ['guide-search-misses', q.kind, q.from ?? '', q.to ?? ''],
-    fetch: async (cursor, signal) => (await load()).listSearchMisses(q, cursor, signal),
+    key: ['guide-linked-from', id, at.cursor ?? '', at.limit],
+    live: async (_b, signal) => cursorPageOf(await (await load()).listLinkedFrom(id, at.cursor, at.limit, signal), (r) => r),
+    adapt: (p) => p,
     keepPrevious: true,
   });
 
-/** What readers said about a guide, part by part, newest first (helpful or not, or both). */
-export const useGuideFeedbackList = (id: string | undefined, helpful: boolean | undefined, enabled: boolean) =>
-  useLiveInfinite<ApiFeedback>({
+/** One page of what readers said about a guide, newest first (helpful or not, or both). */
+export const useGuideFeedbackList = (id: string, helpful: boolean | undefined, at: CursorQuery, enabled: boolean) =>
+  useSourced<CursorPageOf<ApiFeedback>, CursorPageOf<ApiFeedback>>({
     route: 'GET /blogs/manage/:id/feedback',
-    key: ['guide-feedback', id, helpful ?? '', 20],
-    fetch: async (cursor, signal) => (await load()).listFeedback(id!, helpful, cursor, 20, signal),
-    enabled: enabled && !!id,
+    key: ['guide-feedback', id, helpful ?? '', at.cursor ?? '', at.limit],
+    live: async (_b, signal) => cursorPageOf(await (await load()).listFeedback(id, helpful, at.cursor, at.limit, signal), (r) => r),
+    adapt: (p) => p,
+    enabled,
+    keepPrevious: true,
   });
 
 /**
@@ -281,12 +266,13 @@ export const useManagedTagSearch = (text: string, enabled = true) =>
     keepPrevious: true,
   });
 
-/** Help > Tags, part by part, with each row's counts. */
-export const useManagedTagList = (q: TagQuery, limit: number) =>
-  useLiveInfinite<ApiTag>({
+/** One page of the tags, with each row's counts. */
+export const useManagedTagList = (q: TagQuery, at: CursorQuery) =>
+  useSourced<CursorPageOf<ApiTag>, CursorPageOf<ApiTag>>({
     route: 'GET /blogs/manage/tags',
-    key: ['guide-tags-list', q.q?.trim() ?? '', q.active ?? '', limit],
-    fetch: async (cursor, signal) => (await load()).listManagedTags(q, cursor, limit, signal),
+    key: ['guide-tags-list', q.q?.trim() ?? '', q.active ?? '', at.cursor ?? '', at.limit],
+    live: async (_b, signal) => cursorPageOf(await (await load()).listManagedTags(q, at.cursor, at.limit, signal), (r) => r),
+    adapt: (p) => p,
     keepPrevious: true,
   });
 
@@ -330,20 +316,27 @@ export function useGuideSectionPages(slug: string | undefined, revisionId: strin
   return signedIn ? staff : open;
 }
 
-/** Search inside one guide, part by part, in section order. */
-export function useFindInGuide(slug: string | undefined, q: string) {
+/** Search inside one guide: one page of the places found, in section order. */
+export function useFindInGuide(slug: string, q: string, at: CursorQuery): UseQueryResult<CursorPageOf<ApiFindHit>, Error> {
   const signedIn = useSignedIn();
   const words = q.trim();
-  const staff = useLiveInfinite<ApiFindHit>({
+  const asked = words.length >= 3;
+  const key = [slug, words, at.cursor ?? '', at.limit];
+  const staff = useSourced<CursorPageOf<ApiFindHit>, CursorPageOf<ApiFindHit>>({
     route: 'GET /blogs/:slug/find',
-    key: ['guide-find', slug, words],
-    fetch: async (cursor, signal) => (await load()).findInGuide(slug!, true, words, cursor, 20, signal),
-    enabled: signedIn && !!slug && words.length >= 3,
+    key: ['guide-find', ...key],
+    live: async (_b, signal) => cursorPageOf(await (await load()).findInGuide(slug, true, words, at.cursor, at.limit, signal), (h) => h),
+    adapt: (p) => p,
+    enabled: signedIn && asked,
+    keepPrevious: true,
   });
-  const open = useOpenInfinite<ApiFindHit>({
-    key: ['public-guide-find', slug, words],
-    fetch: async (cursor, signal) => (await load()).findInGuide(slug!, false, words, cursor, 20, signal),
-    enabled: !signedIn && !!slug && words.length >= 3,
+  const open = useQuery({
+    queryKey: ['public-guide-find', ...key],
+    queryFn: async ({ signal }) => cursorPageOf(await (await load()).findInGuide(slug, false, words, at.cursor, at.limit, signal), (h) => h),
+    enabled: !signedIn && asked,
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+    retry: retryRead,
   });
   return signedIn ? staff : open;
 }

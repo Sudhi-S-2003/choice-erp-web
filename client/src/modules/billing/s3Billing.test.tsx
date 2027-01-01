@@ -122,7 +122,7 @@ const BATCHES: ApiOrderBatchPage = {
     { batchId: 'bat-123', batchNumber: 'B-123', lot: 2, expiryDate: '2026-12-05', daysLeft: 12, qtyFree: 20, short: true, preselected: false },
     { batchId: 'bat-130', batchNumber: 'B-130', lot: 1, expiryDate: '2027-02-01', daysLeft: 70, qtyFree: 40, short: false, preselected: true },
   ],
-  pagination: { totalItems: 2, totalPages: 1, currentPage: 1, limit: 100, hasNextPage: false, hasPrevPage: false },
+  pagination: { totalItems: 2, limit: 100 },
   preselectedBatchId: 'bat-130',
 };
 
@@ -149,7 +149,7 @@ describe('the batch picker on an order line (A7)', () => {
   });
 
   it('a chosen batch short of the customer’s minimum asks for the shelf note, marked missing until it has 3 characters', () => {
-    holding('inventory:stock_read');
+    holding('order:create');
     seed();
     const empty = render(picker('bat-123'));
     expect(empty).toContain('B-123 (lot 2)');
@@ -273,7 +273,7 @@ describe('the near-expiry list (A8)', () => {
     expect(html).toContain('Bin A-3');
     expect(html).toContain('24 Nov 2026');
     expect(html).toContain('Last day');
-    expect(html).toContain('Last day to sell (expires tomorrow)');
+    expect(html).toContain('Last day: expires tomorrow');
     expect(html).toContain('6 BAG');
     expect(html).not.toMatch(/₹|cost/i);
     expect(row({ ...ROW, lot: 1, daysLeft: -2, stage: 'EXPIRED' })).toContain('Expired');

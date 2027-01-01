@@ -44,11 +44,12 @@ export function nearExpiryDesk(held: ReadonlySet<string>, stage: ExpiryStage | n
   return null;
 }
 
-/** Where `/near-expiry?stage=<STAGE>` sends this person: the desk's list with the stage, or null when neither is theirs. */
-export function nearExpiryTarget(held: ReadonlySet<string>, stageParam: string | null | undefined): string | null {
+/** Where `/near-expiry?stage=<STAGE>&godown=<id>` sends this person: the desk's list with both, or null when neither desk is theirs. */
+export function nearExpiryTarget(held: ReadonlySet<string>, stageParam: string | null | undefined, godown?: string | null): string | null {
   const stage = stageFromAddress(stageParam);
   const desk = nearExpiryDesk(held, stage);
   if (!desk) return null;
   const base = desk === 'billing' ? '/billing/near-expiry' : '/inventory/alerts';
-  return stage ? `${base}?stage=${stage}` : base;
+  const filters = new URLSearchParams({ ...(stage ? { stage } : {}), ...(godown ? { godown } : {}) }).toString();
+  return filters ? `${base}?${filters}` : base;
 }

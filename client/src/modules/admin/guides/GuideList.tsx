@@ -1,6 +1,5 @@
 // Blog > Manage posts (/admin/blogs; web 0.1.0, blog:post_manage): every guide in any status, newest change first, from
-// GET /blogs/manage, as one list that loads part by part ("Load more" and near the end; rows virtualised when long; Back puts
-// the scroll back). Filters go to the service and live in the address (?q=&status=&kind=&review=1&from=&to=): words (from 3
+// GET /blogs/manage, a page at a time (Previous and Next; Back puts the scroll back). Filters go to the service and live in the address (?q=&status=&kind=&review=1&from=&to=): words (from 3
 // letters, 300 ms after the last key), the status, the category, "Due for review" (published and not republished for 180 days:
 // staleDays) and the day last changed (the shared DateRangeField). A row opens the editor; "New post" (Alt+C) starts one.
 // Guides are never deleted once published: Unpublish (in the editor) takes one down.
@@ -10,34 +9,32 @@
 // - Four columns that fit from 768 px (the category and the readers sit under the title), so the table no longer scrolls
 //   sideways below 1,040 px; under 768 px each post is a card. Only one of the two is drawn (useMediaQuery).
 // - A row menu: Edit, and for a published post Open as a reader (new tab) and Copy the reader link.
-// - The header keeps New post as the one main button; Tags, No-result searches and Staff groups are links from 768 px
+// - The header keeps New post as the one main button; Tags and Staff groups are links from 768 px
 //   and one "Tags and more" menu on a phone.
 // The service sorts by the last change only (keyset on updatedAt): no sort control is offered that it cannot honour.
-// Renders: rows are memoized on their row object and measure, so loading the next part draws only the new rows.
-import { BookOpen, Copy, ExternalLink, FilePlus2, MoreHorizontal, Pencil, SearchX, Tags, ThumbsDown, ThumbsUp, UsersRound } from 'lucide-react';
-import { memo, useCallback, useMemo, useRef, type MouseEvent } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+// Renders: rows are memoized on their row object.
+import { BookOpen, Copy, ExternalLink, FilePlus2, MoreHorizontal, Pencil, Tags, ThumbsDown, ThumbsUp, UsersRound } from 'lucide-react';
+import { memo, useCallback, useMemo, type MouseEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { GUIDE_KINDS, GUIDE_STATUSES, guidesUnavailable, KIND_LABEL, SEARCH_MIN, type ApiManagedRow } from '../../../api/blogs';
 import { ACCESS } from '../../../auth/access';
 import { DESK_ACCESS } from '../../../auth/deskAccess';
 import type { DateRange } from '../../../components/DateRangeField';
-import { LoadMore } from '../../../components/LoadMore';
 import { LoadFailed } from '../../../components/messages';
+import { Pagination } from '../../../components/Pagination';
 import { SearchFilterBar, type ChipFacet, type FilterFacet, type ToggleFacet } from '../../../components/SearchFilterBar';
 import { Badge, Button, ButtonKey, Menu, Notice, EmptyState, MappedBadge, PageHeader, PageLoadingIndicator, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, type MenuItem, type StatusLook } from '../../../components/ui';
 import { MENU_BUTTON } from '../../../components/Menu';
-import { blockSpacer, tableSpacer, VirtualList, type RowMeasure } from '../../../components/VirtualList';
 import { needsReview, REVIEW_DAYS } from '../../../domain/guides';
-import { oneOf, rangeParam, withParam, withRange } from '../../../domain/listParams';
 import { useActor } from '../../../hooks/useActor';
 import { useManagedGuideList } from '../../../hooks/useGuides';
-import { sameMeasure, totalOfPages, useRows } from '../../../hooks/useInfiniteKeyset';
+import { flag, oneOf, range, text } from '../../../hooks/useListFilters';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
+import { useServerList } from '../../../hooks/useServerList';
 import { keyHint } from '../../../keyboard/keys';
 import { useKeys } from '../../../keyboard/useKeys';
 import { countText } from '../../../lib/format';
 import { useScrollRestore } from '../../../lib/scrollRestore';
-import { useSettledText } from '../../../lib/settle';
 import { businessToday, formatInstant } from '../../../lib/time';
 import { toast } from '../../../store/toast';
 import { editorPath, guidePath, GuidesUnavailable, KindBadge, SECONDARY_LINK, VisibilityBadge } from '../../help/guideParts';
@@ -52,10 +49,7 @@ export const GuideStatusBadge = ({ status }: { status: string | null | undefined
 const STATUS_OPTIONS = GUIDE_STATUSES.map((s) => ({ value: s, label: GUIDE_STATUS_LOOK[s].label }));
 const KIND_OPTIONS = GUIDE_KINDS.map((k) => ({ value: k, label: KIND_LABEL[k] }));
 const REVIEW_LABEL = 'Due for review (6 months)';
-const PART = 50;
 const COLUMNS = 5;
-const NOUN = ['post', 'posts'] as const;
-const idOf = (g: ApiManagedRow) => g.id;
 /** From this width the posts are a table; under it, cards. */
 const TABLE_WIDTH = '(min-width: 768px)';
 
@@ -110,47 +104,42 @@ function RowMenu({ guide: g, onOpen }: { guide: ApiManagedRow; onOpen: (id: stri
   );
 }
 
+/** The address's filters, and the one order the service gives (the last change first). */
+const FILTERS = { q: text(), status: oneOf(GUIDE_STATUSES), kind: oneOf(GUIDE_KINDS), review: flag(), changed: range() };
+const LAST_CHANGED = { by: 'updatedAt', order: 'desc' } as const;
+
 export default function GuideList() {
   const actor = useActor();
   const may = actor.can(DESK_ACCESS.guidesManage);
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
-  const typed = params.get('q') ?? '';
-  const settled = useSettledText(typed.trim(), 300);
-  const search = settled.length >= SEARCH_MIN ? settled : '';
-  const status = oneOf(params, 'status', GUIDE_STATUSES);
-  const kind = oneOf(params, 'kind', GUIDE_KINDS);
-  const review = oneOf(params, 'review', ['1'] as const);
-  const { from, to } = rangeParam(params);
+  const list = useServerList({ filters: FILTERS, sorts: ['updatedAt'], sort: LAST_CHANGED });
+  const { set } = list;
+  const { q, status, kind, review, changed } = list.values;
+  const { from, to } = changed;
+  const words = q.trim();
+  const search = words.length >= SEARCH_MIN ? words : '';
   const filters = useMemo(() => ({ q: search, status, kind, from, to, ...(review ? { staleDays: REVIEW_DAYS } : {}) }), [search, status, kind, from, to, review]);
-  const list = useManagedGuideList(filters, PART);
-  const rows = useRows(list.data, idOf);
-  const total = totalOfPages(list.data);
+  const page = useManagedGuideList(filters, list.query);
+  const rows = page.data?.rows ?? [];
   const asTable = useMediaQuery(TABLE_WIDTH);
-  const box = useRef<HTMLDivElement>(null);
-  const body = useRef<HTMLTableSectionElement>(null);
-  const cards = useRef<HTMLUListElement>(null);
-  useScrollRestore(!!list.data);
-  const refreshing = list.isFetching && !list.isLoading && !list.isFetchingNextPage;
+  useScrollRestore(!!page.data);
+  const refreshing = page.isFetching && !page.isLoading;
 
-  const set = useCallback((key: string, value: string) => setParams((p) => withParam(p, key, value), { replace: true }), [setParams]);
-  const setRange = useCallback((r: DateRange) => setParams((p) => withRange(p, r), { replace: true }), [setParams]);
-  const clear = useCallback(() => setParams({}, { replace: true }), [setParams]);
-  const searchBox = useMemo(() => ({ value: typed, onChange: (v: string) => set('q', v), placeholder: 'Words in a post…', label: 'Search the posts' }), [typed, set]);
+  const searchBox = useMemo(() => ({ value: q, onChange: (v: string) => set('q', v), placeholder: 'Words in a post…', label: 'Search the posts' }), [q, set]);
   const facets = useMemo<FilterFacet[]>(
     () => [
-      { id: 'kind', label: 'Category', value: kind, options: KIND_OPTIONS, onChange: (v) => set('kind', v), allLabel: 'Every category' },
+      { id: 'kind', label: 'Category', value: kind, options: KIND_OPTIONS, onChange: (v) => set('kind', v as typeof kind), allLabel: 'Every category' },
     ],
     [kind, set],
   );
-  const dates = useMemo(() => [{ id: 'updated', label: 'Changed', placeholder: 'Changed any day', value: { from, to }, onChange: setRange, max: businessToday() }], [from, to, setRange]);
-  const chips = useMemo<ChipFacet>(() => ({ id: 'status', label: 'Status', value: status, options: STATUS_OPTIONS, onChange: (v) => set('status', v) }), [status, set]);
-  const toggles = useMemo<ToggleFacet[]>(() => [{ id: 'review', label: REVIEW_LABEL, value: review === '1', onChange: (on) => set('review', on ? '1' : '') }], [review, set]);
+  const dates = useMemo(() => [{ id: 'updated', label: 'Changed', placeholder: 'Changed any day', value: changed, onChange: (r: DateRange) => set('changed', r), max: businessToday() }], [changed, set]);
+  const chips = useMemo<ChipFacet>(() => ({ id: 'status', label: 'Status', value: status, options: STATUS_OPTIONS, onChange: (v) => set('status', v as typeof status) }), [status, set]);
+  const toggles = useMemo<ToggleFacet[]>(() => [{ id: 'review', label: REVIEW_LABEL, value: review, onChange: (on) => set('review', on) }], [review, set]);
   const open = useCallback((id: string) => navigate(editorPath(id)), [navigate]);
   const startNew = useCallback(() => navigate('/admin/blogs/new'), [navigate]);
   useKeys('Manage posts', [{ id: 'create', run: () => startNew() }], may);
-  const filtered = !!(typed || status || kind || review || from || to);
-  const short = typed.trim().length > 0 && typed.trim().length < SEARCH_MIN;
+  const filtered = list.active > 0;
+  const short = words.length > 0 && words.length < SEARCH_MIN;
   const groups = actor.can(ACCESS.staffGroupsScreen);
 
   if (!may) {
@@ -163,7 +152,6 @@ export default function GuideList() {
   }
   const more: MenuItem[] = [
     { key: 'tags', label: 'Tags', icon: <Tags className="h-4 w-4" aria-hidden="true" />, onSelect: () => navigate('/admin/blogs/tags') },
-    { key: 'misses', label: 'No-result searches', icon: <SearchX className="h-4 w-4" aria-hidden="true" />, onSelect: () => navigate('/admin/blogs/search-misses') },
     ...(groups ? [{ key: 'groups', label: 'Staff groups', hint: 'The groups that choose readers', icon: <UsersRound className="h-4 w-4" aria-hidden="true" />, onSelect: () => navigate('/admin/staff-groups') }] : []),
   ];
   return (
@@ -178,10 +166,6 @@ export default function GuideList() {
               <>
                 <Link to="/admin/blogs/tags" className={SECONDARY_LINK}>
                   <Tags className="h-4 w-4" aria-hidden="true" /> Tags
-                </Link>
-                {/* 0.2.0 part 5-20b: what readers searched for and did not find */}
-                <Link to="/admin/blogs/search-misses" className={SECONDARY_LINK}>
-                  <SearchX className="h-4 w-4" aria-hidden="true" /> No-result searches
                 </Link>
                 {/* 0.2.0: the groups that choose readers are auth's staff groups, managed in Staff groups */}
                 {groups && (
@@ -201,25 +185,25 @@ export default function GuideList() {
       />
       {/* 29 Nov 2026: the status is the list's main view, as chips (it was one of three dropdowns); "Due for review" an on/off
           switch (it was a dropdown of one choice) */}
-      <SearchFilterBar onClear={clear} search={searchBox} chips={chips} filters={facets} dates={dates} toggles={toggles} keysName="Manage posts" />
+      <SearchFilterBar onClear={list.clear} search={searchBox} chips={chips} filters={facets} dates={dates} toggles={toggles} keysName="Manage posts" />
       {short && <p className="text-xs text-slate-600">Type at least {SEARCH_MIN} letters to search.</p>}
       <ResultsRegion aria-busy={refreshing || undefined}>
-        {list.error && !list.data ? (
-          guidesUnavailable(list.error) ? <GuidesUnavailable /> : <LoadFailed error={list.error} onRetry={list.refetch} what="the posts" />
-        ) : !list.data ? (
+        {page.error && !page.data ? (
+          guidesUnavailable(page.error) ? <GuidesUnavailable /> : <LoadFailed error={page.error} onRetry={page.refetch} what="the posts" />
+        ) : !page.data ? (
           <SkeletonTable columns={asTable ? COLUMNS : 1} rows={8} widths={asTable ? [3, 1.4, 0.9, 1.1, 0.3] : [1]} label="Loading the posts…" />
         ) : rows.length === 0 ? (
           <EmptyState
             icon={BookOpen}
             title={filtered ? 'No post matches these filters' : 'No posts yet'}
             description={filtered ? 'Try other words, another status, category or dates, or clear the filters.' : 'Write the first one: it stays a draft, seen only by managers, until you publish it.'}
-            {...(filtered ? { actionLabel: 'Clear the filters', onAction: clear } : { actionLabel: 'New post', onAction: startNew })}
+            {...(filtered ? { actionLabel: 'Clear the filters', onAction: list.clear } : { actionLabel: 'New post', onAction: startNew })}
           />
         ) : (
           <div className="relative">
             <PageLoadingIndicator active={refreshing} />
             {asTable ? (
-              <TableScroll label="Posts" stickyFirst floatingHeader className="card" scrollRef={box}>
+              <TableScroll label="Posts" stickyFirst floatingHeader className="card">
                 <Table className="min-w-[40rem]">
                   <THead>
                     <TH>Post</TH>
@@ -230,23 +214,21 @@ export default function GuideList() {
                       <span className="sr-only">Actions</span>
                     </TH>
                   </THead>
-                  <TBody ref={body}>
-                    <VirtualList rows={rows} scrollRef={box} estimate={84} getKey={idOf} spacer={tableSpacer(COLUMNS)}>
-                      {(g, measure) => <GuideRow key={g.id} guide={g} onOpen={open} measure={measure} />}
-                    </VirtualList>
+                  <TBody>
+                    {rows.map((g) => (
+                      <GuideRow key={g.id} guide={g} onOpen={open} />
+                    ))}
                   </TBody>
                 </Table>
               </TableScroll>
             ) : (
-              <div ref={box}>
-                <ul ref={cards} aria-label="Posts">
-                  <VirtualList rows={rows} scrollRef={box} estimate={150} getKey={idOf} spacer={blockSpacer}>
-                    {(g, measure) => <GuideCard key={g.id} guide={g} onOpen={open} measure={measure} />}
-                  </VirtualList>
-                </ul>
-              </div>
+              <ul aria-label="Posts">
+                {rows.map((g) => (
+                  <GuideCard key={g.id} guide={g} onOpen={open} />
+                ))}
+              </ul>
             )}
-            <LoadMore hasNextPage={!!list.hasNextPage} isFetchingNextPage={list.isFetchingNextPage} isFetchNextPageError={list.isFetchNextPageError} error={list.error} fetchNextPage={list.fetchNextPage} shown={rows.length} noun={NOUN} total={total} listRef={asTable ? body : cards} />
+            <Pagination {...list.bar(page.data, page.isFetching)} noun="posts" />
           </div>
         )}
       </ResultsRegion>
@@ -257,7 +239,6 @@ export default function GuideList() {
 interface RowProps {
   guide: ApiManagedRow;
   onOpen: (id: string) => void;
-  measure?: RowMeasure;
 }
 
 /** The status badge with what it needs to say beside it. */
@@ -304,9 +285,9 @@ const rowLabel = (g: ApiManagedRow) => {
 };
 
 const GuideRow = memo(
-  function GuideRow({ guide: g, onOpen, measure = {} }: RowProps) {
+  function GuideRow({ guide: g, onOpen }: RowProps) {
     return (
-      <TR {...measure} onOpen={() => onOpen(g.id)} muted={g.status === 'UNPUBLISHED'} className="align-top" aria-label={rowLabel(g)}>
+      <TR onOpen={() => onOpen(g.id)} muted={g.status === 'UNPUBLISHED'} className="align-top" aria-label={rowLabel(g)}>
         <TD className="min-w-[14rem]">
           <span className="break-words font-medium text-slate-900">{g.title}</span>
           {g.summary && <span className="mt-0.5 line-clamp-2 break-words text-xs text-slate-600">{g.summary}</span>}
@@ -329,14 +310,13 @@ const GuideRow = memo(
       </TR>
     );
   },
-  (a, b) => a.guide === b.guide && a.onOpen === b.onOpen && sameMeasure(a.measure, b.measure),
 );
 
 /** A post on a phone: the title opens it; the menu beside it holds the same actions as a row. */
 const GuideCard = memo(
-  function GuideCard({ guide: g, onOpen, measure = {} }: RowProps) {
+  function GuideCard({ guide: g, onOpen }: RowProps) {
     return (
-      <li {...measure} className="pb-2">
+      <li className="pb-2">
         <article className={`card relative p-4 ${g.status === 'UNPUBLISHED' ? 'text-slate-500' : ''}`} aria-label={rowLabel(g)}>
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
@@ -363,5 +343,4 @@ const GuideCard = memo(
       </li>
     );
   },
-  (a, b) => a.guide === b.guide && a.onOpen === b.onOpen && sameMeasure(a.measure, b.measure),
 );

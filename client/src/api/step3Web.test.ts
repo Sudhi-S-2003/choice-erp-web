@@ -81,7 +81,7 @@ describe('A7: the discrepancy reasons, as inventory takes them', () => {
     const row: ApiBatchRow = { id: 'b-2', batchNumber: 'B-123', lot: 2, expiryDate: '2026-11-20', daysToExpiry: -3, item: { id: 'itm-1' }, godown: { id: 'gd-1' }, physical: 40, reserved: 10, quarantined: 0, available: 30 };
     stub({ items: [row], pagination: { totalItems: 1, totalPages: 1, currentPage: 1, limit: 100, hasNextPage: false, hasPrevPage: false } });
     const r = await listItemBatches({ itemId: 'itm-1', godownId: 'gd-1' });
-    expect(sent()).toMatchObject({ path: '/inventory/batches', query: { itemId: 'itm-1', godownId: 'gd-1', page: '1', limit: '100' } });
+    expect(sent()).toMatchObject({ path: '/inventory/batches', query: { itemId: 'itm-1', godownId: 'gd-1', limit: '100' } });
     expect(toLineBatch(r.items[0])).toEqual({ id: 'b-2', batchNumber: 'B-123', lot: 2, expiryDate: '2026-11-20', daysLeft: -3, physical: 40 });
   });
 });
@@ -376,7 +376,7 @@ describe('notifications: the stock and pricing categories', () => {
 describe('A6: a saved bill shows its rule; the admin screens\' batches show their lot', () => {
   const line = { poLineId: 'pol-1', itemId: 'i-1', itemName: 'Milk 1 L', uom: 'PCS', uomPrecision: 0, qty: 10, gstRate: 5, expectedQty: 10, expectedGstRate: 5 };
 
-  it('carries each line\'s rule and reason from GET /payables/bills/:id (no cost in either); null before 0.1.0', () => {
+  it('carries each line\'s rule and reason from GET /payables/bills/:id (no cost in either)', () => {
     expect(toBillRowLine({ ...line, costRule: 'WHOLE_LOT', costRuleReason: 'Old cost was wrong' })).toMatchObject({ costRule: 'WHOLE_LOT', costRuleReason: 'Old cost was wrong', rate: null });
     expect(toBillRowLine(line)).toMatchObject({ costRule: null, costRuleReason: null });
   });

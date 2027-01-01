@@ -7,15 +7,16 @@ import { useState } from 'react';
 import { LoadFailed } from '../../components/messages';
 import { Badge, Button, Dialog, Pagination, SkeletonForm, SkeletonTable, cx } from '../../components/ui';
 import { useEmailVersion, useEmailVersions, useVersionPreview } from '../../hooks/useEmail';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { shortName } from '../../lib/format';
 import { EmailPreview } from './EmailFrame';
 import { byWords } from './shared';
 import { bodyOf, contentChanges } from './templateModel';
 
 export function VersionHistory({ templateKey, name, onRestore, restoring, mayRestore, onClose }: { templateKey: string; name: string; onRestore: (n: number) => void; restoring: number | null; mayRestore: boolean; onClose: () => void }) {
-  const pages = usePageState(templateKey, 10);
-  const { data, error, refetch } = useEmailVersions(templateKey, pages.page, pages.pageSize);
+  const pages = useKeysetPages(templateKey, 10);
+  const { data, error, isFetching, isPlaceholderData, refetch } = useEmailVersions(templateKey, { cursor: pages.cursor, limit: pages.pageSize });
+  useLearnNext(pages, data, !isPlaceholderData);
   const [viewing, setViewing] = useState<number | null>(null);
   const [compare, setCompare] = useState<number[]>([]);
   const toggleCompare = (n: number) => setCompare((c) => (c.includes(n) ? c.filter((x) => x !== n) : [...c, n].slice(-2)));
@@ -37,14 +38,14 @@ export function VersionHistory({ templateKey, name, onRestore, restoring, mayRes
           <LoadFailed error={error} onRetry={refetch} what="the versions" />
         ) : !data ? (
           <SkeletonTable columns={3} rows={4} widths={[1, 3, 1.4]} tableOnly label="Loading the versions…" />
-        ) : data.items.length === 0 ? (
+        ) : data.rows.length === 0 ? (
           <p className="flex items-center gap-2 text-sm text-slate-600">
             <History className="h-4 w-4" aria-hidden="true" /> Nothing published yet: the first publish makes version 1.
           </p>
         ) : (
           <>
             <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
-              {data.items.map((v) => (
+              {data.rows.map((v) => (
                 <li key={v.number} className={cx('flex flex-wrap items-start gap-3 px-3 py-2.5', viewing === v.number && 'bg-brand-50/50')}>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -77,7 +78,7 @@ export function VersionHistory({ templateKey, name, onRestore, restoring, mayRes
                 </li>
               ))}
             </ul>
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data.pagination.totalItems} more={data.pagination.totalCapped} onPageChange={pages.setPage} noun="versions" keyboard={false} />
+            <Pagination {...pages.bar(data, isFetching)} noun="versions" keyboard={false} />
           </>
         )}
         {compare.length === 2 ? <Compare templateKey={templateKey} a={Math.min(...compare)} b={Math.max(...compare)} /> : compare.length === 1 && <p className="text-xs text-slate-600">Tick a second version to compare.</p>}

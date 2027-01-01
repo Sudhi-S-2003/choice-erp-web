@@ -205,7 +205,7 @@ export default function Payments() {
                 Fixed column widths: a search changes the rows, never where the columns are */}
             <TableScroll label="Supplier payments" stickyFirst className="card hidden md:block" scrollRef={tableBox}>
               <Table className="min-w-[940px]">
-                <THead tint="cash">
+                <THead>
                   <TH width="11rem" {...sort.th('createdAt')}>
                     Voucher
                   </TH>

@@ -6,7 +6,7 @@
 // - The phone desks keep a full-screen layout of their own (layouts/Layouts.tsx), under the same top bar.
 // - The top bar, 48 px: Home, the desk switcher, the book, the acting role and the account menu.
 // - All share the app's query cache (real/boot.tsx), so signing out or switching the book clears it for every page.
-// - Choosing the other book starts the frame and its pages again, so nothing of one company lingers in the other.
+// - Choosing the other book, or another godown, starts the frame and its pages again, so nothing of one lingers in the other.
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
@@ -34,6 +34,7 @@ import { workspaceRoutes } from './workspaceRoutes';
 
 export default function Workspace() {
   const company = useSession((s) => s.activeCompany);
+  const godown = useSession((s) => s.activeGodown);
   const qc = useQueryClient();
   const shell = useShellCommands();
   // A new screen starts at the top, Back returns to where it was
@@ -81,7 +82,7 @@ export default function Workspace() {
       <ScreenBoundary area="layout">
         {/* The frame's own reads (the menu's counts) are the frame's; each page inside is a page again (layouts/Layouts.tsx) */}
         <FrameReads>
-          <Routes key={company ?? 'none'}>
+          <Routes key={`${company}:${godown}`}>
             {workspaceRoutes()}
           </Routes>
         </FrameReads>
@@ -107,7 +108,7 @@ function TopBar({ shell }: { shell: ReturnType<typeof useShellCommands> }) {
     <div ref={appBar} className="sticky top-0 z-40 border-b border-slate-200 bg-white no-print">
       {/* At 320 px the bell, the book and the account (48 px each on touch) keep their size; the desk name gives way: it
           shortens to fit whatever room is left, and below 360 px the logo goes (Home is in the desk menu) */}
-      <div className="flex h-12 items-center gap-1.5 px-2 min-[360px]:gap-2 min-[360px]:px-3">
+      <div className="flex h-12 items-center gap-1 px-2 min-[400px]:gap-2 min-[400px]:px-3">
         <Link to="/" aria-label="Choice ERP: Home" className="hidden shrink-0 items-center gap-2 rounded-lg pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 min-[360px]:flex [@media(pointer:coarse)]:h-12 [@media(pointer:coarse)]:min-w-[48px] [@media(pointer:coarse)]:justify-center">
           <BrandMark />
           <span className="hidden font-display text-sm font-bold text-slate-900 sm:inline">Choice ERP</span>
@@ -117,11 +118,12 @@ function TopBar({ shell }: { shell: ReturnType<typeof useShellCommands> }) {
           ariaLabel="Switch desk"
           label={
             <span className="inline-flex min-w-0 items-center gap-1 whitespace-nowrap text-sm font-semibold text-slate-800">
-              <span className="min-w-0 truncate">{current?.label ?? 'Desks'}</span>
+              <span className="min-w-0 truncate sm:hidden">{current?.short ?? 'Desks'}</span>
+              <span className="hidden min-w-0 truncate sm:inline">{current?.label ?? 'Desks'}</span>
               <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
             </span>
           }
-          buttonClassName="inline-flex h-8 min-w-0 items-center rounded-lg px-2 hover:bg-slate-100 [@media(pointer:coarse)]:h-12"
+          buttonClassName="inline-flex h-8 min-w-0 items-center rounded-lg px-1 hover:bg-slate-100 min-[400px]:px-2 [@media(pointer:coarse)]:h-12"
           items={[
             { key: 'h', kind: 'heading', label: 'Desks' },
             ...desks.map((d) => ({ key: d.key, label: d.label, text: d.label, hint: d.key === current?.key ? 'Open now' : undefined, onSelect: () => navigate(entryOf(d)) })),

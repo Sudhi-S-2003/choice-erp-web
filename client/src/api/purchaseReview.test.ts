@@ -45,15 +45,15 @@ describe('one page at a time from the server (U5, U7, U10)', () => {
   });
 
   it('the supplier list sends its search trimmed and never more than 100 a page; the picker asks 50 by name', async () => {
-    answer({ items: [supplier], pagination: meta(1) });
-    await listSupplierPage({ page: 1, limit: 500, search: '  malabar ' });
-    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ page: '1', limit: '100', search: 'malabar' });
-    answer({ items: [supplier], pagination: meta(7) });
+    answer({ items: [supplier], pagination: meta(1), nextCursor: null });
+    await listSupplierPage({ limit: 500, search: '  malabar ' });
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ limit: '100', search: 'malabar' });
+    answer({ items: [supplier], pagination: meta(7), nextCursor: null });
     const found = await searchSuppliers('mal');
-    expect(Object.fromEntries(urlOf(1).searchParams)).toEqual({ page: '1', limit: '50', search: 'mal', sortBy: 'name', sortOrder: 'asc' });
+    expect(Object.fromEntries(urlOf(1).searchParams)).toEqual({ limit: '50', search: 'mal', sortBy: 'name', sortOrder: 'asc' });
     expect(found).toEqual({ rows: [supplier], total: 7, capped: false });
-    answer({ items: [], pagination: meta(0) });
-    await listSupplierPage({ page: 1, limit: 25, search: '   ' });
+    answer({ items: [], pagination: meta(0), nextCursor: null });
+    await listSupplierPage({ limit: 25, search: '   ' });
     expect(urlOf(2).searchParams.has('search')).toBe(false);
   });
 
@@ -68,19 +68,20 @@ describe('one page at a time from the server (U5, U7, U10)', () => {
   });
 
   it('the incoming invoices page by stage, and an uncounted page (NEW with a search) is read, not refused', async () => {
-    answer({ items: [], pagination: meta(null, true) });
-    const page = await listIncomingPage({ page: 1, limit: 10, stage: 'NEW', search: 'INV' });
-    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ page: '1', limit: '10', stage: 'NEW', search: 'INV' });
-    expect(page.pagination).toMatchObject({ totalCapped: true, hasNextPage: true });
+    answer({ items: [], pagination: { limit: 10, totalItems: null, totalCapped: true }, nextCursor: null });
+    const page = await listIncomingPage({ limit: 10, stage: 'NEW', search: 'INV' });
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ limit: '10', stage: 'NEW', search: 'INV' });
+    expect(page.pagination).toMatchObject({ totalCapped: true });
   });
 
   it("the reorder list reads up to 5 pages and keeps the service's own count", async () => {
     const row = { itemId: 'i1', sku: 'S1', name: 'Mayo', uom: 'Kg', gstRate: 5, currentStock: 1, reorderLevel: 10, onOrder: 0, suggestedQty: 19, supplierId: null, supplierName: null };
-    for (let p = 1; p <= 5; p++) answer({ items: [{ ...row, itemId: `i${p}` }], pagination: meta(1240, true, p) });
+    for (let p = 1; p <= 5; p++) answer({ items: [{ ...row, itemId: `i${p}` }], pagination: { limit: 100, totalItems: p === 1 ? 1000 : null, totalCapped: p === 1 }, nextCursor: `c${p + 1}` });
     const r = await getReorderListCounted();
     expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(r.items).toHaveLength(5);
-    expect(r.total).toBe(1240);
+    expect(r.total).toBe(1000);
+    expect(r.capped).toBe(true);
   });
 });
 

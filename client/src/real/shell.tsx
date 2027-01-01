@@ -2,8 +2,9 @@
 // acting-role switches, sign-out, and the controls at the right of the bar.
 import { BookOpen, ChevronDown, KeyRound, LogOut, UserRound } from 'lucide-react';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { allows, heldByName } from '../auth/can';
+import { inGodown } from '../auth/godown';
 import { useSession } from '../auth/session';
 import { Menu, type MenuItem } from '../components/Menu';
 import { NotificationBell } from '../components/NotificationBell';
@@ -11,6 +12,7 @@ import { RefreshButton } from '../components/RefreshButton';
 import { Tooltip } from '../components/Tooltip';
 import { Avatar, cx } from '../components/ui';
 import { FrameReads } from '../hooks/readScope';
+import { useOpenGodown } from '../hooks/useOpenGodown';
 import { useScreenRefresh, type ScreenRefresh } from '../hooks/useScreenRefresh';
 import { useSignOut } from '../hooks/useSignOut';
 import { okToDiscardChanges } from '../hooks/useUnsavedGuard';
@@ -29,7 +31,7 @@ import { pickItemsOf, screenCatalogue, searchScreens } from './screenSearch';
 const VOUCHER_KEYS = (Object.keys(KEYS) as KeyId[]).filter((id) => KEYS[id].group === 'Vouchers' && id !== 'allVouchers');
 
 export interface ShellCommands {
-  openPicker: (kind: 'goTo' | 'switchTo' | 'book') => void;
+  openPicker: (kind: PickerKind) => void;
   switchRole: (code: string, name: string) => Promise<void>;
   signOutSafely: () => Promise<void>;
   /** Refresh this screen: the top bar's button, its key, and a command in Go To. */
@@ -37,6 +39,9 @@ export interface ShellCommands {
   /** Go To, the book list and the key help: render once, anywhere in the frame. */
   dialogs: ReactNode;
 }
+
+type PickerKind = 'goTo' | 'switchTo' | 'book' | 'godown';
+const PICKER_TITLE: Record<PickerKind, string> = { goTo: 'Go To', switchTo: 'Switch To', book: 'Switch book', godown: 'Switch godown' };
 
 export function useShellCommands(): ShellCommands {
   const me = useSession((s) => s.me);
@@ -54,7 +59,12 @@ export function useShellCommands(): ShellCommands {
   // main screens, every page of the desks' menus ("Cash & stock approvals", "Write-offs") and, once something is typed, their
   // parts (Rules & settings › Godowns, Tally sync › Night check). Each address once.
   const catalogue = useMemo(() => screenCatalogue(permissions), [permissions]);
-  const [picker, setPicker] = useState<null | 'goTo' | 'switchTo' | 'book'>(null);
+  const [picker, setPicker] = useState<PickerKind | null>(null);
+  const picksPlace = picker === 'book' || picker === 'godown';
+  // Only where the open godown counts (auth/godown.ts): on an office screen its key and its Go To line would do nothing
+  const { pathname } = useLocation();
+  const godown = useOpenGodown(inGodown(permissions, pathname));
+  const switchesGodown = godown.choices.length > 1;
   const [helpIds, setHelpIds] = useState<readonly KeyId[] | null>(null);
 
   const switchBook = useCallback(
@@ -111,6 +121,7 @@ export function useShellCommands(): ShellCommands {
           else toast.info(`You work in one book: ${activeCompany ? companyName(activeCompany) : ''}.`, { key: 'book' });
         },
       },
+      ...(switchesGodown ? [{ id: 'switchGodown' as const, run: () => setPicker('godown') }] : []),
       // Only where the button is, so F1 does not list it on a page that makes a new record
       ...(refreshOffered ? [{ id: 'refresh' as const, run: () => void refreshNow() }] : []),
       { id: 'help', run: () => setHelpIds(activeKeysSnapshot().map((k) => k.id)) },
@@ -125,12 +136,13 @@ export function useShellCommands(): ShellCommands {
       { id: 'closeScreen', run: () => navigate(homeEntry(permissions)) },
       ...VOUCHER_KEYS.map(voucher),
     ];
-  }, [me, activeCompany, permissions, navigate, refreshOffered, refreshNow]);
+  }, [me, activeCompany, permissions, navigate, refreshOffered, refreshNow, switchesGodown]);
   // At the bottom of the key stack: a screen's own use of a key (F4 submit, Ctrl+K customer) always wins, on a reload too
   useKeys('Everywhere', bindings, true, true);
 
   const pickItems = useMemo<PickItem[]>(() => {
     if (picker === 'book') return (me?.companies ?? []).map((code) => ({ key: code, label: companyName(code), hint: code, current: code === activeCompany, onSelect: () => void switchBook(code) }));
+    if (picker === 'godown') return godown.choices.map((c) => ({ key: c.id, label: c.label, current: c.id === godown.open, onSelect: () => void godown.change(c.id) }));
     const replace = picker === 'switchTo';
     // The main screens first, then the desks, then the desks' pages and (typed) their parts, as before
     const open = (to: string) => navigate(to, { replace });
@@ -140,12 +152,13 @@ export function useShellCommands(): ShellCommands {
     if (refreshOffered) items.push({ key: 'cmd-refresh', label: 'Refresh this screen', hint: keyHint('refresh'), group: 'Command', keywords: 'reload update read again latest', onSelect: () => void refreshNow() });
     items.push(...pickItemsOf(catalogue.filter((e) => e.kind !== 'screen'), open));
     if ((me?.companies.length ?? 0) > 1) items.push({ key: 'cmd-book', label: 'Switch book', group: 'Command', keywords: 'company ctl fs f3', onSelect: () => setPicker('book') });
+    if (switchesGodown) items.push({ key: 'cmd-godown', label: 'Switch godown', hint: keyHint('switchGodown'), group: 'Command', keywords: 'warehouse store location ctrl f3', onSelect: () => setPicker('godown') });
     for (const r of me?.roles ?? []) {
       if (r.code !== me?.actingRole) items.push({ key: `cmd-role-${r.code}`, label: `Act as ${r.name}`, group: 'Command', keywords: 'role switch acting', onSelect: () => void switchRole(r.code, r.name) });
     }
     items.push({ key: 'cmd-out', label: 'Sign out', group: 'Command', keywords: 'log out logout exit', onSelect: () => void signOutSafely() });
     return items;
-  }, [picker, me, activeCompany, catalogue, desks, navigate, switchBook, switchRole, signOutSafely, entryOf, refreshOffered, refreshNow]);
+  }, [picker, me, activeCompany, catalogue, desks, navigate, switchBook, switchRole, signOutSafely, entryOf, refreshOffered, refreshNow, godown, switchesGodown]);
 
   const closePicker = useCallback(() => setPicker(null), []);
   const closeHelp = useCallback(() => setHelpIds(null), []);
@@ -155,12 +168,12 @@ export function useShellCommands(): ShellCommands {
       <PickerDialog
         key={picker ?? 'closed'} // "Switch book" chosen in Go To opens a fresh list, not the old search
         open={picker !== null}
-        title={picker === 'book' ? 'Switch book' : picker === 'switchTo' ? 'Switch To' : 'Go To'}
-        placeholder={picker === 'book' ? 'Type the book' : 'Type a screen, a desk or a command'}
+        title={picker ? PICKER_TITLE[picker] : ''}
+        placeholder={picker === 'book' ? 'Type the book' : picker === 'godown' ? 'Type the godown' : 'Type a screen, a desk or a command'}
         items={pickItems}
         onClose={closePicker}
-        footnote={picker === 'book' ? undefined : 'Enter opens it. Esc closes.'}
-        search={picker === 'book' ? undefined : searchScreens}
+        footnote={picksPlace ? undefined : 'Enter opens it. Esc closes.'}
+        search={picksPlace ? undefined : searchScreens}
       />
       <HelpOverlay open={helpIds !== null} ids={helpIds ?? []} onClose={closeHelp} />
     </>

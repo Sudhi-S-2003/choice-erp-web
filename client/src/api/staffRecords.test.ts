@@ -33,6 +33,7 @@ const account = {
   contactVia: { id: 'usr-two', name: 'Colleague Two', designation: null, companies: ['CTL'], phone: '9000000002', employment: 'WORKING', isActive: true },
   employment: { status: 'LEFT', joinedOn: '2020-01-01', leftOn: '2026-12-01', periods: [{ id: 'p1', joinedOn: '2020-01-01', joinedRecordedBy: null, leftOn: '2026-12-01', leftReason: { id: 'lr-1', name: 'Resigned' }, leftRecordedBy: null }] },
   companies: ['CTL'],
+  godowns: { CTL: 'ALL' },
   isActive: false,
   role,
   roles: [role],
@@ -47,8 +48,8 @@ const entry = (over = {}) => ({ id: 'des-1', name: 'Driver', active: true, versi
 
 describe('the staff list', () => {
   it('sends the employment filter as the service takes it', async () => {
-    answer({ items: [], pagination: { page: 1, limit: 25, totalItems: 0, totalPages: 0, hasNextPage: false, hasPrevPage: false } });
-    await staffApi.list({ employment: 'LEFT', page: 1, limit: 25 });
+    answer({ items: [], pagination: { page: 1, limit: 25, totalItems: 0, totalPages: 0, hasNextPage: false, hasPrevPage: false }, nextCursor: null });
+    await staffApi.list({ employment: 'LEFT', limit: 25 });
     expect(urlOf().pathname).toBe('/api/staff/users');
     expect(urlOf().searchParams.get('employment')).toBe('LEFT');
   });
@@ -98,8 +99,8 @@ describe('employment', () => {
 describe('the managed lists', () => {
   it('pages designations on the server and changes them from the version read', async () => {
     const api = staffListApi('designations');
-    answer({ items: [entry()], pagination: { page: 1, limit: 25, totalItems: 1, totalPages: 1, hasNextPage: false, hasPrevPage: false } });
-    await api.list({ search: 'dri', status: 'ALL', page: 1, limit: 25 });
+    answer({ items: [entry()], pagination: { page: 1, limit: 25, totalItems: 1, totalPages: 1, hasNextPage: false, hasPrevPage: false }, nextCursor: null });
+    await api.list({ search: 'dri', status: 'ALL', limit: 25 });
     expect(urlOf().pathname).toBe('/api/staff/designations');
     expect(urlOf().searchParams.get('status')).toBe('ALL');
 

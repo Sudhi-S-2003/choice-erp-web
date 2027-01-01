@@ -274,7 +274,7 @@ export default function CustomerLedger() {
       {/* 0.1.0 (A7): the fewest days of shelf life a batch must have left for this customer */}
       <ShelfLifeBlock customer={c} />
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 sm:gap-4 xl:grid-cols-4">
         <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="violet" label="Outstanding (Dr)" value={formatINR(c.currentOutstanding)} sub={`${countOf(data.openBills.length, 'open bill')} · ledger balance ${formatINR(data.closingBalance)}`} />
         <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="rose" label="Overdue" value={formatINR(c.standing.overdueAmount)} sub={c.standing.oldestOverdueDays ? `oldest ${countOf(c.standing.oldestOverdueDays, 'day')} past due` : 'nothing past due'} />
         <KpiTile icon={<HandCoins className="h-5 w-5" />} accent="emerald" label="Available credit" value={c.creditLimit > 0 ? formatINR(c.availableCredit) : 'Cash only'} sub={c.creditLimit > 0 ? `limit ${formatINR(c.creditLimit)} · ${termsOf(c)}` : undefined} />
@@ -493,7 +493,7 @@ export default function CustomerLedger() {
         {!data.complete && (
           <div className="mb-3">
             <Notice>
-              This period has more than {(LEDGER_PERIOD_PAGES * 100).toLocaleString('en-IN')} ledger lines: only its {data.newestRead ? 'newest' : 'oldest'} {(LEDGER_PERIOD_PAGES * 100).toLocaleString('en-IN')} are shown, so the {data.newestRead ? 'oldest' : 'newest'} are not. Choose a shorter period.
+              This period has more than {(LEDGER_PERIOD_PAGES * 100).toLocaleString('en-IN')} ledger lines: only its newest {(LEDGER_PERIOD_PAGES * 100).toLocaleString('en-IN')} are shown, so the oldest are not. Choose a shorter period.
             </Notice>
           </div>
         )}
@@ -503,7 +503,7 @@ export default function CustomerLedger() {
           // The columns keep their widths whatever period or page is shown; the particulars take the rest
           <TableScroll label="Ledger" floatingHeader>
             <Table className={cx(LEDGER_COLUMNS.min, 'tabular-nums')}>
-              <THead tint="cash">
+              <THead>
                 <TH width={LEDGER_COLUMNS.widths.date}>Date</TH>
                 <TH>Particulars</TH>
                 <TH numeric width={LEDGER_COLUMNS.widths.debit}>

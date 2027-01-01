@@ -38,16 +38,16 @@ export function CodeLookup({ large, className }: { large?: boolean; className?: 
           <ScanLine className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-500" aria-hidden />
           <input
             id={fieldId}
-            className={cx(large ? 'input-lg' : 'input', 'pl-10 font-mono')}
-            placeholder="Scan a barcode, or type an SKU or short code"
+            className={cx(large ? 'input-lg' : 'input', 'pl-10 font-mono placeholder:font-sans')}
+            placeholder={large ? 'Scan or type a code' : 'Scan a barcode, or type an SKU or short code'}
             autoComplete="off"
             maxLength={100}
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
           />
         </div>
-        <Button type="submit" variant="secondary" size={large ? 'xl' : 'md'} disabled={!typed.trim()} offline="ok">
-          <PackageSearch className="h-4 w-4" /> Look up
+        <Button type="submit" variant="secondary" size={large ? 'lg' : 'md'} disabled={!typed.trim()} offline="ok">
+          <PackageSearch className={cx('h-4 w-4', large && 'hidden sm:block')} /> Look up
         </Button>
       </form>
       {code && (

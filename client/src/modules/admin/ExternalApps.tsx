@@ -14,7 +14,7 @@ import { Badge, Button, Dialog, ErrorBox, Pagination, ResultsRegion, SectionTitl
 import { useAction } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useExternalApp, useExternalAppActions, useExternalAppPage } from '../../hooks/useExternalApps';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { companyName } from '../../real/companies';
 import { appChange, keyAgeText, keysLine } from '../../domain/externalApps';
 import { formatInstant } from '../../lib/time';
@@ -32,8 +32,10 @@ export default function ExternalApps() {
   // The status in the address (27 Nov 2026: in memory before), as chips in the shared bar
   const f = useListFilters({ status: oneOf(STATUSES, 'status') });
   const shown: Shown = f.values.status || 'ALL';
-  const pages = usePageState(shown);
-  const { data, isLoading, isFetching, error, refetch } = useExternalAppPage({ status: shown === 'ALL' ? undefined : shown, page: pages.page, limit: pages.pageSize });
+  const pages = useKeysetPages(shown);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useExternalAppPage({ status: shown === 'ALL' ? undefined : shown, cursor: pages.cursor, limit: pages.pageSize });
+  useLearnNext(pages, data, !isPlaceholderData);
+  const { total, capped } = pages.count(data);
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const rows = data?.rows ?? [];
@@ -62,7 +64,7 @@ export default function ExternalApps() {
             { value: 'DISABLED', label: 'Disabled' },
           ],
         }}
-        count={data ? { total: data.total, capped: data.capped, noun: ['app', 'apps'] } : undefined}
+        count={data ? { total, capped, noun: ['app', 'apps'] } : undefined}
         onClear={f.clear}
         keysName="External apps"
         actions={
@@ -118,7 +120,7 @@ export default function ExternalApps() {
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="apps" loading={isFetching} />
+            <Pagination {...pages.bar(data, isFetching)} noun="apps" />
           </div>
         )}
       </ResultsRegion>

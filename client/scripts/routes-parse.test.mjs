@@ -44,6 +44,19 @@ export class OrdersController {
 
   @Get('mine')
   mine() {}
+
+  @Get('at-godown')
+  async atGodown(
+    @CompanyId() company: string,
+    @Godowns('shared') godowns: string[] | undefined,
+  ) {}
+
+  /** Not @Godowns(): the whole company's */
+  @Get('everywhere')
+  everywhere(@CompanyId() company: string) {}
+
+  @Post('one-line')
+  oneLine(@Godowns() godowns: string[] | undefined) {}
 }
 `;
 
@@ -64,6 +77,9 @@ describe('parseControllers', () => {
   it('marks public routes, and routes with no permission as open to anyone signed in', () => {
     expect(byKey['GET /orders/public/ping']).toMatchObject({ public: true, anyOf: [] });
     expect(byKey['GET /orders/mine']).toMatchObject({ public: false, anyOf: [] });
+  });
+  it('marks the routes that take a godown', () => {
+    expect(routes.filter((r) => r.godown).map((r) => r.key)).toEqual(['GET /orders/at-godown', 'POST /orders/one-line']);
   });
   it('refuses a permission it cannot resolve', () => {
     const bad = CONTROLLER.replace('PERMISSIONS.ORDER_CREATE)', 'PERMISSIONS.NO_SUCH)');

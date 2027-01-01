@@ -1,4 +1,4 @@
-// A record's trail (0.2.0 part 5-20b): who did what to it and when, newest first, read part by part with "Load more" from its
+// A record's trail (0.2.0 part 5-20b): who did what to it and when, newest first, a page at a time (Previous, Next) from its
 // service's history route (api/history.ts). One panel for every trail: the customer page, the PO, the receiving note, the bill,
 // the e-Invoice and e-Way Bill dialogs, the book's statutory trail (Settings), the trip and an order's dispatch trail, and a
 // guide. It shows only to a person who holds the route's permission, and reads nothing until it is opened.
@@ -12,20 +12,21 @@
 //   (hooks/useNames.ts, only with the staff list's permission); without it a row shows the action and the time alone.
 // - Keyed [LIVE, book, '<kind>-history', id]: the writes that change the record refresh it (hooks/liveCache.ts names each key).
 import { History } from 'lucide-react';
-import { memo, useMemo, useRef, useState } from 'react';
-import { HISTORY_KINDS, readHistory, type ApiHistoryItem, type HistoryKind, type HistoryTarget } from '../api/history';
+import { memo, useMemo, useState } from 'react';
+import { HISTORY_KINDS, HISTORY_PAGE, readHistory, type ApiHistoryItem, type HistoryKind, type HistoryTarget } from '../api/history';
 import { ROUTES } from '../auth/routes.generated';
 import { useActor } from '../hooks/useActor';
-import { sameMeasure, totalOfPages, useLiveInfinite, useRows } from '../hooks/useInfiniteKeyset';
+import { useSourced } from '../hooks/useApi';
+import { useKeysetPages, useLearnNext } from '../hooks/useKeysetPages';
 import { useNamesById } from '../hooks/useNames';
+import { cursorPageOf, type CursorPageOf } from '../hooks/useServerList';
 import { systemActor } from '../domain/auditWords';
 import type { OrderStatus } from '../types';
 import { DateTimeText } from './DateTimeText';
 import { Disclosure } from './Disclosure';
-import { LoadMore } from './LoadMore';
 import { LoadFailed } from './messages';
+import { Pagination } from './Pagination';
 import { ORDER_STATUS } from './ui';
-import { blockSpacer, VirtualList, type RowMeasure } from './VirtualList';
 
 /** The third part of each trail's query key; hooks/liveCache.ts puts each in the scopes of the writes that change the record. */
 export const HISTORY_KEY: Readonly<Record<HistoryKind, string>> = {
@@ -41,8 +42,7 @@ export const HISTORY_KEY: Readonly<Record<HistoryKind, string>> = {
   guide: 'guide-history',
 };
 
-const NOUN = ['entry', 'entries'] as const;
-const keyOf = (r: ApiHistoryItem) => r.id;
+const NO_ROWS: ApiHistoryItem[] = [];
 
 /** Words the services write in capitals that read better kept as they are spelt in the business. */
 const TOKEN_WORDS: Readonly<Record<string, string>> = {
@@ -144,13 +144,17 @@ export function HistoryPanel(p: HistoryPanelProps) {
 
 function HistoryBody({ of, title = 'History', defaultOpen = false, className = 'card p-5' }: HistoryPanelProps) {
   const [open, setOpen] = useState(defaultOpen);
-  const list = useLiveInfinite<ApiHistoryItem>({
+  const pages = useKeysetPages(`${of.kind}:${of.id ?? ''}`, HISTORY_PAGE);
+  const list = useSourced<CursorPageOf<ApiHistoryItem>, CursorPageOf<ApiHistoryItem>>({
     route: HISTORY_KINDS[of.kind].route,
-    key: [HISTORY_KEY[of.kind], of.id ?? ''],
-    fetch: (cursor, signal) => readHistory(of, cursor, signal),
+    key: [HISTORY_KEY[of.kind], of.id ?? '', pages.cursor ?? '', pages.pageSize],
+    live: async (_b, signal) => cursorPageOf(await readHistory(of, pages.cursor, signal, pages.pageSize), (r) => r),
+    adapt: (p) => p,
     enabled: open && (of.kind === 'statutoryBook' || !!of.id),
+    keepPrevious: true,
   });
-  const rows = useRows(list.data, keyOf);
+  useLearnNext(pages, list.data, !list.isPlaceholderData);
+  const rows = list.data?.rows ?? NO_ROWS;
   // The people of the rows that carry no name (the compliance trails), read by id
   const unnamed = useMemo(() => {
     const ids: string[] = [];
@@ -158,7 +162,6 @@ function HistoryBody({ of, title = 'History', defaultOpen = false, className = '
     return ids;
   }, [rows]);
   const names = useNamesById('users', unnamed, open);
-  const box = useRef<HTMLOListElement>(null);
   return (
     <section className={className}>
       <Disclosure
@@ -179,12 +182,12 @@ function HistoryBody({ of, title = 'History', defaultOpen = false, className = '
             <p className="text-sm text-slate-600">Nothing recorded yet.</p>
           ) : (
             <>
-              <ol ref={box} className="divide-y divide-slate-100" aria-label={title}>
-                <VirtualList rows={rows} scrollRef={box} estimate={56} getKey={keyOf} spacer={blockSpacer}>
-                  {(r, measure) => <HistoryRow key={r.id} row={r} named={r.actorId ? (names.get(r.actorId)?.fullName ?? null) : null} measure={measure} />}
-                </VirtualList>
+              <ol className="divide-y divide-slate-100" aria-label={title}>
+                {rows.map((r) => (
+                  <HistoryRow key={r.id} row={r} named={r.actorId ? (names.get(r.actorId)?.fullName ?? null) : null} />
+                ))}
               </ol>
-              <LoadMore hasNextPage={!!list.hasNextPage} isFetchingNextPage={list.isFetchingNextPage} isFetchNextPageError={list.isFetchNextPageError} error={list.error} fetchNextPage={list.fetchNextPage} shown={rows.length} noun={NOUN} total={totalOfPages(list.data)} listRef={box} />
+              <Pagination {...pages.bar(list.data, list.isFetching)} onPageSizeChange={undefined} keyboard={false} noun="entries" />
             </>
           )}
         </div>
@@ -193,12 +196,11 @@ function HistoryBody({ of, title = 'History', defaultOpen = false, className = '
   );
 }
 
-const HistoryRow = memo(
-  function HistoryRow({ row: r, named, measure = {} }: { row: ApiHistoryItem; named: string | null; measure?: RowMeasure }) {
+const HistoryRow = memo(function HistoryRow({ row: r, named }: { row: ApiHistoryItem; named: string | null }) {
     const who = actorWords(r, named);
     const detail = historyDetail(r);
     return (
-      <li {...measure} className="space-y-0.5 py-2 text-sm">
+      <li className="space-y-0.5 py-2 text-sm">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <span className="font-medium text-slate-900">{actionWords(r.action)}</span>
           <span className="text-xs text-slate-600">
@@ -209,6 +211,4 @@ const HistoryRow = memo(
         {detail && <p className="break-words text-slate-700">{detail}</p>}
       </li>
     );
-  },
-  (a, b) => a.row === b.row && a.named === b.named && sameMeasure(a.measure, b.measure),
-);
+});

@@ -1,7 +1,7 @@
 // What the staff and role refusals mean, in the words of the people using the screens. CANNOT_MANAGE and CANNOT_GRANT are
 // rules, not faults, so they read as rules (the plan, Stage 3). A code not listed here shows the server's own message: a role's
-// SYSTEM_ROLE, ROLE_IN_USE, ROLE_INACTIVE, PARENT_ROLE_INACTIVE and NAME_TAKEN come as sentences that name the role, its
-// people and its copies (auth-staff-service role-lifecycle.service.ts, role-rules.ts), so they are not replaced here.
+// SYSTEM_ROLE, ROLE_IN_USE, ROLE_INACTIVE and NAME_TAKEN come as sentences that name the role and its
+// people (auth-staff-service role-lifecycle.service.ts, role-rules.ts), so they are not replaced here.
 import { isApiError } from '../../api/errors';
 
 const WORDS: Record<string, string> = {
@@ -55,6 +55,9 @@ const WORDS: Record<string, string> = {
   LEAVING_REASON_IN_USE: 'A recorded leaving names this reason, so it cannot be deleted. Deactivate it instead.',
   VERSION_CONFLICT: 'Someone changed this just now. The list is read again: check it and try once more.',
   NAME_REQUIRED: 'Give it a name with at least one letter or digit.',
+  // 0.5.0: the godowns a person works in
+  BOOK_NOT_HELD: 'This person does not work in that company any more. Reload the page.',
+  UNKNOWN_GODOWN: 'One of those godowns is not in this company any more. Reload the page and choose again.',
 };
 
 /** The refusals shown on a field of the staff forms, by the field they belong to. */

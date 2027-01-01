@@ -36,6 +36,7 @@ export const ENDPOINTS = {
     userResetPassword: '/staff/users/:id/reset-password',
     userRoles: '/staff/users/:id/roles',
     userCompanies: '/staff/users/:id/companies',
+    userGodowns: '/staff/users/:id/godowns',
     // 0.2.0 part 8 (staff records): employment periods, and the two managed lists (admin:users:manage)
     userLeavingCheck: '/staff/users/:id/leaving-check',
     userLeave: '/staff/users/:id/leave',
@@ -771,9 +772,6 @@ export const ENDPOINTS = {
     linkedFrom: '/blogs/manage/:id/linked-from',
     history: '/blogs/manage/history',
     revisionSections: '/blogs/manage/:id/revisions/:version/sections',
-    // 0.2.0 step 5-17 (D2-59 B12): a reader's search followed to a guide (fire and forget), and the managers' searches that found nothing
-    searchClick: '/blogs/searches/:id/click',
-    searchMisses: '/blogs/manage/search-misses',
   },
   /**
    * 0.2.0 piece 9d (M1, N1's screen): each Kafka-consuming service's parked messages, the same shared controller under its own

@@ -61,8 +61,8 @@ const GUARDED_ACTIONS: readonly Action[] = [
   // Stock
   A('GRN inspection', 'modules/inventory/InspectGrn.tsx', 'inspect.mutate(', 'final'),
   A('return inspection', 'modules/inventory/Returns.tsx', 'inspect.mutate(', 'final'),
-  A('transfer dispatch', 'modules/inventory/Transfers.tsx', 'dispatch.mutate(', 'final'),
-  A('transfer receive', 'modules/inventory/Transfers.tsx', 'receive.mutate(', 'final'),
+  A('transfer dispatch', 'modules/inventory/TransferForm.tsx', 'dispatch.mutate(', 'final'),
+  A('transfer receive', 'modules/inventory/TransferCard.tsx', 'receive.mutate(', 'final'),
   A('stock document', 'modules/inventory/StockDocs.tsx', 'raise.mutate(', 'final'),
   A('damage', 'modules/inventory/DamageLogger.tsx', 'log.mutate(', 'final'),
   A('count submit', 'modules/inventory/Counts.tsx', 'submit.mutate(', 'final'),

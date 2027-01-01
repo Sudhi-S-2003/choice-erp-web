@@ -127,5 +127,5 @@ export interface PurchaseActions {
 
 // The single answers have a name in their area file: OrderView / TripView (views), PriceCheck (pricing), the credit
 // note shapes (creditNotes), OfficeCashOverview (officeCash), CustomerLedger (collections), CounterDay / MyCash
-// (counter), InventoryAlerts (alerts), GodownCounts / CountSheet (stocktake), the PO and receiving note (purchase),
+// (counter), InventoryAlerts (alerts), CountSheet (stocktake), the PO and receiving note (purchase),
 // SupplierLedger / BillView / BillCheck (payables) and VehicleHistory (yards).

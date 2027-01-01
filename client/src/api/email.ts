@@ -29,16 +29,14 @@ import { z } from 'zod';
 import { TEMPLATE_CATEGORIES, type TemplateCategory } from '../domain/email';
 import { buildUrl, request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { cursorList, cursorQuery, type CursorQuery } from './paging';
 import { isApiError } from './errors';
 import { growingSearch } from '../lib/search';
 
 const text = z.string().nullish();
 
-const pageOf = <T extends z.ZodTypeAny>(item: T) => z.object({ items: z.array(item), pagination: PageMetaSchema });
 
 /** The page and size a list sends: page 1 or more, 1 to 100 rows (the platform's cap). */
-export const pageQuery = (page: number, limit: number) => ({ page: Math.max(1, Math.floor(page)), limit: Math.min(Math.max(1, Math.floor(limit)), 100) });
 
 /** How one page of a growing list is asked for (0.2.0 step 2a-2): no cursor on page 1 (it counts), the previous page's cursor after it. */
 export interface EmailListAsk {
@@ -423,7 +421,7 @@ export const TemplateSchema = z.object({
   updatedAt: z.string(),
 });
 export type ApiTemplate = z.infer<typeof TemplateSchema>;
-const TemplatePageSchema = pageOf(TemplateSchema);
+const TemplatePageSchema = cursorList(TemplateSchema);
 export type ApiTemplatePage = z.infer<typeof TemplatePageSchema>;
 
 export interface TemplateFilters {
@@ -436,8 +434,8 @@ export interface TemplateFilters {
   q?: string;
 }
 
-export const templatePageQuery = (f: TemplateFilters, page: number, limit: number) => ({
-  ...pageQuery(page, limit),
+export const templatePageQuery = (f: TemplateFilters, page: CursorQuery) => ({
+  ...cursorQuery(page),
   category: f.category || undefined,
   audience: f.audience || undefined,
   origin: f.origin || undefined,
@@ -446,8 +444,8 @@ export const templatePageQuery = (f: TemplateFilters, page: number, limit: numbe
 });
 
 /** GET /email/templates: one page, by key. */
-export const listTemplates = (f: TemplateFilters, page: number, limit: number, signal?: AbortSignal) =>
-  request(ENDPOINTS.email.templates, { query: templatePageQuery(f, page, limit), signal, schema: TemplatePageSchema });
+export const listTemplates = (f: TemplateFilters, page: CursorQuery, signal?: AbortSignal) =>
+  request(ENDPOINTS.email.templates, { query: templatePageQuery(f, page), signal, schema: TemplatePageSchema });
 
 /** GET /email/templates/:key. */
 export const getTemplate = (key: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.email.template, { key }), { signal, schema: TemplateSchema });
@@ -599,12 +597,12 @@ const VersionSchema = z.object({
   publishedAt: text,
 });
 export type ApiVersion = z.infer<typeof VersionSchema>;
-const VersionPageSchema = pageOf(VersionSchema);
+const VersionPageSchema = cursorList(VersionSchema);
 export type ApiVersionPage = z.infer<typeof VersionPageSchema>;
 
 /** GET /email/templates/:key/versions: the published versions, newest first. */
-export const listVersions = (key: string, page: number, limit: number, signal?: AbortSignal) =>
-  request(pathOf(ENDPOINTS.email.templateVersions, { key }), { query: pageQuery(page, limit), signal, schema: VersionPageSchema });
+export const listVersions = (key: string, page: CursorQuery, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.email.templateVersions, { key }), { query: cursorQuery(page), signal, schema: VersionPageSchema });
 
 const VersionDetailSchema = VersionSchema.extend({ content: ContentSchema, warnings: z.array(IssueSchema) });
 export type ApiVersionDetail = z.infer<typeof VersionDetailSchema>;
@@ -657,12 +655,12 @@ export const LayoutSchema = z.object({
   updatedAt: z.string(),
 });
 export type ApiLayout = z.infer<typeof LayoutSchema>;
-const LayoutPageSchema = pageOf(LayoutSchema);
+const LayoutPageSchema = cursorList(LayoutSchema);
 export type ApiLayoutPage = z.infer<typeof LayoutPageSchema>;
 
 /** GET /email/layouts: one page, by key; `status` narrows it. */
-export const listLayouts = (status: RecordStatus | undefined, page: number, limit: number, signal?: AbortSignal) =>
-  request(ENDPOINTS.email.layouts, { query: { ...pageQuery(page, limit), status }, signal, schema: LayoutPageSchema });
+export const listLayouts = (status: RecordStatus | undefined, page: CursorQuery, signal?: AbortSignal) =>
+  request(ENDPOINTS.email.layouts, { query: { ...cursorQuery(page), status }, signal, schema: LayoutPageSchema });
 
 /** GET /email/layouts/:key. */
 export const getLayout = (key: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.email.layout, { key }), { signal, schema: LayoutSchema });
@@ -807,13 +805,13 @@ const NoticeSchema = z.object({
   completedAt: text,
 });
 export type ApiNotice = z.infer<typeof NoticeSchema>;
-const NoticePageSchema = pageOf(NoticeSchema);
+const NoticePageSchema = cursorList(NoticeSchema);
 export type ApiNoticePage = z.infer<typeof NoticePageSchema>;
 
 /** GET /notices: one page, newest first. */
 // `sent`: business days the notice was made (createdAt, its one sort), both included
-export const listNotices = (page: number, limit: number, signal?: AbortSignal, sent: { from?: string; to?: string } = {}) =>
-  request(ENDPOINTS.email.notices, { query: { ...pageQuery(page, limit), sortBy: 'createdAt', sortOrder: 'desc', from: sent.from || undefined, to: sent.to || undefined }, signal, schema: NoticePageSchema });
+export const listNotices = (page: CursorQuery, signal?: AbortSignal, sent: { from?: string; to?: string } = {}) =>
+  request(ENDPOINTS.email.notices, { query: { ...cursorQuery(page), sortBy: 'createdAt', sortOrder: 'desc', from: sent.from || undefined, to: sent.to || undefined }, signal, schema: NoticePageSchema });
 
 export type NoticeAudienceBody = { kind: 'ALL' } | { kind: 'TYPES'; types: string[] } | { kind: 'CUSTOMERS'; customerIds: string[] } | { kind: 'GROUP'; groupId: string };
 export interface NoticeBody {

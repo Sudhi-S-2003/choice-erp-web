@@ -19,7 +19,7 @@ import { pctWords, RATE_CHANGE_KIND_LABEL, RATE_CHANGE_KINDS, rateChangeFiltersO
 import { useActor } from '../../hooks/useActor';
 import { useAction, useCustomerSearch, useItemSearch } from '../../hooks/useApi';
 import { useRateChangeActions } from '../../hooks/useAdminActions';
-import { keysetBar, useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useRateChangePage, useRateChangesUnseen } from '../../hooks/useSupervisorPages';
 import { countOf, LIST_COUNT_CAP, listCount } from '../../lib/format';
 import { formatRate } from '../../lib/rate';
@@ -46,7 +46,6 @@ export default function RateChanges() {
   const setFilter = useCallback((key: RateChangeFilterKey, value: string | null) => setParams((p) => withRateChangeFilter(p, key, value), { replace: true }), [setParams]);
   const clearFilters = useCallback(() => setParams({}, { replace: true }), [setParams]);
   const [today] = useState(() => businessToday());
-  const bar = keysetBar(pages.page, pages.pageSize, rows.length, data?.nextCursor);
 
   // The item and customer filters search the server as you type (one page of matches), never a whole directory
   const [itemText, setItemText] = useState('');
@@ -164,7 +163,7 @@ export default function RateChanges() {
               </div>
             )}
             <RateChangeRows rows={rows} levelName={levelName} mayAck={mayAck} markingId={mark.isPending && mark.variables && 'ids' in mark.variables && mark.variables.ids.length === 1 ? mark.variables.ids[0] : null} onMark={(r) => mark.mutate({ ids: [r.id] }, { onSuccess: () => toast.success(`${r.itemName}: marked seen.`) })} />
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={bar.total} more={bar.more} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="rate changes" loading={refreshing} />
+            <Pagination {...pages.bar(data, refreshing)} noun="rate changes" />
           </div>
         )}
       </ResultsRegion>

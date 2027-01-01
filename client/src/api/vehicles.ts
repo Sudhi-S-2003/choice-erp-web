@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { cursorList, cursorQuery, type CursorQuery } from './paging';
 
 const text = z.string().nullish();
 
@@ -46,7 +46,7 @@ const VehicleFields = {
 
 const VehicleRowSchema = z.object({ ...VehicleFields, yardName: text, nextPaperDue: PaperInForceSchema.nullish() });
 export type VehicleRow = z.infer<typeof VehicleRowSchema>;
-const VehiclePageSchema = z.object({ items: z.array(VehicleRowSchema), pagination: PageMetaSchema });
+const VehiclePageSchema = cursorList(VehicleRowSchema);
 
 const VehicleDetailSchema = z.object({
   ...VehicleFields,
@@ -95,19 +95,19 @@ const MaintenanceSchema = z.object({
   cancelReason: text,
 });
 export type MaintenanceStay = z.infer<typeof MaintenanceSchema>;
-const MaintenancePageSchema = z.object({ items: z.array(MaintenanceSchema), pagination: PageMetaSchema });
+const MaintenancePageSchema = cursorList(MaintenanceSchema);
 
 const ExpiringSchema = z.object({ id: z.string(), vehicleId: z.string(), regNumber: z.string(), model: z.string(), kind: z.enum(PAPER_KINDS), number: z.string(), validUntil: z.string(), expired: z.boolean() });
 export type ExpiringPaper = z.infer<typeof ExpiringSchema>;
-const ExpiringPageSchema = z.object({ items: z.array(ExpiringSchema), pagination: PageMetaSchema });
+const ExpiringPageSchema = cursorList(ExpiringSchema);
 
 export type VehicleActiveFilter = 'true' | 'false' | 'all';
 
 /** GET /fleet/vehicles: one page, searched on registration and model, in service by default. */
-export const listVehicles = (q: { page: number; limit: number; search?: string; active?: VehicleActiveFilter; status?: string }, signal?: AbortSignal) =>
+export const listVehicles = (q: CursorQuery & { search?: string; active?: VehicleActiveFilter; status?: string }, signal?: AbortSignal) =>
   request(ENDPOINTS.fleet.vehicles, {
-    // `active` is left out for the default (in service), which the service assumes: an older service refuses the field
-    query: { page: q.page, limit: q.limit, search: q.search?.trim() || undefined, active: q.active && q.active !== 'true' ? q.active : undefined, status: q.status || undefined, sortBy: 'regNumber', sortOrder: 'asc' },
+    // `active` is left out for the default (in service), which the service assumes
+    query: { ...cursorQuery(q), search: q.search?.trim() || undefined, active: q.active && q.active !== 'true' ? q.active : undefined, status: q.status || undefined, sortBy: 'regNumber', sortOrder: 'asc' },
     signal,
     schema: VehiclePageSchema,
   });
@@ -146,8 +146,8 @@ export const correctMaintenance = (id: string, stayId: string, body: CorrectStay
 export const cancelMaintenance = (id: string, stayId: string, reason: string) =>
   request(pathOf(ENDPOINTS.fleet.vehicleMaintenanceCancel, { id, stayId }), { body: { reason: reason.trim() }, schema: VehicleDetailSchema });
 // `from`, `to`: business days the stay began (startedAt), both included
-export const listMaintenance = (id: string, q: { page: number; limit: number; from?: string; to?: string }, signal?: AbortSignal) =>
-  request(pathOf(ENDPOINTS.fleet.vehicleMaintenance, { id }), { query: { ...q, from: q.from || undefined, to: q.to || undefined }, signal, schema: MaintenancePageSchema });
+export const listMaintenance = (id: string, q: CursorQuery & { from?: string; to?: string }, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.fleet.vehicleMaintenance, { id }), { query: { ...cursorQuery(q), from: q.from || undefined, to: q.to || undefined }, signal, schema: MaintenancePageSchema });
 
 export const listVehiclePapers = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.fleet.vehicleDocuments, { id }), { signal, schema: PapersSchema });
 export interface PaperBody {
@@ -163,8 +163,8 @@ export const removeVehiclePaper = (id: string, documentId: string, reason: strin
   request(pathOf(ENDPOINTS.fleet.vehicleDocumentRemove, { id, documentId }), { body: { reason: reason.trim() }, schema: PapersSchema });
 
 /** GET /fleet/documents/expiring: papers in force of vehicles in service running out within `withinDays`, run out first. */
-export const listExpiringPapers = (q: { page: number; limit: number; withinDays?: number }, signal?: AbortSignal) =>
-  request(ENDPOINTS.fleet.expiringDocuments, { query: { page: q.page, limit: q.limit, withinDays: q.withinDays ?? 30 }, signal, schema: ExpiringPageSchema });
+export const listExpiringPapers = (q: CursorQuery & { withinDays?: number }, signal?: AbortSignal) =>
+  request(ENDPOINTS.fleet.expiringDocuments, { query: { ...cursorQuery(q), withinDays: q.withinDays ?? 30 }, signal, schema: ExpiringPageSchema });
 
 /**
  * "kl 01 ab 1234" to "KL-01-AB-1234": the one written form the service stores (normaliseRegNumber in
@@ -233,7 +233,7 @@ const HistorySchema = z.object({
   at: z.string(),
 });
 export type VehicleHistoryEntry = z.infer<typeof HistorySchema>;
-const HistoryPageSchema = z.object({ items: z.array(HistorySchema), pagination: PageMetaSchema });
+const HistoryPageSchema = cursorList(HistorySchema);
 
 export interface VehicleHistoryFilters {
   eventType?: VehicleEvent | '';
@@ -242,9 +242,9 @@ export interface VehicleHistoryFilters {
 }
 
 /** GET /fleet/vehicles/:id/history: one page, newest first. */
-export const listVehicleHistory = (id: string, f: VehicleHistoryFilters, q: { page: number; limit: number }, signal?: AbortSignal) =>
+export const listVehicleHistory = (id: string, f: VehicleHistoryFilters, q: CursorQuery, signal?: AbortSignal) =>
   request(pathOf(ENDPOINTS.screens010.vehicleHistory, { id }), {
-    query: { page: q.page, limit: Math.min(Math.max(1, q.limit), 100), eventType: f.eventType || undefined, from: f.from || undefined, to: f.to || undefined, sortOrder: 'desc' },
+    query: { ...cursorQuery(q), eventType: f.eventType || undefined, from: f.from || undefined, to: f.to || undefined, sortOrder: 'desc' },
     signal,
     schema: HistoryPageSchema,
   });

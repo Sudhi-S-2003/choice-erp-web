@@ -7,7 +7,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS } from './endpoints';
-import { PaginationSchema } from './staff';
+import { CursorMetaSchema } from './paging';
 
 const text = z.string().nullish();
 
@@ -20,6 +20,7 @@ export const STAFF_AUDIT_ACTION_LABEL = {
   ROLE_REACTIVATED: 'Role back in use',
   ROLES_CHANGED: 'Roles given or taken',
   COMPANIES_CHANGED: 'Books given or taken',
+  GODOWNS_CHANGED: 'Godowns given or taken',
   STAFF_CREATED: 'Staff account created',
   STAFF_UPDATED: 'Staff details changed',
   STAFF_DISABLED: 'Account disabled',
@@ -79,9 +80,7 @@ export type ApiStaffAuditRow = z.infer<typeof RowSchema>;
 /** Page 1 counts (capped at 1,000); a page read by cursor does not (`totalItems: null`, 0.2.0 step 2a-2). */
 const PageSchema = z.object({
   items: z.array(RowSchema),
-  // Page 1: auth-staff-service's own meta (`page`, not the other services' `currentPage`: 13 Dec 2026, the screen refused
-  // every page 1 on staging with "pagination: Invalid input"); a later page: the limit and no total
-  pagination: z.union([PaginationSchema, z.object({ limit: z.number(), totalItems: z.null(), totalCapped: z.boolean().optional() })]),
+  pagination: CursorMetaSchema,
   nextCursor: z.string().nullish(),
 });
 

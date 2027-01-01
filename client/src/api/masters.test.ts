@@ -11,6 +11,7 @@ const ok = (data: unknown) =>
 const page = (items: unknown[], currentPage: number, hasNextPage: boolean) => ({
   items,
   pagination: { totalItems: 3, totalPages: 2, currentPage, limit: 100, hasNextPage, hasPrevPage: currentPage > 1 },
+  nextCursor: hasNextPage ? `c${currentPage + 1}` : null,
 });
 
 const customer = (id: string, extra: Partial<LiveCustomer> = {}): LiveCustomer => ({
@@ -299,7 +300,7 @@ describe('the views the desk screens read', () => {
         { ...series('CR', 'CR', 'Retail invoices'), editable: false, numberedBy: 'TALLY', tallyVoucherType: 'Retail Sales', lastInTally: 'CR-00412/26-27', lastInTallyDate: '2026-12-07' },
         { ...series('CN', 'CTL/CN', 'Credit notes'), editable: false, numberedBy: 'UNKNOWN', tallyVoucherType: null, lastInTally: null, lastInTallyDate: null },
         { ...series('DC', 'DC', 'Delivery challans'), editable: true, numberedBy: 'ERP' },
-        // An older service says nothing: settable, as before
+        // Not said: settable
         { ...series('PO', 'PO', 'Purchase orders'), editable: undefined },
       ],
     });

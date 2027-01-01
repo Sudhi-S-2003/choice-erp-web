@@ -74,7 +74,7 @@ export interface OrderLookups {
 }
 
 const userStub = (id: string | null | undefined, lookups: OrderLookups, fullName?: string): User | null =>
-  id ? (lookups.users?.get(id) ?? { id, username: id, fullName: fullName ?? systemActor(id) ?? id, roles: [] as UserRole[], phone: '' }) : null;
+  id ? (lookups.users?.get(id) ?? { id, username: id, fullName: fullName ?? systemActor(id) ?? 'A staff member', roles: [] as UserRole[], phone: '' }) : null;
 
 /**
  * 0.2.0 C2: the customer a receipt or credit note prints: what the document froze when it was made (the service keeps it),
@@ -368,7 +368,6 @@ export function summaryToOrderView(s: ApiOrderSummary, lookups: OrderLookups = {
     ...s,
     customerGstin: null,
     sisterCompany: null,
-    // The 19 Nov 2026 update rows say who checked and who delivered (with names); an older service's rows do not
     inventoryCheckerId: s.inventoryCheckerId ?? null,
     priceLevel: 'INSTITUTIONAL',
     tripStopPriority: null,
@@ -668,15 +667,14 @@ export function toCounterDay(d: ApiCounterDay, lookups: OrderLookups = {}): Coun
 
 /**
  * GET /counter/my-cash: drivers' cash this person collects (closed trips, then trips on the road) and holds for billing,
- * and their own trips as the driver with each one's handover state. The 19 Nov 2026 update never sends a null
- * trip; an older service may (a trip the logistics view no longer finds), so a null is still left out here.
+ * and their own trips as the driver with each one's handover state.
  */
 export const toMyCash = (c: ApiMyCash, lookups: OrderLookups = {}): MyCash => ({
-  toReceive: c.toReceive.filter((t): t is ApiTrip => !!t).map((t) => toCounterTrip(t)),
-  onRoad: c.onRoad.filter((t): t is ApiTrip => !!t).map((t) => toCounterTrip(t)),
+  toReceive: c.toReceive.map((t) => toCounterTrip(t)),
+  onRoad: c.onRoad.map((t) => toCounterTrip(t)),
   holding: c.holding.map((h) => toHandoverWithTrip(h, lookups)),
-  unhandedAmount: c.unhandedAmount ?? null,
-  driverTrips: c.driverTrips ? c.driverTrips.map(toDriverTripCash) : null,
+  unhandedAmount: c.unhandedAmount,
+  driverTrips: c.driverTrips.map(toDriverTripCash),
 });
 
 /** One of the caller's own trips as the driver, as the run sheet's handover card reads it. */

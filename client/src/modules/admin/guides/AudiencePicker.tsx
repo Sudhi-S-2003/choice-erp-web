@@ -103,8 +103,8 @@ export function PeoplePicker({ id, chosen, onAdd, disabled, label = 'Add a perso
 /** Active staff groups searched on auth (one page of 50 matches); choosing one adds a chip. */
 function GroupPicker({ id, chosen, onAdd, disabled }: { id: string; chosen: ReadonlySet<string>; onAdd: (g: AudienceGroup) => void; disabled?: boolean }) {
   const [text, setText] = useState('');
-  const page = useStaffGroupList({ q: text, status: 'ACTIVE' }, 50, !disabled);
-  const items = page.data?.pages[0]?.items;
+  const page = useStaffGroupList({ q: text, status: 'ACTIVE' }, { limit: 50 }, !disabled);
+  const items = page.data?.rows;
   const options = useMemo<SelectOption[]>(() => (items ?? []).filter((g) => !chosen.has(g.id)).map((g) => ({ value: g.id, label: g.name, hint: countOf(g.memberCount, 'member', 'members') })), [items, chosen]);
   const pick = (v: string) => {
     const g = items?.find((x) => x.id === v);
@@ -121,7 +121,7 @@ function GroupPicker({ id, chosen, onAdd, disabled }: { id: string; chosen: Read
       search
       placeholder="Add a staff group"
       searchPlaceholder="Group name"
-      more={page.hasNextPage ? 'More groups match: type to narrow' : undefined}
+      more={page.data?.nextCursor ? 'More groups match: type to narrow' : undefined}
       disabled={disabled}
     />
   );

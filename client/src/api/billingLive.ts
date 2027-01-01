@@ -241,7 +241,7 @@ export {
   updateEwayVehicle,
 } from './compliance';
 // Stage 8: one page of each register (server-side paging)
-export { listOrders, listOrdersFor } from './orders';
+export { listOrders } from './orders';
 export { listOfficeCashEntries } from './receivables';
 export { listBillPage, listGrnPage, listPaymentPage, listPoPage } from './procurement';
 // Review 19 Nov 2026: the purchase desk's server pages and searches (suppliers, a supplier's ledger, bills, incoming, reorder)
@@ -260,12 +260,12 @@ export { listCountPage, listSchedulePage, updateSchedule } from './approvals';
 // Review 19 Nov 2026: billing's customers and dues paged on the server, with the book's summary (hooks/usePagedLists.ts)
 export { listReceivablesPage } from './receivables';
 // The 19 Nov 2026 update: receivables filters and summaries, one receipt by id, the ledger newest first
-export { findReceipt, listCreditNotePage, listReceivablesPageFor, readLedgerPeriod } from './receivables';
+export { findReceipt, listCreditNotePage, readLedgerPeriod } from './receivables';
 // 0.2.0 step 2a-2 (A8): the invoice a credit note goes against, with its lines (the list rows carry lineCount only)
 export { getCreditableInvoice } from './receivables';
 // Review 19 Nov 2026: the godown, driver and scan desks' reads (alerts and product requests by page, the stock by page,
 // the driver's cash still held)
-export { getAlertsPage, getAlertsPageCompat } from './inventory';
+export { getAlertsPage } from './inventory';
 // The 19 Nov 2026 update: the godown's picked orders not yet released (P5)
 export { listPicked } from './inventory';
 

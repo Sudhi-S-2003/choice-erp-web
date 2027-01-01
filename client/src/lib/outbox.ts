@@ -27,6 +27,8 @@ export interface OutboxItem {
   /** A1: the company whose book the change belongs to; it replays only into that book. `mode` is 'live' on every item
    *  queued now (kept: items already stored carry it). */
   company?: string | null;
+  /** The godown it was made in: the replay names it, whichever is open by then (0.5.0). */
+  godown?: string;
   mode?: string | null;
   /** Set on every item queued now; the replay skips an item without it (left in the browser by an older version). */
   live?: boolean;
@@ -37,7 +39,7 @@ export interface OutboxItem {
   attempts: number;
 }
 
-export type NewOutboxItem = Pick<OutboxItem, 'op' | 'args' | 'label' | 'refs' | 'role'> & { device?: string | null; user?: string | null; company?: string | null; mode?: string | null; live?: boolean };
+export type NewOutboxItem = Pick<OutboxItem, 'op' | 'args' | 'label' | 'refs' | 'role'> & { device?: string | null; user?: string | null; company?: string | null; godown?: string; mode?: string | null; live?: boolean };
 
 export interface KeyValueStore {
   getItem(key: string): string | null;

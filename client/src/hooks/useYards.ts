@@ -3,11 +3,10 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type { YardBody, YardListQuery, ApiYardMaster } from '../api/yards';
-import { totalOf } from '../api/paging';
 import type { YardMasterRow } from '../domain/yards';
 import { invalidateLive } from './liveCache';
 import { useSourced } from './useApi';
-import type { PageOf } from './usePagedLists';
+import { cursorPageOf, type CursorPageOf } from './useServerList';
 
 const loadYards = () => import('../api/yards');
 type YardPage = Awaited<ReturnType<Awaited<ReturnType<typeof loadYards>>['listYardPage']>>;
@@ -15,21 +14,21 @@ const toRow = (y: ApiYardMaster): YardMasterRow => ({ id: y.id, name: y.name, ki
 
 /** GET /fleet/yards: one page of the yards and bays the filters select, by name. */
 export const useYardPage = (q: YardListQuery) =>
-  useSourced<PageOf<YardMasterRow>, YardPage>({
+  useSourced<CursorPageOf<YardMasterRow>, YardPage>({
     route: 'GET /fleet/yards',
-    key: ['yards-page', q.kind ?? '', q.active ?? 'true', q.search ?? '', q.page, q.limit],
+    key: ['yards-page', q.kind ?? '', q.active ?? 'true', q.search ?? '', q.cursor ?? '', q.limit],
     live: async (_b, signal) => (await loadYards()).listYardPage(q, signal),
-    adapt: (r) => ({ rows: r.items.map(toRow), ...totalOf(r.pagination) }),
+    adapt: (r) => cursorPageOf(r, toRow),
     keepPrevious: true,
   });
 
 /** The staging bays in use matching `text` (the first 50), for the trip form. */
 export const useStagingBays = (text: string, enabled = true) =>
-  useSourced<PageOf<YardMasterRow>, YardPage>({
+  useSourced<CursorPageOf<YardMasterRow>, YardPage>({
     route: 'GET /fleet/yards',
     key: ['staging-bays', text.trim()],
-    live: async (_b, signal) => (await loadYards()).listYardPage({ kind: 'STAGING_BAY', search: text, page: 1, limit: 50 }, signal),
-    adapt: (r) => ({ rows: r.items.map(toRow), ...totalOf(r.pagination) }),
+    live: async (_b, signal) => (await loadYards()).listYardPage({ kind: 'STAGING_BAY', search: text, limit: 50 }, signal),
+    adapt: (r) => cursorPageOf(r, toRow),
     enabled,
     keepPrevious: true,
   });

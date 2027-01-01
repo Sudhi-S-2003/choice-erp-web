@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from '../store/toast';
 import type { LiveItem } from '../api/masters';
-import type { ApiBillPage, ApiIncomingPage, BillDates, BillSort, ApiReorderRow, ApiSupplier, ApiSupplierLedgerPage, BillFilter, IncomingStageFilter, SupplierFilter } from '../api/procurement';
+import type { ApiBillPage, ApiIncomingPage, ApiReorderRow, ApiSupplier, ApiSupplierLedgerPage, BillDates, BillFilter, BillSort, IncomingStageFilter, listSupplierPage, SupplierFilter } from '../api/procurement';
 import { toBillView, toIncomingView, toReorderSuggestion, toSupplierLedger, toSupplierView, type IncomingView } from '../api/procurementViews';
 import { toReceiptView } from '../api/billingViews';
 import type { ApiReceiptListItem } from '../api/receivables';
@@ -17,9 +17,8 @@ import type { ReorderList } from '../domain/answers';
 import type { BillView, SupplierLedger, SupplierLedgerEntry, SupplierView } from '../domain/payables';
 import type { ReceiptView } from '../domain/views';
 import { useItemSearch, useSourced } from './useApi';
-import type { PageOf } from './usePagedLists';
 import { cursorPageOf, type CursorPageOf, type ServerListQuery } from './useServerList';
-import { totalOf } from '../api/paging';
+import { totalOf, type CursorQuery } from '../api/paging';
 
 const searchKey = (s: string | undefined) => s?.trim().slice(0, 100) ?? '';
 /** The Tally status and the bill and due date ranges in a query key. */
@@ -29,15 +28,14 @@ const datesKey = (d: BillDates) => `${d.tally ?? ''}|${d.from ?? ''}~${d.to ?? '
 
 /**
  * GET /purchase/suppliers: one page by code, `search` on name and code (contains) and GSTIN (exact), and a payables filter
- * on the server (the 19 Nov 2026 update: overdue, something payable, inter-state). `unsupported` when an older service refuses the
- * filter: the screen says so instead of showing an empty list.
+ * on the server (the 19 Nov 2026 update: overdue, something payable, inter-state).
  */
-export const useSupplierPage = (q: { page: number; limit: number; search?: string; filter?: SupplierFilter | null; includeInactive?: boolean; enabled?: boolean }) =>
-  useSourced<PageOf<SupplierView> & { unsupported: boolean }, { items: ApiSupplier[]; total: number; capped?: boolean; unsupported: boolean }>({
+export const useSupplierPage = (q: CursorQuery & { search?: string; filter?: SupplierFilter | null; includeInactive?: boolean; enabled?: boolean }) =>
+  useSourced<CursorPageOf<SupplierView>, Awaited<ReturnType<typeof listSupplierPage>>>({
     route: 'GET /purchase/suppliers',
-    key: ['suppliers-page', q.filter ?? 'all', !!q.includeInactive, searchKey(q.search), q.page, q.limit],
-    live: (b, signal) => b.listSupplierPageFor({ page: q.page, limit: q.limit, search: q.search, filter: q.filter ?? null, includeInactive: q.includeInactive }, signal),
-    adapt: (r) => ({ rows: r.items.map(toSupplierView), total: r.total, capped: r.capped, unsupported: r.unsupported }),
+    key: ['suppliers-page', q.filter ?? 'all', !!q.includeInactive, searchKey(q.search), q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listSupplierPageFor({ cursor: q.cursor, limit: q.limit, search: q.search, filter: q.filter ?? null, includeInactive: q.includeInactive }, signal),
+    adapt: (r) => cursorPageOf(r, toSupplierView),
     enabled: q.enabled ?? true,
     keepPrevious: true,
   });
@@ -113,29 +111,25 @@ export const useSupplierLedgerSummary = (id: string | null | undefined) =>
 /**
  * GET /payables/bills: one page of a filter (api/procurement.ts billFilterQuery: To pay and Overdue are the service's
  * `toPay` and `dueBefore`, the 19 Nov 2026 update), newest first, `search` on bill ref, supplier bill no. and supplier.
- * `unsupported` when an older service refuses those filters: the screen says so instead of showing an empty list.
  */
 export const useBillPage = (q: ServerListQuery<BillSort> & { filter: BillFilter; today: string; search?: string; enabled?: boolean } & BillDates) =>
-  useSourced<CursorPageOf<BillView> & { unsupported: boolean }, ApiBillPage & { unsupported: boolean }>({
+  useSourced<CursorPageOf<BillView>, ApiBillPage>({
     route: 'GET /payables/bills',
     key: ['supplier-bills-page', q.filter, q.filter === 'OVERDUE' ? q.today : '', searchKey(q.search), datesKey(q), q.sortBy, q.sortOrder, q.cursor ?? '', q.limit],
     live: (b, signal) =>
       b.findBillsFor({ cursor: q.cursor, limit: q.limit, sortBy: q.sortBy, sortOrder: q.sortOrder, filter: q.filter, today: q.today, search: q.search, tally: q.tally, from: q.from, to: q.to, dueFrom: q.dueFrom, dueTo: q.dueTo }, signal),
     lookups: true,
-    adapt: (r, lookups) => ({ ...cursorPageOf(r, (x) => toBillView(x, lookups)), unsupported: r.unsupported }),
+    adapt: (r, lookups) => cursorPageOf(r, (x) => toBillView(x, lookups)),
     enabled: q.enabled ?? true,
     keepPrevious: true,
   });
 
-/** How many bills a filter and search hold (one row asked for, its `totalItems` read); null where an older service lacks the filter. */
+/** How many bills a filter and search hold (one row asked for, its `totalItems` read). */
 export const useBillCount = (filter: BillFilter, today: string, search?: string, dates: BillDates = {}) =>
-  useSourced<number | null, number | null>({
+  useSourced<number, number>({
     route: 'GET /payables/bills',
     key: ['supplier-bills-count', filter, filter === 'OVERDUE' ? today : '', searchKey(search), datesKey(dates)],
-    live: async (b, signal) => {
-      const r = await b.findBillsFor({ page: 1, limit: 1, filter, today, search, ...dates }, signal);
-      return r.unsupported ? null : totalOf(r.pagination).total;
-    },
+    live: async (b, signal) => totalOf((await b.findBillsFor({ limit: 1, filter, today, search, ...dates }, signal)).pagination).total,
     adapt: (n) => n,
     keepPrevious: true,
   });
@@ -157,7 +151,7 @@ export const useIncomingCount = (stage: IncomingStageFilter) =>
   useSourced<number | null, number | null>({
     route: 'GET /purchase/incoming',
     key: ['incoming-count', stage],
-    live: async (b, signal) => (await b.listIncomingPage({ page: 1, limit: 1, stage }, signal)).pagination.totalItems,
+    live: async (b, signal) => (await b.listIncomingPage({ limit: 1, stage }, signal)).pagination.totalItems,
     adapt: (n) => n,
   });
 

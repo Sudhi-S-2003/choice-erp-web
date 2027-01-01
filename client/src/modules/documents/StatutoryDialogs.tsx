@@ -57,6 +57,7 @@ import { toast } from '../../store/toast';
 import { useDocumentFile } from '../../components/DocumentButton';
 import { einvoiceDoc, ewayBillDoc, invoiceDoc } from '../../lib/documentRefs';
 import { splitPhoneActions, type RankedAction } from '../billing/footerActions';
+import { notNeeded } from './noPaper';
 import { TallyAlterNoteView } from '../../components/TallyRequestNote';
 import { offersEInvoiceCancel, PROVEN_IN_T0, stopTallyWords } from '../../domain/tallyRequest';
 
@@ -77,9 +78,11 @@ export const EWAY_LOOK: Record<string, StatusLook> = {
   EXPIRED: { label: 'Expired', tone: 'slate' },
   CANCELLED: { label: 'Cancelled', tone: 'slate' },
 };
-/** A bill of supply needs no IRN for its own reason (D2-52, piece 9e): its status says so, from the server's flag. */
-export const einvoiceLookOf = (row: { billOfSupply?: boolean | null }): Record<string, StatusLook> =>
-  row.billOfSupply ? { ...EINVOICE_LOOK, NOT_APPLICABLE: { label: 'Not needed (bill of supply)', tone: 'slate' } } : EINVOICE_LOOK;
+/** An e-Invoice that is not needed says its own reason, from the server's flags: no GSTIN, a bill of supply (D2-52), or from Tally. */
+export const einvoiceLookOf = (row: Parameters<typeof notNeeded>[0]): Record<string, StatusLook> => ({
+  ...EINVOICE_LOOK,
+  NOT_APPLICABLE: { label: `Not needed (${notNeeded(row).short})`, tone: 'slate' },
+});
 export const DOC_TYPE_LABEL: Record<string, string> = { INV: 'Tax invoice', CRN: 'Credit note', CHL: 'Delivery challan' };
 /**
  * A document's kind in words. An invoice is a Bill of Supply when compliance decided so (every line at 0% and no taxable

@@ -11,7 +11,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { CursorMetaSchema } from './paging';
 
 const text = z.string().nullish();
 const num = z.number().nullish();
@@ -47,7 +47,7 @@ export type ApiDiscrepancy = z.infer<typeof DiscrepancySchema>;
 // Page 1 numbered (the count); a page read by cursor has no total (0.2.0 step 2a-2)
 const DiscrepancyPageSchema = z.object({
   items: z.array(DiscrepancySchema),
-  pagination: z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null(), totalCapped: z.boolean().optional() })]),
+  pagination: CursorMetaSchema,
   nextCursor: text,
 });
 

@@ -2,7 +2,7 @@
 // infinite rows: appended in order, a repeat shown once.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { nextCursorOf, rowsOf, totalOfPages } from '../hooks/useInfiniteKeyset';
+import { nextCursorOf, rowsOf } from '../hooks/useInfiniteKeyset';
 import { autoLoads, loadedWords, LoadMore, loadMoreState } from './LoadMore';
 
 describe('loadMoreState', () => {
@@ -25,10 +25,9 @@ describe('loadMoreState', () => {
 
 describe('infinite rows', () => {
   it('appends each part in order and shows a repeated row once', () => {
-    const data = { pages: [{ items: [{ id: 'a' }, { id: 'b' }], nextCursor: 'c1', pagination: { totalItems: 1000, totalCapped: true } }, { items: [{ id: 'b' }, { id: 'c' }], nextCursor: null }], pageParams: [undefined, 'c1'] };
+    const data = { pages: [{ items: [{ id: 'a' }, { id: 'b' }], nextCursor: 'c1' }, { items: [{ id: 'b' }, { id: 'c' }], nextCursor: null }], pageParams: [undefined, 'c1'] };
     expect(rowsOf(data, (r) => r.id).map((r) => r.id)).toEqual(['a', 'b', 'c']);
     expect(nextCursorOf(data.pages[0])).toBe('c1');
     expect(nextCursorOf(data.pages[1])).toBeUndefined();
-    expect(totalOfPages(data)).toEqual({ total: 1000, capped: true });
   });
 });

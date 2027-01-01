@@ -81,7 +81,7 @@ const PreviewSchema = z.object({
 export type ApiOpeningPreview = z.infer<typeof PreviewSchema>;
 
 /** Refused rows come first, so the first 100 show what needs fixing. */
-const PREVIEW_ROWS = { page: 1, limit: 100 };
+const PREVIEW_ROWS = { limit: 100 };
 const PREVIEW: Record<Exclude<OpeningKind, 'STOCK'>, string> = {
   CUSTOMER_BILLS: ENDPOINTS.customers.openingPreview,
   SUPPLIER_BILLS: ENDPOINTS.purchase.openingPreview,

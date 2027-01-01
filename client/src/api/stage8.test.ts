@@ -3,7 +3,6 @@
 // numbers in the bar, the document number in a success message, the failure prefix) say what they should.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
-import { pageList } from '../components/Pagination';
 import { docNo } from '../hooks/useAppMutation';
 import { toast, useToasts } from '../store/toast';
 import { getActivityPage, getReportPage } from './analytics';
@@ -121,17 +120,6 @@ describe('one page of a register', () => {
   });
 });
 
-describe('the page bar', () => {
-  it('lists every page when there are few', () => {
-    expect(pageList(1, 5)).toEqual([1, 2, 3, 4, 5]);
-  });
-  it('keeps the first, the last and the pages either side, with gaps', () => {
-    expect(pageList(10, 20)).toEqual([1, 'gap', 9, 10, 11, 'gap', 20]);
-    expect(pageList(1, 20)).toEqual([1, 2, 3, 4, 'gap', 20]);
-    expect(pageList(20, 20)).toEqual([1, 'gap', 17, 18, 19, 20]);
-  });
-});
-
 describe('mutation messages', () => {
   it('finds the document number whatever the service calls it', () => {
     expect(docNo({ voucherNo: 'PCV-00012/26-27' })).toBe('PCV-00012/26-27');
@@ -153,7 +141,7 @@ describe('mutation messages', () => {
 describe('pages and counts added after Stage 8', () => {
   it('a menu badge counts bills with one row (status, page 1, limit 1)', async () => {
     answer({ items: [], pagination: meta(7, 1, 1) });
-    const r = await listBillPage({ page: 1, limit: 1, status: 'AWAITING_ACCEPTANCE' });
+    const r = await listBillPage({ limit: 1, status: 'AWAITING_ACCEPTANCE' });
     const u = urlOf();
     expect(u.pathname).toBe('/api/payables/bills');
     expect(u.searchParams.get('status')).toBe('AWAITING_ACCEPTANCE');
@@ -181,13 +169,13 @@ describe('pages and counts added after Stage 8', () => {
     expect(next).toMatchObject({ total: null, nextCursor: null });
   });
 
-  it('the GSTR-2B match pages with page and limit (at most 100)', async () => {
+  it('the GSTR-2B match pages by cursor and limit (at most 100)', async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ success: false, error: { code: 'X', message: 'stop' } }), { status: 400, headers: JSON_TYPE }));
-    await getGstr2bMatch('2026-10', undefined, { page: 2, limit: 500 }).catch(() => undefined);
+    await getGstr2bMatch('2026-10', undefined, { cursor: 'c2', limit: 500 }).catch(() => undefined);
     const u = urlOf();
     expect(u.pathname).toBe('/api/compliance/gst/gstr-2b/match');
     expect(u.searchParams.get('period')).toBe('2026-10');
-    expect(u.searchParams.get('page')).toBe('2');
+    expect(u.searchParams.get('cursor')).toBe('c2');
     expect(u.searchParams.get('limit')).toBe('100');
   });
 });

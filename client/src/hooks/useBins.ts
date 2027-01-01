@@ -3,11 +3,10 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type { ApiBin, BinBody, BinListQuery } from '../api/bins';
-import { totalOf } from '../api/paging';
 import type { BinRow } from '../domain/bins';
 import { invalidateLive } from './liveCache';
 import { useSourced } from './useApi';
-import type { PageOf } from './usePagedLists';
+import { cursorPageOf, type CursorPageOf } from './useServerList';
 
 const loadBins = () => import('../api/bins');
 type BinPage = Awaited<ReturnType<Awaited<ReturnType<typeof loadBins>>['listBins']>>;
@@ -25,11 +24,11 @@ const toRow = (b: ApiBin): BinRow => ({
 
 /** GET /inventory/godowns/:id/bins: one page of the bins the filters select, by code. */
 export const useBinPage = (godownId: string, q: BinListQuery) =>
-  useSourced<PageOf<BinRow>, BinPage>({
+  useSourced<CursorPageOf<BinRow>, BinPage>({
     route: 'GET /inventory/godowns/:id/bins',
-    key: ['godown-bins', godownId, q.zone ?? '', !!q.includeInactive, q.search ?? '', q.page, q.limit],
+    key: ['godown-bins', godownId, q.zone ?? '', !!q.includeInactive, q.search ?? '', q.cursor ?? '', q.limit],
     live: async (_b, signal) => (await loadBins()).listBins(godownId, q, signal),
-    adapt: (r) => ({ rows: r.items.map(toRow), ...totalOf(r.pagination) }),
+    adapt: (r) => cursorPageOf(r, toRow),
     keepPrevious: true,
   });
 

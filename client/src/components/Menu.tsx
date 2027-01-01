@@ -177,7 +177,7 @@ export function Menu({ label, ariaLabel, items, align = 'end', buttonClassName, 
         onKeyDown={onListKey}
         className={cx(
           // Height and edges are set when it opens (place); overscroll-contain keeps a long list from scrolling the page
-          'popover-motion fixed m-0 overflow-y-auto overscroll-contain rounded-xl border-0 bg-white p-1 text-sm text-slate-700 shadow-lift ring-1 ring-slate-900/10 focus:outline-none',
+          'popover-motion fixed m-0 overflow-y-auto overscroll-contain rounded-xl border-0 bg-white p-1 text-sm normal-case tracking-normal text-slate-700 shadow-lift ring-1 ring-slate-900/10 focus:outline-none',
           !supportsPopover && !open && 'hidden',
           !supportsPopover && 'z-[60]',
           width,

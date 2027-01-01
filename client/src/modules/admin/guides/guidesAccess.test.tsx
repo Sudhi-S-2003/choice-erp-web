@@ -9,7 +9,7 @@ import { checksFor, deskNav, NO_COUNTS } from '../../../layouts/deskNav';
 import { mayOpen, screensFor } from '../../../real/screens';
 import { SignInToRead } from '../../help/guideParts';
 import { partsOf, readingTime, sectionStyle } from '../../help/GuideReader';
-import { tagsParam, withTags } from '../../help/tagParts';
+import { tagsOf, tagsValue } from '../../help/tagParts';
 import { audienceProblem, chipsShown, reachWords } from './AudiencePicker';
 import { afterForDrop, afterForStep } from './SectionOutline';
 import { sectionProblems } from './SectionEditor';
@@ -21,8 +21,8 @@ describe('who sees the blog', () => {
   it('shows Blog to everyone signed in, and the manage pages with blog:post_manage only', () => {
     expect(screensFor(new Set()).some((s) => s.route === '/blogs')).toBe(true);
     expect(blogOf(['order:create'])?.items.map((i) => i.to)).toEqual(['/blogs']);
-    expect(blogOf(['blog:post_manage'])?.items.map((i) => i.to)).toEqual(['/blogs', '/admin/blogs', '/admin/blogs/tags', '/admin/blogs/search-misses']);
-    expect(blogOf(['*'])?.items).toHaveLength(4);
+    expect(blogOf(['blog:post_manage'])?.items.map((i) => i.to)).toEqual(['/blogs', '/admin/blogs', '/admin/blogs/tags']);
+    expect(blogOf(['*'])?.items).toHaveLength(3);
   });
 
   it('puts Blog last on every desk menu', () => {
@@ -67,8 +67,8 @@ describe('pickers and chips', () => {
   });
 
   it('keeps tags in the address, real slugs only, at most 5', () => {
-    expect(tagsParam(new URLSearchParams('tag=tally,setup&tag=Bad%20One&tag=keys'))).toEqual(['tally', 'setup', 'keys']);
-    expect(withTags(new URLSearchParams('q=x'), ['a', 'b']).toString()).toBe('q=x&tag=a%2Cb');
+    expect(tagsOf('tally,setup,Bad One,keys')).toEqual(['tally', 'setup', 'keys']);
+    expect(tagsValue(['a', 'b'])).toBe('a,b');
   });
 });
 

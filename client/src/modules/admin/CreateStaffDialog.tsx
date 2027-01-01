@@ -12,6 +12,7 @@ import { useId, useMemo, useState, type FormEvent } from 'react';
 import type { ApiError } from '../../api/errors';
 import { staffApi, type Created } from '../../api/staff';
 import { DESK_BY_NAME } from '../../auth/deskAccess';
+import { PICKS } from '../../auth/godown';
 import { useSession } from '../../auth/session';
 import { Dialog } from '../../components/Dialog';
 import { DateField } from '../../components/DateField';
@@ -21,7 +22,9 @@ import { cleanLicenceNo, LICENCE_HELP, licenceChip, licenceNoOk } from '../../do
 import { cleanEmployeeCode, EMPLOYEE_CODE_HELP, EMPLOYEE_CODE_RULE, PHONE_HELP, PHONE_HINT, readPhone, USERNAME_HELP, USERNAME_RULE } from '../../domain/staffRecord';
 import { useKeys } from '../../keyboard/useKeys';
 import { companyName } from '../../real/companies';
+import { toast } from '../../store/toast';
 import { onFormEnter } from '../auth/fields';
+import { GodownAccessFields, godownsBody, type GodownChoice } from './GodownAccessFields';
 import { RolesField, useRoleChoice } from './RolePicker';
 import { StaffListPicker } from './StaffListPicker';
 import { refreshStaff } from './staffCache';
@@ -59,12 +62,14 @@ function CreateForm({ onClose, onCreated }: Omit<Props, 'open'>) {
   const { chosen, names: roleNames, add: addRole, remove: removeRole, holds } = useRoleChoice();
   const [primary, setPrimary] = useState('');
   const [books, setBooks] = useState<string[]>(activeCompany ? [activeCompany] : []);
+  const [godowns, setGodowns] = useState<GodownChoice>({});
   const [sendInvite, setSendInvite] = useState(false);
   const [tried, setTried] = useState(false);
   const [created, setCreated] = useState<Created | null>(null);
   const fieldId = useId();
   // A driver keeps a licence on record (trip:drive by name); a helper does not
   const drives = holds(DESK_BY_NAME.drives);
+  const inGodowns = holds([PICKS]);
 
   const dirty = !!(fullName || username || email || phone || employeeCode || designationId || joinedOn || contactViaUserId || licenceNo || licenceExpiry || chosen.length);
 
@@ -85,8 +90,8 @@ function CreateForm({ onClose, onCreated }: Omit<Props, 'open'>) {
   // The answer carries the temporary password: the mutation keeps no copy once it is done with (gcTime 0, reset on close)
   const create = useMutation({
     gcTime: 0,
-    mutationFn: () =>
-      staffApi.create({
+    mutationFn: async () => {
+      const result = await staffApi.create({
         fullName: fullName.trim(),
         username: username.trim().toLowerCase(),
         email: email.trim().toLowerCase() || undefined,
@@ -102,7 +107,13 @@ function CreateForm({ onClose, onCreated }: Omit<Props, 'open'>) {
         licenceNo: drives ? cleanLicenceNo(licenceNo) || undefined : undefined,
         licenceExpiry: drives ? licenceExpiry || undefined : undefined,
         sendInvite: (sendInvite && !!email.trim()) || undefined,
-      }),
+      });
+      // The person exists now, whatever happens next: a refusal here is said, and their page has Godowns to set it again
+      const given = Object.fromEntries(books.flatMap((c) => (godowns[c]?.length ? [[c, godowns[c]]] : [])));
+      if (Object.keys(given).length)
+        await staffApi.setGodowns(result.user.id, godownsBody(given)).catch((e: Error) => toast.error(`${result.user.fullName} is added, but their godowns were not saved. ${withStaffWords(e).message}`));
+      return result;
+    },
     onSuccess: (result) => {
       // The Staff list, the roles' people counts and the desks' staff pickers all gain the person
       refreshStaff(queryClient, { roles: true });
@@ -236,6 +247,14 @@ function CreateForm({ onClose, onCreated }: Omit<Props, 'open'>) {
           </div>
           {show('books') && <p className="mt-1 text-xs text-rose-700">{show('books')}</p>}
         </fieldset>
+
+        {/* Only for a role that works on the Godown desk: anyone else needs none */}
+        {inGodowns && books.length > 0 && (
+          <div className="sm:col-span-2">
+            <span className="label">Godowns they work in</span>
+            <GodownAccessFields companies={books} value={godowns} onChange={(company, held) => setGodowns((g) => ({ ...g, [company]: held }))} />
+          </div>
+        )}
 
         {/* A driver's licence: only when a chosen role drives trips (a helper has none) */}
         {drives && (

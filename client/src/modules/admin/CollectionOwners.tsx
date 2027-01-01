@@ -20,7 +20,7 @@ import { useNamesById } from '../../hooks/useNames';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useOwnerActions, useOwnerPage, type OwnerRow } from '../../hooks/useOwners';
 import { flag, text, useListFilters } from '../../hooks/useListFilters';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { countOf, formatINR } from '../../lib/format';
 import { formatInstant } from '../../lib/time';
 import { useAdminActions } from '../../hooks/useAdminActions';
@@ -38,8 +38,10 @@ export default function CollectionOwners() {
   const search = f.values.q;
   const showAll = f.values.all;
   const settled = search.trim();
-  const pages = usePageState(`${settled}|${showAll}`);
-  const { data, error, isLoading, isFetching, refetch } = useOwnerPage({ page: pages.page, limit: pages.pageSize, search: settled, includeInactive: showAll });
+  const pages = useKeysetPages(`${settled}|${showAll}`);
+  const { data, error, isLoading, isFetching, isPlaceholderData, refetch } = useOwnerPage({ cursor: pages.cursor, limit: pages.pageSize, search: settled, includeInactive: showAll });
+  useLearnNext(pages, data, !isPlaceholderData);
+  const { total, capped } = pages.count(data);
   const actor = useActor();
   const canLink = actor.can(DESK_ACCESS.ownerStaffLink);
   const canManage = actor.can(DESK_ACCESS.ownerManage);
@@ -73,7 +75,7 @@ export default function CollectionOwners() {
       <SearchFilterBar
         search={{ value: search, onChange: (v) => f.set('q', v), placeholder: 'Name or Tally group', label: 'Search the collection owners' }}
         toggles={[{ id: 'all', label: 'Show deactivated', value: showAll, onChange: (v) => f.set('all', v) }]}
-        count={{ total: data?.total, capped: data?.capped, noun: ['owner', 'owners'], loading: isLoading }}
+        count={{ total, capped, noun: ['owner', 'owners'], loading: isLoading }}
         onClear={f.clear}
         keysName="Collection owners"
         actions={
@@ -190,7 +192,7 @@ export default function CollectionOwners() {
             </div>
           </section>
         )}
-        {data && <Pagination page={pages.page} pageSize={pages.pageSize} total={data.total} more={data.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="owners" loading={isFetching} />}
+        {data && <Pagination {...pages.bar(data, isFetching)} noun="owners" />}
       </ResultsRegion>
       <p className="mt-3 text-xs text-slate-500">An owner change moves the customer's ledger to another Tally group. The ERP records it now (audited); the next Tally sync applies it.</p>
       {editing && <OwnerDialog owner={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}

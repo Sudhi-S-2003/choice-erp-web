@@ -31,6 +31,8 @@ export interface OrderLineView extends OrderItem {
   item: Omit<StockItem, 'lastPurchaseRate'>;
   godown: Godown;
   batch: ItemBatch | null;
+  /** A pick line only: its place in the godown. */
+  binCode?: string | null;
   /** 0.1.0 (A10): the line's claim tag, with the person who tagged it. */
   claim?: ClaimTagView | null;
 }
@@ -91,8 +93,21 @@ export interface OrderView extends Omit<SalesOrder, 'items'> {
   passedUnderAllowance?: OrderAllowanceView | null;
   /** 0.1.0 (A10): the claim tag on the whole sale, with the person who tagged it (the order itself only). */
   claim?: ClaimTagView | null;
+  /** A pick card only: each godown's share of it, in the order they are walked (0.5.0). */
+  shares?: GodownShare[];
   /** Every invoice of an order invoiced godown by godown, the first first. Absent on an order with one invoice: `invoiceNo` is it. */
   invoices?: OrderInvoice[];
+}
+
+/** One godown's share of a pick: checked by its own people, whatever the other godowns have done. */
+export interface GodownShare {
+  godownId: string;
+  name: string;
+  linesToPick: number;
+  done: boolean;
+  /** Who checked it, or while it is open who holds it; null when nobody, or not known by name. */
+  person: string | null;
+  checkedAt: string | null;
 }
 
 /** Release 0.1.0 (S2): the supervisor's allowance an order passed under. */

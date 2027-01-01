@@ -3,7 +3,7 @@
 // below too. The godown never sees cost: the service leaves it off this list.
 import { Eraser, PackageCheck, Scale, Send } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Badge, Button, NumberInput, Pagination, TextArea, cx, type Tone } from '../../components/ui';
+import { Badge, Button, NumberInput, TextArea, cx, type Tone } from '../../components/ui';
 import { PageLoadingIndicator } from '../../components/LoadingStates';
 import { DESK_BY_NAME } from '../../auth/deskAccess';
 import { useServerList } from '../../hooks/useServerList';
@@ -18,7 +18,6 @@ import { DateRangeField } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { oneOf, range } from '../../hooks/useListFilters';
 import { shortGodown } from '../../lib/godown';
-import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { REASONS_FOR, STOCK_DOC_REASON_LABEL } from '../../domain/stockDocs';
 import type { ItemView } from '../../domain/views';
 import { confirmFinal } from '../../store/confirm';
@@ -30,6 +29,7 @@ import { SyncChip } from '../../components/Offline';
 import { Select } from '../../components/Select';
 import { TallyChip } from '../../components/TallyChip';
 import { ANY_IN_TALLY, TALLY_OPTIONS, TALLY_STANDINGS, type TallyStanding } from '../../components/tallyFilter';
+import { Facts, GodownPage, PageBar, WorkPane } from './GodownPage';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 import { batchLabel } from '../../domain/inventory';
 import { DocNo } from '../../components/DocNo';
@@ -129,18 +129,10 @@ export default function StockDocs() {
   };
 
   return (
-    <>
-      <MobileHeader subtitle="Godown · stock documents" title="Adjust & write off" />
-      <MobileSheet wide>
-        <div className="space-y-5">
-          {queuedDocs.map((i) => (
-            <div key={i.id} className="card flex flex-wrap items-center justify-between gap-2 p-4 text-sm">
-              <span className="min-w-0">{i.label}</span>
-              <SyncChip refKey={i.refs[0]} op="raiseStockDoc" />
-            </div>
-          ))}
-          {canRaise && (
-          <section className="card space-y-4 p-5">
+    <GodownPage title="Adjust & write off">
+      <WorkPane
+        form={canRaise ? (
+          <section className="card space-y-4 p-4 sm:p-5">
             <div className="grid grid-cols-3 gap-2">
               {(
                 [
@@ -267,14 +259,25 @@ export default function StockDocs() {
               </>
             )}
           </section>
-          )}
-
+        ) : null}
+        list={
           <section>
-            <h2 className="mb-2 px-1 text-sm font-semibold text-slate-900">
+          {queuedDocs.map((i) => (
+            <div key={i.id} className="card mb-3 flex flex-wrap items-center justify-between gap-2 p-4 text-sm">
+              <span className="min-w-0">{i.label}</span>
+              <SyncChip refKey={i.refs[0]} op="raiseStockDoc" />
+            </div>
+          ))}
+
+            <div className="card mb-3 space-y-2 p-4">
+            <h2 className="text-sm font-semibold text-slate-900">
               Latest documents{!!docsCount.total && <span className="font-normal text-slate-600"> · {countText(docsCount.total, docsCount.capped)}</span>}
             </h2>
-            <DateRangeField label="Made" placeholder="Made any day" value={made} onChange={(r) => f.set('made', r)} max={businessToday()} large className="mb-3" />
-            <Select large ariaLabel="Tally status" value={f.values.tally} onChange={(t) => f.set('tally', t as TallyStanding | '')} options={[{ value: '', label: ANY_IN_TALLY }, ...TALLY_OPTIONS]} className="mb-3" />
+            <div className="grid gap-2 sm:grid-cols-2">
+            <DateRangeField label="Made" placeholder="Made any day" value={made} onChange={(r) => f.set('made', r)} max={businessToday()} large />
+            <Select large ariaLabel="Tally status" value={f.values.tally} onChange={(t) => f.set('tally', t as TallyStanding | '')} options={[{ value: '', label: ANY_IN_TALLY }, ...TALLY_OPTIONS]} />
+            </div>
+            </div>
             {docsProblem === 'loading' ? (
               <PhoneCardsSkeleton cards={2} label="Loading stock documents…" />
             ) : docsProblem === 'offline' || docsProblem === 'failed' ? (
@@ -289,9 +292,9 @@ export default function StockDocs() {
             ) : (
               <div className="relative">
               <PageLoadingIndicator active={docsQ.isFetching && !docsQ.isLoading} />
-              <ul className="space-y-2">
+              <ul className="space-y-3">
                 {docs.map((d) => (
-                  <li key={d.id} className="card px-4 py-3 text-sm">
+                  <li key={d.id} className="card p-4 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold">
                         {d.kind === 'WRITE_OFF' ? <Eraser className="h-3.5 w-3.5" /> : d.kind === 'RELEASE' ? <PackageCheck className="h-3.5 w-3.5" /> : <Scale className="h-3.5 w-3.5" />} <DocNo no={d.docNo} origin={d.origin} tally={{ kind: 'STOCK_DOC', docId: d.id }} short />
@@ -299,22 +302,28 @@ export default function StockDocs() {
                       </span>
                       <Badge tone={STATUS_TONE[d.status]}>{d.statusLabel}</Badge>
                     </div>
-                    <div className="mt-0.5 text-slate-700">
-                      {d.lines.map((l) => `${l.itemName} ${d.kind === 'ADJUSTMENT' && l.qty > 0 ? '+' : ''}${formatQty(l.qty, l.precision)} ${l.uom}`).join(' · ')}
-                    </div>
-                    <div className="text-xs text-slate-600">
-                      {d.kindLabel} · {d.reasonLabel} · {d.sourceLabel} · {formatInstant(d.createdAt)}
-                    </div>
+                    <ul className="mt-1.5 space-y-0.5">
+                      {d.lines.map((l, n) => (
+                        <li key={n} className="flex justify-between gap-3">
+                          <span className="min-w-0 break-words font-semibold text-slate-900">{l.itemName}</span>
+                          <span className="shrink-0 font-bold tabular-nums">
+                            {d.kind === 'ADJUSTMENT' && l.qty > 0 ? '+' : ''}
+                            {formatQty(l.qty, l.precision)} {l.uom}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    <Facts className="mt-1" of={[d.kindLabel, d.reasonLabel, d.sourceLabel !== d.kindLabel && d.sourceLabel, formatInstant(d.createdAt)]} />
                     {d.decisionNote && <div className="text-xs italic text-slate-600">“{d.decisionNote}”</div>}
                   </li>
                 ))}
               </ul>
-              <Pagination {...f.bar(docsQ.data, docsQ.isFetching && !docsQ.isLoading)} noun="stock documents" />
+              <PageBar {...f.bar(docsQ.data, docsQ.isFetching && !docsQ.isLoading)} noun="stock documents" />
               </div>
             )}
           </section>
-        </div>
-      </MobileSheet>
-    </>
+        }
+      />
+    </GodownPage>
   );
 }

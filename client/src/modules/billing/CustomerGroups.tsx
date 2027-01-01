@@ -1,56 +1,55 @@
 // Customer groups (0.2.0 step 5-11, GROUPS.md section 3; "every piece of data has a home"): named sets of this book's customers
 // that a notice or a statement goes to, kept beside Customers & dues. The list and one group are read with customer:read; the
 // members and every write need customer:group_manage, statements email:notice_send (auth/deskAccess.ts).
-// /billing/customer-groups: the list (by name, part by part; search and the shown filter in the address), "New group" (Alt+C).
+// /billing/customer-groups: the list (by name, a page at a time; search and the shown filter in the address), "New group" (Alt+C).
 // /billing/customer-groups/:id: one group: rename and describe (with the version it was opened at), deactivate (asked first,
 // D2-50: it keeps its customers and reaches no one) or bring back, never deleted; "Send statements" of a finished month on an
-// active group; and its members, newest first, searched by name or code on the server, part by part with "Load more". "Add
+// active group; and its members, newest first, searched by name or code on the server, a page at a time. "Add
 // customers" picks them from the server's customer search (as chips) and sends them in calls of 100, saying who was not added
 // and why; "Add from the customer list's filters" (area, collection owner, customer type) adds every matching customer a page
 // of 100 at a time, following the server's cursor, with a running total; "Take off" the ticked ones asks first (D2-50).
 import { FileText, Filter, Power, PowerOff, UserPlus, UserX, UsersRound } from 'lucide-react';
 import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CUSTOMER_GROUP_LIMITS, CUSTOMER_TYPES, customerGroupRefusal, filtersBody, notAddedWords, type ApiCustomerGroup, type ApiCustomerGroupMember, type CustomerAddResult, type FromFiltersTotal, type GroupCustomerType } from '../../api/customerGroups';
 import { emailRefusal, noticeGroupRefusal, type ApiStatementRun } from '../../api/email';
 import { isApiError } from '../../api/errors';
 import { DESK_ACCESS } from '../../auth/deskAccess';
-import { LoadMore } from '../../components/LoadMore';
 import { LoadFailed } from '../../components/messages';
+import { Pagination } from '../../components/Pagination';
 import { moreMatches, SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { Badge, Button, Dialog, EmptyState, ErrorBox, MonthField, Notice, PageHeader, PageLoadingIndicator, ResultsRegion, Select, SkeletonForm, SkeletonTable, Table, TableScroll, TBody, TD, TextArea, TH, THead, TR } from '../../components/ui';
-import { tableSpacer, VirtualList, type RowMeasure } from '../../components/VirtualList';
-import { oneOf, withParam } from '../../domain/listParams';
 import { UNASSIGNED } from '../../domain/owners';
 import { useActor } from '../../hooks/useActor';
 import { useCustomerSearch } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useCustomerGroup, useCustomerGroupActions, useCustomerGroupList, useCustomerGroupMembers } from '../../hooks/useCustomerGroups';
 import { useEmailActions } from '../../hooks/useEmailActions';
-import { sameMeasure, totalOfPages, useRows } from '../../hooks/useInfiniteKeyset';
+import { oneOf, text } from '../../hooks/useListFilters';
 import { useOwnerSearch } from '../../hooks/useOwners';
+import { useLeaveEmptyPage, useServerList } from '../../hooks/useServerList';
 import { useKeys } from '../../keyboard/useKeys';
 import { countOf, countText } from '../../lib/format';
 import { newRequestId } from '../../lib/requestId';
 import { useScrollRestore } from '../../lib/scrollRestore';
-import { useSettledText } from '../../lib/settle';
 import { addMonths, businessToday, formatInstant, monthOf, monthStart } from '../../lib/time';
 import { confirmDelete, type DeleteRequest } from '../../store/confirm';
 import { toast } from '../../store/toast';
 import type { CustomerType } from '../../types';
 import { Chip, ChipList } from '../admin/guides/AudiencePicker';
-import { clearShowAndSearch, showChips } from '../admin/guides/showChips';
+import { showChips } from '../admin/guides/showChips';
 import { CUSTOMER_TYPE_LABEL } from './Customers';
 
 const LIST_PATH = '/billing/customer-groups';
 export const customerGroupPath = (id: string) => `${LIST_PATH}/${encodeURIComponent(id)}`;
 const BACK = 'inline-flex min-h-[36px] items-center text-sm font-medium text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px]';
 const NO_ACCESS = <Notice tone="neutral">Your role cannot see customer groups. Ask the supervisor if you need it.</Notice>;
-const GROUP_NOUN = ['group', 'groups'] as const;
-const MEMBER_NOUN = ['customer', 'customers'] as const;
-const groupKey = (g: ApiCustomerGroup) => g.id;
+/** The groups come by name, their customers newest first: the server's order. */
+const BY_NAME = { by: 'name', order: 'asc' } as const;
+const NEWEST = { by: 'addedAt', order: 'desc' } as const;
 const memberKey = (m: ApiCustomerGroupMember) => m.customerId;
+const NO_MEMBERS: ApiCustomerGroupMember[] = [];
 const membersWords = (g: Pick<ApiCustomerGroup, 'memberCount'>) => countOf(g.memberCount, 'customer', 'customers');
 /** A refusal in words: the service's own for the codes of these routes, else the app's usual message. */
 const refusalOf = (e: unknown) => customerGroupRefusal(e) ?? (e as Error);
@@ -61,22 +60,18 @@ export default function CustomerGroups() {
   const canView = actor.can(DESK_ACCESS.customerGroupsView);
   const canManage = actor.can(DESK_ACCESS.customerGroupsManage);
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
-  const typed = params.get('q') ?? '';
-  const q = useSettledText(typed.trim(), 300);
-  const shown = oneOf(params, 'show', ['inactive', 'all'] as const) || 'active';
+  const list = useServerList({ filters: { q: text(), show: oneOf(['inactive', 'all'] as const) }, sorts: ['name'], sort: BY_NAME });
+  const { set } = list;
+  const { q, show } = list.values;
+  const shown = show || 'active';
   const filters = useMemo(() => ({ q, status: shown === 'all' ? ('ALL' as const) : shown === 'inactive' ? ('INACTIVE' as const) : ('ACTIVE' as const) }), [q, shown]);
-  const list = useCustomerGroupList(filters, 50, canView);
-  const rows = useRows(list.data, groupKey);
-  const total = totalOfPages(list.data);
-  const box = useRef<HTMLDivElement>(null);
-  const body = useRef<HTMLTableSectionElement>(null);
-  useScrollRestore(!!list.data);
+  const page = useCustomerGroupList(filters, list.query, canView);
+  const rows = page.data?.rows ?? [];
+  useScrollRestore(!!page.data);
+  useLeaveEmptyPage(!!page.data && !page.isPlaceholderData && rows.length === 0, list.page, list.back);
   const [creating, setCreating] = useState(false);
-  const set = useCallback((key: string, value: string) => setParams((p) => withParam(p, key, value), { replace: true }), [setParams]);
-  const searchBox = useMemo(() => ({ value: typed, onChange: (v: string) => set('q', v), placeholder: 'Group name…', label: 'Search the customer groups' }), [typed, set]);
+  const searchBox = useMemo(() => ({ value: q, onChange: (v: string) => set('q', v), placeholder: 'Group name…', label: 'Search the customer groups' }), [q, set]);
   const chips = useMemo(() => showChips(shown, (v) => set('show', v)), [shown, set]);
-  const clear = useCallback(() => setParams(clearShowAndSearch, { replace: true }), [setParams]);
   useKeys('Customer groups', [{ id: 'create', run: () => setCreating(true) }], canManage);
   const open = useCallback((id: string) => navigate(customerGroupPath(id)), [navigate]);
   if (!canView) return <div className="space-y-4"><PageHeader eyebrow="Collections" title="Customer groups" />{NO_ACCESS}</div>;
@@ -94,32 +89,32 @@ export default function CustomerGroups() {
           )
         }
       />
-      <SearchFilterBar search={searchBox} chips={chips} onClear={clear} keysName="Customer groups" />
+      <SearchFilterBar search={searchBox} chips={chips} onClear={list.clear} keysName="Customer groups" />
       <ResultsRegion>
-        {list.error && !list.data ? (
-          <LoadFailed error={list.error} onRetry={list.refetch} what="the customer groups" />
-        ) : !list.data ? (
+        {page.error && !page.data ? (
+          <LoadFailed error={page.error} onRetry={page.refetch} what="the customer groups" />
+        ) : !page.data ? (
           <SkeletonTable columns={3} rows={6} widths={[2, 1, 1]} label="Loading the customer groups…" />
         ) : rows.length === 0 ? (
-          <EmptyState icon={UsersRound} title={typed || shown !== 'active' ? 'No group matches' : 'No customer groups yet'} description={canManage ? 'Make one with New group, then add its customers.' : 'The supervisor makes them.'} />
+          <EmptyState icon={UsersRound} title={q || shown !== 'active' ? 'No group matches' : 'No customer groups yet'} description={canManage ? 'Make one with New group, then add its customers.' : 'The supervisor makes them.'} />
         ) : (
           <div className="relative">
-            <PageLoadingIndicator active={list.isFetching && !list.isFetchingNextPage && !list.isLoading} />
-            <TableScroll label="Customer groups" stickyFirst floatingHeader className="card" scrollRef={box}>
+            <PageLoadingIndicator active={page.isFetching && !page.isLoading} />
+            <TableScroll label="Customer groups" stickyFirst floatingHeader className="card">
               <Table className="min-w-[640px]">
                 <THead>
                   <TH>Group</TH>
                   <TH width="10rem">Customers</TH>
                   <TH width="8rem">Status</TH>
                 </THead>
-                <TBody ref={body}>
-                  <VirtualList rows={rows} scrollRef={box} estimate={60} getKey={groupKey} spacer={tableSpacer(3)}>
-                    {(g, measure) => <GroupRow key={g.id} group={g} onOpen={open} measure={measure} />}
-                  </VirtualList>
+                <TBody>
+                  {rows.map((g) => (
+                    <GroupRow key={g.id} group={g} onOpen={open} />
+                  ))}
                 </TBody>
               </Table>
             </TableScroll>
-            <LoadMore hasNextPage={!!list.hasNextPage} isFetchingNextPage={list.isFetchingNextPage} isFetchNextPageError={list.isFetchNextPageError} error={list.error} fetchNextPage={list.fetchNextPage} shown={rows.length} noun={GROUP_NOUN} total={total} listRef={body} />
+            <Pagination {...list.bar(page.data, page.isFetching)} noun="groups" />
           </div>
         )}
       </ResultsRegion>
@@ -129,9 +124,9 @@ export default function CustomerGroups() {
 }
 
 const GroupRow = memo(
-  function GroupRow({ group: g, onOpen, measure = {} }: { group: ApiCustomerGroup; onOpen: (id: string) => void; measure?: RowMeasure }) {
+  function GroupRow({ group: g, onOpen }: { group: ApiCustomerGroup; onOpen: (id: string) => void }) {
     return (
-      <TR {...measure} onOpen={() => onOpen(g.id)} muted={!g.active} className="align-top" aria-label={g.name}>
+      <TR onOpen={() => onOpen(g.id)} muted={!g.active} className="align-top" aria-label={g.name}>
         <TD className="min-w-[14rem]">
           <span className="break-words font-medium text-slate-900">{g.name}</span>
           {g.description && <span className="block break-words text-xs text-slate-600">{g.description}</span>}
@@ -141,7 +136,6 @@ const GroupRow = memo(
       </TR>
     );
   },
-  (a, b) => a.group === b.group && a.onOpen === b.onOpen && sameMeasure(a.measure, b.measure),
 );
 
 /** Trimmed, single spaces: as the service keeps a name. */
@@ -242,7 +236,7 @@ export function CustomerGroupPage() {
     <div className="space-y-4">
       {back}
       <GroupHeader group={group.data} reload={() => void group.refetch()} />
-      {actor.can(DESK_ACCESS.customerGroupMembers) ? <Members group={group.data} canManage={actor.can(DESK_ACCESS.customerGroupsManage)} /> : <Notice tone="neutral">Only someone who keeps customer groups sees who is in one.</Notice>}
+      {actor.can(DESK_ACCESS.customerGroupMembers) ? <Members key={group.data.id} group={group.data} canManage={actor.can(DESK_ACCESS.customerGroupsManage)} /> : <Notice tone="neutral">Only someone who keeps customer groups sees who is in one.</Notice>}
     </div>
   );
 }
@@ -326,23 +320,19 @@ export const customerMemberRemoveWords = (count: number, oneName: string | null,
 
 function Members({ group: g, canManage }: { group: ApiCustomerGroup; canManage: boolean }) {
   const actions = useCustomerGroupActions();
-  const [params, setParams] = useSearchParams();
-  const typed = params.get('q') ?? '';
-  const q = useSettledText(typed.trim(), 300);
-  const filters = useMemo(() => ({ q }), [q]);
-  const list = useCustomerGroupMembers(g.id, filters, CUSTOMER_GROUP_LIMITS.pageMax);
-  const rows = useRows(list.data, memberKey);
-  const total = totalOfPages(list.data);
-  const box = useRef<HTMLDivElement>(null);
-  const body = useRef<HTMLTableSectionElement>(null);
-  useScrollRestore(!!list.data);
+  const list = useServerList({ filters: { q: text() }, sorts: ['addedAt'], sort: NEWEST });
+  const { set } = list;
+  const { q } = list.values;
+  const page = useCustomerGroupMembers(g.id, { q }, list.query);
+  const rows = page.data?.rows ?? NO_MEMBERS;
+  const total = list.count(page.data);
+  useLeaveEmptyPage(!!page.data && !page.isPlaceholderData && rows.length === 0, list.page, list.back);
   const [adding, setAdding] = useState<'one' | 'filters' | null>(null);
   const [ticks, setSelected] = useState<ReadonlySet<string>>(new Set());
   // Only the ticked customers the list shows count (a new search hides the others, and none is taken off unseen)
   const selected = useMemo(() => new Set(rows.map(memberKey).filter((id) => ticks.has(id))), [rows, ticks]);
   const [removing, setRemoving] = useState(false);
-  const set = useCallback((key: string, value: string) => setParams((p) => withParam(p, key, value), { replace: true }), [setParams]);
-  const searchBox = useMemo(() => ({ value: typed, onChange: (v: string) => set('q', v), placeholder: 'Customer name or code…', label: 'Search the customers in the group' }), [typed, set]);
+  const searchBox = useMemo(() => ({ value: q, onChange: (v: string) => set('q', v), placeholder: 'Customer name or code…', label: 'Search the customers in the group' }), [q, set]);
   const toggle = useCallback((id: string, on: boolean) => setSelected((s) => {
     const n = new Set(s);
     if (on) n.add(id);
@@ -371,7 +361,7 @@ function Members({ group: g, canManage }: { group: ApiCustomerGroup; canManage: 
         <h2 id="members-title" className="text-title-md font-semibold text-slate-900">
           Customers in the group
         </h2>
-        {total && <span className="text-sm text-slate-600">{countText(total.total, total.capped)}</span>}
+        {total.total !== null && <span className="text-sm text-slate-600">{countText(total.total, total.capped)}</span>}
         {canManage && (
           <span className="ml-auto flex flex-wrap gap-2">
             {selected.size > 0 && (
@@ -388,18 +378,18 @@ function Members({ group: g, canManage }: { group: ApiCustomerGroup; canManage: 
           </span>
         )}
       </div>
-      <SearchFilterBar onClear={() => set('q', '')} search={searchBox} keysName="Customers in the group" />
+      <SearchFilterBar onClear={list.clear} search={searchBox} keysName="Customers in the group" />
       <ResultsRegion>
-        {list.error && !list.data ? (
-          <LoadFailed error={list.error} onRetry={list.refetch} what="the customers in the group" />
-        ) : !list.data ? (
+        {page.error && !page.data ? (
+          <LoadFailed error={page.error} onRetry={page.refetch} what="the customers in the group" />
+        ) : !page.data ? (
           <SkeletonTable columns={3} rows={6} widths={[2, 1.4, 1]} label="Loading the customers in the group…" />
         ) : rows.length === 0 ? (
-          <EmptyState icon={UsersRound} title={typed ? 'No customer matches' : 'No customers in the group yet'} description={canManage ? 'Add them one by one with Add customers, or many at once from the customer list’s filters.' : undefined} />
+          <EmptyState icon={UsersRound} title={q ? 'No customer matches' : 'No customers in the group yet'} description={canManage ? 'Add them one by one with Add customers, or many at once from the customer list’s filters.' : undefined} />
         ) : (
           <div className="relative">
-            <PageLoadingIndicator active={list.isFetching && !list.isFetchingNextPage && !list.isLoading} />
-            <TableScroll label="Customers in the group" stickyFirst floatingHeader className="card" scrollRef={box}>
+            <PageLoadingIndicator active={page.isFetching && !page.isLoading} />
+            <TableScroll label="Customers in the group" stickyFirst floatingHeader className="card">
               <Table className="min-w-[640px]">
                 <THead>
                   {canManage && (
@@ -410,14 +400,14 @@ function Members({ group: g, canManage }: { group: ApiCustomerGroup; canManage: 
                   <TH>Customer</TH>
                   <TH width="13rem">Added</TH>
                 </THead>
-                <TBody ref={body}>
-                  <VirtualList rows={rows} scrollRef={box} estimate={56} getKey={memberKey} spacer={tableSpacer(canManage ? 3 : 2)}>
-                    {(m, measure) => <MemberRow key={m.customerId} member={m} ticked={selected.has(m.customerId)} onTick={canManage ? toggle : undefined} measure={measure} />}
-                  </VirtualList>
+                <TBody>
+                  {rows.map((m) => (
+                    <MemberRow key={m.customerId} member={m} ticked={selected.has(m.customerId)} onTick={canManage ? toggle : undefined} />
+                  ))}
                 </TBody>
               </Table>
             </TableScroll>
-            <LoadMore hasNextPage={!!list.hasNextPage} isFetchingNextPage={list.isFetchingNextPage} isFetchNextPageError={list.isFetchNextPageError} error={list.error} fetchNextPage={list.fetchNextPage} shown={rows.length} noun={MEMBER_NOUN} total={total} listRef={body} />
+            <Pagination {...list.bar(page.data, page.isFetching)} noun="customers" />
           </div>
         )}
       </ResultsRegion>
@@ -428,10 +418,10 @@ function Members({ group: g, canManage }: { group: ApiCustomerGroup; canManage: 
 }
 
 const MemberRow = memo(
-  function MemberRow({ member: m, ticked, onTick, measure = {} }: { member: ApiCustomerGroupMember; ticked: boolean; onTick?: (id: string, on: boolean) => void; measure?: RowMeasure }) {
+  function MemberRow({ member: m, ticked, onTick }: { member: ApiCustomerGroupMember; ticked: boolean; onTick?: (id: string, on: boolean) => void }) {
     const line = [m.code, typeLabel(m.customerType), m.area].filter(Boolean).join(' · ');
     return (
-      <TR {...measure} hover={false} className="align-top">
+      <TR hover={false} className="align-top">
         {onTick && (
           <TD>
             <input type="checkbox" className="cursor-pointer" checked={ticked} onChange={(e) => onTick(m.customerId, e.target.checked)} aria-label={`Tick ${m.name}`} />
@@ -459,14 +449,13 @@ const MemberRow = memo(
       </TR>
     );
   },
-  (a, b) => a.member === b.member && a.ticked === b.ticked && a.onTick === b.onTick && sameMeasure(a.measure, b.measure),
 );
 
 /** What an add did, in one line: added, already in, and who was not added, by name, with the reason in words. */
 export function customerAddedWords(r: Pick<CustomerAddResult, 'added' | 'already' | 'refused'>, names: ReadonlyMap<string, string>, group: string): { tone: 'success' | 'warning'; text: string } {
   const parts = [`${countOf(r.added, 'customer')} added to ${group}.`];
   if (r.already.length) parts.push(`${r.already.length.toLocaleString('en-IN')} ${r.already.length === 1 ? 'was' : 'were'} in it already.`);
-  if (r.refused.length) parts.push(`Not added: ${r.refused.map((x) => `${names.get(x.customerId) ?? x.customerId} (${notAddedWords(x.reason)})`).join(', ')}.`);
+  if (r.refused.length) parts.push(`Not added: ${r.refused.map((x) => `${names.get(x.customerId) ?? 'a customer not found'} (${notAddedWords(x.reason)})`).join(', ')}.`);
   return { tone: r.refused.length ? 'warning' : 'success', text: parts.join(' ') };
 }
 

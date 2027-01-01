@@ -12,7 +12,7 @@ import { CUSTOMER_LEVEL } from '../../../domain/priceLevels';
 import { useAction } from '../../../hooks/useApi';
 import { useAppMutation } from '../../../hooks/useAppMutation';
 import { useCustomerPriceActions, usePriceRules } from '../../../hooks/useCustomerPrices';
-import { keysetBar, useKeysetPages, useLearnNext } from '../../../hooks/useKeysetPages';
+import { useKeysetPages, useLearnNext } from '../../../hooks/useKeysetPages';
 import { usePriceLevels } from '../../../hooks/usePriceLevels';
 import { businessToday, formatBusinessDate } from '../../../lib/time';
 import { askReason } from '../../../store/noteDialog';
@@ -29,7 +29,6 @@ export function PriceRules({ customerId, canEdit }: { customerId: string; canEdi
   const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = usePriceRules(customerId, { includeInactive: includeInactive || undefined, cursor: pages.cursor, limit: pages.pageSize });
   useLearnNext(pages, data, !isPlaceholderData);
   const rows = data?.rows ?? [];
-  const bar = keysetBar(pages.page, pages.pageSize, rows.length, data?.nextCursor);
   const [editing, setEditing] = useState<ApiPriceRule | 'new' | null>(null);
   const actions = useCustomerPriceActions();
   const status = useAction(({ r, reason }: { r: ApiPriceRule; reason: string }) => (r.active ? actions.deactivateRule(customerId, r.id, reason) : actions.reactivateRule(customerId, r.id, reason)));
@@ -117,7 +116,7 @@ export function PriceRules({ customerId, canEdit }: { customerId: string; canEdi
               </Table>
             </TableScroll>
             <div className="border-t border-slate-100 px-4 py-2">
-              <Pagination page={pages.page} pageSize={pages.pageSize} total={bar.total} more={bar.more} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="rules" loading={isFetching} />
+              <Pagination {...pages.bar(data, isFetching)} noun="rules" />
             </div>
           </section>
         )}

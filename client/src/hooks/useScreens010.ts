@@ -6,7 +6,7 @@ import { toOrderInvoices } from '../api/invoiceParts';
 import { listOrders, type ApiOrderSummary } from '../api/orders';
 import { findBills } from '../api/procurement';
 import { totalOf } from '../api/paging';
-import { getActivityAreas, listSnapshots, type ApiActivityCatalogue, type ApiSnapshot, type SnapshotFilters } from '../api/snapshots';
+import { getActivityAreas, listSnapshots, type ApiActivityCatalogue, type ApiSnapshot, type ApiSnapshotPage, type SnapshotFilters } from '../api/snapshots';
 import type { SelectOption } from '../components/SearchSelect';
 import { formatBusinessDate } from '../lib/time';
 import { getStaffAuditPage, type ApiStaffAuditRow, type StaffAuditFilters } from '../api/staffAudit';
@@ -18,7 +18,7 @@ import { sequenceStops } from '../domain/stopOrder';
 import { toast } from '../store/toast';
 import { invalidateLive } from './liveCache';
 import { useSourced } from './useApi';
-import type { PageOf } from './usePagedLists';
+import type { CursorQuery } from '../api/paging';
 import { cursorPageOf, type CursorPageOf, type ServerListQuery } from './useServerList';
 import { docNoText } from '../lib/docNo';
 
@@ -32,12 +32,12 @@ export const useActivityCatalogue = () =>
   });
 
 /** GET /analytics/snapshots (reports:executive_dashboard): one page of day-end figures with the address bar's filters. */
-export const useSnapshotPage = (f: SnapshotFilters, page: number, limit: number) =>
-  useSourced<PageOf<ApiSnapshot>, PageOf<ApiSnapshot>>({
+export const useSnapshotPage = (f: SnapshotFilters, q: CursorQuery) =>
+  useSourced<CursorPageOf<ApiSnapshot>, ApiSnapshotPage>({
     route: 'GET /analytics/snapshots',
-    key: ['snapshots', f.reportType ?? '', f.from ?? '', f.to ?? '', page, limit],
-    live: (_b, signal) => listSnapshots(f, page, limit, signal),
-    adapt: (r) => r,
+    key: ['snapshots', f.reportType ?? '', f.from ?? '', f.to ?? '', q.cursor ?? '', q.limit],
+    live: (_b, signal) => listSnapshots(f, q, signal),
+    adapt: (r) => cursorPageOf(r, (s) => s),
     keepPrevious: true,
     noRetry: true,
   });
@@ -71,8 +71,8 @@ export const useOrderFinder = (text: string, enabled: boolean) =>
     route: 'GET /orders',
     key: ['link-order-search', text.trim()],
     live: async (_b, signal) => {
-      const r = await listOrders({ page: 1, limit: 20, search: text.trim() || undefined, sortBy: 'createdAt', sortOrder: 'desc' }, signal);
-      return { items: r.items, total: r.pagination.totalItems ?? r.items.length, capped: 'totalCapped' in r.pagination && r.pagination.totalCapped === true };
+      const r = await listOrders({ limit: 20, search: text.trim() || undefined, sortBy: 'createdAt', sortOrder: 'desc' }, signal);
+      return { items: r.items, total: r.pagination.totalItems ?? r.items.length, capped: r.pagination.totalCapped === true };
     },
     adapt: (r) => ({ options: r.items.map(orderOption), total: r.total, capped: r.capped }),
     enabled,
@@ -84,7 +84,7 @@ export const useBillFinder = (text: string, enabled: boolean) =>
   useSourced<FoundRecords, Awaited<ReturnType<typeof findBills>>>({
     route: 'GET /payables/bills',
     key: ['link-bill-search', text.trim()],
-    live: (_b, signal) => findBills({ page: 1, limit: 20, search: text.trim() || undefined }, signal),
+    live: (_b, signal) => findBills({ limit: 20, search: text.trim() || undefined }, signal),
     adapt: (r) => ({
       options: r.items.map((b) => ({ value: b.id, label: `${docNoText(b.billRef)} · ${b.supplier.name}`, hint: `${b.supplierBillNo} · ${formatBusinessDate(b.billDate)}` })),
       ...totalOf(r.pagination),

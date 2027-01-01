@@ -14,11 +14,12 @@ import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { grossMargin } from '../../api/adminViews';
 import { useAction, useOrder, usePriceReview, useSettings } from '../../hooks/useApi';
-import { useOrderQueuePage } from '../../hooks/usePagedLists';
+import { useOrderPage } from '../../hooks/usePagedLists';
 import { text, useListFilters } from '../../hooks/useListFilters';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
-import { usePageState, useStayOnLastPage } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
+import { useLeaveEmptyPage } from '../../hooks/useServerList';
 import { formatINR, formatQty } from '../../lib/format';
 import { formatRate } from '../../lib/rate';
 import { formatBusinessDate, formatInstant, hasExpiry } from '../../lib/time';
@@ -40,11 +41,12 @@ const NO_ORDERS: OrderView[] = [];
 export default function PriceApprovals() {
   const f = useListFilters({ q: text() });
   const search = f.values.q.trim();
-  const pages = usePageState(search, CARD_PAGE_SIZES[0]);
-  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderQueuePage({ page: pages.page, limit: pages.pageSize, status: 'PRICE_HOLD', search });
+  const pages = useKeysetPages(search, CARD_PAGE_SIZES[0]);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderPage({ cursor: pages.cursor, limit: pages.pageSize, sortBy: 'createdAt', sortOrder: 'desc', status: 'PRICE_HOLD', search });
   const holds = data?.rows ?? NO_ORDERS;
-  const total = data?.total ?? 0;
-  useStayOnLastPage(pages, total, !!data && !isPlaceholderData && holds.length === 0);
+  useLearnNext(pages, data, !isPlaceholderData);
+  const { total, capped } = pages.count(data);
+  useLeaveEmptyPage(!!data && !isPlaceholderData && holds.length === 0, pages.page, () => pages.setPage(pages.page - 1));
   return (
     <div>
       <PageHeader
@@ -52,11 +54,11 @@ export default function PriceApprovals() {
         title="Price approvals"
         subtitle="Orders whose rates or discount need you: a cut beyond the allowed %, a line below cost, or a discount above billing's limit. Stock stays reserved while you decide."
       />
-      {(total > 0 || search) && (
+      {((total ?? 0) > 0 || search) && (
         <SearchFilterBar
           className="mb-4"
           search={{ value: f.values.q, onChange: (v) => f.set('q', v), placeholder: 'Order number or customer', label: 'Search the orders waiting for price approval' }}
-          count={{ total: isLoading ? null : total, capped: data?.capped, noun: ['order', 'orders'] }}
+          count={{ total, capped, noun: ['order', 'orders'] }}
           onClear={f.clear}
           keysName="Price approvals"
         />
@@ -82,17 +84,7 @@ export default function PriceApprovals() {
               <PriceHoldCard key={o.id} order={o} />
             ))}
           </div>
-          <Pagination
-            page={pages.page}
-            pageSize={pages.pageSize}
-            total={total}
-            more={data?.capped}
-            onPageChange={pages.setPage}
-            onPageSizeChange={pages.setPageSize}
-            loading={isFetching && !isLoading}
-            pageSizeOptions={CARD_PAGE_SIZES}
-            noun="orders"
-          />
+          <Pagination {...pages.bar(data, isFetching && !isLoading)} pageSizeOptions={CARD_PAGE_SIZES} noun="orders" />
         </div>
       )}
     </div>
@@ -137,7 +129,7 @@ function PriceHoldCard({ order }: { order: OrderView }) {
             {countOf(order.itemCount ?? order.items.length, 'line')} · {order.deliveryRequired ? 'route delivery' : 'counter pickup'} · {formatInstant(order.updatedAt)}
           </div>
         </div>
-        <div className="text-right">
+        <div className="sm:text-right">
           <div className="text-[11px] font-medium uppercase tracking-wider text-slate-600">Order value</div>
           <div className="font-display text-2xl font-semibold tracking-tight tabular-nums">{formatINR(order.grandTotal)}</div>
         </div>

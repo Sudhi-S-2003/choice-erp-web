@@ -1,23 +1,25 @@
 // Staff groups' reads and writes (api/staffGroups.ts, a chunk of its own; 0.2.0 part 3). Every read is keyed [LIVE, book, name,
-// ...] for liveCache's `staffGroups` scope: the lists through useLiveInfinite (part by part), one group through useSourced.
+// ...] for liveCache's `staffGroups` scope: the lists a page at a time by cursor.
 // Each write marks the groups, their members and the pickers stale, whether it was answered or refused (a refusal may mean
 // someone else changed the group).
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
+import type { CursorQuery } from '../api/paging';
 import type { ApiStaffGroup, ApiStaffGroupMember, StaffGroupQuery } from '../api/staffGroups';
 import { invalidateLive } from './liveCache';
-import { useLiveInfinite } from './useInfiniteKeyset';
 import { useSourced } from './useApi';
+import { cursorPageOf, type CursorPageOf } from './useServerList';
 
 const load = () => import('../api/staffGroups');
 type Api = Awaited<ReturnType<typeof load>>;
 
-/** The groups, part by part, by name (the manage screen, and a picker that searches on the server). */
-export const useStaffGroupList = (q: StaffGroupQuery, limit: number, enabled = true) =>
-  useLiveInfinite<ApiStaffGroup>({
+/** One page of the groups, by name (the manage screen, and a picker that searches on the server). */
+export const useStaffGroupList = (q: StaffGroupQuery, at: CursorQuery, enabled = true) =>
+  useSourced<CursorPageOf<ApiStaffGroup>, CursorPageOf<ApiStaffGroup>>({
     route: 'GET /staff/groups',
-    key: ['staff-groups', q.q?.trim() ?? '', q.status ?? 'ACTIVE', limit],
-    fetch: async (cursor, signal) => (await load()).listStaffGroups(q, cursor, limit, signal),
+    key: ['staff-groups', q.q?.trim() ?? '', q.status ?? 'ACTIVE', at.cursor ?? '', at.limit],
+    live: async (_b, signal) => cursorPageOf(await (await load()).listStaffGroups(q, at.cursor, at.limit, signal), (r) => r),
+    adapt: (p) => p,
     enabled,
     keepPrevious: true,
   });
@@ -32,12 +34,13 @@ export const useStaffGroup = (id: string | undefined) =>
     noRetry: true,
   });
 
-/** A group's members, newest first, part by part (the server's cursor; the search sent to it). */
-export const useStaffGroupMembers = (id: string | undefined, q: { q?: string }, limit: number) =>
-  useLiveInfinite<ApiStaffGroupMember>({
+/** A group's members, one page, newest first (the search sent to the server). */
+export const useStaffGroupMembers = (id: string | undefined, q: { q?: string }, at: CursorQuery) =>
+  useSourced<CursorPageOf<ApiStaffGroupMember>, CursorPageOf<ApiStaffGroupMember>>({
     route: 'GET /staff/groups/:id/members',
-    key: ['staff-group-members', id, q.q?.trim() ?? '', limit],
-    fetch: async (cursor, signal) => (await load()).listStaffGroupMembers(id!, q, cursor, limit, signal),
+    key: ['staff-group-members', id, q.q?.trim() ?? '', at.cursor ?? '', at.limit],
+    live: async (_b, signal) => cursorPageOf(await (await load()).listStaffGroupMembers(id!, q, at.cursor, at.limit, signal), (r) => r),
+    adapt: (p) => p,
     enabled: !!id,
     keepPrevious: true,
   });

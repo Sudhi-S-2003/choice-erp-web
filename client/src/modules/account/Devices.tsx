@@ -2,31 +2,40 @@
 // the others (POST /auth/sessions/revoke-others), and for a lost phone or a shared computer, forgetting the remembered devices
 // (POST /auth/remember-me/revoke-all) and signing out everywhere, this device too (POST /auth/sessions/revoke-all). Each asks first
 // and says what follows. Signing out of this device alone is the button beside the person's name (AccountPage).
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, History, LogOut, Monitor, MonitorSmartphone, Smartphone, Tablet, type LucideIcon } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { History, LogOut, Monitor, MonitorSmartphone, Smartphone, Tablet, type LucideIcon } from 'lucide-react';
 import { accountApi, revokedOthersMessage, type SessionRow } from '../../api/staff';
+import { cursorPageOf } from '../../api/paging';
 import { useSession } from '../../auth/session';
 import { LoadFailed, SkeletonRows } from '../../components/messages';
+import { Pagination } from '../../components/Pagination';
 import { Badge, Button, EmptyState } from '../../components/ui';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { countOf } from '../../lib/format';
 import { formatInstant } from '../../lib/time';
 import { confirm } from '../../store/confirm';
 import { toast } from '../../store/toast';
-import { deviceLabel, devicesShown, inOrder, lastUsed, rememberedForgottenMessage } from './deviceList';
+import { deviceLabel, lastUsed, rememberedForgottenMessage } from './deviceList';
 import { SettingsCard, SettingsRow } from './SettingsCard';
 
 const KEY = ['account', 'sessions'];
+const A_PAGE = 5;
 const ICONS: Record<string, LucideIcon> = { MOBILE: Smartphone, TABLET: Tablet, DESKTOP: Monitor };
 
 export function Devices() {
   const queryClient = useQueryClient();
-  const sessions = useQuery({ queryKey: KEY, queryFn: ({ signal }) => accountApi.activeSessions(signal) });
-  const [all, setAll] = useState(false);
-  const rows = useMemo(() => inOrder(sessions.data?.items ?? []), [sessions.data]);
-  const total = sessions.data?.total ?? 0;
-  const others = Math.max(0, total - (rows.some((s) => s.isCurrentSession) ? 1 : 0));
-  const shown = devicesShown(rows.length, all);
+  const pages = useKeysetPages('devices', A_PAGE);
+  const sessions = useQuery({
+    queryKey: [...KEY, pages.cursor ?? ''],
+    queryFn: async ({ signal }) => cursorPageOf(await accountApi.activeSessions({ cursor: pages.cursor, limit: A_PAGE }, signal), (s) => s),
+    placeholderData: keepPreviousData,
+  });
+  const { data } = sessions;
+  useLearnNext(pages, data, !sessions.isPlaceholderData);
+  const rows = data?.rows ?? [];
+  const { total } = pages.count(data);
+  // This device is one of them
+  const others = Math.max(0, (total ?? 1) - 1);
   const reload = () => void queryClient.invalidateQueries({ queryKey: KEY });
 
   const revokeOne = useMutation({
@@ -68,7 +77,7 @@ export function Devices() {
   return (
     <SettingsCard
       title="Where you are signed in"
-      hint={sessions.data ? countOf(total, 'device') : undefined}
+      hint={total === null ? undefined : countOf(total, 'device')}
       action={
         others > 0 && (
           <Button variant="secondary" size="sm" onClick={() => void askOthers()} busy={revokeOthers.isPending} busyLabel="Signing out…" offline="ok">
@@ -87,7 +96,7 @@ export function Devices() {
         <EmptyState icon={MonitorSmartphone} title="No device is signed in." compact />
       ) : (
         <ul id="signed-in-devices" className="divide-y divide-slate-100" aria-label="Devices you are signed in on">
-          {rows.slice(0, shown).map((s) => (
+          {rows.map((s) => (
             <li key={s.id}>
               <SettingsRow
                 icon={ICONS[s.deviceType ?? ''] ?? MonitorSmartphone}
@@ -125,17 +134,8 @@ export function Devices() {
           ))}
         </ul>
       )}
-      {(all || shown < rows.length) && (
-        <button
-          type="button"
-          aria-expanded={all}
-          aria-controls="signed-in-devices"
-          onClick={() => setAll((a) => !a)}
-          className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-b-2xl text-sm font-semibold text-brand-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-500"
-        >
-          {all ? 'Show fewer' : `Show ${(rows.length - shown).toLocaleString('en-IN')} more`}
-          <ChevronDown className={all ? 'h-4 w-4 rotate-180' : 'h-4 w-4'} aria-hidden="true" />
-        </button>
+      {data && (pages.page > 1 || !!data.nextCursor) && (
+        <Pagination {...pages.bar(data, sessions.isFetching)} inCard onPageSizeChange={undefined} keyboard={false} noun="devices" />
       )}
     </SettingsCard>
   );

@@ -1,7 +1,7 @@
 // Customers & dues (blueprint Module H / K): bill-wise outstanding with ageing, the way Tally's
 // "Bill-wise Details" groups it. Accepts ?bucket=D30_PLUS, ?overdue=1 and (A2) ?owner=<id>|UNASSIGNED|MINE drill-downs.
 // B6: the bucket and overdue drill-downs filter on the server (GET /receivables bucket= and overdue=), with
-// the filtered figures (`filtered`) beside the book's; an older service refuses them and the screen says so.
+// the filtered figures (`filtered`) beside the book's.
 // A2: collection owners — a filter (with "My customers" for a person linked to an owner), totals by owner with
 // CSV, and the supervisor's bulk assign (select or filter customers → owner, with a reason; audited).
 // M3 (release 0.1.0): a deactivated customer is listed, marked Inactive, while it still owes money; "Show inactive"
@@ -22,14 +22,14 @@ import { flag, id as idSpec, oneOf, text, useListFilters } from '../../hooks/use
 import { withParam } from '../../domain/listParams';
 import { Badge, Button, ButtonKey, CreditStageBadge, PageHeader, ResultsRegion, Table, TableScroll, TBody, TD, TH, THead, Tooltip, TR, cx } from '../../components/ui';
 import { SkeletonTable } from '../../components/LoadingStates';
-import { LoadFailed, Notice } from '../../components/messages';
+import { LoadFailed } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { CUSTOMER_OWNER_SCOPES, invalidateLive } from '../../hooks/liveCache';
 import { useMyOwner, useOwnerById, useOwnerPage, useOwnerSearch, type OwnerRow } from '../../hooks/useOwners';
-import { useReceivablesPage } from '../../hooks/usePagedLists';
-import { usePageState } from '../../hooks/usePager';
+import { useFirstPageOf, useReceivablesPage } from '../../hooks/usePagedLists';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useCustomerMasterActions } from '../../hooks/useCustomerMaster';
 import { keyHint } from '../../keyboard/keys';
@@ -47,7 +47,6 @@ import { termsOf } from '../../domain/creditTerms';
 import { AGE_BUCKETS, type AgeBucket } from '../../domain/collections';
 import { ownerHistoryLabel, ownerLabel, UNASSIGNED, UNASSIGNED_GROUP } from '../../domain/owners';
 import type { CustomerType } from '../../types';
-import { stepsOnly } from '../../api/paging';
 import { TallyFreshness } from '../../components/TallyFreshness';
 
 /** A selection box's label: 44 px to a finger (16 px box, 14 px of padding round it, taken back by a negative margin). */
@@ -112,10 +111,11 @@ export default function Customers() {
   // 0.2.0 9d: the owners are read a page or a search at a time (GET /owners?withDues=true: the active ones, and a deactivated
   // one (M1) while a customer of it still has a balance), never every owner into the browser. The totals by owner page on the
   // server; the owner filter and the bulk assign search there; the person's own owner is read by its link.
-  const ownerPages = usePageState('owners');
-  const ownerPanel = useOwnerPage({ page: ownerPages.page, limit: ownerPages.pageSize, withDues: true });
+  const ownerPages = useKeysetPages('owners');
+  const ownerPanel = useOwnerPage({ cursor: ownerPages.cursor, limit: ownerPages.pageSize, withDues: true });
+  useLearnNext(ownerPages, ownerPanel.data, !ownerPanel.isPlaceholderData);
   const panelRows = ownerPanel.data?.rows ?? NO_OWNERS;
-  const ownersTotal = ownerPanel.data?.total ?? 0;
+  const ownersTotal = ownerPages.count(ownerPanel.data).total ?? 0;
   const hasOwners = ownersTotal > 0;
   const myOwner = useMyOwner(actor.id);
   const navigate = useNavigate();
@@ -146,9 +146,10 @@ export default function Customers() {
   const [assignText, setAssignText] = useState('');
   const search = f.values.q;
   const settled = search.trim();
-  const pages = usePageState(`${settled}|${ownerId ?? ''}|${bucket ?? ''}|${overdueOnly}|${showInactive}`);
+  const filterKey = `${settled}|${ownerId ?? ''}|${bucket ?? ''}|${overdueOnly}|${showInactive}`;
+  const pages = useKeysetPages(filterKey);
   const page = useReceivablesPage({
-    page: pages.page,
+    cursor: pages.cursor,
     limit: pages.pageSize,
     search: settled,
     ownerId,
@@ -156,11 +157,13 @@ export default function Customers() {
     overdue: overdueOnly || undefined,
     includeInactive: showInactive || undefined,
   });
+  useLearnNext(pages, page.data, !page.isPlaceholderData);
+  const { total, capped } = pages.count(page.data);
   const rows = page.data?.rows ?? NO_ROWS;
-  // An older receivables service does not know the bucket and overdue filters yet: no page then, and no book summary
-  const unsupported = page.data?.unsupported === true;
-  const summary = unsupported ? undefined : page.data?.summary;
-  const filtered = page.data?.filtered ?? null;
+  const own = page.isPlaceholderData ? undefined : page.data;
+  // The book's figures and the filtered ones come with page 1 alone: kept while the later pages are read
+  const summary = useFirstPageOf(own?.summary ?? undefined, 'book');
+  const filtered = useFirstPageOf(own?.filtered ?? undefined, filterKey) ?? null;
   // The customer master (customer:manage): add, import, download
   const canMaster = actor.can(DESK_ACCESS.customerMasterManage);
   const masterActions = useCustomerMasterActions();
@@ -200,7 +203,7 @@ export default function Customers() {
   // Totals by owner, as GET /owners sums them: this page of owners, and Unassigned after the last page (the sister company's ledger
   // has no owner and is left out)
   const unassigned = ownerPanel.data?.unassigned;
-  const lastOwnerPage = ownerPages.page * ownerPages.pageSize >= ownersTotal;
+  const lastOwnerPage = !!ownerPanel.data && !ownerPanel.data.nextCursor;
   const ownerTotals = useMemo(() => {
     const lines = panelRows.map((o) => ownerTotalsLine(o.id, ownerHistoryLabel(o), o.customerCount, o.totals));
     return lastOwnerPage && unassigned ? [...lines, ownerTotalsLine(null, ownerLabel(null), unassigned.customerCount, unassigned.totals)] : lines;
@@ -361,17 +364,7 @@ export default function Customers() {
           </TableScroll>
           {/* The owners page on the server; the list's own keys ([ ] PageUp PageDown) stay with the customers below */}
           {ownersTotal > ownerPages.pageSize && (
-            <Pagination
-              className="border-t border-slate-100 px-5 py-2"
-              page={ownerPages.page}
-              pageSize={ownerPages.pageSize}
-              total={ownersTotal}
-              onPageChange={ownerPages.setPage}
-              onPageSizeChange={ownerPages.setPageSize}
-              noun="owners"
-              keyboard={false}
-              loading={ownerPanel.isFetching && !ownerPanel.isLoading}
-            />
+            <Pagination {...ownerPages.bar(ownerPanel.data, ownerPanel.isFetching && !ownerPanel.isLoading)} inCard noun="owners" keyboard={false} />
           )}
         </section>
       )}
@@ -410,7 +403,7 @@ export default function Customers() {
           // M3: Space ticks it; a ticked customer is let go when the list changes
           { id: 'inactive', label: 'Show inactive', value: showInactive, onChange: setInactive },
         ]}
-        count={{ total: page.isLoading || unsupported ? null : page.data?.total, capped: page.data?.capped, noun: ['customer', 'customers'] }}
+        count={{ total, capped, noun: ['customer', 'customers'] }}
         actions={
           myOwner &&
           owner !== MINE && (
@@ -453,7 +446,7 @@ export default function Customers() {
 
       {/* The results keep their place under the search and the filters: a shorter answer never pulls the page up */}
       <ResultsRegion aria-busy={(page.isFetching && !page.isLoading) || undefined}>
-      {filtered && (pageFiltered || settled || ownerId) && !unsupported && (
+      {filtered && (pageFiltered || settled || ownerId) && (
         <p className="mb-3 text-sm text-slate-600" role="status">
           {countOf(filtered.customers, 'customer')} · outstanding <b className="tabular-nums text-slate-900">{formatINR(filtered.totalOutstanding)}</b>
           {filtered.overdueCustomers > 0 && (
@@ -464,9 +457,7 @@ export default function Customers() {
           )}
         </p>
       )}
-      {unsupported ? (
-        <Notice>The age and overdue filters come with the next update of the receivables service. Clear the filter to see every customer with their ageing.</Notice>
-      ) : !page.data && page.error ? (
+      {!page.data && page.error ? (
         summary ? null : <LoadFailed error={page.error} onRetry={page.refetch} what="the customers and their dues" />
       ) : page.isLoading ? (
         <SkeletonTable columns={8} rows={10} widths={[2.4, 1.2, 1, 1.4, 1, 1, 1, 1]} label="Loading customers and dues…" />
@@ -549,14 +540,14 @@ export default function Customers() {
                     <div className="text-xs text-slate-500">{r.customer.creditLimit > 0 ? `of ${formatINR(r.customer.creditLimit)}` : 'cash only'}</div>
                   </TD>
                   {r.buckets.map((b) => (
-                    <TD key={b.key} numeric className={b.amount > 0 ? cx('text-slate-900', b.key === 'D30_PLUS' ? 'font-bold' : 'font-medium') : 'text-slate-400'}>
+                    <TD key={b.key} data-blank={b.amount > 0 ? undefined : ''} numeric className={b.amount > 0 ? cx('text-slate-900', b.key === 'D30_PLUS' ? 'font-bold' : 'font-medium') : 'text-slate-400'}>
                       {b.amount > 0 ? formatINR(b.amount) : '—'}
                     </TD>
                   ))}
-                  <TD nowrap className="text-xs text-slate-500">
+                  <TD data-blank={r.lastReceiptAt ? undefined : ''} nowrap className="text-xs text-slate-500">
                     {r.lastReceiptAt ? formatBusinessDate(r.lastReceiptAt) : '—'}
                   </TD>
-                  <TD className="text-slate-400">
+                  <TD data-arrow className="text-slate-400">
                     <ChevronRight className="h-4 w-4" aria-hidden="true" />
                   </TD>
                 </TR>
@@ -565,7 +556,7 @@ export default function Customers() {
           </Table>
         </TableScroll>
       )}
-      {page.data && !unsupported && <Pagination page={pages.page} pageSize={pages.pageSize} total={page.data.total} more={page.data.capped} stepOnly={stepsOnly(page.data.total)} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="customers" loading={page.isFetching && !page.isLoading} />}
+      {page.data && <Pagination {...pages.bar(page.data, page.isFetching && !page.isLoading)} noun="customers" />}
       </ResultsRegion>
     </div>
   );

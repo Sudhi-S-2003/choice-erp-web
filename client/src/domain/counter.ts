@@ -41,7 +41,7 @@ export interface CounterTrip {
   chequeTotal: number;
   /** The collector's receipt of the driver's cash, where the answer has it (a handover row); else null. */
   handover: CashHandover | null;
-  /** When the trip closed; null while on the road, or from an older service. */
+  /** When the trip closed; null while on the road. */
   closedAt: string | null;
 }
 
@@ -105,7 +105,7 @@ export interface CounterDay {
   unclosedDays: UnclosedDay[];
 }
 
-/** One of the caller's own trips as the driver, with its handover state (GET /counter/my-cash `driverTrips`, the 19 Nov 2026 update). */
+/** One of the caller's own trips as the driver, with its handover state (GET /counter/my-cash `driverTrips`). */
 export interface DriverTripCash {
   tripId: string;
   tripNumber: string | null;
@@ -125,8 +125,8 @@ export interface MyCash {
   toReceive: CounterTrip[];
   onRoad: CounterTrip[];
   holding: HandoverWithTrip[];
-  /** The cash of the caller's own receipts still held; null when the answer does not say. */
-  unhandedAmount: number | null;
-  /** The caller's own trips as the driver, newest first; null from a service from before 19 Nov 2026 (it does not say). */
-  driverTrips: DriverTripCash[] | null;
+  /** The cash of the caller's own receipts still held. */
+  unhandedAmount: number;
+  /** The caller's own trips as the driver, newest first. */
+  driverTrips: DriverTripCash[];
 }

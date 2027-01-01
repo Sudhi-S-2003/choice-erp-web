@@ -1,4 +1,5 @@
-// Active order being keyed at the billing desk (claude.md §2: Zustand for draft orders).
+// The order being keyed at the billing desk (claude.md §2: Zustand for draft orders). Each person has one of each company: its customer,
+// products and godowns are that company's, so opening the other company puts this one aside and brings back its own.
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { Channel, DiscountReason, OrderPriority, OrderStatus, PaymentMode, PriceLevel, RateReason } from '../types';
@@ -48,16 +49,17 @@ interface DraftFields {
 }
 
 interface DraftState extends DraftFields {
+  /** Whose order is open: the person and the company ("usr-1:FS"). */
+  owner: string;
+  /** The others begun, by owner. */
+  aside: Readonly<Record<string, DraftFields>>;
+  /** Opens this person's order of this company: the one begun there, or a blank one. */
+  openFor: (owner: string) => void;
   set: (patch: Partial<DraftFields>) => void;
   updateLine: (key: string, patch: Partial<DraftLine>) => void;
   addLine: (after?: string, init?: Partial<DraftLine>) => string;
   removeLine: (key: string) => void;
   reset: () => void;
-  /**
-   * A1: another company's book was opened — start a fresh order. `godownId` is that book's main godown when the caller
-   * has it; left out, order entry starts the order from the main godown once the book's godowns have loaded.
-   */
-  clearForBook: (godownId?: string) => void;
 }
 
 /** The day an order not yet submitted is wanted by: the draft's own, or the default when it has none or its day has passed (YYYY-MM-DD). */
@@ -76,7 +78,8 @@ const initial = {
   channel: null as Channel | null,
   channelReason: '',
   priceLevel: 'CASH_AND_CARRY' as PriceLevel,
-  godownId: 'gdn-chk',
+  // Order entry starts from the company's main godown, once its godowns are read
+  godownId: '',
   deliveryRequired: true,
   paymentMode: 'CREDIT' as PaymentMode,
   priority: 'STANDARD' as OrderPriority,
@@ -87,14 +90,26 @@ const initial = {
   shipTo: null as ShipToDraft | null,
   thirdPartyDelivery: false,
 };
+const blank = (): DraftFields => ({ ...initial, lines: [blankLine(initial.godownId)] });
 
-const OLD_LEVELS: Readonly<Record<string, PriceLevel>> = { 'Cash & Carry': 'CASH_AND_CARRY', Retail: 'RETAIL', Lulu: 'LULU' };
+const FIELDS = [...Object.keys(initial), 'lines'] as (keyof DraftFields)[];
+const fieldsOf = (s: DraftState) => Object.fromEntries(FIELDS.map((k) => [k, s[k]])) as unknown as DraftFields;
+/** Worth keeping: a customer, a product or a saved order is in it. */
+const begun = (d: DraftFields) => !!(d.orderId || d.customerId || d.lines.some((l) => l.itemId));
 
 export const useDraftOrder = create<DraftState>()(
   persist(
     (set, get) => ({
-      ...initial,
-      lines: [blankLine(initial.godownId)],
+      ...blank(),
+      owner: '',
+      aside: {},
+      openFor: (owner) => {
+        const now = get();
+        if (owner === now.owner) return;
+        const { [owner]: back, ...others } = now.aside;
+        const current = fieldsOf(now);
+        set({ ...(back ?? blank()), owner, aside: now.owner && begun(current) ? { ...others, [now.owner]: current } : others });
+      },
       set: (patch) => set(patch),
       updateLine: (key, patch) => set({ lines: get().lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) }),
       addLine: (after, init) => {
@@ -110,16 +125,10 @@ export const useDraftOrder = create<DraftState>()(
         set({ lines: lines.length ? lines : [blankLine(get().godownId)] });
       },
       reset: () => set({ ...initial, godownId: get().godownId, lines: [blankLine(get().godownId)] }),
-      clearForBook: (godownId = '') => set({ ...initial, godownId, lines: [blankLine(godownId)] }),
     }),
     {
-      name: 'choice-erp-draft-order-v5',
+      name: 'choice-erp-draft-order-v6',
       version: 1,
-      // Before 0.1.0 a level was kept by its name on screen; it is its code now
-      migrate: (kept) => {
-        const draft = kept as DraftState;
-        return { ...draft, priceLevel: OLD_LEVELS[draft.priceLevel] ?? draft.priceLevel };
-      },
     },
   ),
 );

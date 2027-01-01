@@ -1,8 +1,9 @@
 // Release 0.1.0, step 3 web round (builder W2): the filters kept in the address bar (rate changes, Possible claims, the jobs
 // page's service, the godown alerts' stage), the keyset pages' cursor chain, and the words the pages show.
 import { describe, expect, it } from 'vitest';
-import { keysetBar, learnCursor, reachable } from '../hooks/useKeysetPages';
-import { daysText } from '../modules/inventory/Alerts';
+import { learnCursor, reachable } from '../hooks/useKeysetPages';
+import { cursorBar } from '../hooks/useServerList';
+import { daysLeftWords } from './batchChoice';
 import { claimsFiltered, claimsFiltersOf, clearClaimsFilters, taggedBetween, withClaimsFilter } from './claimsReport';
 import { jobServiceOf, lagWords } from './jobs';
 import { nearExpiryFiltersOf } from './nearExpiry';
@@ -86,10 +87,10 @@ describe('the godown alerts: the stage from a stock note\'s link (domain/nearExp
   });
 
   it('says a batch\'s days in words, expired from its expiry day itself', () => {
-    expect(daysText(5)).toBe('5 days left');
-    expect(daysText(1)).toBe('Last day: expires tomorrow');
-    expect(daysText(0)).toBe('Expired today');
-    expect(daysText(-2)).toBe('Expired 2 days ago');
+    expect(daysLeftWords(5)).toBe('5 days left');
+    expect(daysLeftWords(1)).toBe('Last day: expires tomorrow');
+    expect(daysLeftWords(0)).toBe('Expired today');
+    expect(daysLeftWords(-2)).toBe('Expired 2 days ago');
   });
 });
 
@@ -127,7 +128,7 @@ describe('keyset pages (no total; the next page by the answer\'s cursor)', () =>
   });
 
   it('counts the rows seen so far for the page bar, "and more" while a next cursor exists', () => {
-    expect(keysetBar(1, 25, 25, 'c2')).toEqual({ total: 25, more: true });
-    expect(keysetBar(3, 25, 7, null)).toEqual({ total: 57, more: false });
+    expect(cursorBar(1, 25, 25, 'c2', undefined)).toEqual({ page: 1, total: 26, more: true });
+    expect(cursorBar(3, 25, 7, null, undefined)).toEqual({ page: 3, total: 57, more: false });
   });
 });

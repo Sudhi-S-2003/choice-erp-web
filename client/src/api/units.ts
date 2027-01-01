@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { cursorList, cursorQuery, type CursorQuery } from './paging';
 
 const text = z.string().nullish();
 export const UnitSchema = z.object({
@@ -24,16 +24,16 @@ export const UnitSchema = z.object({
   deactivateReason: text,
 });
 export type ApiUnit = z.infer<typeof UnitSchema>;
-const UnitPageSchema = z.object({ items: z.array(UnitSchema), pagination: PageMetaSchema });
+const UnitPageSchema = cursorList(UnitSchema);
 
 /** The service's limits: a code of 1 to 20 letters, digits, spaces, dots, dashes or slashes, starting with a letter; a name of 60. */
 export const UNIT_CODE = /^[A-Za-z][A-Za-z0-9 ./-]{0,19}$/;
 export const UNIT_LIMITS = { code: 20, name: 60 } as const;
 
 /** GET /inventory/units: one page, by code. */
-export const listUnits = (q: { page: number; limit: number; search?: string; includeInactive?: boolean }, signal?: AbortSignal) =>
+export const listUnits = (q: CursorQuery & { search?: string; includeInactive?: boolean }, signal?: AbortSignal) =>
   request(ENDPOINTS.inventory.units, {
-    query: { page: q.page, limit: q.limit, search: q.search?.trim() || undefined, includeInactive: q.includeInactive || undefined },
+    query: { ...cursorQuery(q), search: q.search?.trim() || undefined, includeInactive: q.includeInactive || undefined },
     signal,
     schema: UnitPageSchema,
   });

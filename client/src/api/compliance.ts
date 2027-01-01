@@ -15,7 +15,7 @@
 import { z } from 'zod';
 import { download, request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { cursorList, cursorQuery, type CursorQuery } from './paging';
 import { isRealDate } from '../lib/time';
 import { TallyAlterShape } from './tallyRequests';
 
@@ -30,7 +30,7 @@ const ORDER_DOCUMENTS = 50;
 const EInvoiceRowSchema = z.object({
   id: z.string(),
   orderId: text,
-  /** Which of its order's invoices it is, from 1: an order can have one for each godown. Absent from an older service. */
+  /** Which of its order's invoices it is, from 1: an order can have one for each godown. */
   partNo: n.nullish(),
   /** INV, or CRN for a credit note (which shares its invoice's orderId). */
   docType: z.string(),
@@ -81,7 +81,7 @@ const EInvoiceSchema = EInvoiceRowSchema.extend({
   ewbNo: text,
 });
 export type ApiEInvoice = z.infer<typeof EInvoiceSchema>;
-/** A retry's answer (0.3.0 D3-11): the details corrected before it was queued; null (or an older service) when sent as it was. */
+/** A retry's answer (0.3.0 D3-11): the details corrected before it was queued; null when sent as it was. */
 const Corrected = { corrected: z.array(z.string()).nullish() };
 
 /**
@@ -180,10 +180,9 @@ export const getGstr1Summary = (period: string, signal?: AbortSignal) => request
 
 const MatchStatusSchema = z.enum(['MATCHED', 'VALUE_MISMATCH', 'MISSING_IN_BOOKS', 'MISSING_IN_2B']);
 const MoneyPairSchema = z.object({ taxable: n.nullable(), tax: n.nullable() }).nullish();
-const Gstr2bSchema = z.object({
-  items: z.array(
+const Gstr2bSchema = cursorList(
     z.object({
-      // 0.2.0 step 5-15: each match line has its own id (the stored match); an older service gave none
+      // 0.2.0 step 5-15: each match line has its own id (the stored match)
       id: text,
       status: MatchStatusSchema,
       supplierGstin: z.string(),
@@ -195,34 +194,30 @@ const Gstr2bSchema = z.object({
       books: MoneyPairSchema,
       difference: MoneyPairSchema,
     }),
-  ),
-  pagination: PageMetaSchema,
+  ).extend({
   period: z.string(),
   imported: z.boolean(),
   importedAt: text,
   // When the match was worked out against the purchase bills (0.2.0 step 5-15); Match again works it out anew (rematchGstr2b)
   matchedAt: text,
-  // Past the first 1,000 lines the page is read by this cursor (api/paging.ts, through client.ts)
-  nextCursor: text,
   summary: z.record(z.string(), z.object({ count: n, taxable: n, tax: n })),
   notCovered: z.array(z.string()),
 });
 export type ApiGstr2b = z.infer<typeof Gstr2bSchema>;
 
 /**
- * GET /compliance/gst/gstr-2b/match: one page of the stored match (`limit` at most 100; past the first 1,000 lines by cursor, which
- * api/paging.ts follows for the page bar); the summary covers every row.
+ * GET /compliance/gst/gstr-2b/match: one page of the stored match by cursor (`limit` at most 100); the summary covers every row.
  */
-export const getGstr2bMatch = (period: string, signal?: AbortSignal, paging: { page: number; limit: number } = { page: 1, limit: 100 }, filters: { status?: string; search?: string } = {}) =>
+export const getGstr2bMatch = (period: string, signal?: AbortSignal, paging: CursorQuery = { limit: 100 }, filters: { status?: string; search?: string } = {}) =>
   request(ENDPOINTS.documents.gstr2bMatch, {
-    query: { period, page: paging.page, limit: Math.min(paging.limit, 100), status: filters.status || undefined, search: filters.search?.trim() || undefined },
+    query: { period, ...cursorQuery(paging), status: filters.status || undefined, search: filters.search?.trim() || undefined },
     signal,
     schema: Gstr2bSchema,
   });
 
 // ---------------------------------------------------------------- web 0.1.0: the registers, the actions, the rest of GST
 // (26 Nov 2026; verified against choice-compliance-einvoice-service/src/modules/{einvoices,eway-bills,gst}). The registers
-// page on the server (page and limit, past 1,000 rows by cursor: ./paging.ts through ./client), filtered there: from/to are
+// page on the server by cursor, filtered there: from/to are
 // business dates on the invoice date, search covers the number, IRN or e-Way Bill number, buyer and vehicle.
 
 const EInvoiceListRowSchema = EInvoiceRowSchema.extend({
@@ -236,7 +231,7 @@ const EInvoiceListRowSchema = EInvoiceRowSchema.extend({
   lastAttemptAt: text,
 });
 export type ApiEInvoiceRow = z.infer<typeof EInvoiceListRowSchema>;
-const EInvoiceListSchema = z.object({ items: z.array(EInvoiceListRowSchema), pagination: PageMetaSchema, nextCursor: text });
+const EInvoiceListSchema = cursorList(EInvoiceListRowSchema);
 export type ApiEInvoicePage = z.infer<typeof EInvoiceListSchema>;
 
 /** A Ship to or a godown on an issued document (0.2.0 D2-52). */
@@ -266,15 +261,10 @@ export interface DocFilters {
   to?: string;
   channel?: string;
 }
-export interface Paging {
-  page: number;
-  limit: number;
-}
 // No `sortBy` ever (0.2.0 step 5-15): each list and queue keeps the service's own order for its filters (a narrowed queue reads by
 // invoice date), so no refused sort and filter pair is sent; if one were, 400 SORT_NOT_SUPPORTED reads in plain words (errors.ts)
-const docQuery = (f: DocFilters, p: Paging) => ({
-  page: p.page,
-  limit: Math.min(p.limit, 100),
+const docQuery = (f: DocFilters, p: CursorQuery) => ({
+  ...cursorQuery(p),
   search: f.search?.trim() || undefined,
   status: f.status || undefined,
   from: f.from || undefined,
@@ -283,10 +273,10 @@ const docQuery = (f: DocFilters, p: Paging) => ({
 });
 
 /** GET /compliance/einvoices (compliance:einvoice_view): the register, newest invoice date first (B2C only when asked for by status). */
-export const listEInvoices = (f: DocFilters, p: Paging, signal?: AbortSignal) => request(ENDPOINTS.documents.einvoices, { query: docQuery(f, p), signal, schema: EInvoiceListSchema });
+export const listEInvoices = (f: DocFilters, p: CursorQuery, signal?: AbortSignal) => request(ENDPOINTS.documents.einvoices, { query: docQuery(f, p), signal, schema: EInvoiceListSchema });
 
 /** GET /compliance/einvoices/queue (compliance:einvoice_view): the ones waiting to register or failed, latest next try first. */
-export const listEInvoiceQueue = (f: DocFilters, p: Paging, signal?: AbortSignal) => request(ENDPOINTS.statutory.einvoiceQueue, { query: docQuery(f, p), signal, schema: EInvoiceListSchema });
+export const listEInvoiceQueue = (f: DocFilters, p: CursorQuery, signal?: AbortSignal) => request(ENDPOINTS.statutory.einvoiceQueue, { query: docQuery(f, p), signal, schema: EInvoiceListSchema });
 
 /** GET /compliance/einvoices/:id (compliance:einvoice_view): one e-Invoice with its QR, cancellation and e-Way Bill link. */
 export const getEInvoice = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.documents.einvoice, { id }), { signal, schema: EInvoiceDetailSchema });
@@ -353,7 +343,7 @@ const EwayRowSchema = z.object({
   ...TallyAlterShape,
 });
 export type ApiEwayRow = z.infer<typeof EwayRowSchema>;
-const EwayListSchema = z.object({ items: z.array(EwayRowSchema), pagination: PageMetaSchema, nextCursor: text });
+const EwayListSchema = cursorList(EwayRowSchema);
 export type ApiEwayPage = z.infer<typeof EwayListSchema>;
 
 /** One Part B change as the service keeps it (newest last). `by` is a staff id. */
@@ -361,7 +351,7 @@ const VehicleChangeSchema = z.object({ vehicleNo: text, previousVehicleNo: text,
 const EwayDetailSchema = EwayRowSchema.extend({
   // A JSON list on the service (default []): read as none when missing
   vehicleHistory: z.array(VehicleChangeSchema).nullish(),
-  /** Where the goods left from. Absent from an older service, which takes no place with a vehicle change. */
+  /** Where the goods left from. */
   dispatchPlace: z.object({ place: text, stateCode: text }).nullish(),
   lastExtendReasonCode: text,
   cancelReasonCode: text,
@@ -377,11 +367,11 @@ export interface EwayFilters extends DocFilters {
 }
 
 /** GET /compliance/eway-bills (compliance:eway_bill_view): every e-Way Bill, newest invoice first (by validity with validity dates alone). */
-export const listEwayBills = (f: EwayFilters, p: Paging, signal?: AbortSignal) =>
+export const listEwayBills = (f: EwayFilters, p: CursorQuery, signal?: AbortSignal) =>
   request(ENDPOINTS.documents.ewayBills, { query: { ...docQuery(f, p), validFrom: f.validFrom || undefined, validTo: f.validTo || undefined }, signal, schema: EwayListSchema });
 
 /** GET /compliance/eway-bills/queue (compliance:eway_bill_view): the ones waiting to generate or failed. */
-export const listEwayQueue = (f: DocFilters, p: Paging, signal?: AbortSignal) => request(ENDPOINTS.statutory.ewayQueue, { query: docQuery(f, p), signal, schema: EwayListSchema });
+export const listEwayQueue = (f: DocFilters, p: CursorQuery, signal?: AbortSignal) => request(ENDPOINTS.statutory.ewayQueue, { query: docQuery(f, p), signal, schema: EwayListSchema });
 
 /** GET /compliance/eway-bills/:id (compliance:eway_bill_view): one e-Way Bill with its vehicle history. */
 export const getEwayBill = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.statutory.ewayBill, { id }), { signal, schema: EwayDetailSchema });

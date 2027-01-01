@@ -35,6 +35,12 @@ describe('Pagination', () => {
     expect(html).not.toContain('Rows');
   });
 
+  it('sits under the list, or inside its card under a line', () => {
+    const bar = (inCard?: boolean) => renderToStaticMarkup(<Pagination page={1} pageSize={25} total={31} onPageChange={noop} inCard={inCard} />).match(/<nav[^>]*class="([^"]+)"/)![1].split(' ');
+    expect(bar()).not.toContain('border-t');
+    expect(bar(true)).toEqual(expect.arrayContaining(['border-t', 'px-4']));
+  });
+
   it('says "of 200+" for a cursor list and draws nothing for an empty one', () => {
     expect(renderToStaticMarkup(<Pagination page={1} pageSize={100} total={200} more onPageChange={noop} noun="vouchers" />)).toContain('200+');
     expect(renderToStaticMarkup(<Pagination page={1} pageSize={25} total={0} onPageChange={noop} />)).toBe('');

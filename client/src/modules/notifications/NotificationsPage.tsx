@@ -8,14 +8,15 @@
 // notification opened keeps the view; All / Unread / Read are the bar's status chips (the unread count on Unread), with the
 // count and Clear filters; an empty filtered inbox offers Clear filters.
 import { BellOff, CheckCheck, Megaphone, SlidersHorizontal } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { NOTIFICATION_CATEGORIES, type NotificationCategory } from '../../api/notifications';
 import { CATEGORY, NotificationRow, useOpenNotification } from '../../components/NotificationBell';
 import { isRangeSet } from '../../components/DateRangeField';
 import { SearchFilterBar, type DateFacet, type FilterFacet } from '../../components/SearchFilterBar';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
-import { oneOf, range, useListFilters } from '../../hooks/useListFilters';
+import { oneOf, range } from '../../hooks/useListFilters';
+import { cursorPageOf, useServerList } from '../../hooks/useServerList';
 import { Button, PageHeader, Pagination, ResultsRegion } from '../../components/ui';
 import { ErrorRef } from '../../components/messages';
 import { useMyNotifications, useNotificationActions, useNotificationScope, useUnreadCount } from '../../hooks/useNotifications';
@@ -25,6 +26,7 @@ import { PREFERENCES_ANCHOR } from './NotificationPreferences';
 
 type ReadFilter = 'any' | 'unread' | 'read';
 
+const NEWEST_FIRST = { by: 'createdAt', order: 'desc' } as const;
 const KIND_OPTIONS = NOTIFICATION_CATEGORIES.map((c) => ({ value: c, label: CATEGORY[c].label }));
 
 /** Where "Announce to staff" leads: the supervisor's page with the composer open. */
@@ -33,25 +35,23 @@ export const ANNOUNCE_PATH = '/admin/announcements?compose=1';
 export default function NotificationsPage() {
   const navigate = useNavigate();
   const scope = useNotificationScope();
-  const f = useListFilters({ read: oneOf(['unread', 'read'] as const, 'status'), category: oneOf(NOTIFICATION_CATEGORIES, 'kind'), came: range('from', 'to') });
+  const f = useServerList({
+    filters: { read: oneOf(['unread', 'read'] as const, 'status'), category: oneOf(NOTIFICATION_CATEGORIES, 'kind'), came: range('from', 'to') },
+    sorts: ['createdAt'],
+    sort: NEWEST_FIRST,
+  });
   const read: ReadFilter = f.values.read || 'any';
   const category: NotificationCategory | '' = f.values.category;
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-  // The days they came, asked of the server; a new filter opens on page 1
+  // The days they came, asked of the server
   const came = f.values.came;
   const setF = f.set;
-  const clearAll = () => {
-    f.clear();
-    setPage(1);
-  };
-  const query = { isRead: read === 'any' ? undefined : read === 'read', category: category ? [category] : undefined, from: came.from, to: came.to, page, limit: pageSize };
+  const query = { isRead: read === 'any' ? undefined : read === 'read', category: category ? [category] : undefined, from: came.from, to: came.to, cursor: f.cursor, limit: f.pageSize };
   const list = useMyNotifications(query);
   const { data: unread = 0 } = useUnreadCount();
   const { markAllRead } = useNotificationActions();
   const { open, pendingId } = useOpenNotification();
-  const rows = list.data?.items ?? [];
-  const meta = list.data?.pagination;
+  const page = list.data && cursorPageOf(list.data, (r) => r);
+  const rows = page?.rows ?? [];
   const filtered = read !== 'any' || !!category || isRangeSet(came);
 
   const filters = useMemo<FilterFacet[]>(
@@ -62,10 +62,7 @@ export default function NotificationsPage() {
         value: category,
         options: KIND_OPTIONS,
         allLabel: 'Every kind',
-        onChange: (v) => {
-          setF('category', v as NotificationCategory | '');
-          setPage(1);
-        },
+        onChange: (v) => setF('category', v as NotificationCategory | ''),
       },
     ],
     [category, setF],
@@ -78,10 +75,7 @@ export default function NotificationsPage() {
         placeholder: 'Received any day',
         value: came,
         max: businessToday(),
-        onChange: (r) => {
-          setF('came', r);
-          setPage(1);
-        },
+        onChange: (r) => setF('came', r),
       },
     ],
     [came, setF],
@@ -120,17 +114,14 @@ export default function NotificationsPage() {
           label: 'Read or unread',
           value: read,
           allValue: 'any',
-          onChange: (v) => {
-            f.set('read', v === 'any' ? '' : (v as 'unread' | 'read'));
-            setPage(1);
-          },
+          onChange: (v) => f.set('read', v === 'any' ? '' : (v as 'unread' | 'read')),
           // The unread count on Unread when there is one (a 0 would fold the chip under More); Read has no count of its own
           options: [
             { value: 'unread', label: 'Unread', count: unread || null },
             { value: 'read', label: 'Read' },
           ],
         }}
-        count={{ total: meta ? meta.totalItems : null, capped: meta?.totalCapped, noun: ['notification', 'notifications'] }}
+        count={{ ...f.count(page), noun: ['notification', 'notifications'] }}
         keysName="Notifications"
       />
       {/* The inbox keeps its place while the filters change: a shorter page never pulls the page up */}
@@ -162,7 +153,7 @@ export default function NotificationsPage() {
                 compact
                 filtered={filtered}
                 noun="notifications"
-                onClear={clearAll}
+                onClear={f.clear}
                 hint="Try All, every kind, or other days, or clear the filters."
                 empty={{
                   icon: BellOff,
@@ -180,23 +171,8 @@ export default function NotificationsPage() {
               </ul>
             )}
           </div>
-          {meta && meta.totalItems > 0 && (
-            <Pagination
-              className="border-t border-slate-100 px-4 py-3"
-              page={meta.currentPage}
-              pageSize={meta.limit}
-              total={meta.totalItems}
-              more={meta.totalCapped}
-              onPageChange={setPage}
-              onPageSizeChange={(n) => {
-                setPageSize(n);
-                setPage(1);
-              }}
-              loading={list.isFetching}
-              noun="notifications"
-            />
-          )}
         </section>
+        {page && (rows.length > 0 || !!f.cursor) && <Pagination {...f.bar(page, list.isFetching)} noun="notifications" />}
       </ResultsRegion>
     </div>
   );

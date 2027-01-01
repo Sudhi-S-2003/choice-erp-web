@@ -11,7 +11,7 @@ import { oneOf, text, useListFilters } from '../../hooks/useListFilters';
 import { YARD_KIND_LABEL, YARD_KINDS, type YardKind, type YardMasterRow } from '../../domain/yards';
 import { useAction } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useYardActions, useYardPage } from '../../hooks/useYards';
 import { countOf } from '../../lib/format';
 import { formatInstant } from '../../lib/time';
@@ -37,8 +37,10 @@ export function YardMaster() {
   const { q: search, kind } = f.values;
   const shown: Shown = f.values.shown || 'true';
   const settled = search.trim();
-  const pages = usePageState(`${kind}|${shown}|${settled}`);
-  const { data, isLoading, isFetching, error, refetch } = useYardPage({ kind: kind || undefined, active: shown, search: settled, page: pages.page, limit: pages.pageSize });
+  const pages = useKeysetPages(`${kind}|${shown}|${settled}`);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useYardPage({ kind: kind || undefined, active: shown, search: settled, cursor: pages.cursor, limit: pages.pageSize });
+  useLearnNext(pages, data, !isPlaceholderData);
+  const { total, capped } = pages.count(data);
   const rows = data?.rows ?? [];
   const yards = useYardActions();
   const remove = useAction((v: { id: string; reason: string }) => yards.deactivate(v.id, v.reason));
@@ -58,7 +60,7 @@ export function YardMaster() {
   return (
     <section className="card mt-6 p-5" aria-label="Yards and staging bays">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <SectionTitle>Yards and staging bays{data ? ` · ${countOf(data.total, 'place', 'places', data.capped)}` : ''}</SectionTitle>
+        <SectionTitle>Yards and staging bays{total !== null ? ` · ${countOf(total, 'place', 'places', capped)}` : ''}</SectionTitle>
         <Button size="sm" onClick={() => setEditing('new')}>
           <Plus className="h-4 w-4" /> Add a yard or bay
         </Button>
@@ -80,7 +82,7 @@ export function YardMaster() {
             { value: 'false', label: 'Removed' },
           ],
         }}
-        count={{ total: data?.total, capped: data?.capped, noun: ['place', 'places'], loading: isLoading }}
+        count={{ total, capped, noun: ['place', 'places'], loading: isLoading }}
         onClear={f.clear}
         keysName="Yards"
       />
@@ -95,7 +97,7 @@ export function YardMaster() {
           <div>
             <TableScroll label="Yards and staging bays">
               <Table className="min-w-[42rem]">
-                <THead tint="trip">
+                <THead>
                   <TH>Name</TH>
                   <TH width="9rem">Kind</TH>
                   <TH numeric width="8rem">
@@ -150,7 +152,7 @@ export function YardMaster() {
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="places" loading={isFetching} keyboard={false} />
+            <Pagination {...pages.bar(data, isFetching)} noun="places" keyboard={false} />
           </div>
         )}
       </ResultsRegion>

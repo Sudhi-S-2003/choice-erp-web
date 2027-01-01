@@ -1,46 +1,43 @@
 // Staff groups (0.2.0 part 3, GROUPS.md section 3; "every piece of data has a home"): named sets of staff used wherever people are
 // chosen (who reads a guide, who receives a notification), kept beside Staff and Roles behind staff:group_manage (auth/access.ts).
-// /admin/staff-groups: the list (by name, part by part; search and the shown filter in the address), "New group" (Alt+C).
+// /admin/staff-groups: the list (by name, a page at a time; search and the shown filter in the address), "New group" (Alt+C).
 // /admin/staff-groups/:id: one group: rename and describe (with the version it was opened at), deactivate (asked first, D2-50:
 // it keeps its members and reaches no one) or bring back, never deleted; and its members, newest first, searched by name or
-// sign-in code on the server, part by part with "Load more" and rows virtualised when long. "Add people" picks many staff at
+// sign-in code on the server, a page at a time. "Add people" picks many staff at
 // once from the server's staff search (as chips) and sends them in calls of 100; Take off asks first (D2-50) and offers Undo.
 import { Power, PowerOff, UserPlus, UserX, UsersRound } from 'lucide-react';
-import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { memo, useCallback, useId, useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { isApiError } from '../../api/errors';
 import { STAFF_GROUP_LIMITS, staffGroupRefusal, type ApiStaffGroup, type ApiStaffGroupMember } from '../../api/staffGroups';
 import { ACCESS } from '../../auth/access';
 import { useAllows } from '../../auth/useAccess';
-import { LoadMore } from '../../components/LoadMore';
 import { LoadFailed } from '../../components/messages';
+import { Pagination } from '../../components/Pagination';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { TextArea } from '../../components/TextArea';
 import { Badge, Button, Dialog, EmptyState, ErrorBox, Notice, PageHeader, PageLoadingIndicator, ResultsRegion, SkeletonForm, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
-import { tableSpacer, VirtualList, type RowMeasure } from '../../components/VirtualList';
-import { oneOf, withParam } from '../../domain/listParams';
 import { useAppMutation } from '../../hooks/useAppMutation';
-import { sameMeasure, totalOfPages, useRows } from '../../hooks/useInfiniteKeyset';
+import { oneOf, text } from '../../hooks/useListFilters';
+import { useLeaveEmptyPage, useServerList } from '../../hooks/useServerList';
 import { useStaffGroup, useStaffGroupActions, useStaffGroupList, useStaffGroupMembers } from '../../hooks/useStaffGroups';
 import { useKeys } from '../../keyboard/useKeys';
 import { countOf, countText } from '../../lib/format';
 import { useScrollRestore } from '../../lib/scrollRestore';
-import { useSettledText } from '../../lib/settle';
 import { formatInstant } from '../../lib/time';
 import { confirmDelete, type DeleteRequest } from '../../store/confirm';
 import { toast } from '../../store/toast';
 import { Chip, ChipList, PeoplePicker } from './guides/AudiencePicker';
 import type { AudiencePerson } from './guides/editorModel';
-import { clearShowAndSearch, showChips } from './guides/showChips';
+import { showChips } from './guides/showChips';
 
 const LIST_PATH = '/admin/staff-groups';
 export const staffGroupPath = (id: string) => `${LIST_PATH}/${encodeURIComponent(id)}`;
 const BACK = 'inline-flex min-h-[36px] items-center text-sm font-medium text-brand-700 hover:underline [@media(pointer:coarse)]:min-h-[44px]';
 const NO_ACCESS = <Notice tone="neutral">Your role cannot keep staff groups. Ask the supervisor if you need it.</Notice>;
-const GROUP_NOUN = ['group', 'groups'] as const;
-const MEMBER_NOUN = ['member', 'members'] as const;
-const groupId = (g: ApiStaffGroup) => g.id;
-const memberId = (m: ApiStaffGroupMember) => m.userId;
+/** The groups come by name, the members newest first: the server's order. */
+const BY_NAME = { by: 'name', order: 'asc' } as const;
+const NEWEST = { by: 'addedAt', order: 'desc' } as const;
 const membersWords = (g: Pick<ApiStaffGroup, 'memberCount'>) => countOf(g.memberCount, 'member', 'members');
 /** A refusal in words: the service's own for the codes of these routes, else the app's usual message. */
 const refusalOf = (e: unknown) => staffGroupRefusal(e) ?? (e as Error);
@@ -49,22 +46,18 @@ export function StaffGroupsPage() {
   const may = useAllows();
   const canManage = may(ACCESS.staffGroupsManage);
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
-  const typed = params.get('q') ?? '';
-  const q = useSettledText(typed.trim(), 300);
-  const shown = oneOf(params, 'show', ['inactive', 'all'] as const) || 'active';
+  const list = useServerList({ filters: { q: text(), show: oneOf(['inactive', 'all'] as const) }, sorts: ['name'], sort: BY_NAME });
+  const { set } = list;
+  const { q, show } = list.values;
+  const shown = show || 'active';
   const filters = useMemo(() => ({ q, status: shown === 'all' ? ('ALL' as const) : shown === 'inactive' ? ('INACTIVE' as const) : ('ACTIVE' as const) }), [q, shown]);
-  const list = useStaffGroupList(filters, 50);
-  const rows = useRows(list.data, groupId);
-  const total = totalOfPages(list.data);
-  const box = useRef<HTMLDivElement>(null);
-  const body = useRef<HTMLTableSectionElement>(null);
-  useScrollRestore(!!list.data);
+  const page = useStaffGroupList(filters, list.query);
+  const rows = page.data?.rows ?? [];
+  useScrollRestore(!!page.data);
+  useLeaveEmptyPage(!!page.data && !page.isPlaceholderData && rows.length === 0, list.page, list.back);
   const [creating, setCreating] = useState(false);
-  const set = useCallback((key: string, value: string) => setParams((p) => withParam(p, key, value), { replace: true }), [setParams]);
-  const searchBox = useMemo(() => ({ value: typed, onChange: (v: string) => set('q', v), placeholder: 'Group name…', label: 'Search the staff groups' }), [typed, set]);
+  const searchBox = useMemo(() => ({ value: q, onChange: (v: string) => set('q', v), placeholder: 'Group name…', label: 'Search the staff groups' }), [q, set]);
   const chips = useMemo(() => showChips(shown, (v) => set('show', v)), [shown, set]);
-  const clear = useCallback(() => setParams(clearShowAndSearch, { replace: true }), [setParams]);
   useKeys('Staff groups', [{ id: 'create', run: () => setCreating(true) }], canManage);
   const open = useCallback((id: string) => navigate(staffGroupPath(id)), [navigate]);
   if (!canManage) return <div className="space-y-4"><PageHeader eyebrow="Supervisor" title="Staff groups" />{NO_ACCESS}</div>;
@@ -80,32 +73,32 @@ export function StaffGroupsPage() {
           </Button>
         }
       />
-      <SearchFilterBar search={searchBox} chips={chips} onClear={clear} keysName="Staff groups" />
+      <SearchFilterBar search={searchBox} chips={chips} onClear={list.clear} keysName="Staff groups" />
       <ResultsRegion>
-        {list.error && !list.data ? (
-          <LoadFailed error={list.error} onRetry={list.refetch} what="the staff groups" />
-        ) : !list.data ? (
+        {page.error && !page.data ? (
+          <LoadFailed error={page.error} onRetry={page.refetch} what="the staff groups" />
+        ) : !page.data ? (
           <SkeletonTable columns={3} rows={6} widths={[2, 1, 1]} label="Loading the staff groups…" />
         ) : rows.length === 0 ? (
-          <EmptyState icon={UsersRound} title={typed || shown !== 'active' ? 'No group matches' : 'No staff groups yet'} description="Make one with New group, then add its people." />
+          <EmptyState icon={UsersRound} title={q || shown !== 'active' ? 'No group matches' : 'No staff groups yet'} description="Make one with New group, then add its people." />
         ) : (
           <div className="relative">
-            <PageLoadingIndicator active={list.isFetching && !list.isFetchingNextPage && !list.isLoading} />
-            <TableScroll label="Staff groups" stickyFirst floatingHeader className="card" scrollRef={box}>
+            <PageLoadingIndicator active={page.isFetching && !page.isLoading} />
+            <TableScroll label="Staff groups" stickyFirst floatingHeader className="card">
               <Table className="min-w-[640px]">
                 <THead>
                   <TH>Group</TH>
                   <TH width="10rem">Members</TH>
                   <TH width="8rem">Status</TH>
                 </THead>
-                <TBody ref={body}>
-                  <VirtualList rows={rows} scrollRef={box} estimate={60} getKey={groupId} spacer={tableSpacer(3)}>
-                    {(g, measure) => <GroupRow key={g.id} group={g} onOpen={open} measure={measure} />}
-                  </VirtualList>
+                <TBody>
+                  {rows.map((g) => (
+                    <GroupRow key={g.id} group={g} onOpen={open} />
+                  ))}
                 </TBody>
               </Table>
             </TableScroll>
-            <LoadMore hasNextPage={!!list.hasNextPage} isFetchingNextPage={list.isFetchingNextPage} isFetchNextPageError={list.isFetchNextPageError} error={list.error} fetchNextPage={list.fetchNextPage} shown={rows.length} noun={GROUP_NOUN} total={total} listRef={body} />
+            <Pagination {...list.bar(page.data, page.isFetching)} noun="groups" />
           </div>
         )}
       </ResultsRegion>
@@ -115,9 +108,9 @@ export function StaffGroupsPage() {
 }
 
 const GroupRow = memo(
-  function GroupRow({ group: g, onOpen, measure = {} }: { group: ApiStaffGroup; onOpen: (id: string) => void; measure?: RowMeasure }) {
+  function GroupRow({ group: g, onOpen }: { group: ApiStaffGroup; onOpen: (id: string) => void }) {
     return (
-      <TR {...measure} onOpen={() => onOpen(g.id)} muted={!g.active} className="align-top" aria-label={g.name}>
+      <TR onOpen={() => onOpen(g.id)} muted={!g.active} className="align-top" aria-label={g.name}>
         <TD className="min-w-[14rem]">
           <span className="break-words font-medium text-slate-900">{g.name}</span>
           {g.description && <span className="block break-words text-xs text-slate-600">{g.description}</span>}
@@ -127,7 +120,6 @@ const GroupRow = memo(
       </TR>
     );
   },
-  (a, b) => a.group === b.group && a.onOpen === b.onOpen && sameMeasure(a.measure, b.measure),
 );
 
 /** Trimmed, single spaces: as the service keeps a name. */
@@ -228,7 +220,7 @@ export function StaffGroupPage() {
     <div className="space-y-4">
       {back}
       <GroupHeader group={group.data} reload={() => void group.refetch()} />
-      <Members group={group.data} />
+      <Members key={group.data.id} group={group.data} />
     </div>
   );
 }
@@ -298,19 +290,15 @@ export const staffMemberRemoveWords = (person: string, group: string): DeleteReq
 
 function Members({ group: g }: { group: ApiStaffGroup }) {
   const actions = useStaffGroupActions();
-  const [params, setParams] = useSearchParams();
-  const typed = params.get('q') ?? '';
-  const q = useSettledText(typed.trim(), 300);
-  const filters = useMemo(() => ({ q }), [q]);
-  const list = useStaffGroupMembers(g.id, filters, STAFF_GROUP_LIMITS.pageMax);
-  const rows = useRows(list.data, memberId);
-  const total = totalOfPages(list.data);
-  const box = useRef<HTMLDivElement>(null);
-  const body = useRef<HTMLTableSectionElement>(null);
-  useScrollRestore(!!list.data);
+  const list = useServerList({ filters: { q: text() }, sorts: ['addedAt'], sort: NEWEST });
+  const { set } = list;
+  const { q } = list.values;
+  const page = useStaffGroupMembers(g.id, { q }, list.query);
+  const rows = page.data?.rows ?? [];
+  const total = list.count(page.data);
+  useLeaveEmptyPage(!!page.data && !page.isPlaceholderData && rows.length === 0, list.page, list.back);
   const [adding, setAdding] = useState(false);
-  const set = useCallback((key: string, value: string) => setParams((p) => withParam(p, key, value), { replace: true }), [setParams]);
-  const searchBox = useMemo(() => ({ value: typed, onChange: (v: string) => set('q', v), placeholder: 'Name or user name…', label: 'Search the members' }), [typed, set]);
+  const searchBox = useMemo(() => ({ value: q, onChange: (v: string) => set('q', v), placeholder: 'Name or user name…', label: 'Search the members' }), [q, set]);
   const remove = useCallback(
     async (m: ApiStaffGroupMember) => {
       // Asked first (D2-50), with the Undo toast kept after: taking someone off a group removes no person or account
@@ -333,23 +321,23 @@ function Members({ group: g }: { group: ApiStaffGroup }) {
         <h2 id="members-title" className="text-title-md font-semibold text-slate-900">
           Members
         </h2>
-        {total && <span className="text-sm text-slate-600">{countText(total.total, total.capped)}</span>}
+        {total.total !== null && <span className="text-sm text-slate-600">{countText(total.total, total.capped)}</span>}
         <Button className="ml-auto" offline="pause" onClick={() => setAdding(true)}>
           <UserPlus className="h-4 w-4" aria-hidden="true" /> Add people
         </Button>
       </div>
-      <SearchFilterBar onClear={() => set('q', '')} search={searchBox} keysName="Members" />
+      <SearchFilterBar onClear={list.clear} search={searchBox} keysName="Members" />
       <ResultsRegion>
-        {list.error && !list.data ? (
-          <LoadFailed error={list.error} onRetry={list.refetch} what="the members" />
-        ) : !list.data ? (
+        {page.error && !page.data ? (
+          <LoadFailed error={page.error} onRetry={page.refetch} what="the members" />
+        ) : !page.data ? (
           <SkeletonTable columns={3} rows={6} widths={[2, 1.4, 1]} label="Loading the members…" />
         ) : rows.length === 0 ? (
-          <EmptyState icon={UsersRound} title={typed ? 'No member matches' : 'No members yet'} description="Add people with Add people: several at once." />
+          <EmptyState icon={UsersRound} title={q ? 'No member matches' : 'No members yet'} description="Add people with Add people: several at once." />
         ) : (
           <div className="relative">
-            <PageLoadingIndicator active={list.isFetching && !list.isFetchingNextPage && !list.isLoading} />
-            <TableScroll label="Members" stickyFirst floatingHeader className="card" scrollRef={box}>
+            <PageLoadingIndicator active={page.isFetching && !page.isLoading} />
+            <TableScroll label="Members" stickyFirst floatingHeader className="card">
               <Table className="min-w-[600px]">
                 <THead>
                   <TH>Person</TH>
@@ -358,14 +346,14 @@ function Members({ group: g }: { group: ApiStaffGroup }) {
                     <span className="sr-only">Take off</span>
                   </TH>
                 </THead>
-                <TBody ref={body}>
-                  <VirtualList rows={rows} scrollRef={box} estimate={56} getKey={memberId} spacer={tableSpacer(3)}>
-                    {(m, measure) => <MemberRow key={m.userId} member={m} onRemove={remove} measure={measure} />}
-                  </VirtualList>
+                <TBody>
+                  {rows.map((m) => (
+                    <MemberRow key={m.userId} member={m} onRemove={remove} />
+                  ))}
                 </TBody>
               </Table>
             </TableScroll>
-            <LoadMore hasNextPage={!!list.hasNextPage} isFetchingNextPage={list.isFetchingNextPage} isFetchNextPageError={list.isFetchNextPageError} error={list.error} fetchNextPage={list.fetchNextPage} shown={rows.length} noun={MEMBER_NOUN} total={total} listRef={body} />
+            <Pagination {...list.bar(page.data, page.isFetching)} noun="members" />
           </div>
         )}
       </ResultsRegion>
@@ -375,9 +363,9 @@ function Members({ group: g }: { group: ApiStaffGroup }) {
 }
 
 const MemberRow = memo(
-  function MemberRow({ member: m, onRemove, measure = {} }: { member: ApiStaffGroupMember; onRemove: (m: ApiStaffGroupMember) => void; measure?: RowMeasure }) {
+  function MemberRow({ member: m, onRemove }: { member: ApiStaffGroupMember; onRemove: (m: ApiStaffGroupMember) => void }) {
     return (
-      <TR {...measure} hover={false} className="align-top">
+      <TR hover={false} className="align-top">
         <TD className="min-w-[12rem]">
           <span className="break-words font-medium text-slate-900">{m.fullName}</span>
           {m.isActive === false && (
@@ -399,14 +387,13 @@ const MemberRow = memo(
       </TR>
     );
   },
-  (a, b) => a.member === b.member && a.onRemove === b.onRemove && sameMeasure(a.measure, b.measure),
 );
 
 /** What an add did, in one line: added, already in, and who was refused (no longer active, or unknown). */
 export function addedWords(r: { added: number; already: string[]; refused: { userId: string }[] }, names: ReadonlyMap<string, string>, group: string): { tone: 'success' | 'warning'; text: string } {
   const parts = [`${countOf(r.added, 'person', 'people')} added to ${group}.`];
   if (r.already.length) parts.push(`${r.already.length.toLocaleString('en-IN')} ${r.already.length === 1 ? 'was' : 'were'} in it already.`);
-  if (r.refused.length) parts.push(`Not added (account disabled, or no such person): ${r.refused.map((x) => names.get(x.userId) ?? x.userId).join(', ')}.`);
+  if (r.refused.length) parts.push(`Not added (account disabled, or no such person): ${r.refused.map((x) => names.get(x.userId) ?? 'a person not found').join(', ')}.`);
   return { tone: r.refused.length ? 'warning' : 'success', text: parts.join(' ') };
 }
 

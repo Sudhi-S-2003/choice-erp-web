@@ -176,8 +176,8 @@ describe('the allowances’ rows by permission', () => {
 });
 
 describe('the page reads its filters from the address bar', () => {
-  const pageKey = (customer: string, status: string, kind = '', from = '', to = '') => [LIVE, 'CTL', 'credit-allowances', customer, status, kind, from, to, 1, 25];
-  const page = (items: CreditAllowanceView[]) => ({ items, pagination: { totalItems: items.length, totalPages: 1, currentPage: 1, limit: 25, hasNextPage: false, hasPrevPage: false }, nextCursor: null });
+  const pageKey = (customer: string, status: string, kind = '', from = '', to = '') => [LIVE, 'CTL', 'credit-allowances', customer, status, kind, from, to, '', 25];
+  const page = (items: CreditAllowanceView[]) => ({ items, pagination: { totalItems: items.length, limit: 25 }, nextCursor: null });
 
   it('one customer and one status from ?customer=&status=, asked of the server as they are', () => {
     holding('order:credit_allowance_view');

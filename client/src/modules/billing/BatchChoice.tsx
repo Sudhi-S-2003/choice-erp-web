@@ -7,7 +7,7 @@
 //
 // Keys: Tab to the batch field; Enter, Space or Down opens it, Up and Down move, a typed word searches (batch number, expiry,
 // days left), Enter chooses, Esc closes (keys.ts `choose`, `pickByTyping`). Tab then reaches the shelf note when one is needed.
-// Shown only to someone who may read the batch list (DESK_ACCESS.orderBatches: order:create or inventory:stock_read).
+// Shown only to someone who may read the batch list (DESK_ACCESS.orderBatches: order:create).
 import { AlertTriangle, CalendarClock } from 'lucide-react';
 import { useId, useMemo } from 'react';
 import { DESK_ACCESS } from '../../auth/deskAccess';
@@ -101,7 +101,8 @@ function BatchChoiceField({ lineNo, itemId, godownId, uom, precision, minShelfLi
   );
   const short = !!value && (chosenRow?.short || isShortShelf(chosenDays, minShelfLifeDays) || !!(check?.chosenBatchId === value && check?.shortShelf));
   const noteMissing = short && shelfNoteMissing(shelfNote);
-  const more = data && data.pagination.totalItems > data.items.length ? `The earliest ${data.items.length} of ${data.pagination.totalItems} batches` : undefined;
+  const held = data?.pagination.totalItems ?? 0;
+  const more = data && held > data.items.length ? `The earliest ${data.items.length} of ${held} batches` : undefined;
   const noteId = `${ids}-note`;
   const shortId = `${ids}-short`;
 

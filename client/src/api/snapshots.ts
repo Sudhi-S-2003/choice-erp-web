@@ -12,7 +12,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS } from './endpoints';
-import { PageMetaSchema, totalOf } from './paging';
+import { cursorList, cursorQuery, type CursorQuery } from './paging';
 
 // ---------------------------------------------------------------- the activity log's catalogue
 
@@ -55,7 +55,8 @@ const SnapshotSchema = z.object({
   asOf: z.string().nullish(),
 });
 export type ApiSnapshot = z.infer<typeof SnapshotSchema>;
-const SnapshotPageSchema = z.object({ items: z.array(SnapshotSchema), pagination: PageMetaSchema });
+const SnapshotPageSchema = cursorList(SnapshotSchema);
+export type ApiSnapshotPage = z.infer<typeof SnapshotPageSchema>;
 
 export interface SnapshotFilters {
   reportType?: SnapshotType | '';
@@ -64,19 +65,16 @@ export interface SnapshotFilters {
 }
 
 /** The query the service takes: only what is set. */
-export const snapshotQuery = (f: SnapshotFilters, page: number, limit: number) => ({
-  page: Math.max(1, page),
-  limit: Math.min(Math.max(1, limit), 100),
+export const snapshotQuery = (f: SnapshotFilters, q: CursorQuery) => ({
+  ...cursorQuery(q),
   reportType: f.reportType || undefined,
   from: f.from || undefined,
   to: f.to || undefined,
 });
 
 /** GET /analytics/snapshots: one page, newest day first. */
-export async function listSnapshots(f: SnapshotFilters, page: number, limit: number, signal?: AbortSignal) {
-  const r = await request(ENDPOINTS.screens010.snapshots, { query: snapshotQuery(f, page, limit), signal, schema: SnapshotPageSchema });
-  return { rows: r.items, ...totalOf(r.pagination) };
-}
+export const listSnapshots = (f: SnapshotFilters, q: CursorQuery, signal?: AbortSignal) =>
+  request(ENDPOINTS.screens010.snapshots, { query: snapshotQuery(f, q), signal, schema: SnapshotPageSchema });
 
 // ---------------------------------------------------------------- a day's figures in words
 // Each type's payload is the dashboard's part of that day (snapshot.service.ts payload()). Only the figures named here are

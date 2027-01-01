@@ -37,7 +37,7 @@ beforeEach(() => {
   qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 });
 const put = (key: unknown[], data: unknown) => qc.setQueryData([LIVE, 'CTL', ...key], data);
-const pages = (items: unknown[], totalItems = items.length) => ({ pages: [{ items, pagination: { totalItems, limit: 50 }, nextCursor: null }], pageParams: [undefined] });
+const page = (rows: unknown[]) => ({ rows, total: rows.length, capped: false, nextCursor: null });
 const render = (el: ReactNode, url: string, path = '*') =>
   renderToStaticMarkup(
     <QueryClientProvider client={qc}>
@@ -54,10 +54,10 @@ const MEMBERS = [
   { customerId: 'c1', code: 'C001', name: 'Sea View Stores', customerType: 'HORECA', area: 'Beach', hasEmail: true, active: true, sisterCompany: false, addedAt: '2026-12-02T05:00:00.000Z', addedBy: 'u1', addedByName: null },
   { customerId: 'c2', code: 'C002', name: 'Harbour Mart', customerType: 'RETAIL', area: 'Port', hasEmail: false, active: false, sisterCompany: false, addedAt: '2026-12-01T05:00:00.000Z', addedBy: 'u1', addedByName: null },
 ];
-const putList = () => put(['customer-groups', '', 'ACTIVE', 50], pages([GROUP, { ...GROUP, id: 'g2', name: 'Supermarkets north', memberCount: 0 }]));
+const putList = () => put(['customer-groups', '', 'ACTIVE', '', 25], page([GROUP, { ...GROUP, id: 'g2', name: 'Supermarkets north', memberCount: 0 }]));
 const putGroup = () => {
   put(['customer-group', 'g1'], GROUP);
-  put(['customer-group-members', 'g1', '', 100], pages(MEMBERS));
+  put(['customer-group-members', 'g1', '', '', 25], page(MEMBERS));
 };
 
 describe('customer groups list', () => {
@@ -123,12 +123,13 @@ describe('the menu and a notice to a group', () => {
 
   it('offers "A customer group" to a sender who may read the groups, and lists a group notice and a statement run', () => {
     holding(...SEEDED_ROLE_PERMISSIONS.BILLING);
-    put(['notices', '', '', 1, 10], {
+    put(['notices', '', '', '', 10], {
       items: [
         { id: 'n2', noticeNo: 'NTC-0002', title: 'Statements for 2026-11', body: '', kind: 'STATEMENT', month: '2026-11', audience: { kind: 'GROUP', groupId: 'g1', groupName: 'Coast hotels' }, status: 'COMPLETED', recipients: 2, queued: 1, skipped: 1, createdBy: 'u1', createdAt: '2026-12-02T05:00:00.000Z' },
         { id: 'n1', noticeNo: 'NTC-0001', title: 'Holiday', body: 'Closed', kind: 'NOTICE', month: null, audience: { kind: 'GROUP', groupId: 'g2', groupName: 'Supermarkets north' }, status: 'COMPLETED', recipients: 3, queued: 3, skipped: 0, createdBy: 'u1', createdAt: '2026-12-01T05:00:00.000Z' },
       ],
-      pagination: { totalItems: 2, page: 1, limit: 10 },
+      pagination: { totalItems: 2, limit: 10 },
+      nextCursor: null,
     });
     const html = render(<Notices base="/billing/email" />, '/billing/email?tab=notices');
     expect(html).toContain('A customer group');

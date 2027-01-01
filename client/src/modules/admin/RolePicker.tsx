@@ -26,7 +26,7 @@ export function useRoleSearch(text: string, enabled = true) {
   const held = useSession((s) => s.permissions);
   const q = useQuery({
     queryKey: ['roles', 'search', term],
-    queryFn: ({ signal }) => rolesApi.list({ search: term || undefined, page: 1, limit: ROLE_PICKER_PAGE }, signal),
+    queryFn: ({ signal }) => rolesApi.list({ search: term || undefined, limit: ROLE_PICKER_PAGE }, signal),
     enabled: enabled && allows(held, ACCESS.rolesScreen),
     placeholderData: keepPreviousData,
     staleTime: 60_000,

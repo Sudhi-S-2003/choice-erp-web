@@ -11,7 +11,7 @@ import { binCodeSchema, tidyBinCode, ZONE_LABEL, ZONES, type BinRow, type Zone }
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useBinActions, useBinPage } from '../../hooks/useBins';
 import { flag, oneOf, text, useListFilters } from '../../hooks/useListFilters';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { countOf } from '../../lib/format';
 import { formatInstant } from '../../lib/time';
 import { askReason } from '../../store/noteDialog';
@@ -32,8 +32,10 @@ export function GodownBins({ godown, canEdit, onClose }: { godown: BinGodown; ca
   const f = useListFilters({ q: text('binQ'), zone: oneOf(ZONES, 'zone'), all: flag('binAll') });
   const { q: search, zone, all: showAll } = f.values;
   const settled = search.trim();
-  const pages = usePageState(`${zone}|${showAll}|${settled}`);
-  const { data, isLoading, isFetching, error, refetch } = useBinPage(godown.id, { zone: zone || undefined, includeInactive: showAll, search: settled, page: pages.page, limit: pages.pageSize });
+  const pages = useKeysetPages(`${zone}|${showAll}|${settled}`);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useBinPage(godown.id, { zone: zone || undefined, includeInactive: showAll, search: settled, cursor: pages.cursor, limit: pages.pageSize });
+  useLearnNext(pages, data, !isPlaceholderData);
+  const { total, capped } = pages.count(data);
   const rows = data?.rows ?? [];
   const bins = useBinActions();
   // Refusals show in the dialog: 409 BIN_HAS_STOCK names the batches that keep it
@@ -57,7 +59,7 @@ export function GodownBins({ godown, canEdit, onClose }: { godown: BinGodown; ca
       onClose={onClose}
       dismissible={!status.isPending}
       title={`Bins of ${godown.name}`}
-      subtitle={data ? countOf(data.total, 'bin', 'bins', data.capped) : undefined}
+      subtitle={total !== null ? countOf(total, 'bin', 'bins', capped) : undefined}
       footer={
         <>
           <Button variant="secondary" offline="ok" onClick={onClose}>
@@ -76,7 +78,7 @@ export function GodownBins({ godown, canEdit, onClose }: { godown: BinGodown; ca
         search={{ value: search, onChange: (v) => f.set('q', v), placeholder: 'Code or label', label: 'Search the bins' }}
         chips={{ id: 'zone', label: 'Zone', value: zone, onChange: (v) => f.set('zone', v as Zone | ''), allLabel: 'Every zone', options: ZONES.map((z) => ({ value: z, label: ZONE_LABEL[z] })) }}
         toggles={[{ id: 'binAll', label: 'Show deactivated', value: showAll, onChange: (v) => f.set('all', v) }]}
-        count={{ total: data?.total, capped: data?.capped, noun: ['bin', 'bins'], loading: isLoading }}
+        count={{ total, capped, noun: ['bin', 'bins'], loading: isLoading }}
         onClear={f.clear}
         keysName="Bins"
       />
@@ -92,7 +94,7 @@ export function GodownBins({ godown, canEdit, onClose }: { godown: BinGodown; ca
           <div>
             <TableScroll label={`Bins of ${godown.name}`}>
               <Table className="min-w-[38rem]">
-                <THead tint="trip">
+                <THead>
                   <TH>Bin</TH>
                   <TH width="7rem">Zone</TH>
                   <TH numeric width="8rem">
@@ -153,7 +155,7 @@ export function GodownBins({ godown, canEdit, onClose }: { godown: BinGodown; ca
                 </TBody>
               </Table>
             </TableScroll>
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={data?.total ?? 0} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="bins" loading={isFetching} keyboard={false} />
+            <Pagination {...pages.bar(data, isFetching)} noun="bins" keyboard={false} />
           </div>
         )}
       </ResultsRegion>

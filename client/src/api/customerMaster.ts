@@ -104,6 +104,6 @@ export const ImportPreviewSchema = z.object({ valid: z.number(), invalid: z.numb
 export type CustomerImportPreview = z.infer<typeof ImportPreviewSchema>;
 
 /** Nothing is saved; refused rows first (the first 100 rows of the answer). */
-export const previewCustomerImport = (csv: string) => request(ENDPOINTS.customers.importPreview, { body: { csv }, query: { page: 1, limit: 100 }, schema: ImportPreviewSchema });
+export const previewCustomerImport = (csv: string) => request(ENDPOINTS.customers.importPreview, { body: { csv }, query: { limit: 100 }, schema: ImportPreviewSchema });
 /** All or nothing: a refused row refuses the file (400 ROWS_REFUSED). */
 export const importCustomers = (csv: string) => request(ENDPOINTS.customers.import, { body: { csv }, schema: z.object({ created: z.number(), updated: z.number() }) });

@@ -114,7 +114,7 @@ export default function Receipts() {
       ) : isLoading ? (
         <SkeletonMetricGrid className="mb-5" />
       ) : (
-      <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-5 grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 sm:gap-4 xl:grid-cols-4">
         <KpiTile icon={<ReceiptText className="h-5 w-5" />} label="Receipts" value={counted.total === null ? '—' : countText(counted.total, counted.capped)} sub={onePage ? `${formatINR(grand)} collected` : `${formatINR(grand)} on this page`} />
         {(['CASH', 'UPI', 'CARD'] as TenderMode[]).map((m) => (
           <KpiTile key={m} icon={<span className="text-sm font-bold">{m[0]}</span>} accent={m === 'CASH' ? 'emerald' : m === 'UPI' ? 'violet' : 'teal'} label={tenderLabel(m)} value={formatINR(totals[m] ?? 0)} sub={onePage ? undefined : 'On this page'} />
@@ -139,7 +139,7 @@ export default function Receipts() {
         <TableScroll label="Receipts" stickyFirst floatingHeader className="card">
           {/* The columns keep their widths whatever the filter or the page brings; the customer takes the rest */}
           <Table className={RECEIPT_COLUMNS.min}>
-            <THead tint="cash">
+            <THead>
               {/* The service lists by the time received (receiptNo follows it): the header turns the order, newest or oldest first */}
               <TH width={RECEIPT_COLUMNS.widths.receipt} sort={list.sortOf('createdAt')} onSort={() => list.onSort('createdAt')}>
                 Receipt

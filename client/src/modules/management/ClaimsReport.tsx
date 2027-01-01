@@ -21,7 +21,7 @@ import type { ColumnKind } from '../../domain/reports';
 import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
 import { useAnalyticsActions } from '../../hooks/useAnalyticsActions';
-import { keysetBar, useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useSupplierSearch } from '../../hooks/usePurchaseLists';
 import { useTaxonOptions } from '../../hooks/useTaxa';
 import { useClaimsPage, useClaimsTotals } from '../../hooks/useSupervisorPages';
@@ -69,7 +69,6 @@ export default function ClaimsReport() {
   const refreshing = isFetching && !isLoading;
   const setFilter = (key: ClaimsFilterKey, value: string | null) => setParams((p) => withClaimsFilter(p, key, value), { replace: true });
   const [today] = useState(() => businessToday());
-  const bar = keysetBar(pages.page, pages.pageSize, rows.length, data?.nextCursor);
   const columns = (data?.columns ?? []).filter((c) => !c.csvOnly);
   const [orderId, setOrderId] = useState<string | null>(null);
 
@@ -245,7 +244,7 @@ export default function ClaimsReport() {
                     )}
                   </Table>
                 </TableScroll>
-                <Pagination page={pages.page} pageSize={pages.pageSize} total={bar.total} more={bar.more} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} pageSizeOptions={[25, 50, 100]} noun="rows" loading={refreshing} />
+                <Pagination {...pages.bar({ rows: data.items, nextCursor: data.nextCursor }, refreshing)} pageSizeOptions={[25, 50, 100]} noun="rows" />
               </div>
             )}
             {data.notes.length > 0 && (

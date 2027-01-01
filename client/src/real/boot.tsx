@@ -1,14 +1,12 @@
 // The app's start: the settings, the query cache, the session's wiring, then the first render and the session check.
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
-import { forgetPages } from '../api/paging';
-import { retryRead, retryReadDelay } from '../hooks/readPolicy';
-import { forgetListCursors } from '../hooks/useServerList';
-import { useSession, wireSession } from '../auth/session';
+import { useSession } from '../auth/session';
 import { RouteErrorScreen } from '../components/ErrorScreen';
 import { loadConfig } from '../config';
+import { newQueryClient, startAgainOnChange } from './bookChange';
 import { RealApp } from './RealApp';
 
 export async function bootReal() {
@@ -27,27 +25,8 @@ export async function bootReal() {
     return;
   }
 
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: {
-        // A failed read tried again, and when (hooks/readPolicy.ts)
-        retry: retryRead,
-        retryDelay: retryReadDelay,
-        refetchOnWindowFocus: false,
-        staleTime: 30_000,
-      },
-      // A write tried without a connection fails at once with a clear message instead of waiting silently (the phone
-      // desks queue theirs in the outbox before they get here)
-      mutations: { retry: false, networkMode: 'always' },
-    },
-  });
-
-  // Every cached answer belongs to one person and one book
-  wireSession(() => {
-    queryClient.clear();
-    forgetPages();
-    forgetListCursors();
-  });
+  const queryClient = newQueryClient();
+  startAgainOnChange(queryClient, (search) => void router.navigate({ pathname: window.location.pathname, search }, { replace: true }));
 
   // A data router, so a screen with unsaved typing can ask before the person leaves it (useBlocker). RealApp keeps its own
   // <Routes> inside, chosen by the session's state.

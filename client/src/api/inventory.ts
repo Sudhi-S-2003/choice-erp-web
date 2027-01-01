@@ -15,13 +15,12 @@
 //   is taken from; receiving takes only the yard it is parked at (the whole challan).
 import { z } from 'zod';
 import { request, type Query } from './client';
-import { isApiError, refusesParam } from './errors';
+import { isApiError } from './errors';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema, totalOf } from './paging';
+import { cursorList, CursorMetaSchema, cursorQuery, everyRow, totalOf, type CursorQuery } from './paging';
 import type { DiscrepancyReason } from '../types';
 
 const text = z.string().nullish();
-const ListPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]);
 const byId = (id: string) => ({ id });
 
 // ---------------------------------------------------------------- picking
@@ -54,6 +53,9 @@ const PickLineSchema = z.object({
   notes: text,
 });
 
+/** One godown's share of the card: its own lines counted, and who holds or checked them. */
+const PickShareSchema = z.object({ godownId: z.string(), godownName: z.string(), linesToPick: z.number(), done: z.boolean(), claimedBy: text, verifiedBy: text, verifiedAt: text });
+
 /** A picking task. `id` is the task's own id; every /inventory/orders/:id route takes `orderId`. */
 export const PickTaskSchema = z.object({
   id: z.string(),
@@ -71,6 +73,8 @@ export const PickTaskSchema = z.object({
   billingAgentName: text,
   claimedBy: text,
   claimedAt: text,
+  /** Every godown the order is picked in; `items` holds only the lines of the godown asked for. */
+  godowns: z.array(PickShareSchema),
   recheckReason: text,
   recheckBy: text,
   verifiedBy: text,
@@ -82,17 +86,20 @@ export const PickTaskSchema = z.object({
   items: z.array(PickLineSchema),
 });
 export type ApiPickTask = z.infer<typeof PickTaskSchema>;
-const PickQueueSchema = z.object({ items: z.array(PickTaskSchema), pagination: PageMetaSchema });
+const PickQueueSchema = cursorList(PickTaskSchema);
+export type ApiPickQueue = z.infer<typeof PickQueueSchema>;
 /** A verified card on GET /inventory/picked: the queue's card with the picker's name (null when the directory cannot say). */
 export const PickedTaskSchema = PickTaskSchema.extend({ verifiedByName: text });
 export type ApiPickedTask = z.infer<typeof PickedTaskSchema>;
-const PickedPageSchema = z.object({ items: z.array(PickedTaskSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullish() });
+const PickedPageSchema = cursorList(PickedTaskSchema);
 export type ApiPickedPage = z.infer<typeof PickedPageSchema>;
 
 const VerifyResultSchema = z.object({
   orderId: z.string(),
   orderNo: z.string(),
-  status: z.enum(['VERIFIED', 'DISCREPANCY_FLAGGED']),
+  /** PENDING or RECHECK while another godown's share is still to be checked (`waitingFor`). */
+  status: z.enum(['VERIFIED', 'DISCREPANCY_FLAGGED', 'PENDING', 'RECHECK']),
+  waitingFor: z.array(z.string()),
   quarantinedQty: z.number(),
   shortageQty: z.number(),
   releasedQty: z.number(),
@@ -138,7 +145,7 @@ const DamageRowSchema = z.object({
   loggedAt: z.string(),
 });
 export type ApiDamageRow = z.infer<typeof DamageRowSchema>;
-const DamagePageSchema = z.object({ items: z.array(DamageRowSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullable() });
+const DamagePageSchema = cursorList(DamageRowSchema);
 export type ApiDamagePage = z.infer<typeof DamagePageSchema>;
 const DamageResultSchema = z.object({ id: z.string(), godownId: z.string(), batchId: z.string(), category: z.string(), quarantinedQty: z.number(), loggedBy: z.string(), loggedAt: z.string(), message: z.string() });
 
@@ -169,7 +176,8 @@ const AlertsSchema = z.object({
           byGodown: z.array(z.object({ godownId: z.string(), godown: z.string(), available: z.number() })),
         }),
       ),
-      pagination: PageMetaSchema,
+      pagination: CursorMetaSchema,
+      nextCursor: z.string().nullable(),
     })
     .optional(),
   nearExpiry: z
@@ -198,10 +206,11 @@ const AlertsSchema = z.object({
           valueAtCost: z.number().optional(),
         }),
       ),
-      pagination: PageMetaSchema,
+      pagination: CursorMetaSchema,
+      nextCursor: z.string().nullable(),
     })
     .optional(),
-  count: z.number(),
+  count: z.number().nullable(),
 });
 export type ApiAlerts = z.infer<typeof AlertsSchema>;
 
@@ -220,7 +229,7 @@ const BatchRowSchema = z.object({
   available: z.number(),
 });
 export type ApiBatchRow = z.infer<typeof BatchRowSchema>;
-const BatchPageSchema = z.object({ items: z.array(BatchRowSchema), pagination: PageMetaSchema });
+const BatchPageSchema = z.object({ items: z.array(BatchRowSchema), pagination: CursorMetaSchema });
 
 // ---------------------------------------------------------------- stock counts
 
@@ -290,16 +299,22 @@ export const CountHeadSchema = z.object({
 });
 
 /** A count and one page of its sheet. */
-export const CountSheetSchema = CountHeadSchema.extend({ lines: z.array(CountLineSchema), pagination: PageMetaSchema, nextCursor: z.string().nullable() });
+export const CountSheetSchema = CountHeadSchema.extend({ lines: z.array(CountLineSchema), pagination: CursorMetaSchema, nextCursor: z.string().nullable() });
 export type ApiCountSheet = z.infer<typeof CountSheetSchema>;
 
 /** Which lines a page of the sheet shows: VARIANCE and HELD are the supervisor's (the counter's sheet is blind). */
 export type CountSheetFilter = 'UNCOUNTED' | 'VARIANCE' | 'HELD';
 
+const CountDueSchema = z.object({ scheduleId: z.string(), name: z.string(), scope: z.string(), dueDate: z.string(), assignedTo: z.string(), assigneeName: text, batches: z.number(), batchesCapped: z.boolean().optional() });
+const CountOpenSchema = z.object({ countId: z.string(), countNo: z.string(), name: z.string(), dueDate: z.string(), assignedTo: z.string(), assigneeName: text, lines: z.number(), counted: z.number() });
+export type ApiCountDue = z.infer<typeof CountDueSchema>;
+export type ApiCountOpen = z.infer<typeof CountOpenSchema>;
 const CountsDueSchema = z.object({
-  due: z.array(z.object({ scheduleId: z.string(), name: z.string(), scope: z.string(), dueDate: z.string(), assignedTo: z.string(), assigneeName: text, batches: z.number(), batchesCapped: z.boolean().optional() })),
-  open: z.array(z.object({ countId: z.string(), countNo: z.string(), name: z.string(), dueDate: z.string(), assignedTo: z.string(), assigneeName: text, lines: z.number(), counted: z.number() })),
-  count: z.number(),
+  /** The list not asked for is left out. */
+  due: cursorList(CountDueSchema).optional(),
+  open: cursorList(CountOpenSchema).optional(),
+  /** Both lists together, on a first page only. */
+  count: z.number().nullable(),
 });
 export type ApiCountsDue = z.infer<typeof CountsDueSchema>;
 
@@ -349,7 +364,7 @@ export const ReturnInspectionSchema = z.object({
   lines: z.array(ReturnLineSchema),
 });
 export type ApiReturnInspection = z.infer<typeof ReturnInspectionSchema>;
-const ReturnPageSchema = z.object({ items: z.array(ReturnInspectionSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullish() });
+const ReturnPageSchema = cursorList(ReturnInspectionSchema);
 export type ApiReturnPage = z.infer<typeof ReturnPageSchema>;
 
 export interface InspectReturnBody {
@@ -423,7 +438,7 @@ export const StockDocSchema = z.object({
   lines: z.array(StockDocLineSchema),
 });
 export type ApiStockDoc = z.infer<typeof StockDocSchema>;
-const StockDocPageSchema = z.object({ items: z.array(StockDocSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullable() });
+const StockDocPageSchema = cursorList(StockDocSchema);
 export type ApiStockDocPage = z.infer<typeof StockDocPageSchema>;
 
 export interface RaiseStockDocBody {
@@ -512,7 +527,7 @@ const TransferListItemSchema = z.object({
   receivedByName: text,
 });
 export type ApiTransferListItem = z.infer<typeof TransferListItemSchema>;
-const TransferPageSchema = z.object({ items: z.array(TransferListItemSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullable() });
+const TransferPageSchema = cursorList(TransferListItemSchema);
 export type ApiTransferPage = z.infer<typeof TransferPageSchema>;
 
 export interface CreateTransferBody {
@@ -529,7 +544,7 @@ export interface CreateTransferBody {
 
 const YardSchema = z.object({ id: z.string(), name: z.string(), kind: z.string(), vehiclesParked: z.number().nullish() });
 export type ApiYard = z.infer<typeof YardSchema>;
-const YardPageSchema = z.object({ items: z.array(YardSchema), pagination: PageMetaSchema });
+const YardPageSchema = cursorList(YardSchema);
 
 /** A vehicle as the transfer form offers it; `onTrip` / `onTransfer` name the trip or challan a busy one is on. */
 const TransferVehicleSchema = z.object({
@@ -548,13 +563,13 @@ const TransferVehiclesSchema = z.object({ vehicles: z.array(TransferVehicleSchem
 // ---------------------------------------------------------------- the calls
 
 /** What GET /inventory/queue filters on (PickingQueueQueryDto); `from` / `to` are business days on wantedBy. */
-export interface PickingQueueQuery {
-  page: number;
-  limit: number;
+export interface PickingQueueQuery extends CursorQuery {
   godownId?: string;
   customerId?: string;
   priority?: readonly ('URGENT' | 'STANDARD')[];
   status?: readonly ('PENDING' | 'RECHECK')[];
+  /** DONE: this godown's share is checked and the order waits for another's. Default: lines still to pick here. */
+  part?: 'TO_PICK' | 'DONE';
   deliveryRequired?: boolean;
   /** Order number or customer name. */
   search?: string;
@@ -563,12 +578,12 @@ export interface PickingQueueQuery {
 }
 
 const pickingQueueQuery = (q: PickingQueueQuery): Query => ({
-  page: q.page,
-  limit: Math.min(Math.max(1, q.limit), 100),
+  ...cursorQuery(q),
   godownId: q.godownId || undefined,
   customerId: q.customerId || undefined,
   priority: q.priority?.length ? q.priority.join(',') : undefined,
   status: q.status?.length ? q.status.join(',') : undefined,
+  part: q.part,
   deliveryRequired: q.deliveryRequired,
   search: q.search?.trim() || undefined,
   from: q.from || undefined,
@@ -580,11 +595,11 @@ const pickingQueueQuery = (q: PickingQueueQuery): Query => ({
  * the soonest wanted-by day, then the oldest, with the server's count of every card matching the filters (page 1 counts, up
  * to 1,000: `totalCapped`).
  */
-export const listPickingQueue = (q: PickingQueueQuery, signal?: AbortSignal) => request(ENDPOINTS.inventory.queue, { query: pickingQueueQuery(q), signal, schema: PickQueueSchema });
+export const listPickingQueue = (q: PickingQueueQuery, signal?: AbortSignal, godown?: string) => request(ENDPOINTS.inventory.queue, { query: pickingQueueQuery(q), signal, godown, schema: PickQueueSchema });
 
-/** How many cards wait in the queue for these filters: one row asked for, the server's total read (the tab badge, the header). */
-export async function countPickingQueue(q: Omit<PickingQueueQuery, 'page' | 'limit'> = {}, signal?: AbortSignal): Promise<{ total: number; capped: boolean }> {
-  const res = await listPickingQueue({ ...q, page: 1, limit: 1 }, signal);
+/** How many cards wait in the queue for these filters: one row asked for, the server's total read (the tab badge, the header). `godown`: another than the open one. */
+export async function countPickingQueue(q: Omit<PickingQueueQuery, keyof CursorQuery> = {}, signal?: AbortSignal, godown?: string): Promise<{ total: number; capped: boolean }> {
+  const res = await listPickingQueue({ ...q, limit: 1 }, signal, godown);
   return totalOf(res.pagination);
 }
 
@@ -605,7 +620,7 @@ export interface PickedQuery {
 
 /**
  * GET /inventory/picked (inventory:pick_view, so the godown needs no order:read): verified cards still waiting for their
- * invoice, newest pick first, one page. A service from before 19 Nov 2026 has no such route (404 "Cannot GET").
+ * invoice, newest pick first, one page.
  */
 export const listPicked = (q: PickedQuery, signal?: AbortSignal) =>
   request(ENDPOINTS.inventory.picked, {
@@ -628,23 +643,21 @@ export const listPicked = (q: PickedQuery, signal?: AbortSignal) =>
 export const getPickCard = (orderId: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.inventory.pickCard, byId(orderId)), { signal, schema: PickTaskSchema });
 
 /** POST /inventory/orders/:orderId/verify (inventory:pick_verify): VERIFIED, or DISCREPANCY_FLAGGED when any line is flagged. */
-export const verifyPick = (orderId: string, body: VerifyBody) => request(pathOf(ENDPOINTS.inventory.verify, byId(orderId)), { body, schema: VerifyResultSchema });
+export const verifyPick = (orderId: string, body: VerifyBody, godown?: string) => request(pathOf(ENDPOINTS.inventory.verify, byId(orderId)), { body, godown, schema: VerifyResultSchema });
 
 /** GET /inventory/damage-log, newest first. */
 export const listDamage = (params: Query = {}, signal?: AbortSignal) =>
   request(ENDPOINTS.inventory.damageLog, { query: { limit: 100, ...params }, signal, schema: DamagePageSchema });
 
 /** POST /inventory/damage-log (inventory:damage_log): quarantines the quantity (it stays physical, leaves available). */
-export const logDamage = (body: LogDamageBody, sourceRequestId: string) =>
-  request(ENDPOINTS.inventory.damageLog, { body: { ...body, sourceRequestId }, schema: DamageResultSchema });
+export const logDamage = (body: LogDamageBody, sourceRequestId: string, godown?: string) =>
+  request(ENDPOINTS.inventory.damageLog, { body: { ...body, sourceRequestId }, godown, schema: DamageResultSchema });
 
-/** One page of one alerts list, and what it is narrowed by (AlertsQueryDto). `itemId` is new in the 19 Nov 2026 update. */
-export interface AlertsPageQuery {
+/** One page of one alerts list, and what it is narrowed by (AlertsQueryDto). */
+export interface AlertsPageQuery extends CursorQuery {
   type: 'LOW_STOCK' | 'NEAR_EXPIRY';
-  page: number;
-  limit: number;
   godownId?: string;
-  /** One item's alerts (the desktop drill-downs). An older service refuses it (400). */
+  /** One item's alerts (the desktop drill-downs). */
   itemId?: string;
   /** Low stock: SKU or item name, or the exact 3-letter code. Near expiry: batch number, SKU or item name. */
   search?: string;
@@ -652,11 +665,10 @@ export interface AlertsPageQuery {
   categoryId?: string;
 }
 
-/** The query one alerts page sends: empty filters left out, so an older service sees only what it knows. */
+/** The query one alerts page sends: empty filters left out. */
 export const alertsQuery = (q: AlertsPageQuery): Query => ({
   type: q.type,
-  page: q.page,
-  limit: Math.min(Math.max(1, q.limit), 100),
+  ...cursorQuery(q),
   godownId: q.godownId || undefined,
   itemId: q.itemId || undefined,
   search: q.search?.trim().slice(0, 100) || undefined,
@@ -671,19 +683,6 @@ export const alertsQuery = (q: AlertsPageQuery): Query => ({
  */
 export const getAlertsPage = (q: AlertsPageQuery, signal?: AbortSignal) => request(ENDPOINTS.inventory.alerts, { query: alertsQuery(q), signal, schema: AlertsSchema });
 
-/**
- * getAlertsPage, and from a service from before 19 Nov 2026 (which refuses `itemId`) the same page without it: `itemFiltered`
- * says whether the one item was picked out, so the screen can say the list is wider than asked.
- */
-export async function getAlertsPageCompat(q: AlertsPageQuery, signal?: AbortSignal): Promise<ApiAlerts & { itemFiltered: boolean }> {
-  try {
-    return { ...(await getAlertsPage(q, signal)), itemFiltered: !!q.itemId };
-  } catch (e) {
-    if (!q.itemId || !refusesParam(e, 'itemId')) throw e;
-    return { ...(await getAlertsPage({ ...q, itemId: undefined }, signal)), itemFiltered: false };
-  }
-}
-
 /** The most batches the wrong-batch choice lists for one item at one godown: the route's own page limit. */
 export const LINE_BATCH_LIMIT = 100;
 
@@ -693,20 +692,24 @@ export const LINE_BATCH_LIMIT = 100;
  * Without `godownId`, the item's batches in every godown of the book (a stock document from quarantine).
  */
 export const listItemBatches = (q: { itemId: string; godownId?: string }, signal?: AbortSignal) =>
-  request(ENDPOINTS.inventory.batches, { query: { itemId: q.itemId, godownId: q.godownId || undefined, page: 1, limit: LINE_BATCH_LIMIT }, signal, schema: BatchPageSchema });
+  request(ENDPOINTS.inventory.batches, { query: { itemId: q.itemId, godownId: q.godownId || undefined, limit: LINE_BATCH_LIMIT }, signal, schema: BatchPageSchema });
 
 /** GET /inventory/batches?estimated=true: one lot the opening import posted as estimated, if any (0.2.0 B5; the stock screen's note). */
 export const listEstimatedBatches = (signal?: AbortSignal) => request(ENDPOINTS.inventory.batches, { query: { estimated: true, limit: 1 }, signal, schema: BatchPageSchema });
 
-/** GET /inventory/stocktake/counts-due (inventory:stocktake or _approve): schedules due and counts in progress, mine. */
-export const getCountsDue = (signal?: AbortSignal) => request(ENDPOINTS.inventory.countsDue, { query: { mine: true }, signal, schema: CountsDueSchema });
+/**
+ * GET /inventory/stocktake/counts-due (inventory:stocktake or _approve): the schedules due (DUE) or the counts in progress (OPEN)
+ * of this person, a page by cursor, the first due first; without `list`, the first page of both with their count.
+ */
+export const getCountsDue = (q: CursorQuery & { list?: 'DUE' | 'OPEN' }, signal?: AbortSignal) =>
+  request(ENDPOINTS.inventory.countsDue, { query: { mine: true, list: q.list, ...cursorQuery(q) }, signal, schema: CountsDueSchema });
 
 /**
  * GET /inventory/stocktake/counts/:id, one page of the sheet in its own order: the counter's blind sheet, or the supervisor's
  * view once submitted. `only` narrows it (the lines left to count; a variance; held back from stock).
  */
-export const getCount = (countId: string, q: { page: number; limit: number; only?: CountSheetFilter }, signal?: AbortSignal) =>
-  request(pathOf(ENDPOINTS.inventory.count, byId(countId)), { query: { page: q.page, limit: Math.min(Math.max(1, q.limit), 100), only: q.only }, signal, schema: CountSheetSchema });
+export const getCount = (countId: string, q: CursorQuery & { only?: CountSheetFilter }, signal?: AbortSignal) =>
+  request(pathOf(ENDPOINTS.inventory.count, byId(countId)), { query: { ...cursorQuery(q), only: q.only }, signal, schema: CountSheetSchema });
 
 /** POST /inventory/stocktake/schedules/:id/start (the assignee, on or after the due date): opens the count, or returns the open one. */
 export const startCount = (scheduleId: string) => request(pathOf(ENDPOINTS.inventory.countStart, byId(scheduleId)), { method: 'POST', schema: CountHeadSchema });
@@ -721,18 +724,11 @@ export interface CountPart {
 const CountSavedSchema = z.object({ counted: z.number(), total: z.number() });
 
 /** PUT /inventory/stocktake/counts/:id/lines (inventory:stocktake BY NAME): a part of the sheet, compared with the stock at that moment. */
-export const saveCountLines = (countId: string, part: CountPart) =>
-  request(pathOf(ENDPOINTS.inventory.countLines, byId(countId)), { method: 'PUT', body: part, schema: CountSavedSchema });
-
-/** Counted lines in parts of at most COUNT_PART_LINES, each with a key of its own made from `key`. */
-export function countParts(lines: CountPart['countedLines'], key: string): CountPart[] {
-  const parts: CountPart[] = [];
-  for (let i = 0; i < lines.length; i += COUNT_PART_LINES) parts.push({ sourceRequestId: lines.length > COUNT_PART_LINES ? `${key}-${parts.length + 1}` : key, countedLines: lines.slice(i, i + COUNT_PART_LINES) });
-  return parts;
-}
+export const saveCountLines = (countId: string, part: CountPart, godown?: string) =>
+  request(pathOf(ENDPOINTS.inventory.countLines, byId(countId)), { method: 'PUT', body: part, godown, schema: CountSavedSchema });
 
 /** POST /inventory/stocktake/counts/:id/submit (inventory:stocktake BY NAME), no body: the sheet counted to its last line. Sent again, it answers the same. */
-export const submitCount = (countId: string) => request(pathOf(ENDPOINTS.inventory.countSubmit, byId(countId)), { method: 'POST', schema: SubmitCountResultSchema });
+export const submitCount = (countId: string, godown?: string) => request(pathOf(ENDPOINTS.inventory.countSubmit, byId(countId)), { method: 'POST', godown, schema: SubmitCountResultSchema });
 
 /** The batches a refused submit names (400 COUNT_EVERY_LINE): how many are left, the first 50, and whether there are more. */
 const MissingLinesSchema = z.object({
@@ -754,16 +750,16 @@ export const listReturns = (params: Query = {}, signal?: AbortSignal) =>
 export const getReturn = (returnId: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.inventory.returnDetail, byId(returnId)), { signal, schema: ReturnInspectionSchema });
 
 /** POST /inventory/returns/:id/inspect (inventory:return_inspect BY NAME): good + damaged + not received = returned, per line. */
-export const inspectReturn = (returnId: string, body: InspectReturnBody, sourceRequestId: string) =>
-  request(pathOf(ENDPOINTS.inventory.returnInspect, byId(returnId)), { body: { ...body, sourceRequestId }, schema: ReturnInspectionSchema });
+export const inspectReturn = (returnId: string, body: InspectReturnBody, sourceRequestId: string, godown?: string) =>
+  request(pathOf(ENDPOINTS.inventory.returnInspect, byId(returnId)), { body: { ...body, sourceRequestId }, godown, schema: ReturnInspectionSchema });
 
 /** GET /stock-docs (stock_doc:view; billing may not). */
 export const listStockDocs = (params: Query = {}, signal?: AbortSignal) =>
   request(ENDPOINTS.stockDocs.list, { query: { limit: 100, ...params }, signal, schema: StockDocPageSchema });
 
 /** POST /stock-docs (stock_doc:raise BY NAME): an adjustment, write-off or release, waiting for the supervisor. */
-export const createStockDoc = (body: RaiseStockDocBody, sourceRequestId: string) =>
-  request(ENDPOINTS.stockDocs.list, { body: { ...body, sourceRequestId }, schema: StockDocSchema });
+export const createStockDoc = (body: RaiseStockDocBody, sourceRequestId: string, godown?: string) =>
+  request(ENDPOINTS.stockDocs.list, { body: { ...body, sourceRequestId }, godown, schema: StockDocSchema });
 
 /** GET /inventory/transfers (inventory:transfer or inventory:stock_read). */
 export const listTransfers = (params: Query = {}, signal?: AbortSignal) =>
@@ -772,23 +768,16 @@ export const listTransfers = (params: Query = {}, signal?: AbortSignal) =>
 export const getTransfer = (transferId: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.inventory.transfer, byId(transferId)), { signal, schema: TransferSchema });
 
 /** POST /inventory/transfers (inventory:transfer): dispatch a challan between two godowns of this book; mints an e-Way Bill. */
-export const createTransfer = (body: CreateTransferBody, sourceRequestId: string) =>
-  request(ENDPOINTS.inventory.transfers, { body: { ...body, sourceRequestId }, schema: TransferSchema });
+export const createTransfer = (body: CreateTransferBody, sourceRequestId: string, godown?: string) =>
+  request(ENDPOINTS.inventory.transfers, { body: { ...body, sourceRequestId }, godown, schema: TransferSchema });
 
 /** POST /inventory/transfers/:id/receive (inventory:transfer): the whole challan arrives; where the vehicle is parked. */
-export const receiveTransfer = (transferId: string, parkedAtYardId: string) =>
-  request(pathOf(ENDPOINTS.inventory.transferReceive, byId(transferId)), { body: { parkedAtYardId }, schema: TransferSchema });
+export const receiveTransfer = (transferId: string, parkedAtYardId: string, godown?: string) =>
+  request(pathOf(ENDPOINTS.inventory.transferReceive, byId(transferId)), { body: { parkedAtYardId }, godown, schema: TransferSchema });
 
 /** GET /fleet/yards (inventory:transfer may read it): the yards a vehicle is taken from or parked at. */
-export async function listParkingYards(signal?: AbortSignal): Promise<ApiYard[]> {
-  const out: ApiYard[] = [];
-  for (let page = 1; page <= 5; page++) {
-    const res = await request(ENDPOINTS.fleet.yards, { query: { kind: 'PARKING', page, limit: 100 }, signal, schema: YardPageSchema });
-    out.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return out;
-}
+export const listParkingYards = (signal?: AbortSignal): Promise<ApiYard[]> =>
+  everyRow((q) => request(ENDPOINTS.fleet.yards, { query: { ...q, kind: 'PARKING' }, signal, schema: YardPageSchema }), 5);
 
 const DispatchFleetSchema = z.object({
   vehicles: z.array(
@@ -862,7 +851,8 @@ const MovementPageSchema = z.object({
   openingBalance: z.number(),
   closingBalance: z.number(),
   items: z.array(MovementSchema),
-  pagination: PageMetaSchema,
+  pagination: CursorMetaSchema,
+  nextCursor: z.string().nullable(),
 });
 export interface ApiItemMovements {
   item: z.infer<typeof MovementPageSchema>['item'];
@@ -872,23 +862,24 @@ export interface ApiItemMovements {
   closing: number;
   /** Newest first. */
   rows: ApiMovement[];
-  /** Every movement the item has, `capped` from 1,000 on. */
-  total: number;
+  /** Every movement the item has, `capped` from 1,000 on; page 1's alone. */
+  total: number | null;
   capped: boolean;
+  nextCursor: string | null;
 }
 
 /**
  * GET /inventory/items/:id/movements (inventory:stock_read), one page, newest first, each with the running balance after it; in
- * one godown or all. The balance comes with every page, however deep (by number, then by cursor: paging.ts).
+ * one godown or all. The balance comes with every page, however deep.
  */
 // `range`: business days of the movement (createdAt), both included
-export async function getItemMovements(itemId: string, godownId: string | null, page: number, limit: number, signal?: AbortSignal, range: { from?: string; to?: string } = {}): Promise<ApiItemMovements> {
+export async function getItemMovements(itemId: string, godownId: string | null, q: CursorQuery, signal?: AbortSignal, range: { from?: string; to?: string } = {}): Promise<ApiItemMovements> {
   const r = await request(pathOf(ENDPOINTS.inventory.itemMovements, byId(itemId)), {
-    query: { godownId, page, limit: Math.min(Math.max(1, limit), 100), sortOrder: 'desc', from: range.from || undefined, to: range.to || undefined },
+    query: { godownId, ...cursorQuery(q), sortOrder: 'desc', from: range.from || undefined, to: range.to || undefined },
     signal,
     schema: MovementPageSchema,
   });
   const oldest = r.items[r.items.length - 1];
   const opening = oldest && oldest.balanceAfter !== null ? Math.round((oldest.balanceAfter - oldest.delta) * 1000) / 1000 : r.openingBalance;
-  return { item: r.item, opening, closing: r.closingBalance, rows: r.items, ...totalOf(r.pagination) };
+  return { item: r.item, opening, closing: r.closingBalance, rows: r.items, total: r.pagination.totalItems, capped: r.pagination.totalCapped === true, nextCursor: r.nextCursor };
 }

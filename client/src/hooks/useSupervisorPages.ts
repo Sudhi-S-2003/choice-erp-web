@@ -1,9 +1,9 @@
 // The supervisor's queues and lists, one page at a time from the server with the service's own filters (review of
-// 19 Nov 2026: A1, A2, A3, E2, E11). Each hook sends `page` and `limit` (at most 100) and answers the page's rows with
+// 19 Nov 2026: A1, A2, A3, E2, E11). Each hook sends a cursor (none on page 1) and `limit` (at most 100) and answers the page's rows with
 // `total`, the server's count of every row matching the filters, so a queue never stops at the newest 100 and a count on
 // screen is never the browser's copy. The last page stays on screen while the next loads.
 import { toCountDetail, toCounts, toJobsView, toSchedules, type ScheduleView, toPriceLists, toRateChangePage, toWmLinks, type JobsView, type PriceListsView, type RateChangePageView, type WmLinksView } from '../api/adminViews';
-import type { ApiSupervisorCount, listSchedulePage } from '../api/approvals';
+import type { ApiCountPage, listSchedulePage } from '../api/approvals';
 import type { ApiCountSheet, CountSheetFilter } from '../api/inventory';
 import type { ApiCreditAllowancePage, CreditAllowanceView } from '../api/creditAllowances';
 import type { AllowanceFilters } from '../domain/creditAllowance';
@@ -20,8 +20,7 @@ import type { ApiRateChangePage, RateChangeQuery } from '../api/inventoryRates';
 import type { ApiJobs, JobService } from '../api/jobs';
 import type { ApiClaimsPage, ClaimsFilters } from '../api/analyticsClaims';
 import { useSourced } from './useApi';
-import type { PageOf } from './usePagedLists';
-import { totalOf } from '../api/paging';
+import type { CursorQuery } from '../api/paging';
 
 const limitOf = (n: number) => Math.min(Math.max(1, n), 100);
 
@@ -117,9 +116,8 @@ export const useWorldMarketPage = (q: ServerListQuery<WmSort> & { search: string
     route: 'GET /inventory/items/world-market',
     key: ['world-market-links', 'page', q.show, q.search.trim(), q.sortBy, q.sortOrder, q.cursor ?? '', limitOf(q.limit)],
     live: (b, signal) => b.listWorldMarketPage({ cursor: q.cursor || undefined, limit: limitOf(q.limit), search: q.search, show: q.show, sortBy: q.sortBy, sortOrder: q.sortOrder }, signal),
-    lookups: true,
-    adapt: (p, lookups) => {
-      const v = toWmLinks(p, lookups);
+    adapt: (p) => {
+      const v = toWmLinks(p);
       return { ...cursorPageOf({ items: v.rows, pagination: p.pagination, nextCursor: p.nextCursor }, (r) => r), applies: v.applies, counts: v.counts };
     },
     enabled,
@@ -130,13 +128,13 @@ export const useWorldMarketPage = (q: ServerListQuery<WmSort> & { search: string
  * GET /inventory/stocktake/counts, one page of the statuses asked for (COUNTS_WAITING or COUNTS_DONE in api/approvals.ts),
  * newest first; a waiting count comes with its variance lines.
  */
-export const useCountPage = (q: { page: number; limit: number; status: string; from?: string; to?: string }) =>
-  useSourced<PageOf<CountView>, { items: ApiSupervisorCount[]; total: number; capped?: boolean }>({
+export const useCountPage = (q: CursorQuery & { status: string; from?: string; to?: string }) =>
+  useSourced<CursorPageOf<CountView>, ApiCountPage>({
     route: 'GET /inventory/stocktake/counts',
-    key: ['stock-take-counts', q.status, q.from ?? '', q.to ?? '', q.page, q.limit],
-    live: (b, signal) => b.listCountPage({ status: q.status, page: q.page, limit: limitOf(q.limit), from: q.from, to: q.to }, signal),
+    key: ['stock-take-counts', q.status, q.from ?? '', q.to ?? '', q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listCountPage(q, signal),
     lookups: true,
-    adapt: (r, lookups) => ({ rows: toCounts(r.items, lookups), total: r.total, capped: r.capped }),
+    adapt: (r, lookups) => ({ ...cursorPageOf(r, (c) => c), rows: toCounts(r.items, lookups) }),
     keepPrevious: true,
   });
 
@@ -144,11 +142,11 @@ export const useCountPage = (q: { page: number; limit: number; status: string; f
  * GET /inventory/stocktake/counts/:id, one page of a submitted count's lines as the supervisor sees them (every line, the
  * variances, or those held back), with how far its posting is; asked again while it goes into stock.
  */
-export const useCountDetail = (id: string | null, q: { page: number; limit: number; only?: CountSheetFilter }) =>
-  useSourced<CountView & { total: number; capped: boolean }, ApiCountSheet>({
+export const useCountDetail = (id: string | null, q: CursorQuery & { only?: CountSheetFilter }) =>
+  useSourced<ReturnType<typeof toCountDetail>, ApiCountSheet>({
     route: 'GET /inventory/stocktake/counts/:id',
-    key: ['count-sheet', id, 'detail', q.only ?? '', q.page, q.limit],
-    live: (b, signal) => b.getCount(id!, { ...q, limit: limitOf(q.limit) }, signal),
+    key: ['count-sheet', id, 'detail', q.only ?? '', q.cursor ?? '', q.limit],
+    live: (b, signal) => b.getCount(id!, q, signal),
     lookups: ['users'],
     adapt: (c, lookups) => toCountDetail(c, lookups),
     enabled: !!id,
@@ -157,23 +155,23 @@ export const useCountDetail = (id: string | null, q: { page: number; limit: numb
   });
 
 /** GET /inventory/stocktake/schedules, one page: active first, the next due first. */
-export const useSchedulePage = (q: { page: number; limit: number; from?: string; to?: string }) =>
-  useSourced<PageOf<ScheduleView>, Awaited<ReturnType<typeof listSchedulePage>>>({
+export const useSchedulePage = (q: CursorQuery & { from?: string; to?: string }) =>
+  useSourced<CursorPageOf<ScheduleView>, Awaited<ReturnType<typeof listSchedulePage>>>({
     route: 'GET /inventory/stocktake/schedules',
-    key: ['count-schedules', q.from ?? '', q.to ?? '', q.page, q.limit],
-    live: (b, signal) => b.listSchedulePage({ page: q.page, limit: limitOf(q.limit), from: q.from, to: q.to }, signal),
+    key: ['count-schedules', q.from ?? '', q.to ?? '', q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listSchedulePage(q, signal),
     lookups: ['users'],
-    adapt: (r, lookups) => ({ rows: toSchedules(r.items, lookups), ...totalOf(r.pagination) }),
+    adapt: (r, lookups) => ({ ...cursorPageOf(r, (s) => s), rows: toSchedules(r.items, lookups) }),
     keepPrevious: true,
   });
 
-/** How many stock counts have this status, for a menu badge: useCountPage's one-row read (one cached answer), the number alone. */
+/** How many stock counts have this status, for a menu badge: a one-row read, the number alone. */
 export const useCountTotal = (status: string) =>
-  useSourced<number, { items: ApiSupervisorCount[]; total: number; capped?: boolean }>({
+  useSourced<number, ApiCountPage>({
     route: 'GET /inventory/stocktake/counts',
-    key: ['stock-take-counts', status, 1, 1],
-    live: (b, signal) => b.listCountPage({ status, page: 1, limit: limitOf(1) }, signal),
-    adapt: (r) => r.total,
+    key: ['stock-take-counts', status, 'total'],
+    live: (b, signal) => b.listCountPage({ status, limit: 1 }, signal),
+    adapt: (r) => r.pagination.totalItems ?? 0,
   });
 
 /**
@@ -182,12 +180,12 @@ export const useCountTotal = (status: string) =>
  * on, with the count of every allowance the filters match. The rows name who gave, changed or revoked each one (the service
  * reads the names), so the page loads no staff directory.
  */
-export const useCreditAllowancePage = (filters: AllowanceFilters, page: number, limit: number) =>
-  useSourced<PageOf<CreditAllowanceView>, ApiCreditAllowancePage>({
+export const useCreditAllowancePage = (filters: AllowanceFilters, q: CursorQuery) =>
+  useSourced<CursorPageOf<CreditAllowanceView>, ApiCreditAllowancePage>({
     route: 'GET /orders/credit-allowances',
-    key: ['credit-allowances', filters.customerId ?? '', filters.status ?? '', filters.kind?.join(',') ?? '', filters.from ?? '', filters.to ?? '', page, limitOf(limit)],
-    live: (b, signal) => b.listCreditAllowances(filters, page, limit, signal),
-    adapt: (p) => ({ rows: p.items, ...totalOf(p.pagination) }),
+    key: ['credit-allowances', filters.customerId ?? '', filters.status ?? '', filters.kind?.join(',') ?? '', filters.from ?? '', filters.to ?? '', q.cursor ?? '', q.limit],
+    live: (b, signal) => b.listCreditAllowances(filters, q, signal),
+    adapt: (p) => cursorPageOf(p, (a) => a),
     keepPrevious: true,
   });
 

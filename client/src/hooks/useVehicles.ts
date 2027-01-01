@@ -6,22 +6,18 @@ import { useMemo } from 'react';
 import type { CorrectStayBody, ExpiringPaper, MaintenanceStay, PaperBody, PaperKind, VehicleActiveFilter, VehicleBody, VehicleDetail, VehicleHistoryEntry, VehicleHistoryFilters, VehiclePaper, VehicleRow } from '../api/vehicles';
 import { invalidateLive } from './liveCache';
 import { useSourced } from './useApi';
-import type { PageOf } from './usePagedLists';
-import { totalOf } from '../api/paging';
+import { cursorPageOf, type CursorPageOf } from './useServerList';
+import type { CursorQuery } from '../api/paging';
 
 const loadVehicles = () => import('../api/vehicles');
-const limitOf = (n: number) => Math.min(Math.max(1, n), 100);
 
 /** GET /fleet/vehicles: one page, searched on the server. */
-export const useVehiclePage = (q: { page: number; limit: number; search: string; active: VehicleActiveFilter; status?: string }) =>
-  useSourced<PageOf<VehicleRow>, { items: VehicleRow[]; total: number; capped?: boolean }>({
+export const useVehiclePage = (q: CursorQuery & { search: string; active: VehicleActiveFilter; status?: string }) =>
+  useSourced<CursorPageOf<VehicleRow>, CursorPageOf<VehicleRow>>({
     route: 'GET /fleet/vehicles',
-    key: ['vehicles-page', q.active, q.status ?? '', q.search.trim(), q.page, q.limit],
-    live: async (b, signal) => {
-      const r = await b.listVehicles({ ...q, limit: limitOf(q.limit) }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
-    adapt: (r) => ({ rows: r.items, total: r.total, capped: r.capped }),
+    key: ['vehicles-page', q.active, q.status ?? '', q.search.trim(), q.cursor ?? '', q.limit],
+    live: async (b, signal) => cursorPageOf(await b.listVehicles(q, signal), (v) => v),
+    adapt: (r) => r,
     keepPrevious: true,
   });
 
@@ -43,29 +39,23 @@ export const useVehiclePapers = (id: string | undefined) =>
     enabled: !!id,
   });
 
-export const useVehicleMaintenance = (id: string | undefined, page: number, limit: number, began: { from: string; to: string } = { from: '', to: '' }) =>
-  useSourced<PageOf<MaintenanceStay>, { items: MaintenanceStay[]; total: number; capped?: boolean }>({
+export const useVehicleMaintenance = (id: string | undefined, q: CursorQuery, began: { from: string; to: string } = { from: '', to: '' }) =>
+  useSourced<CursorPageOf<MaintenanceStay>, CursorPageOf<MaintenanceStay>>({
     route: 'GET /fleet/vehicles/:id/maintenance',
-    key: ['vehicle-maintenance', id, began.from, began.to, page, limit],
-    live: async (b, signal) => {
-      const r = await b.listMaintenance(id!, { page, limit: limitOf(limit), from: began.from, to: began.to }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
-    adapt: (r) => ({ rows: r.items, total: r.total, capped: r.capped }),
+    key: ['vehicle-maintenance', id, began.from, began.to, q.cursor ?? '', q.limit],
+    live: async (b, signal) => cursorPageOf(await b.listMaintenance(id!, { ...q, from: began.from, to: began.to }, signal), (s) => s),
+    adapt: (r) => r,
     enabled: !!id,
     keepPrevious: true,
   });
 
-/** Papers in force running out within `withinDays` (and those run out), across the vehicles in service. */
-export const useExpiringPapers = (page: number, limit: number, withinDays = 30) =>
-  useSourced<PageOf<ExpiringPaper>, { items: ExpiringPaper[]; total: number; capped?: boolean }>({
+/** The first papers in force running out within `withinDays` (and those run out), across the vehicles in service. */
+export const useExpiringPapers = (limit: number, withinDays = 30) =>
+  useSourced<CursorPageOf<ExpiringPaper>, CursorPageOf<ExpiringPaper>>({
     route: 'GET /fleet/documents/expiring',
-    key: ['expiring-papers', withinDays, page, limit],
-    live: async (b, signal) => {
-      const r = await b.listExpiringPapers({ page, limit: limitOf(limit), withinDays }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
-    adapt: (r) => ({ rows: r.items, total: r.total, capped: r.capped }),
+    key: ['expiring-papers', withinDays, limit],
+    live: async (b, signal) => cursorPageOf(await b.listExpiringPapers({ limit, withinDays }, signal), (p) => p),
+    adapt: (r) => r,
     keepPrevious: true,
   });
 
@@ -96,15 +86,12 @@ export function useVehicleActions() {
 }
 
 /** Web 0.1.0: GET /fleet/vehicles/:id/history, one page with the section's filters ('vehicle-history' in liveCache's vehicles scope). */
-export const useVehicleHistory = (id: string | undefined, f: VehicleHistoryFilters, page: number, limit: number) =>
-  useSourced<PageOf<VehicleHistoryEntry>, { items: VehicleHistoryEntry[]; total: number; capped?: boolean }>({
+export const useVehicleHistory = (id: string | undefined, f: VehicleHistoryFilters, q: CursorQuery) =>
+  useSourced<CursorPageOf<VehicleHistoryEntry>, CursorPageOf<VehicleHistoryEntry>>({
     route: 'GET /fleet/vehicles/:id/history',
-    key: ['vehicle-history', id, f.eventType ?? '', f.from ?? '', f.to ?? '', page, limit],
-    live: async (_b, signal) => {
-      const r = await (await loadVehicles()).listVehicleHistory(id!, f, { page, limit: limitOf(limit) }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
-    adapt: (r) => ({ rows: r.items, total: r.total, capped: r.capped }),
+    key: ['vehicle-history', id, f.eventType ?? '', f.from ?? '', f.to ?? '', q.cursor ?? '', q.limit],
+    live: async (_b, signal) => cursorPageOf(await (await loadVehicles()).listVehicleHistory(id!, f, q, signal), (e) => e),
+    adapt: (r) => r,
     enabled: !!id,
     keepPrevious: true,
   });

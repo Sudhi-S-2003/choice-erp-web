@@ -16,7 +16,7 @@ import type { AllowanceChangeBody, AllowanceFilters } from '../domain/creditAllo
 import { formatINR } from '../lib/format';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { cursorList, cursorQuery, type CursorQuery } from './paging';
 import { isApiError } from './errors';
 
 /** One allowance with today's figures (the service's toView): the amount a day, what it used and has left today. */
@@ -65,19 +65,16 @@ const CreditAllowanceRowSchema = CreditAllowanceSchema.extend({
 });
 export type CreditAllowanceView = z.infer<typeof CreditAllowanceRowSchema>;
 
-const CreditAllowancePageSchema = z.object({ items: z.array(CreditAllowanceRowSchema), pagination: PageMetaSchema, nextCursor: z.string().nullable() });
+const CreditAllowancePageSchema = cursorList(CreditAllowanceRowSchema);
 export type ApiCreditAllowancePage = z.infer<typeof CreditAllowancePageSchema>;
 
 /** What the customer's allowance has left today: no allowance (null) when none runs today or the customer has no credit facility. */
 const AllowanceLeftSchema = z.object({ customerId: z.string(), creditFacility: z.boolean(), leftToday: z.number(), allowance: CreditAllowanceSchema.nullable() });
 export type ApiAllowanceLeft = z.infer<typeof AllowanceLeftSchema>;
 
-const limitOf = (n: number) => Math.min(Math.max(1, Math.floor(n)), 100);
-
-/** What one page sends: the page, the size (at most 100), the filters the service has, newest first. */
-export const allowancePageQuery = (f: AllowanceFilters, page: number, limit: number) => ({
-  page: Math.max(1, Math.floor(page)),
-  limit: limitOf(limit),
+/** What one page sends: its cursor (none on page 1), the size (at most 100), the filters the service has, newest first. */
+export const allowancePageQuery = (f: AllowanceFilters, q: CursorQuery) => ({
+  ...cursorQuery(q),
   customerId: f.customerId || undefined,
   status: f.status,
   kind: f.kind?.length ? f.kind.join(',') : undefined,
@@ -88,8 +85,8 @@ export const allowancePageQuery = (f: AllowanceFilters, page: number, limit: num
 });
 
 /** GET /orders/credit-allowances: one page, newest first, with the count of every allowance the filters match. */
-export const listCreditAllowances = (f: AllowanceFilters, page: number, limit: number, signal?: AbortSignal) =>
-  request(ENDPOINTS.orders.creditAllowances, { query: allowancePageQuery(f, page, limit), signal, schema: CreditAllowancePageSchema });
+export const listCreditAllowances = (f: AllowanceFilters, q: CursorQuery, signal?: AbortSignal) =>
+  request(ENDPOINTS.orders.creditAllowances, { query: allowancePageQuery(f, q), signal, schema: CreditAllowancePageSchema });
 
 /** GET /orders/credit-allowances/left?customerId=: what the customer's allowance has left today. */
 export const getAllowanceLeft = (customerId: string, signal?: AbortSignal) =>

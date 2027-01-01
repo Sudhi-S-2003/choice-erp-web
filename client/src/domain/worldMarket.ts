@@ -23,3 +23,11 @@ export function tallyNameAt(item: Pick<StockItem, 'name' | 'tallyName' | 'wmTall
   if (isWmGodown(godown)) return item.wmTallyName ?? `WM-${item.tallyName ?? item.name}`;
   return item.wmLink === 'WM_ONLY' ? null : item.tallyName ?? item.name;
 }
+
+/** Whether an item's returned goods may go back to this godown: an item World Market alone keeps goes back to World Market. */
+export const takesBack = (item: { wmLink: StockItem['wmLink'] | null }, godown: Pick<Godown, 'tallyPosting'>) => item.wmLink !== 'WM_ONLY' || isWmGodown(godown);
+
+/** Where an item's returned goods go: the godown open now, else another the person works in that keeps the item, else nowhere. */
+export function goesBackTo<G extends Pick<Godown, 'id' | 'tallyPosting'>>(item: { wmLink: StockItem['wmLink'] | null }, open: G, theirs: G[]): G | null {
+  return takesBack(item, open) ? open : theirs.find((g) => takesBack(item, g)) ?? null;
+}

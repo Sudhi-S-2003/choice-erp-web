@@ -1,7 +1,8 @@
 // Screen D.4: Trip Closure & End Odometer (prd-requirements.md §4, frontend-ui-spec.md §4.8)
-import { ArrowLeft, Banknote, CheckCircle2, Flag, Gauge, QrCode, ScrollText } from 'lucide-react';
+import { Banknote, CheckCircle2, Flag, Gauge, QrCode, ScrollText } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { BackLink } from '../../components/BackLink';
 import { Button, NumberInput, cx } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
@@ -36,7 +37,7 @@ export default function TripEnd() {
   if (isLoading) {
     return (
       <>
-        <DriverHeader trip={null} title="Close trip" />
+        <DriverHeader width="narrow" trip={null} title="Close trip" />
         <MobileSheet>
           <PhoneSheetSkeleton lines={2} label="Loading your trip…" />
         </MobileSheet>
@@ -46,7 +47,7 @@ export default function TripEnd() {
   if (problem === 'offline' || problem === 'failed') {
     return (
       <>
-        <DriverHeader trip={null} title="Close trip" />
+        <DriverHeader width="narrow" trip={null} title="Close trip" />
         <MobileSheet>
           <PhoneReadProblem problem={problem} query={query} what="your trip" />
         </MobileSheet>
@@ -56,7 +57,7 @@ export default function TripEnd() {
   if (!trip || (trip.status !== 'OUT_FOR_DELIVERY' && !sync.startQueued) || sync.closeQueued) {
     return (
       <>
-        <DriverHeader trip={null} title="Close trip" />
+        <DriverHeader width="narrow" trip={null} title="Close trip" />
         <MobileSheet>
           <div className="card p-6 text-center text-sm text-slate-600">
             <p>{sync.closeQueued ? 'Trip close saved on this phone; it syncs when you are back online.' : 'No trip on the road right now.'}</p>
@@ -119,13 +120,11 @@ export default function TripEnd() {
 
   return (
     <>
-      <DriverHeader
+      <DriverHeader width="narrow"
         trip={trip}
         title="Close trip"
         back={
-          <Link to="/driver/run-sheet" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
-            <ArrowLeft className="h-3.5 w-3.5" /> Run sheet
-          </Link>
+          <BackLink to="/driver/run-sheet">Run sheet</BackLink>
         }
       />
       <MobileSheet>

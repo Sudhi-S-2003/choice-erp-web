@@ -105,10 +105,10 @@ describe('deactivate and reactivate (M3)', () => {
   });
 
   it('pickers ask as the service answers (inactive left out); the names of old documents, read by id, ask for them too', async () => {
-    answer({ items: [customer], pagination: meta(1) });
+    answer({ items: [customer], pagination: meta(1), nextCursor: null });
     await searchCustomers('abc');
     expect(urlOf().searchParams.get('includeInactive')).toBeNull();
-    answer({ items: [{ ...customer, active: false }], pagination: meta(1) });
+    answer({ items: [{ ...customer, active: false }], pagination: meta(1), nextCursor: null });
     const named = await customersByIds([customer.id]);
     expect(urlOf(1).searchParams.get('includeInactive')).toBe('true');
     expect(named[0].active).toBe(false);
@@ -120,21 +120,21 @@ describe('Customers & dues: "Show inactive" and the inactive mark', () => {
   const summary = { totalOutstanding: 12000, customersWithOutstanding: 1, overdueTotal: 0, buckets: buckets.map((b) => ({ ...b, bills: 0 })) };
 
   it('sends includeInactive=true only when asked', async () => {
-    expect(receivablesPageQuery({ page: 1, limit: 25 }).includeInactive).toBeUndefined();
-    expect(receivablesPageQuery({ page: 1, limit: 25, includeInactive: false }).includeInactive).toBeUndefined();
-    answer({ items: [], pagination: meta(0), summary });
-    await listReceivablesPage({ page: 1, limit: 25, includeInactive: true });
+    expect(receivablesPageQuery({ limit: 25 }).includeInactive).toBeUndefined();
+    expect(receivablesPageQuery({ limit: 25, includeInactive: false }).includeInactive).toBeUndefined();
+    answer({ items: [], pagination: meta(0), nextCursor: null, summary });
+    await listReceivablesPage({ limit: 25, includeInactive: true });
     expect(urlOf().pathname).toBe('/api/receivables');
     expect(urlOf().searchParams.get('includeInactive')).toBe('true');
-    answer({ items: [], pagination: meta(0), summary });
-    await listReceivablesPage({ page: 1, limit: 25 });
+    answer({ items: [], pagination: meta(0), nextCursor: null, summary });
+    await listReceivablesPage({ limit: 25 });
     expect(urlOf(1).searchParams.has('includeInactive')).toBe(false);
   });
 
   it('a deactivated customer still owing money comes with active: false, and the row says so', async () => {
     const row = { customer: { ...customer, active: false }, active: false, buckets, overdueAmount: 0, openBills: 1, lastReceiptAt: null };
-    answer({ items: [row, { ...row, customer, active: true }], pagination: meta(2), summary });
-    const page = await listReceivablesPage({ page: 1, limit: 25 });
+    answer({ items: [row, { ...row, customer, active: true }], pagination: meta(2), nextCursor: null, summary });
+    const page = await listReceivablesPage({ limit: 25 });
     const rows = page.items.map((r) => toReceivableRow(r, toCustomerView(r.customer)));
     expect(rows.map((r) => r.active)).toEqual([false, true]);
   });

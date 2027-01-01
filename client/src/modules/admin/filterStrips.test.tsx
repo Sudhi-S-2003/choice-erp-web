@@ -10,7 +10,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { TallyConsoleView } from '../../api/tallyViews';
 import { rateChangeFiltersOf } from '../../domain/rateChanges';
-import { clearShowAndSearch, showChips } from './guides/showChips';
+import { showChips } from './guides/showChips';
 import Jobs from './Jobs';
 import RateChanges, { rateChangePills, rateSeenChips } from './RateChanges';
 import { jobListChips } from './tally/JobsPanel';
@@ -136,7 +136,6 @@ describe('the blog tags and staff groups: Active, Inactive, All as chips', () =>
     c.onChange('active');
     c.onChange('inactive');
     expect(shown).toEqual(['', 'inactive']);
-    expect(clearShowAndSearch(q('q=news&show=all&x=1')).toString()).toBe('x=1');
   });
 });
 

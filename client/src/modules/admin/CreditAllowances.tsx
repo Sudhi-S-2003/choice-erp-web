@@ -66,7 +66,7 @@ import { useActor } from '../../hooks/useActor';
 import { useAction, useCustomer, useCustomerSearch } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useCreditAllowanceActions } from '../../hooks/useCreditAllowanceActions';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useCreditAllowancePage } from '../../hooks/useSupervisorPages';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
@@ -91,10 +91,11 @@ export default function CreditAllowances() {
   const [params, setParams] = useSearchParams();
   const filters = allowanceFiltersOf(params);
   // Another filter: back to page 1
-  const pages = usePageState(JSON.stringify(filters));
-  const { data, isLoading, isFetching, error, refetch } = useCreditAllowancePage(filters, pages.page, pages.pageSize);
+  const pages = useKeysetPages(JSON.stringify(filters));
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useCreditAllowancePage(filters, { cursor: pages.cursor, limit: pages.pageSize });
+  useLearnNext(pages, data, !isPlaceholderData);
+  const { total, capped } = pages.count(data);
   const rows = data?.rows ?? [];
-  const total = data?.total ?? 0;
   const refreshing = isFetching && !isLoading;
   const filtered = allowanceFiltered(filters);
   const setFilter = useCallback((key: AllowanceFilterKey, value: string | null) => setParams((p) => withAllowanceFilter(p, key, value), { replace: true }), [setParams]);
@@ -181,7 +182,7 @@ export default function CreditAllowances() {
           },
         ]}
         chips={{ id: 'status', label: 'Status', value: filters.status ?? '', onChange: (s) => setFilter('status', s || null), options: STATUS_CHIPS }}
-        count={{ total: data ? total : null, capped: data?.capped, noun: ['allowance', 'allowances'] }}
+        count={{ total, capped, noun: ['allowance', 'allowances'] }}
         onClear={clearFilters}
         keysName="Credit allowances"
       />
@@ -207,7 +208,7 @@ export default function CreditAllowances() {
           <div className="relative">
             <PageLoadingIndicator active={refreshing} />
             <AllowanceRows rows={rows} onChange={setChanging} onRevoke={(a) => void onRevoke(a)} revokingId={revoke.isPending ? (revoke.variables?.id ?? null) : null} />
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={total} more={data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="allowances" loading={refreshing} />
+            <Pagination {...pages.bar(data, refreshing)} noun="allowances" />
           </div>
         )}
       </ResultsRegion>

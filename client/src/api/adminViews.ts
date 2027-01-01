@@ -11,7 +11,6 @@ import type { ApiCountSheet } from './inventory';
 import type { ApiAdminGodown, ApiComplianceSettings, ApiOwners, ApiPriceHistory, ApiPriceListRow, ApiPriceLists, ApiPricePreview, ApiPriceRules, ApiWmLinkRow, ApiWmLinks } from './settings';
 import { RATE_CHANGE_KINDS, type ApiRateChange, type ApiRateChangePage, type RateChangeKind } from './inventoryRates';
 import { resumeTargetOf, type ApiJobRun, type ApiJobs, type JobService, type ResumeTarget } from './jobs';
-import { totalOf } from './paging';
 
 
 // ---------------------------------------------------------------- credit and price holds
@@ -71,7 +70,7 @@ export interface StockTakeView {
   heldCount: number;
 }
 
-const nameOf = (id: string | null | undefined, name: string | null | undefined, lookups: OrderLookups) => name ?? (id ? (lookups.users?.get(id)?.fullName ?? id) : '');
+const nameOf = (id: string | null | undefined, name: string | null | undefined, lookups: OrderLookups) => name ?? (id ? (lookups.users?.get(id)?.fullName ?? 'A staff member') : '');
 
 const toSchedule = (s: ApiSchedule, lookups: OrderLookups): ScheduleView => ({
   id: s.id,
@@ -146,7 +145,12 @@ const toCount = (c: ApiSupervisorCount, lookups: OrderLookups): CountView => ({
 /** One page of counts as the screen reads them (hooks/useSupervisorPages.ts). */
 export const toCounts = (rows: readonly ApiSupervisorCount[], lookups: OrderLookups = {}): CountView[] => rows.map((c) => toCount(c, lookups));
 
-export const toCountDetail = (c: ApiCountSheet, lookups: OrderLookups = {}): CountView & { total: number; capped: boolean } => ({ ...toCount(c, lookups), ...totalOf(c.pagination) });
+export const toCountDetail = (c: ApiCountSheet, lookups: OrderLookups = {}): CountView & { total: number | null; capped: boolean; nextCursor: string | null } => ({
+  ...toCount(c, lookups),
+  total: c.pagination.totalItems,
+  capped: c.pagination.totalCapped === true,
+  nextCursor: c.nextCursor,
+});
 
 export const toSchedules = (rows: readonly ApiSchedule[], lookups: OrderLookups = {}): ScheduleView[] => rows.map((s) => toSchedule(s, lookups));
 
@@ -301,7 +305,7 @@ export const toSettings = (s: ApiComplianceSettings & Partial<ApiPriceRules> & {
   companyStateCode: s.companyStateCode ?? '',
   invoicingCompanyCode: s.invoicingCompanyCode,
   nearExpiryDays: s.nearExpiryDays,
-  rateAlertPct: s.rateAlertPct ?? 10,
+  rateAlertPct: s.rateAlertPct,
   changeFloat: s.changeFloat,
   poApprovalLimit: s.poApprovalLimit,
   rateCutHoldPct: s.rateCutHoldPct ?? PRICE_RULE_DEFAULTS.rateCutHoldPct,
@@ -314,19 +318,18 @@ export const toSettings = (s: ApiComplianceSettings & Partial<ApiPriceRules> & {
   pettyCashLimit: s.pettyCashLimit,
   officeCashLedger: s.officeCashLedger,
   mdCashLedger: s.mdCashLedger,
-  gstCallLimit: s.gstCallLimit ?? 1500,
+  gstCallLimit: s.gstCallLimit,
 });
 
 // ---------------------------------------------------------------- World Market links
 
 /**
- * One product's WM- link on the review screen. Its GST rate and unit precision come with the row since the 19 Nov 2026 update; from
- * an older service, from the loaded items instead (null and 3 places until they load).
+ * One product's WM- link on the review screen, with its GST rate and unit precision.
  */
 export interface WmLinkView extends Omit<ApiWmLinkRow, 'mainTallyName' | 'note' | 'gstRate' | 'uomPrecision'> {
   mainTallyName: string | null;
   note: string | null;
-  gstRate: number | null;
+  gstRate: number;
   precision: number;
 }
 export interface WmLinksView {
@@ -334,14 +337,10 @@ export interface WmLinksView {
   counts: ApiWmLinks['counts'];
   rows: WmLinkView[];
 }
-export const toWmLinks = (w: ApiWmLinks, lookups: OrderLookups): WmLinksView => ({
+export const toWmLinks = (w: ApiWmLinks): WmLinksView => ({
   applies: w.applies,
   counts: w.counts,
-  rows: w.rows.map((r) => {
-    const item = lookups.items?.get(r.itemId);
-    const { gstRate, uomPrecision, ...rest } = r;
-    return { ...rest, mainTallyName: r.mainTallyName ?? null, note: r.note ?? null, gstRate: gstRate ?? item?.gstRate ?? null, precision: uomPrecision ?? item?.uomPrecision ?? 3 };
-  }),
+  rows: w.rows.map(({ gstRate, uomPrecision, ...rest }) => ({ ...rest, mainTallyName: rest.mainTallyName ?? null, note: rest.note ?? null, gstRate, precision: uomPrecision })),
 });
 
 // ---------------------------------------------------------------- release 0.1.0, step 3: the rate-change log (A9)

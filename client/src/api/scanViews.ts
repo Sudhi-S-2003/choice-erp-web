@@ -64,7 +64,7 @@ export interface ProductRequestView {
   requestNo: string;
   status: ProductRequestStatus;
   name: string;
-  /** The unit of the list it was asked for in; null from an older service. */
+  /** The unit of the list it was asked for in. */
   unitId: string | null;
   primaryUom: string;
   uomPrecision: number;

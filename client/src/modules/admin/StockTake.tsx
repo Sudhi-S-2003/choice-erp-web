@@ -32,7 +32,9 @@ import { askNote } from '../../store/noteDialog';
 import { confirmDelete } from '../../store/confirm';
 import { batchLabel } from '../../domain/inventory';
 import { stockTakeReview } from '../inventory/finalReviewsStock';
-import { queueRead, useQueuePage } from './queue';
+import { QUEUE_PAGE_SIZES, queueRead } from './queue';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
+import { useLeaveEmptyPage } from '../../hooks/useServerList';
 import { CountDetail, CountLines, CountProgress } from './CountDetail';
 
 const COUNT_TONE: Record<CountStatus, Tone> = { OPEN: 'blue', AWAITING_APPROVAL: 'amber', APPROVING: 'blue', APPROVED: 'emerald', REJECTED: 'slate', MATCHED: 'emerald' };
@@ -48,22 +50,28 @@ export default function StockTake() {
   const toggle = useAction(({ id, active }: { id: string; active: boolean }) => admin.setCountScheduleActive(id, active, actor.id));
   const approve = useAction(({ id, note }: { id: string; note: string }) => admin.approveCount(id, note, actor.id));
   const reject = useAction(({ id, note }: { id: string; note: string }) => admin.rejectCount(id, note, actor.id));
-  const waitingPage = useQueuePage();
-  const historyPage = useQueuePage();
-  const waitingQuery = useCountPage({ status: COUNTS_WAITING, page: waitingPage.page, limit: waitingPage.size });
+  const waitingPage = useKeysetPages('waiting', QUEUE_PAGE_SIZES[0]);
+  const waitingQuery = useCountPage({ status: COUNTS_WAITING, cursor: waitingPage.cursor, limit: waitingPage.pageSize });
+  useLearnNext(waitingPage, waitingQuery.data, !waitingQuery.isPlaceholderData);
   // Recent counts by the day they started, schedules by their next due day: both asked of the server; a new range is page 1
   // In the address (27 Nov 2026: lost on refresh and Back before), each in the shared bar over its own list
   const f = useListFilters({ started: range('startedFrom', 'startedTo'), due: range('dueFrom', 'dueTo') });
   const { started, due } = f.values;
   const setDue = (r: DateRange) => f.set('due', r);
   const setStarted = (r: DateRange) => f.set('started', r);
-  const historyQuery = useCountPage({ status: COUNTS_DONE, page: historyPage.page, limit: historyPage.size, from: started.from, to: started.to });
+  const historyPage = useKeysetPages(`${started.from}~${started.to}`, QUEUE_PAGE_SIZES[0]);
+  const historyQuery = useCountPage({ status: COUNTS_DONE, cursor: historyPage.cursor, limit: historyPage.pageSize, from: started.from, to: started.to });
+  useLearnNext(historyPage, historyQuery.data, !historyQuery.isPlaceholderData);
   const waiting = waitingQuery.data?.rows ?? [];
-  const waitingTotal = waitingQuery.data?.total ?? 0;
+  const waitingCount = waitingPage.count(waitingQuery.data);
+  // A decided count leaves the list: an emptied page goes back one
+  useLeaveEmptyPage(!!waitingQuery.data && !waitingQuery.isPlaceholderData && waiting.length === 0, waitingPage.page, () => waitingPage.setPage(waitingPage.page - 1));
   const history = historyQuery.data?.rows ?? [];
-  const historyTotal = historyQuery.data?.total ?? 0;
-  const schedulePage = useQueuePage(25);
-  const schedules = useSchedulePage({ page: schedulePage.page, limit: schedulePage.size, from: due.from, to: due.to });
+  const historyCount = historyPage.count(historyQuery.data);
+  const schedulePage = useKeysetPages(`${due.from}~${due.to}`);
+  const schedules = useSchedulePage({ cursor: schedulePage.cursor, limit: schedulePage.pageSize, from: due.from, to: due.to });
+  useLearnNext(schedulePage, schedules.data, !schedules.isPlaceholderData);
+  const scheduleCount = schedulePage.count(schedules.data);
   const deciding = approve.isPending || reject.isPending;
   const [detail, setDetail] = useState<{ id: string; show: 'VARIANCE' | 'HELD' } | null>(null);
   const [editing, setEditing] = useState<ScheduleView | null>(null);
@@ -89,9 +97,9 @@ export default function StockTake() {
       <PageHeader {...HEADER} />
 
       <section>
-        <SectionTitle>Variances to approve{waitingQuery.data ? ` · ${countText(waitingTotal, waitingQuery.data?.capped)}` : ''}</SectionTitle>
+        <SectionTitle>Variances to approve{waitingCount.total !== null ? ` · ${countText(waitingCount.total, waitingCount.capped)}` : ''}</SectionTitle>
         {queueRead(waitingQuery, 'the counts waiting for approval') ??
-          (waitingTotal === 0 ? (
+          (waiting.length === 0 ? (
             <EmptyState
               icon={ClipboardList}
               title="No count is waiting for approval"
@@ -112,7 +120,7 @@ export default function StockTake() {
                       </div>
                     </div>
                     {c.varianceValue !== null && (
-                      <div className="text-right">
+                      <div className="sm:text-right">
                         <div className={cx('font-display text-xl font-bold tabular-nums', c.varianceValue < 0 ? 'text-rose-700' : 'text-emerald-700')}>{formatINR(c.varianceValue)}</div>
                         <div className="text-xs text-slate-500">net variance at cost (est.)</div>
                       </div>
@@ -155,17 +163,7 @@ export default function StockTake() {
                   )}
                 </div>
               ))}
-              <Pagination
-                page={waitingPage.page}
-                pageSize={waitingPage.size}
-                total={waitingTotal}
-                more={waitingQuery.data?.capped}
-                onPageChange={waitingPage.setPage}
-                onPageSizeChange={waitingPage.setSize}
-                pageSizeOptions={[10, 25, 50]}
-                loading={waitingQuery.isFetching}
-                noun="counts"
-              />
+              <Pagination {...waitingPage.bar(waitingQuery.data, waitingQuery.isFetching)} pageSizeOptions={QUEUE_PAGE_SIZES} noun="counts" />
             </div>
           ))}
       </section>
@@ -221,7 +219,7 @@ export default function StockTake() {
       )}
 
       <section className="card p-5">
-        <SectionTitle>Count schedules{schedules.data ? ` · ${countText(schedules.data.total, schedules.data.capped)}` : ''}</SectionTitle>
+        <SectionTitle>Count schedules{scheduleCount.total !== null ? ` · ${countText(scheduleCount.total, scheduleCount.capped)}` : ''}</SectionTitle>
         <SearchFilterBar
           className="mb-3"
           dates={[
@@ -231,10 +229,7 @@ export default function StockTake() {
               placeholder: 'Due any day',
               lookAhead: true,
               value: due,
-              onChange: (r) => {
-                setDue(r);
-                schedulePage.setPage(1);
-              },
+              onChange: setDue,
             },
           ]}
           onClear={() => setDue(EMPTY_RANGE)}
@@ -321,7 +316,7 @@ export default function StockTake() {
               </TBody>
             </Table>
           </TableScroll>
-          <Pagination page={schedulePage.page} pageSize={schedulePage.size} total={schedules.data?.total ?? 0} more={schedules.data?.capped} onPageChange={schedulePage.setPage} onPageSizeChange={schedulePage.setSize} noun="schedules" loading={schedules.isFetching} keyboard={false} />
+          <Pagination {...schedulePage.bar(schedules.data, schedules.isFetching)} noun="schedules" keyboard={false} />
           </div>
         ))}
         {isAdmin && (
@@ -335,7 +330,7 @@ export default function StockTake() {
       </section>
 
       <section className="card p-5">
-        <SectionTitle>Recent counts{historyQuery.data ? ` · ${countText(historyTotal, historyQuery.data?.capped)}` : ''}</SectionTitle>
+        <SectionTitle>Recent counts{historyCount.total !== null ? ` · ${countText(historyCount.total, historyCount.capped)}` : ''}</SectionTitle>
         <SearchFilterBar
           className="mb-3"
           dates={[
@@ -345,17 +340,14 @@ export default function StockTake() {
               placeholder: 'Started any day',
               value: started,
               max: businessToday(),
-              onChange: (r) => {
-                setStarted(r);
-                historyPage.setPage(1);
-              },
+              onChange: setStarted,
             },
           ]}
           onClear={() => setStarted(EMPTY_RANGE)}
           keysName="Recent counts"
         />
         {queueRead(historyQuery, 'the recent counts') ??
-          (historyTotal === 0 ? (
+          (history.length === 0 ? (
             <FilteredEmpty
               compact
               filtered={isRangeSet(started)}
@@ -389,18 +381,7 @@ export default function StockTake() {
                 </li>
               ))}
             </ul>
-            <Pagination
-              page={historyPage.page}
-              pageSize={historyPage.size}
-              total={historyTotal}
-              more={historyQuery.data?.capped}
-              onPageChange={historyPage.setPage}
-              onPageSizeChange={historyPage.setSize}
-              pageSizeOptions={[10, 25, 50]}
-              loading={historyQuery.isFetching}
-              noun="counts"
-              keyboard={false}
-            />
+            <Pagination {...historyPage.bar(historyQuery.data, historyQuery.isFetching)} pageSizeOptions={QUEUE_PAGE_SIZES} noun="counts" keyboard={false} />
             </div>
           ))}
       </section>
@@ -452,7 +433,7 @@ function ScheduleForm({ schedule, onDone }: { schedule?: ScheduleView; onDone?: 
   };
   return (
     <div>
-      <div className="grid gap-3 md:grid-cols-4">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <label className="md:col-span-2">
           <span className="label">Name</span>
           <input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Frozen chicken weekly" />

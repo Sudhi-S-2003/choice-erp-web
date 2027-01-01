@@ -19,8 +19,8 @@ import { z } from 'zod';
 import { request, type Query } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
 import { InvoicePartsSchema } from './invoiceParts';
-import { PageMetaSchema } from './paging';
-import { isApiError, refusesParam } from './errors';
+import { CursorMetaSchema } from './paging';
+import { isApiError } from './errors';
 import { isRealDate } from '../lib/time';
 
 const text = z.string().nullish();
@@ -50,8 +50,6 @@ export type ApiPriceLevel = string;
 export type ApiChannel = 'INSTITUTIONAL' | 'RETAIL' | 'LULU';
 export type TenderMode = 'CASH' | 'UPI' | 'CARD' | 'BANK' | 'CHEQUE';
 
-// The page path (no cursor sent) and the cursor path answer different pagination objects.
-const ListPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]);
 
 // ---------------------------------------------------------------- shared pieces
 
@@ -129,7 +127,7 @@ const OrderLineSchema = z.object({
   discrepancyNotes: text,
   loaded: z.boolean(),
   // Release 0.1.0 (A7): the batch chosen for the line (null: earliest expiry), the reason a short one is sold anyway, and on a
-  // WRONG_BATCH line what the godown picked. Optional: an older service leaves them out
+  // WRONG_BATCH line what the godown picked
   chosenBatchId: text,
   shelfNote: text,
   pickedBatch: PickedBatchSchema.nullish(),
@@ -338,7 +336,7 @@ export const OrderSummarySchema = z.object({
 });
 export type ApiOrderSummary = z.infer<typeof OrderSummarySchema>;
 
-const OrderPageSchema = z.object({ items: z.array(OrderSummarySchema), pagination: ListPaginationSchema, nextCursor: z.string().nullable() });
+const OrderPageSchema = z.object({ items: z.array(OrderSummarySchema), pagination: CursorMetaSchema, nextCursor: z.string().nullable() });
 
 export interface ListOrdersParams extends Query {
   /** One status or several, comma-separated (at most 20). */
@@ -437,7 +435,7 @@ const AuditPageSchema = z.object({
       detail: z.string(),
     }),
   ),
-  pagination: ListPaginationSchema,
+  pagination: CursorMetaSchema,
   nextCursor: z.string().nullish(),
 });
 export type ApiAuditEntry = z.infer<typeof AuditPageSchema>['items'][number];
@@ -645,29 +643,6 @@ const id = (orderId: string) => ({ id: orderId });
 
 export function listOrders(params: ListOrdersParams = {}, signal?: AbortSignal) {
   return request(ENDPOINTS.orders.list, { query: params, signal, schema: OrderPageSchema });
-}
-
-/** The order list's filters that came with the 19 Nov 2026 update: an older service refuses each (400 "should not exist"). */
-export const ORDER_PEOPLE_FILTERS = ['checkedBy', 'driverId', 'deliveredFrom', 'deliveredTo', 'late'] as const;
-
-/**
- * One page of the order list, or `unsupported` when the service is from before 19 Nov 2026 and refuses a filter on who checked or
- * delivered an order, or on late delivery: the screen then says the drill-down comes with the update instead of an empty
- * list. Any other refusal is thrown with the service's sentence (late needs no delivered dates since 0.2.0 step 5-15; with a filter only
- * the order of creation serves and no days it is 400 SORT_NOT_SUPPORTED, which the register never sends: usePagedLists lateNeedsDates).
- */
-export async function listOrdersFor(
-  params: ListOrdersParams,
-  signal?: AbortSignal,
-): Promise<{ items: ApiOrderSummary[]; pagination: { totalItems: number | null; totalCapped?: boolean } | null; nextCursor: string | null; unsupported: boolean }> {
-  try {
-    const r = await listOrders(params, signal);
-    // A page read by cursor (0.2.0 step 2a-2) counts nothing: totalItems is null there
-    return { items: r.items, pagination: r.pagination, nextCursor: r.nextCursor ?? null, unsupported: false };
-  } catch (e) {
-    if (refusesParam(e, ...ORDER_PEOPLE_FILTERS)) return { items: [], pagination: null, nextCursor: null, unsupported: true };
-    throw e;
-  }
 }
 
 export const getOrderOverview = (signal?: AbortSignal) => request(ENDPOINTS.orders.overview, { signal, schema: OverviewSchema });

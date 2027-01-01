@@ -5,6 +5,7 @@ import { allows, canAny, heldByName } from '../auth/can';
 import type { Permission } from '../auth/permissions.generated';
 import { SEEDED_ROLE_PERMISSIONS, type SeededRoleCode } from '../test/seededRoles.generated';
 import { ROUTES } from '../auth/routes.generated';
+import { waitingIn } from './menuHere';
 import { deskNav, menuFor, openItem, pageOpens, pageReads, type NavChecks, type NavCounts } from './deskNav';
 
 const NONE: NavCounts = {
@@ -20,6 +21,7 @@ const NONE: NavCounts = {
   incomingOpen: 0,
   creditNoteFlags: 0,
   cashStockWaiting: 0,
+  forYou: 2,
   tally: { count: 0, needsPerson: 0 },
 };
 
@@ -40,6 +42,12 @@ describe('deskNav, by the standard roles’ seeded permissions', () => {
     const held = rolePermissions('BILLING');
     expect(titles(held, 'billing')).toEqual(['Sales desk', 'You', 'Blog']);
     expect(links(held, 'billing')).toContain('/reports');
+  });
+
+  it('handovers to answer and cash to receive count on Home, and Home never lists itself as waiting', () => {
+    const menu = deskNav('billing', checksFor(rolePermissions('BILLING')), NONE);
+    expect(menu.flatMap((g) => g.items).find((i) => i.to === '/')?.count).toBe(2);
+    expect(waitingIn(menu).map((w) => w.item.to)).not.toContain('/');
   });
 
   it('purchase sees its own desk only, with the approvals count', () => {

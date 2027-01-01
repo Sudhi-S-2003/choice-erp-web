@@ -389,7 +389,7 @@ export default function CounterClosing() {
       </div>
     );
 
-  const name = (id: string) => shortName(people.get(id)?.fullName ?? id);
+  const name = (id: string) => shortName(people.get(id)?.fullName ?? 'a staff member');
   const expected = expectedCash(day, day.supplierCash);
   const toReceive = day.pendingHandovers.length + day.fromCollectors.length;
   const toCome = day.awaitingCollector.length + day.onRoad.length;
@@ -523,7 +523,7 @@ export default function CounterClosing() {
         ) : (
           <TableScroll label="Recent closings">
             <Table className="min-w-[760px] tabular-nums">
-              <THead tint="cash">
+              <THead>
                 <TH>Day</TH>
                 <TH numeric>Float set aside</TH>
                 <TH numeric>Expected</TH>

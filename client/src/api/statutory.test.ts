@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfigForTests } from '../config';
 import { configureClient } from './client';
 import { BOM } from '../lib/csv';
-import { forgetPages } from './paging';
 import { LIST_WORDS } from './errors';
 import {
   cancelEInvoice,
@@ -37,7 +36,6 @@ beforeEach(() => {
   fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);
   configureClient({ activeCompany: () => 'CTL' });
-  forgetPages();
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -63,7 +61,7 @@ const eway = {
 describe('the registers', () => {
   it('sends the filters as the service names them and reads a page', async () => {
     answer(page([einvoice]));
-    const r = await listEInvoices({ search: ' CTL/1 ', status: 'GENERATED,CANCELLED', from: '2026-11-01', to: '2026-11-26', channel: '' }, { page: 1, limit: 500 });
+    const r = await listEInvoices({ search: ' CTL/1 ', status: 'GENERATED,CANCELLED', from: '2026-11-01', to: '2026-11-26', channel: '' }, { limit: 500 });
     const q = urlOf().searchParams;
     expect(urlOf().pathname).toBe('/api/compliance/einvoices');
     expect([q.get('search'), q.get('status'), q.get('from'), q.get('to'), q.get('limit'), q.has('channel')]).toEqual(['CTL/1', 'GENERATED,CANCELLED', '2026-11-01', '2026-11-26', '100', false]);
@@ -72,7 +70,7 @@ describe('the registers', () => {
 
   it('reads the queues on their own routes', async () => {
     answer(page([{ ...einvoice, status: 'DEAD_LETTER', irn: null, attempts: 6, lastError: 'IRP down', nextAttemptAt: null }]));
-    const r = await listEInvoiceQueue({}, { page: 1, limit: 25 });
+    const r = await listEInvoiceQueue({}, { limit: 25 });
     expect(urlOf().pathname).toBe('/api/compliance/einvoices/queue');
     expect(r.items[0].attempts).toBe(6);
   });
@@ -80,25 +78,25 @@ describe('the registers', () => {
 
   it('never sends a sort on the registers or the queues; a refused pair reads in plain words (0.2.0 step 5-15)', async () => {
     answer(page([]));
-    await listEInvoiceQueue({ search: 'CTL', status: 'FAILED', from: '2026-11-01', to: '2026-11-26' }, { page: 1, limit: 25 });
+    await listEInvoiceQueue({ search: 'CTL', status: 'FAILED', from: '2026-11-01', to: '2026-11-26' }, { limit: 25 });
     answer(page([]));
-    await listEwayQueue({ search: 'KL07', from: '2026-11-01' }, { page: 1, limit: 25 });
+    await listEwayQueue({ search: 'KL07', from: '2026-11-01' }, { limit: 25 });
     expect([0, 1].map((c) => [urlOf(c).searchParams.has('sortBy'), urlOf(c).searchParams.has('sortOrder')])).toEqual([
       [false, false],
       [false, false],
     ]);
     refuse(400, 'SORT_NOT_SUPPORTED', 'Sort docNo is not supported with these filters');
-    await expect(listEwayQueue({ status: 'FAILED' }, { page: 1, limit: 25 })).rejects.toThrow(LIST_WORDS.SORT_NOT_SUPPORTED);
+    await expect(listEwayQueue({ status: 'FAILED' }, { limit: 25 })).rejects.toThrow(LIST_WORDS.SORT_NOT_SUPPORTED);
   });
   it('sends the validity dates of the e-Way Bill register', async () => {
     answer(page([eway]));
-    await listEwayBills({ validFrom: '2026-11-26', validTo: '2026-11-27' }, { page: 1, limit: 25 });
+    await listEwayBills({ validFrom: '2026-11-26', validTo: '2026-11-27' }, { limit: 25 });
     expect([urlOf().searchParams.get('validFrom'), urlOf().searchParams.get('validTo')]).toEqual(['2026-11-26', '2026-11-27']);
   });
 
   it('refuses a row whose invoice date is a moment', async () => {
     answer(page([{ ...eway, invoiceDate: '2026-11-25T05:00:00.000Z' }]));
-    await expect(listEwayBills({}, { page: 1, limit: 25 })).rejects.toThrow();
+    await expect(listEwayBills({}, { limit: 25 })).rejects.toThrow();
   });
 });
 
@@ -166,8 +164,8 @@ describe('GST', () => {
   });
 
   it('filters the 2B match on the server', async () => {
-    answer({ items: [], pagination: page([]).pagination, period: '2026-11', imported: true, importedAt: null, summary: {}, notCovered: [] });
-    await getGstr2bMatch('2026-11', undefined, { page: 1, limit: 25 }, { status: 'VALUE_MISMATCH' });
+    answer({ items: [], pagination: page([]).pagination, nextCursor: null, period: '2026-11', imported: true, importedAt: null, summary: {}, notCovered: [] });
+    await getGstr2bMatch('2026-11', undefined, { limit: 25 }, { status: 'VALUE_MISMATCH' });
     expect(urlOf().searchParams.get('status')).toBe('VALUE_MISMATCH');
   });
 
@@ -175,7 +173,7 @@ describe('GST', () => {
   it('reads the match line ids, matchedAt and the cursor (0.2.0 step 5-15)', async () => {
     const line = { id: 'l1', status: 'MATCHED', supplierGstin: '32ABCDE1234F1Z5', supplierName: 'S', invoiceNo: 'S1', invoiceDate: '2026-11-02', billRef: 'PB/1', portal: { taxable: 100, tax: 18 }, books: { taxable: 100, tax: 18 }, difference: { taxable: 0, tax: 0 } };
     answer({ items: [line], pagination: page([line]).pagination, nextCursor: 'c1', period: '2026-11', imported: true, importedAt: '2026-11-26T05:00:00.000Z', matchedAt: '2026-11-27T05:00:00.000Z', summary: {}, notCovered: [] });
-    const m = await getGstr2bMatch('2026-11', undefined, { page: 1, limit: 25 });
+    const m = await getGstr2bMatch('2026-11', undefined, { limit: 25 });
     expect([m.items[0].id, m.matchedAt, m.nextCursor]).toEqual(['l1', '2026-11-27T05:00:00.000Z', 'c1']);
   });
 

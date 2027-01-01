@@ -1,7 +1,8 @@
 // Screen I.2: Line-by-Line Pick Verification (prd-requirements.md §3, frontend-ui-spec.md §4.4)
-import { AlertTriangle, ArrowLeft, Check, CheckCircle2, ChevronDown, PackageCheck, RotateCcw, ScanLine, Send } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, ChevronDown, MapPin, PackageCheck, RotateCcw, ScanLine, Send } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { BackLink } from '../../components/BackLink';
 import { SyncChip } from '../../components/Offline';
 import { Badge, HeroStat, Button, EmptyState, NumberInput, PriorityBadge, StatusBadge, TextArea, cx } from '../../components/ui';
 import { ErrorRef } from '../../components/messages';
@@ -22,6 +23,8 @@ import { toast } from '../../store/toast';
 import type { DiscrepancyReason } from '../../types';
 import { askNote } from '../../store/noteDialog';
 import { PhoneReadProblem, PhoneSheetSkeleton, readProblem } from './PhoneSkeletons';
+import { GodownShares, stillToCheck } from './GodownShares';
+import { useOpenGodown } from '../../hooks/useOpenGodown';
 
 /** A flagged line; `pickedBatchId` is the batch really picked, asked for WRONG_BATCH only (S3 A7). */
 export type LineCheck = { mode: 'ok' } | { mode: 'flag'; qty: string; reason: DiscrepancyReason | null; notes: string; pickedBatchId?: string | null };
@@ -82,6 +85,7 @@ export default function PickVerify() {
   const canRecheckOrder = actor.can(DESK_ACCESS.orderRecheck);
   const canListBatches = actor.can(DESK_ACCESS.batchesView);
   const navigate = useNavigate();
+  const { open: openGodown, choices } = useOpenGodown();
   const [checks, setChecks] = useState<Record<string, LineCheck>>({});
   const [open, setOpen] = useState<string | null>(null);
   const [scan, setScan] = useState('');
@@ -111,11 +115,7 @@ export default function PickVerify() {
     return (
       <>
         <MobileHeader
-          subtitle={
-            <Link to="/inventory/queue" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
-              <ArrowLeft className="h-3.5 w-3.5" /> Queue
-            </Link>
-          }
+          subtitle={<BackLink to="/inventory/queue">Queue</BackLink>}
           title="Pick order"
         />
         <MobileSheet wide>
@@ -127,7 +127,7 @@ export default function PickVerify() {
             <EmptyState
               icon={PackageCheck}
               title="Order not found"
-              description="It may have been picked on another phone or cancelled by billing. Go back to the queue to see what is still waiting."
+              description={`It may have been picked on another phone or cancelled by billing${choices.length > 1 ? ', or it is picked in your other godown' : ''}. Go back to the queue to see what is still waiting.`}
               actionLabel="Back to queue"
               onAction={() => navigate('/inventory/queue')}
             />
@@ -186,7 +186,33 @@ export default function PickVerify() {
   }
 
   const lines = order.items.filter((l) => l.verifiedQty == null).sort((a, b) => a.godownId.localeCompare(b.godownId));
-  const kept = order.items.filter((l) => l.verifiedQty != null);
+  const shares = order.shares ?? [];
+  const checkedHere = new Set(shares.filter((s) => s.done).map((s) => s.godownId));
+  // Checked before, in a godown with lines to pick again: billing changed the order. A godown wholly checked shows as its share
+  const kept = order.items.filter((l) => l.verifiedQty != null && !checkedHere.has(l.godownId));
+  const severalPlaces = new Set(lines.map((l) => l.godownId)).size > 1;
+
+  if (lines.length === 0)
+    return (
+      <>
+        <MobileHeader subtitle={<BackLink to="/inventory/queue">Queue · {order.orderNo}</BackLink>} title={order.customer.name} />
+        <MobileSheet>
+          <div className="card p-5">
+            <div className="flex items-start gap-3">
+              <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600" aria-hidden />
+              <div className="min-w-0">
+                <h2 className="font-semibold text-slate-900">Your part is checked</h2>
+                <p className="mt-0.5 text-sm text-slate-600">The order moves on when {stillToCheck(shares)} has checked its part.</p>
+              </div>
+            </div>
+            <GodownShares className="mt-3 border-t border-slate-100" shares={shares} open={openGodown} />
+            <Button size="xl" variant="secondary" className="mt-3 w-full" onClick={() => navigate('/inventory/queue')}>
+              Back to queue
+            </Button>
+          </div>
+        </MobileSheet>
+      </>
+    );
   const flagValid = (l: OrderLineView, c: LineCheck) => flagReady(l.requestedQty, c);
   // WRONG_BATCH names the batch really picked, from the item's batches at the godown (GET /inventory/batches)
   const reasons = canListBatches ? PICK_REASONS : PICK_REASONS.filter((r) => r.value !== 'WRONG_BATCH');
@@ -217,6 +243,7 @@ export default function PickVerify() {
       onQueued: () => navigate('/inventory/queue'),
       onSuccess: (r) => {
         if (r.status === 'VERIFIED') toast.success(`${order.orderNo} picked and staged for dispatch.`);
+        else if (r.waitingFor.length) toast.success(`${order.orderNo}: your part is checked. It waits for ${r.waitingFor.map(shortGodown).join(' and ')}.`);
         else toast.warning(`${order.orderNo}: ${r.notification}`);
         navigate('/inventory/queue');
       },
@@ -225,11 +252,7 @@ export default function PickVerify() {
   return (
     <div className="pb-28">
       <MobileHeader
-        subtitle={
-          <Link to="/inventory/queue" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
-            <ArrowLeft className="h-3.5 w-3.5" /> Queue · {order.orderNo}
-          </Link>
-        }
+        subtitle={<BackLink to="/inventory/queue">Queue · {order.orderNo}</BackLink>}
         title={order.customer.name}
         right={
           <HeroStat label="checked" value={<>{doneCount}/{lines.length}</>} />
@@ -239,13 +262,15 @@ export default function PickVerify() {
       <div className="card mb-3 p-4">
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
           <PriorityBadge priority={order.priority} />
-          <Badge tone={order.deliveryRequired ? 'blue' : 'rose'}>{order.deliveryRequired ? 'Route delivery' : 'Counter pickup — customer waiting'}</Badge>
+          <Badge tone={order.deliveryRequired ? 'blue' : 'rose'}>{order.deliveryRequired ? 'Route delivery' : 'Customer waiting'}</Badge>
+          {!severalPlaces && <Badge tone="slate">{shortGodown(lines[0].godown.name)}</Badge>}
           <span>Wanted by {formatBusinessDate(order.wantedBy)}</span>
         </div>
         <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100">
           <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${(doneCount / lines.length) * 100}%` }} />
         </div>
-        {(order.status === 'PENDING_INVENTORY' || order.status === 'RECHECK') && <ClaimBar className="mt-3" kind="PICK" id={order.id} doc={order.orderNo} holderId={order.pickerId} />}
+        <GodownShares className="mt-3 border-t border-slate-100" shares={shares} open={openGodown} />
+        <ClaimBar className="mt-3" kind="PICK" id={order.id} doc={order.orderNo} holderId={order.pickerId} />
       </div>
 
       {order.status === 'RECHECK' && (
@@ -323,11 +348,17 @@ export default function PickVerify() {
                 <div className="min-w-0">
                   <h4 className="text-base font-bold text-slate-900">{l.item.name}</h4>
                   <div className="text-xs text-slate-600">
-                    SKU: {l.item.sku} | Godown: {shortGodown(l.godown.name)}
+                    SKU {l.item.sku}
+                    {severalPlaces && ` · ${shortGodown(l.godown.name)}`}
                   </div>
                   {l.batch && (
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
-                      <Badge tone="slate">Batch: {batchLabel(l.batch)}</Badge>
+                      {l.binCode && (
+                        <Badge tone="indigo">
+                          <MapPin className="h-3 w-3" /> {l.binCode}
+                        </Badge>
+                      )}
+                      <Badge tone="slate">Batch {batchLabel(l.batch)}</Badge>
                       <ExpiryBadge iso={l.batch.expiryDate} />
                     </div>
                   )}
@@ -356,7 +387,7 @@ export default function PickVerify() {
                     <Button
                       size="lg"
                       variant={c?.mode === 'ok' ? 'success' : 'secondary'}
-                      className={cx('px-2', c?.mode !== 'ok' && 'text-emerald-700 ring-emerald-300')}
+                      className={cx('whitespace-nowrap !px-2', c?.mode !== 'ok' && '!text-emerald-700 !ring-emerald-300')}
                       onClick={() => {
                         setCheck(l.id, { mode: 'ok' });
                         setOpen(null);
@@ -367,7 +398,7 @@ export default function PickVerify() {
                     <Button
                       size="lg"
                       variant={c?.mode === 'flag' ? 'danger' : 'secondary'}
-                      className={cx('px-2', c?.mode !== 'flag' && 'text-rose-700 ring-rose-300')}
+                      className={cx('whitespace-nowrap !px-2', c?.mode !== 'flag' && '!text-rose-700 !ring-rose-300')}
                       onClick={() => {
                         setCheck(l.id, c?.mode === 'flag' ? c : { mode: 'flag', qty: '', reason: null, notes: '' });
                         setOpen(l.id);
@@ -445,11 +476,11 @@ export default function PickVerify() {
         <div className="mx-auto max-w-3xl">
           {anyFlag ? (
             <Button size="xl" variant="danger" className="w-full" disabled={!allDone || claimedByOther} busy={verify.isPending} busyLabel="Reporting…" onClick={submit}>
-              <Send className="h-5 w-5" /> Report Discrepancy to Billing
+              <Send className="h-5 w-5" /> Report to billing
             </Button>
           ) : (
             <Button size="xl" variant="success" className="w-full" disabled={!allDone || claimedByOther} busy={verify.isPending} busyLabel="Completing the pick…" onClick={submit}>
-              <PackageCheck className="h-5 w-5" /> {order.onLoadingTruck ? `Complete Pick & Return to ${order.trip?.tripNumber}` : 'Complete Pick & Stage for Dispatch'}
+              <PackageCheck className="h-5 w-5" /> {order.onLoadingTruck ? `Complete pick for ${order.trip?.tripNumber}` : shares.some((s) => !s.done && s.godownId !== openGodown) ? 'Complete your part' : 'Complete pick'}
             </Button>
           )}
           {!allDone && <p className="mt-1 text-center text-xs text-slate-600">Confirm or flag every line to continue.</p>}

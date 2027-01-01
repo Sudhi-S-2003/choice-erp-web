@@ -19,7 +19,7 @@ import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { range, useListFilters } from '../../hooks/useListFilters';
 import { oneOf, rangeParam, withParam, withRange } from '../../domain/listParams';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useVehicle, useVehicleActions, useVehicleHistory, useVehicleMaintenance, useVehiclePapers } from '../../hooks/useVehicles';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
@@ -588,8 +588,9 @@ function WorkshopHistory({ id }: { id: string }) {
   // from/to are the vehicle history's below
   const f = useListFilters({ began: range('wentFrom', 'wentTo') });
   const began = f.values.began;
-  const pages = usePageState(`${id}|${began.from}~${began.to}`, 10);
-  const history = useVehicleMaintenance(id, pages.page, pages.pageSize, began);
+  const pages = useKeysetPages(`${id}|${began.from}~${began.to}`, 10);
+  const history = useVehicleMaintenance(id, { cursor: pages.cursor, limit: pages.pageSize }, began);
+  useLearnNext(pages, history.data, !history.isPlaceholderData);
   const columns = useMemo<Column<MaintenanceStay>[]>(
     () => [
       { key: 'in', header: 'In', mobile: 'title', className: 'whitespace-nowrap', cell: (s) => formatInstant(s.startedAt) },
@@ -628,7 +629,7 @@ function WorkshopHistory({ id }: { id: string }) {
     ],
     [],
   );
-  const total = history.data?.total ?? 0;
+  const { total } = pages.count(history.data);
   return (
     <section className="space-y-3" aria-labelledby="workshop-heading">
       <h2 id="workshop-heading" className="text-base font-semibold text-slate-900">
@@ -643,7 +644,7 @@ function WorkshopHistory({ id }: { id: string }) {
         loading={history.isFetching}
         empty={!history.isLoading && !history.error && <FilteredEmpty compact filtered={isRangeSet(began)} noun="workshop stays" onClear={f.clear} empty={{ icon: Wrench, title: 'It has not been to the workshop.' }} />}
       />
-      {total > pages.pageSize && <Pagination page={pages.page} pageSize={pages.pageSize} total={total} more={history.data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="stays" loading={history.isFetching} keyboard={false} />}
+      {(total ?? 0) > pages.pageSize && <Pagination {...pages.bar(history.data, history.isFetching)} noun="stays" keyboard={false} />}
       {history.error && <ErrorBox error={history.error} />}
     </section>
   );
@@ -666,15 +667,16 @@ function VehicleHistory({ id }: { id: string }) {
   const eventType = oneOf(params, 'event', VEHICLE_EVENTS);
   const { from, to } = rangeParam(params);
   const filters = useMemo(() => ({ eventType, from, to }), [eventType, from, to]);
-  const pages = usePageState(`${id}|${JSON.stringify(filters)}`, 10);
-  const history = useVehicleHistory(id, filters, pages.page, pages.pageSize);
+  const pages = useKeysetPages(`${id}|${JSON.stringify(filters)}`, 10);
+  const history = useVehicleHistory(id, filters, { cursor: pages.cursor, limit: pages.pageSize });
+  useLearnNext(pages, history.data, !history.isPlaceholderData);
   const staff = useNamesById('users', useMemo(() => (history.data?.rows ?? []).map((e) => e.byUserId ?? ''), [history.data]));
   const names = useMemo(() => new Map([...staff.values()].map((u) => [u.id, shortName(u.fullName)])), [staff]);
   const setEvent = useCallback((v: string) => setParams((p) => withParam(p, 'event', v), { replace: true }), [setParams]);
   const setRange = useCallback((r: DateRange) => setParams((p) => withRange(p, r), { replace: true }), [setParams]);
   const rangeValue = useMemo(() => ({ from, to }), [from, to]);
   const rows = history.data?.rows;
-  const total = history.data?.total ?? 0;
+  const { total, capped } = pages.count(history.data);
   const filtered = !!(eventType || from || to);
   const clear = () => setParams((p) => withRange(withParam(p, 'event', ''), { from: '', to: '' }), { replace: true });
   return (
@@ -688,7 +690,7 @@ function VehicleHistory({ id }: { id: string }) {
       <SearchFilterBar
         filters={[{ id: 'event', label: 'What happened', value: eventType, onChange: setEvent, allLabel: 'Everything', options: EVENT_OPTIONS }]}
         dates={[{ id: 'date', label: 'Date', value: rangeValue, onChange: setRange, max: businessToday() }]}
-        count={history.data ? { total, capped: history.data.capped, noun: ['entry', 'entries'] } : undefined}
+        count={history.data ? { total, capped, noun: ['entry', 'entries'] } : undefined}
         onClear={clear}
         keysName="Vehicle history"
       />
@@ -701,13 +703,13 @@ function VehicleHistory({ id }: { id: string }) {
       ) : rows.length === 0 ? (
         <FilteredEmpty compact filtered={filtered} noun="entries" onClear={clear} empty={{ icon: History, title: 'Nothing recorded yet.' }} />
       ) : (
-        <ol className="card divide-y divide-slate-100" aria-label={`History, ${countText(total, history.data?.capped)} entries`}>
+        <ol className="card divide-y divide-slate-100" aria-label={`History, ${countText(total ?? rows.length, capped)} entries`}>
           {rows.map((e) => (
             <HistoryEntry key={e.id} entry={e} who={e.byUserId ? names.get(e.byUserId) : undefined} />
           ))}
         </ol>
       )}
-      {total > pages.pageSize && <Pagination page={pages.page} pageSize={pages.pageSize} total={total} more={history.data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="entries" loading={history.isFetching} keyboard={false} />}
+      {(total ?? 0) > pages.pageSize && <Pagination {...pages.bar(history.data, history.isFetching)} noun="entries" keyboard={false} />}
     </section>
   );
 }

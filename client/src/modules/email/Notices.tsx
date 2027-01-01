@@ -19,7 +19,7 @@ import { useCustomerGroupList } from '../../hooks/useCustomerGroups';
 import { useDebouncedValue } from '../../hooks/useDebounce';
 import { useEmailStatusCounts, useNoticePreview, useNotices } from '../../hooks/useEmail';
 import { useEmailActions } from '../../hooks/useEmailActions';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { countOf } from '../../lib/format';
 import { businessToday, formatInstant } from '../../lib/time';
 import { isRangeSet } from '../../components/DateRangeField';
@@ -82,8 +82,8 @@ interface PickedGroup {
 /** Active customer groups searched on the server (one page of 50 matches); the chosen one stays named whatever the next search finds. */
 function GroupPicker({ value, onChange, enabled }: { value: PickedGroup | null; onChange: (g: PickedGroup | null) => void; enabled: boolean }) {
   const [text, setText] = useState('');
-  const page = useCustomerGroupList({ q: text, status: 'ACTIVE' }, 50, enabled);
-  const items = page.data?.pages[0]?.items;
+  const page = useCustomerGroupList({ q: text, status: 'ACTIVE' }, { limit: 50 }, enabled);
+  const items = page.data?.rows;
   const options = useMemo<SelectOption[]>(() => (items ?? []).map((g) => ({ value: g.id, label: g.name, hint: countOf(g.memberCount, 'customer') })), [items]);
   const pick = (id: string) => {
     const g = items?.find((x) => x.id === id);
@@ -101,7 +101,7 @@ function GroupPicker({ value, onChange, enabled }: { value: PickedGroup | null; 
       placeholder="Choose a customer group"
       searchPlaceholder="Group name"
       selectedLabel={value?.name}
-      more={page.hasNextPage ? 'More groups match: type to narrow' : undefined}
+      more={page.data?.nextCursor ? 'More groups match: type to narrow' : undefined}
       disabled={!enabled}
     />
   );
@@ -320,8 +320,9 @@ function SentNotices({ base, seesOutbox, canSend }: { base: string; seesOutbox: 
   // Sent between two business days, asked of the server; in the address (27 Nov 2026: in memory before)
   const f = useListFilters({ sent: range('sentFrom', 'sentTo') });
   const sent = f.values.sent;
-  const pages = usePageState(`notices|${sent.from}~${sent.to}`, 10);
-  const { data, error, refetch, isLoading } = useNotices(pages.page, pages.pageSize, true, sent);
+  const pages = useKeysetPages(`notices|${sent.from}~${sent.to}`, 10);
+  const { data, error, refetch, isLoading, isPlaceholderData } = useNotices({ cursor: pages.cursor, limit: pages.pageSize }, true, sent);
+  useLearnNext(pages, data, !isPlaceholderData);
   const resume = useAction((id: string) => email.resumeNotice(id));
   return (
     <section className="card p-5" aria-label="Sent notices">
@@ -378,7 +379,7 @@ function SentNotices({ base, seesOutbox, canSend }: { base: string; seesOutbox: 
               </li>
             ))}
           </ul>
-          <Pagination page={pages.page} pageSize={pages.pageSize} total={data.total} more={data.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="notices" keyboard={!canSend} />
+          <Pagination {...pages.bar(data)} noun="notices" keyboard={!canSend} />
         </>
       )}
     </section>

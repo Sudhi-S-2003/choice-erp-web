@@ -10,8 +10,9 @@ import { useActor } from '../../hooks/useActor';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { LoadFailed, Notice } from '../../components/messages';
 import { useAction, useCreditCheck, useGodowns, useItemPicker, useItemViews, useOrder } from '../../hooks/useApi';
-import { useOrderQueuePage } from '../../hooks/usePagedLists';
-import { usePageState, useStayOnLastPage } from '../../hooks/usePager';
+import { useOrderPage } from '../../hooks/usePagedLists';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
+import { useLeaveEmptyPage } from '../../hooks/useServerList';
 import { text, useListFilters } from '../../hooks/useListFilters';
 import { SearchFilterBar } from '../../components/SearchFilterBar';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
@@ -88,18 +89,19 @@ const NO_ORDERS: OrderView[] = [];
 function FlaggedOrders() {
   const f = useListFilters({ q: text() });
   const search = f.values.q.trim();
-  const pages = usePageState(search, FLAGGED_PAGE_SIZES[0]);
-  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderQueuePage({ page: pages.page, limit: pages.pageSize, status: 'DISCREPANCY_FLAGGED', search });
+  const pages = useKeysetPages(search, FLAGGED_PAGE_SIZES[0]);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useOrderPage({ cursor: pages.cursor, limit: pages.pageSize, sortBy: 'createdAt', sortOrder: 'desc', status: 'DISCREPANCY_FLAGGED', search });
   const orders = data?.rows ?? NO_ORDERS;
-  const total = data?.total ?? 0;
-  useStayOnLastPage(pages, total, !!data && !isPlaceholderData && orders.length === 0);
+  useLearnNext(pages, data, !isPlaceholderData);
+  const { total, capped } = pages.count(data);
+  useLeaveEmptyPage(!!data && !isPlaceholderData && orders.length === 0, pages.page, () => pages.setPage(pages.page - 1));
   return (
     <div>
-      {(total > 0 || search) && (
+      {((total ?? 0) > 0 || search) && (
         <SearchFilterBar
           className="mb-4"
           search={{ value: f.values.q, onChange: (v) => f.set('q', v), placeholder: 'Order number or customer', label: 'Search the flagged orders' }}
-          count={{ total: isLoading ? null : total, capped: data?.capped, noun: ['flagged order', 'flagged orders'] }}
+          count={{ total, capped, noun: ['flagged order', 'flagged orders'] }}
           onClear={f.clear}
           keysName="Flagged orders"
         />
@@ -119,17 +121,7 @@ function FlaggedOrders() {
           {orders.map((o) => (
             <DiscrepancyCard key={`${o.id}:${o.updatedAt}`} order={o} />
           ))}
-          <Pagination
-            page={pages.page}
-            pageSize={pages.pageSize}
-            total={total}
-            more={data?.capped}
-            onPageChange={pages.setPage}
-            onPageSizeChange={pages.setPageSize}
-            loading={isFetching && !isLoading}
-            pageSizeOptions={FLAGGED_PAGE_SIZES}
-            noun="orders"
-          />
+          <Pagination {...pages.bar(data, isFetching && !isLoading)} pageSizeOptions={FLAGGED_PAGE_SIZES} noun="orders" />
         </div>
       )}
     </div>

@@ -2,14 +2,16 @@
 // the depot, or move it to another open trip. Billing sees the same list read-only. Each override needs
 // a reason and lands in the activity log (Dispatch: "Trip override: …").
 import { ArrowRightLeft, MapPin, PackagePlus, Route, ShieldCheck, Undo2 } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { countOf, shortName } from '../../lib/format';
 import { Button, Modal, NumberInput, StatusBadge, TripBadge, cx } from '../../components/ui';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useFleet, useInvoicePerGodown, useOverrideOptions } from '../../hooks/useApi';
+import { useAction, useInvoicePerGodown, useOverrideOptions } from '../../hooks/useApi';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useLogisticsActions, type StopAdded } from '../../hooks/useLogisticsActions';
 import { stopRemovedMessage, tripFullWords } from '../../api/logistics';
+import type { OverrideTargetView } from '../../api/logisticsViews';
 import { stopTallyWords } from '../../domain/tallyRequest';
 import { LoadFailed, SkeletonRows } from '../../components/messages';
 import { Pagination } from '../../components/Pagination';
@@ -26,7 +28,7 @@ import { StopOrderButton } from './StopOrder';
 import { NoNumberYet } from '../../components/DocNo';
 import { docNoText, hasNumber, namedDoc } from '../../lib/docNo';
 
-export function TripsOnRoad({ trips, onOpen }: { trips: TripView[]; onOpen: (tripId: string) => void }) {
+export const TripsOnRoad = memo(function TripsOnRoad({ trips, onOpen }: { trips: TripView[]; onOpen: (tripId: string) => void }) {
   const { can, id: actorId } = useActor();
   const supervisor = can(DESK_ACCESS.tripOverride);
   const logistics = useLogisticsActions();
@@ -45,11 +47,10 @@ export function TripsOnRoad({ trips, onOpen }: { trips: TripView[]; onOpen: (tri
       confirmLabel: 'Return to depot',
       tone: 'warning',
     });
-    // The 19 Nov 2026 update names the order and its invoice in the answer; from an older service the order on screen names them
     if (reason)
       remove.mutate(
         { orderId: o.id, reason },
-        { onSuccess: (r) => toast.success(stopRemovedMessage({ orderNo: r.orderNo, invoiceNo: r.invoiceNo !== undefined ? r.invoiceNo : o.invoiceNo, invoices: r.invoices }, { orderNo: o.orderNo, tripNumber: o.trip?.tripNumber ?? 'its trip' })) },
+        { onSuccess: (r) => toast.success(stopRemovedMessage(r, o.trip?.tripNumber ?? 'its trip')) },
       );
   };
 
@@ -132,7 +133,7 @@ export function TripsOnRoad({ trips, onOpen }: { trips: TripView[]; onOpen: (tri
       <MoveStopModal order={moving} onClose={() => setMoving(null)} />
     </section>
   );
-}
+});
 
 /** What an added stop went out with: its invoice and e-Way Bill, or each of its invoices when the order has one per godown. */
 function addedPapers(r: StopAdded): string {
@@ -148,20 +149,22 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
   const { id: actorId } = useActor();
   const logistics = useLogisticsActions();
   // The orders at the bay, a page at a time; one trip row is enough here (the dialog adds to the trip it opened on)
-  const [addablePage, setAddablePage] = useState(1);
-  const { data: options, isFetching, error, refetch } = useOverrideOptions({ page: 1, limit: 1, addablePage, addableLimit: OVERRIDE_PAGE }, !!trip);
-  const [orderId, setOrderId] = useState('');
+  const pages = useKeysetPages(trip?.id ?? '', OVERRIDE_PAGE);
+  const { data: options, isFetching, isPlaceholderData, error, refetch } = useOverrideOptions({ limit: 1, addableCursor: pages.cursor, addableLimit: OVERRIDE_PAGE }, !!trip);
+  const addable = options?.addable;
+  useLearnNext(pages, addable, !isPlaceholderData);
+  // Kept whole: the order chosen stays chosen on another page of the list
+  const [order, setOrder] = useState<OrderView | null>(null);
   const [freight, setFreight] = useState('');
   const [reason, setReason] = useState('');
-  const add = useAction(() => logistics.addStop(trip!.id, { orderId, reason, extraCharges: Number(freight) || 0 }, actorId), tripFullWords);
+  const add = useAction(() => logistics.addStop(trip!.id, { orderId: order!.id, reason, extraCharges: Number(freight) || 0 }, actorId), tripFullWords);
   const close = () => {
-    setOrderId('');
+    setOrder(null);
     setFreight('');
     setReason('');
-    setAddablePage(1);
+    pages.setPage(1);
     onClose();
   };
-  const order = options?.addable.find((o) => o.id === orderId);
   const returned = order?.status === 'RETURNED_TO_DEPOT';
   const perGodown = useInvoicePerGodown();
   const toCome = order ? invoicesToCome(order, perGodown) : 1;
@@ -178,7 +181,7 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
             Cancel
           </Button>
           <Button
-            disabled={!orderId || !reason.trim()}
+            disabled={!order || !reason.trim()}
             busy={add.isPending}
             busyLabel="Adding…"
             onClick={() => {
@@ -207,19 +210,19 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
       <div className="space-y-3">
         {!options && error ? (
           <LoadFailed error={error} onRetry={refetch} what="the orders at the bay" />
-        ) : !options ? (
+        ) : !addable ? (
           <SkeletonRows rows={3} columns={2} />
-        ) : !options.addable.length && options.addableTotal === 0 ? (
+        ) : pages.page === 1 && !addable.rows.length && !addable.nextCursor ? (
           <p className="rounded-xl border border-dashed border-slate-300 px-3 py-5 text-center text-sm text-slate-500">No verified delivery order is waiting at the bay.</p>
         ) : (
           <div>
             <span className="label">Order at the dispatch bay</span>
             {/* No scroll box of its own: the dialog's body scrolls the page of orders, as the move dialog's list of trips */}
             <ul className="divide-y divide-slate-100 rounded-xl ring-1 ring-inset ring-slate-200">
-              {options.addable.map((o) => (
+              {addable.rows.map((o) => (
                 <li key={o.id}>
-                  <label className={cx('flex cursor-pointer items-start gap-3 px-3 py-2.5 text-sm', o.id === orderId && 'bg-brand-50')}>
-                    <input type="radio" name="add-stop" className="mt-1" checked={o.id === orderId} onChange={() => setOrderId(o.id)} />
+                  <label className={cx('flex cursor-pointer items-start gap-3 px-3 py-2.5 text-sm', o.id === order?.id && 'bg-brand-50')}>
+                    <input type="radio" name="add-stop" className="mt-1" checked={o.id === order?.id} onChange={() => setOrder(o)} />
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono text-xs font-semibold">{orderLabel(o)}</span>
@@ -234,9 +237,7 @@ function AddStopModal({ trip, onClose }: { trip: TripView | null; onClose: () =>
                 </li>
               ))}
             </ul>
-            {options.addablePaged && (
-              <Pagination page={addablePage} pageSize={OVERRIDE_PAGE} total={options.addableTotal} more={options.addableCapped} onPageChange={setAddablePage} loading={isFetching} noun="orders" keyboard={false} />
-            )}
+            <Pagination {...pages.bar(addable, isFetching)} onPageSizeChange={undefined} noun="orders" keyboard={false} />
           </div>
         )}
         {order && !returned && (
@@ -274,24 +275,21 @@ function MoveStopModal({ order, onClose }: { order: OrderView | null; onClose: (
   const { id: actorId } = useActor();
   const logistics = useLogisticsActions();
   // The open trips, a page at a time; one order row is enough here (the dialog moves the stop it opened on)
-  const [page, setPage] = useState(1);
-  const { data: options, isFetching, error, refetch } = useOverrideOptions({ page, limit: OVERRIDE_PAGE, addablePage: 1, addableLimit: 1 }, !!order);
-  // The 19 Nov 2026 update names each trip's driver; from an older service the dispatch fleet has the names
-  const { data: fleet } = useFleet();
-  const driverName = (t: { driverId: string; driverName: string | null }) => t.driverName ?? fleet?.drivers.find((d) => d.id === t.driverId)?.fullName ?? null;
-  const [toTripId, setToTripId] = useState('');
+  const pages = useKeysetPages(order?.id ?? '', OVERRIDE_PAGE);
+  const { data: options, isFetching, isPlaceholderData, error, refetch } = useOverrideOptions({ cursor: pages.cursor, limit: OVERRIDE_PAGE, addableLimit: 1 }, !!order);
+  useLearnNext(pages, options?.targets, !isPlaceholderData);
+  const [target, setTarget] = useState<OverrideTargetView | null>(null);
   const [reason, setReason] = useState('');
-  const move = useAction(() => logistics.moveStop(order!.id, toTripId, reason, actorId), tripFullWords);
+  const move = useAction(() => logistics.moveStop(order!.id, target!.id, reason, actorId), tripFullWords);
   const close = () => {
-    setToTripId('');
+    setTarget(null);
     setReason('');
-    setPage(1);
+    pages.setPage(1);
     onClose();
   };
-  const targets = (options?.targets ?? []).filter((t) => t.id !== order?.deliveryTripId);
-  const target = targets.find((t) => t.id === toTripId);
+  const targets = (options?.targets.rows ?? []).filter((t) => t.id !== order?.deliveryTripId);
   const gate = target?.goesThroughGate;
-  const targetDriver = target ? driverName(target) : null;
+  const targetDriver = target?.driverName ?? null;
   return (
     <Modal
       open={!!order}
@@ -305,7 +303,7 @@ function MoveStopModal({ order, onClose }: { order: OrderView | null; onClose: (
             Cancel
           </Button>
           <Button
-            disabled={!toTripId || !reason.trim()}
+            disabled={!target || !reason.trim()}
             busy={move.isPending}
             busyLabel="Moving…"
             onClick={() =>
@@ -327,7 +325,7 @@ function MoveStopModal({ order, onClose }: { order: OrderView | null; onClose: (
           <LoadFailed error={error} onRetry={refetch} what="the open trips" />
         ) : !options ? (
           <SkeletonRows rows={3} columns={2} />
-        ) : targets.length === 0 && options.targetsTotal <= 1 ? (
+        ) : pages.page === 1 && targets.length === 0 && !options.targets.nextCursor ? (
           <p className="rounded-xl border border-dashed border-slate-300 px-3 py-5 text-center text-sm text-slate-500">No other trip is loading, released or on the road.</p>
         ) : (
           <div>
@@ -335,8 +333,8 @@ function MoveStopModal({ order, onClose }: { order: OrderView | null; onClose: (
             <ul className="divide-y divide-slate-100 rounded-xl ring-1 ring-inset ring-slate-200">
               {targets.map((t) => (
                 <li key={t.id}>
-                  <label className={cx('flex cursor-pointer items-center gap-3 px-3 py-2.5 text-sm', t.id === toTripId && 'bg-brand-50')}>
-                    <input type="radio" name="move-to" checked={t.id === toTripId} onChange={() => setToTripId(t.id)} />
+                  <label className={cx('flex cursor-pointer items-center gap-3 px-3 py-2.5 text-sm', t.id === target?.id && 'bg-brand-50')}>
+                    <input type="radio" name="move-to" checked={t.id === target?.id} onChange={() => setTarget(t)} />
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono text-xs font-semibold">{t.tripNumber}</span>
@@ -344,7 +342,7 @@ function MoveStopModal({ order, onClose }: { order: OrderView | null; onClose: (
                       </span>
                       <span className="text-xs text-slate-500">
                         {t.vehicleReg}
-                        {driverName(t) && ` · ${shortName(driverName(t)!)}`} · {t.routeName} · {countOf(t.stopCount, 'stop')}
+                        {t.driverName && ` · ${shortName(t.driverName)}`} · {t.routeName} · {countOf(t.stopCount, 'stop')}
                         {t.collectorName && ` · cash to ${shortName(t.collectorName)}`}
                       </span>
                     </span>
@@ -352,7 +350,7 @@ function MoveStopModal({ order, onClose }: { order: OrderView | null; onClose: (
                 </li>
               ))}
             </ul>
-            <Pagination page={page} pageSize={OVERRIDE_PAGE} total={options.targetsTotal} more={options.targetsCapped} onPageChange={setPage} loading={isFetching} noun="trips" keyboard={false} />
+            <Pagination {...pages.bar(options.targets, isFetching)} onPageSizeChange={undefined} noun="trips" keyboard={false} />
           </div>
         )}
         <label className="block">

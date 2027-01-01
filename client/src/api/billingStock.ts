@@ -11,7 +11,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { CursorMetaSchema } from './paging';
 import { isRealDate } from '../lib/time';
 
 const day = z.string().refine(isRealDate, 'a business date, YYYY-MM-DD');
@@ -35,7 +35,7 @@ export type ApiOrderBatch = z.infer<typeof OrderBatchSchema>;
 
 const OrderBatchPageSchema = z.object({
   items: z.array(OrderBatchSchema),
-  pagination: PageMetaSchema,
+  pagination: CursorMetaSchema,
   preselectedBatchId: z.string().nullable(),
 });
 export type ApiOrderBatchPage = z.infer<typeof OrderBatchPageSchema>;
@@ -54,7 +54,7 @@ export interface OrderBatchQuery {
 export function listOrderBatches(q: OrderBatchQuery, signal?: AbortSignal) {
   const min = q.minShelfLifeDays && q.minShelfLifeDays > 0 ? Math.min(365, Math.floor(q.minShelfLifeDays)) : undefined;
   return request(ENDPOINTS.inventory.orderBatches, {
-    query: { itemId: q.itemId, godownId: q.godownId, ...(min ? { minShelfLifeDays: min } : {}), page: 1, limit: ORDER_BATCH_LIMIT },
+    query: { itemId: q.itemId, godownId: q.godownId, ...(min ? { minShelfLifeDays: min } : {}), limit: ORDER_BATCH_LIMIT },
     signal,
     schema: OrderBatchPageSchema,
   });

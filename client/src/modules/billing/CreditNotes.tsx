@@ -74,7 +74,7 @@ const GOODS: Record<CreditNoteView['goodsStage'], { label: string; tone: Tone } 
 };
 
 /** How many goods-not-received notes the register's panel lists (the supervisor's approvals page through them all). */
-const FLAGS_SHOWN = 10;
+const FLAGS_SHOWN = 3;
 /** The statuses a link may name; none is All. */
 const NOTE_STATUSES = ['AWAITING_APPROVAL', 'ISSUED', 'REJECTED', 'REVERSED'] as const satisfies readonly CreditNoteStatusFilter[];
 const NO_CUSTOMERS: CustomerView[] = [];
@@ -287,8 +287,7 @@ function CreditNoteNo({ note: n, short }: { note: Pick<CreditNoteView, 'id' | 'c
 export default function CreditNotes() {
   // The register pages on the server, one status at a time; the chips count with one-row reads of the same route. Since
   // the 19 Nov 2026 update (B14) the credited figure is the server's summary of the issued notes, and the "credited but not
-  // received" panel is the server's flag=OPEN list. An older service gives neither: the figure is left out and the panel
-  // says it comes with the update, rather than showing the newest 100 notes' sums.
+  // received" panel is the server's flag=OPEN list.
   const actor = useActor();
   const navigate = useNavigate();
   // The credit note key on this screen starts a new note (for whoever raises them), as in Tally
@@ -326,7 +325,7 @@ export default function CreditNotes() {
   // The chips' counts: the menu badge's one-row reads (one cached answer each)
   const allCount = useCreditNoteCount({}).data?.total;
   const awaitingCount = useCreditNoteCount({ status: 'AWAITING_APPROVAL' }).data?.total;
-  // The issued notes' first page of one row: their count and what they come to (the 19 Nov 2026 update's summary); null from an older service
+  // The issued notes' first page of one row: their count and what they come to (its summary)
   const issuedPage = useCreditNotePage({ limit: 1, sortBy: 'createdAt', sortOrder: 'desc', status: 'ISSUED' }).data;
   const issuedCount = issuedPage?.total ?? undefined;
   const credited = issuedPage?.summary ?? null;
@@ -354,7 +353,6 @@ export default function CreditNotes() {
           )
         }
       />
-      {flagged?.unsupported && <Notice>Goods credited but not received will list here once the receivables service is updated.</Notice>}
       {flagsTotal > 0 && (
         <section className="card tint-alert p-4">
           <SectionTitle>
@@ -369,7 +367,7 @@ export default function CreditNotes() {
                   {docNoText(n.cnNo)}
                 </button>
                 <span className="text-slate-600">
-                  {n.customer.name}: {n.inspection!.notReceivedQty} not received at {n.inspectedByName ? `${n.inspectedByName}'s sign-off` : 'sign-off'}
+                  {n.customer.name}: {n.inspection?.notReceivedQty ?? 0} not received at {n.inspectedByName ? `${n.inspectedByName}'s sign-off` : 'sign-off'}
                 </span>
               </li>
             ))}
@@ -430,7 +428,7 @@ export default function CreditNotes() {
         <TableScroll label="Credit notes" stickyFirst floatingHeader className="card">
           {/* The columns keep their widths whatever the status filter or the page brings; the customer takes the rest */}
           <Table className={cx(CREDIT_NOTE_COLUMNS.min, 'tabular-nums')} flexMin={CREDIT_NOTE_COLUMNS.flexMin}>
-            <THead tint="cash">
+            <THead>
               <TH width={CREDIT_NOTE_COLUMNS.widths.note}>Credit note</TH>
               <TH width={CREDIT_NOTE_COLUMNS.widths.date} sort={dateSort} onSort={() => list.onSort('createdAt')}>
                 Date
@@ -726,7 +724,7 @@ export function NewCreditNote() {
                 </li>
               ))}
             </ul>
-            <p className="mt-1 text-xs text-slate-500">Up and Down move through the list, Enter chooses.</p>
+            <p className="key-hint mt-1 text-xs text-slate-500">Up and Down move through the list, Enter chooses.</p>
           </div>
         )}
       </section>

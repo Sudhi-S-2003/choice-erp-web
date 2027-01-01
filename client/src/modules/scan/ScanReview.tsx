@@ -527,7 +527,7 @@ function ScanReview({ kind }: { kind: ScanKind }) {
           {/* Lines */}
           <TableScroll label="Scanned lines" className="card">
             <Table className="min-w-[760px]">
-              <THead tint="order">
+              <THead>
                 <TH>#</TH>
                 <TH>As written → product</TH>
                 <TH align="right">Qty</TH>

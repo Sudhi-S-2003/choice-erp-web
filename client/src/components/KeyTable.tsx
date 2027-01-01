@@ -147,11 +147,11 @@ function KeyTableInner<T>({ label, rows, columns, rowKey, onOpen, loading, empty
                     <>
                       {titleColumn && <div className="min-w-0 break-words font-medium text-slate-900">{titleColumn.cell(row)}</div>}
                       {detailColumns.length > 0 && (
-                        <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5">
+                        <dl className="mt-2 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-2 gap-y-1">
                           {detailColumns.map((c) => (
                             <div key={c.key} className="contents">
                               <dt className="text-xs text-slate-500">{c.header}</dt>
-                              <dd className={cx('min-w-0 break-words text-right', c.numeric && 'tabular-nums')}>{c.cell(row)}</dd>
+                              <dd className={cx('min-w-0 break-words', c.numeric && 'tabular-nums')}>{c.cell(row)}</dd>
                             </div>
                           ))}
                         </dl>
@@ -166,13 +166,13 @@ function KeyTableInner<T>({ label, rows, columns, rowKey, onOpen, loading, empty
             // The totals on a phone: the title column's words on top (usually "Total"), then each column's figure
             <div role="group" aria-label={`${label}: totals`} className="card mt-2 bg-slate-50 p-4 text-sm font-semibold text-slate-900 md:hidden">
               {titleColumn && totals[titleColumn.key] !== undefined && <div className="min-w-0 break-words">{totals[titleColumn.key]}</div>}
-              <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 empty:hidden">
+              <dl className="mt-1 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-2 gap-y-1 empty:hidden">
                 {columns
                   .filter((c) => c !== titleColumn && totals[c.key] !== undefined)
                   .map((c) => (
                     <div key={c.key} className="contents">
                       <dt className="text-xs font-normal text-slate-500">{c.header}</dt>
-                      <dd className={cx('min-w-0 break-words text-right', c.numeric && 'tabular-nums')}>{totals[c.key]}</dd>
+                      <dd className={cx('min-w-0 break-words', c.numeric && 'tabular-nums')}>{totals[c.key]}</dd>
                     </div>
                   ))}
               </dl>

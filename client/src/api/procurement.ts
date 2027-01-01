@@ -22,8 +22,8 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema, totalOf } from './paging';
-import { isApiError, refusesParam } from './errors';
+import { cursorList, CursorMetaSchema, cursorQuery as pageByCursor, everyRow, totalOf, type CursorQuery } from './paging';
+import { isApiError } from './errors';
 import { TallyRequestShape } from './tallyRequests';
 
 const text = z.string().nullish();
@@ -32,9 +32,7 @@ const cost = z.number().optional();
 const byId = (id: string) => ({ id });
 const UserRefSchema = z.object({ id: z.string(), fullName: z.string() });
 const userRef = UserRefSchema.nullish();
-/** A list page's envelope: numbered on page 1 (the total, capped), `{ limit, totalItems: null }` on a page read by cursor. */
-const ListPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]);
-const cursorPageSchema = <T extends z.ZodTypeAny>(row: T) => z.object({ items: z.array(row), pagination: ListPaginationSchema, nextCursor: z.string().nullish() });
+const cursorPageSchema = <T extends z.ZodTypeAny>(row: T) => z.object({ items: z.array(row), pagination: CursorMetaSchema, nextCursor: z.string().nullish() });
 /**
  * A register's page as useServerList asks for it (0.2.0 step 2a-2): the cursor (none on page 1, and never with `page`: 400), at
  * most 100 rows, and the sort the route serves. Page 1 sends neither `page` nor `cursor`, so the service counts it (capped at 1,000).
@@ -63,17 +61,6 @@ const DocCompanySchema = z.object({
   fssai: text,
 });
 export type ApiDocCompany = z.infer<typeof DocCompanySchema>;
-
-/** Up to `max` pages of 100, for lists the screens show whole. */
-async function everyPage<T>(fetchPage: (page: number) => Promise<{ items: T[]; pagination: { hasNextPage: boolean } }>, max = 10): Promise<T[]> {
-  const out: T[] = [];
-  for (let page = 1; page <= max; page++) {
-    const res = await fetchPage(page);
-    out.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return out;
-}
 
 // ---------------------------------------------------------------- the company's rules
 
@@ -105,7 +92,7 @@ const ReorderRowSchema = z.object({
   lastPurchaseRate: z.number().nullish(),
 });
 export type ApiReorderRow = z.infer<typeof ReorderRowSchema>;
-const ReorderPageSchema = z.object({ items: z.array(ReorderRowSchema), pagination: PageMetaSchema });
+const ReorderPageSchema = cursorList(ReorderRowSchema);
 const ReorderPreviewSchema = z.object({ items: z.array(ReorderRowSchema), unknownItemIds: z.array(z.string()) });
 
 /** POST /inventory/reorder-preview: the same figures for chosen items (a PO pre-filled from the reorder list). */
@@ -149,7 +136,7 @@ export const SupplierSchema = z.object({
   createdAt: z.string(),
 });
 export type ApiSupplier = z.infer<typeof SupplierSchema>;
-const SupplierPageSchema = z.object({ items: z.array(SupplierSchema), pagination: PageMetaSchema });
+const SupplierPageSchema = cursorList(SupplierSchema);
 
 /** POST /purchase/suppliers and PUT /purchase/suppliers/:id (every required field each time; the state comes from the GSTIN). */
 export interface SupplierBody {
@@ -207,7 +194,7 @@ const LedgerPageSchema = z.object({
   buckets: z.array(BucketSchema).nullable(),
   openBills: z.array(OpenBillSchema).nullable(),
   items: z.array(LedgerEntrySchema),
-  pagination: ListPaginationSchema,
+  pagination: CursorMetaSchema,
   nextCursor: z.string().nullish(),
 });
 export type ApiSupplierLedger = Omit<z.infer<typeof LedgerPageSchema>, 'pagination' | 'nextCursor' | 'buckets' | 'openBills'> & {
@@ -217,7 +204,7 @@ export type ApiSupplierLedger = Omit<z.infer<typeof LedgerPageSchema>, 'paginati
 
 const UnbilledGrnSchema = z.object({ id: z.string(), grnNo: z.string(), poNo: z.string(), supplierDocNo: z.string(), supplierDocDate: z.string(), inspectedAt: text });
 export type ApiUnbilledGrn = z.infer<typeof UnbilledGrnSchema>;
-const UnbilledPageSchema = z.object({ items: z.array(UnbilledGrnSchema), pagination: PageMetaSchema });
+const UnbilledPageSchema = cursorList(UnbilledGrnSchema);
 
 
 export const createSupplier = (body: SupplierBody) => request(ENDPOINTS.purchase.suppliers, { body, schema: SupplierSchema });
@@ -225,7 +212,7 @@ export const updateSupplier = (id: string, body: SupplierBody) => request(pathOf
 
 /** GET /purchase/suppliers/:id/unbilled-grns: inspected notes not billed yet with something accepted (headers only). */
 export const listUnbilledGrns = (supplierId: string, signal?: AbortSignal) =>
-  everyPage((page) => request(pathOf(ENDPOINTS.purchase.unbilledGrns, byId(supplierId)), { query: { page, limit: 100 }, signal, schema: UnbilledPageSchema }), 3);
+  everyRow((q) => request(pathOf(ENDPOINTS.purchase.unbilledGrns, byId(supplierId)), { query: { ...q }, signal, schema: UnbilledPageSchema }), 3);
 
 // ---------------------------------------------------------------- purchase orders
 
@@ -355,15 +342,15 @@ export interface SavePoBody {
 
 /** GET /purchase/orders, one page: `search` on PO number and supplier, `status` CSV. */
 // `from`, `to`: raised (createdAt); `expectedFrom`, `expectedTo`: the expected delivery day. A register page sends the cursor and the
-// sort (CursorListQuery, never `page`); the chips' counts send `page: 1, limit: 1` and read the total.
+// sort (CursorListQuery); the chips' counts send `limit: 1` and read the total.
 export const listPoPage = (
-  params: (CursorListQuery<PoSort> | { page: 1; limit: number }) & { status?: string; search?: string; from?: string; to?: string; expectedFrom?: string; expectedTo?: string },
+  params: CursorListQuery<PoSort> & { status?: string; search?: string; from?: string; to?: string; expectedFrom?: string; expectedTo?: string; godownId?: string },
   signal?: AbortSignal,
 ) => {
-  const { status, search, from, to, expectedFrom, expectedTo } = params;
-  const paging = 'page' in params ? { page: params.page, limit: Math.min(params.limit, 100) } : cursorQuery(params);
+  const { status, search, from, to, expectedFrom, expectedTo, godownId } = params;
+  const paging = cursorQuery(params);
   return request(ENDPOINTS.purchase.orders, {
-    query: { ...paging, status: status || undefined, search: search?.trim() || undefined, from: from || undefined, to: to || undefined, expectedFrom: expectedFrom || undefined, expectedTo: expectedTo || undefined },
+    query: { ...paging, status: status || undefined, search: search?.trim() || undefined, from: from || undefined, to: to || undefined, expectedFrom: expectedFrom || undefined, expectedTo: expectedTo || undefined, godownId: godownId || undefined },
     signal,
     schema: PoPageSchema,
   });
@@ -469,10 +456,10 @@ export interface InspectBody {
   }[];
 }
 
-/** GET /purchase/receiving, one page: `status` AWAITING_INSPECTION or INSPECTED. A register page by cursor; a count with `page: 1, limit: 1`. */
+/** GET /purchase/receiving, one page: `status` AWAITING_INSPECTION or INSPECTED. A register page by cursor; a count with `limit: 1`. */
 // `from`, `to`: business days the note was made (createdAt)
-export const listGrnPage = (params: (CursorListQuery<GrnSort> | { page: 1; limit: number }) & { status?: string; search?: string; from?: string; to?: string }, signal?: AbortSignal) => {
-  const paging = 'page' in params ? { page: params.page, limit: Math.min(params.limit, 100) } : cursorQuery(params);
+export const listGrnPage = (params: CursorListQuery<GrnSort> & { status?: string; search?: string; from?: string; to?: string }, signal?: AbortSignal) => {
+  const paging = cursorQuery(params);
   return request(ENDPOINTS.purchase.receiving, { query: { ...paging, status: params.status || undefined, search: params.search?.trim() || undefined, from: params.from || undefined, to: params.to || undefined }, signal, schema: GrnPageSchema });
 };
 export const getGrn = (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.purchase.receivingNote, byId(id)), { signal, schema: GrnSchema });
@@ -480,15 +467,15 @@ export const getGrn = (id: string, signal?: AbortSignal) => request(pathOf(ENDPO
 /**
  * GET /purchase/receiving/inspection-queue, one page: the notes waiting for inspection, oldest arrival first (the route's
  * default; createdAt is the one sort with `assignedTo`). `assignedTo` narrows to one person's (the godown's "yours"); a count
- * sends `page: 1, limit: 1` and reads the total.
+ * sends `limit: 1` and reads the total.
  */
-export const listInspectionQueuePage = (params: (CursorListQuery<'createdAt'> | { page: 1; limit: number }) & { assignedTo?: string }, signal?: AbortSignal) => {
-  const paging = 'page' in params ? { page: params.page, limit: Math.min(params.limit, 100) } : cursorQuery(params);
+export const listInspectionQueuePage = (params: CursorListQuery<'createdAt'> & { assignedTo?: string }, signal?: AbortSignal) => {
+  const paging = cursorQuery(params);
   return request(ENDPOINTS.purchase.inspectionQueue, { query: { ...paging, assignedTo: params.assignedTo || undefined }, signal, schema: GrnPageSchema });
 };
 
 export const recordArrival = (body: ArrivalBody) => request(ENDPOINTS.purchase.arrival, { body, schema: ArrivalResultSchema });
-export const inspectGrn = (id: string, body: InspectBody) => request(pathOf(ENDPOINTS.purchase.inspect, byId(id)), { body, schema: GrnSchema });
+export const inspectGrn = (id: string, body: InspectBody, godown?: string) => request(pathOf(ENDPOINTS.purchase.inspect, byId(id)), { body, godown, schema: GrnSchema });
 /** purchase:po_create (purchase asks; the godown cannot). Same person = nothing changes. */
 export const reassignGrn = (id: string, assignedTo: string) => request(pathOf(ENDPOINTS.purchase.reassign, byId(id)), { body: { assignedTo }, schema: GrnSchema });
 
@@ -700,9 +687,9 @@ export interface BillBody {
   note?: string;
 }
 
-/** GET /payables/bills, one page: `status` CSV (OPENING is always left out by the service); a queue by cursor, a count with `page: 1, limit: 1`. */
-export const listBillPage = (params: (CursorListQuery<BillSort> | { page: 1; limit: number }) & { status?: string }, signal?: AbortSignal) => {
-  const paging = 'page' in params ? { page: params.page, limit: Math.min(params.limit, 100) } : cursorQuery(params);
+/** GET /payables/bills, one page: `status` CSV (OPENING is always left out by the service); a queue by cursor, a count with `limit: 1`. */
+export const listBillPage = (params: CursorListQuery<BillSort> & { status?: string }, signal?: AbortSignal) => {
+  const paging = cursorQuery(params);
   return request(ENDPOINTS.payables.bills, { query: { ...paging, status: params.status || undefined }, signal, schema: BillPageSchema });
 };
 
@@ -797,9 +784,9 @@ const pageLimit = (n: number) => Math.min(Math.max(1, n), 100);
 
 /** GET /purchase/suppliers, one page: `search` on name and code (contains) and GSTIN (exact); by code unless `sortBy`. */
 export const listSupplierPage = (
-  params: { page: number; limit: number; search?: string; sortBy?: 'code' | 'name' | 'createdAt'; sortOrder?: 'asc' | 'desc'; hasPayables?: boolean; overdue?: boolean; interState?: boolean; includeInactive?: boolean },
+  params: CursorQuery & { search?: string; sortBy?: 'code' | 'name' | 'createdAt'; sortOrder?: 'asc' | 'desc'; hasPayables?: boolean; overdue?: boolean; interState?: boolean; includeInactive?: boolean },
   signal?: AbortSignal,
-) => request(ENDPOINTS.purchase.suppliers, { query: { ...params, limit: pageLimit(params.limit), search: searchText(params.search) }, signal, schema: SupplierPageSchema });
+) => request(ENDPOINTS.purchase.suppliers, { query: { ...params, ...pageByCursor(params), search: searchText(params.search) }, signal, schema: SupplierPageSchema });
 
 /** The suppliers screen's payables filters: a bill past due, something outstanding, an inter-state (IGST) supplier. */
 export type SupplierFilter = 'OVERDUE' | 'PAYABLE' | 'IGST';
@@ -812,22 +799,9 @@ export function supplierFilterQuery(filter: SupplierFilter | null): { hasPayable
   return {};
 }
 
-/**
- * One page of suppliers by code with a payables filter, or `unsupported` when the service is from before 19 Nov 2026 and refuses
- * the filter (400): the screen then says the filter comes with the update instead of showing an empty list.
- */
-export async function listSupplierPageFor(
-  q: { page: number; limit: number; search?: string; filter: SupplierFilter | null; includeInactive?: boolean },
-  signal?: AbortSignal,
-): Promise<{ items: ApiSupplier[]; total: number; capped?: boolean; unsupported: boolean }> {
-  try {
-    const r = await listSupplierPage({ page: q.page, limit: q.limit, search: q.search, includeInactive: q.includeInactive || undefined, ...supplierFilterQuery(q.filter) }, signal);
-    return { items: r.items, ...totalOf(r.pagination), unsupported: false };
-  } catch (e) {
-    if (q.filter && refusesParam(e, 'hasPayables', 'overdue', 'interState')) return { items: [], total: 0, unsupported: true };
-    throw e;
-  }
-}
+/** One page of suppliers by code, with a payables filter. */
+export const listSupplierPageFor = (q: CursorQuery & { search?: string; filter: SupplierFilter | null; includeInactive?: boolean }, signal?: AbortSignal) =>
+  listSupplierPage({ cursor: q.cursor, limit: q.limit, search: q.search, includeInactive: q.includeInactive || undefined, ...supplierFilterQuery(q.filter) }, signal);
 
 /** How many matches a supplier picker shows for a term. */
 export const SUPPLIER_PICKER_PAGE = 50;
@@ -837,7 +811,7 @@ export const SUPPLIER_PICKER_PAGE = 50;
  * where history, bills or payments are chosen (`includeInactive`), never for a new purchase order.
  */
 export async function searchSuppliers(query: string, signal?: AbortSignal, includeInactive?: boolean): Promise<{ rows: ApiSupplier[]; total: number; capped?: boolean }> {
-  const res = await listSupplierPage({ page: 1, limit: SUPPLIER_PICKER_PAGE, search: query, sortBy: 'name', sortOrder: 'asc', includeInactive: includeInactive || undefined }, signal);
+  const res = await listSupplierPage({ limit: SUPPLIER_PICKER_PAGE, search: query, sortBy: 'name', sortOrder: 'asc', includeInactive: includeInactive || undefined }, signal);
   return { rows: res.items, ...totalOf(res.pagination) };
 }
 
@@ -861,9 +835,9 @@ export const getSupplierLedgerPage = (id: string, params: Omit<CursorListQuery, 
  * and `toPay` (a voucher can pay it now: accepted with something pending) and `dueBefore` (due strictly
  * before that day; today gives the overdue ones).
  */
-export const findBills = (params: (CursorListQuery<BillSort> | { page: 1; limit: number }) & { status?: string; search?: string; toPay?: boolean; dueBefore?: string } & BillDates, signal?: AbortSignal) => {
+export const findBills = (params: CursorListQuery<BillSort> & { status?: string; search?: string; toPay?: boolean; dueBefore?: string } & BillDates, signal?: AbortSignal) => {
   const { status, search, toPay, dueBefore, tally, from, to, dueFrom, dueTo } = params;
-  const paging = 'page' in params ? { page: params.page, limit: pageLimit(params.limit) } : cursorQuery(params);
+  const paging = cursorQuery(params);
   return request(ENDPOINTS.payables.bills, {
     query: { ...paging, status: status || undefined, search: searchText(search), tally: tally || undefined, toPay, dueBefore: dueBefore || undefined, from: from || undefined, to: to || undefined, dueFrom: dueFrom || undefined, dueTo: dueTo || undefined },
     signal,
@@ -893,24 +867,11 @@ export function billFilterQuery(filter: BillFilter, today: string): { status?: s
   return {};
 }
 
-/**
- * One page of bills for a filter, or `unsupported` when the service is from before 19 Nov 2026 and refuses `toPay` /
- * `dueBefore` (400): the screen then says the filter comes with the update instead of showing an empty list.
- */
-export async function findBillsFor(
-  q: (CursorListQuery<BillSort> | { page: 1; limit: number }) & { filter: BillFilter; today: string; search?: string } & BillDates,
+/** One page of bills for a filter. The register sends the sort it shows (billSortsServed: dates choose their own column); a count sends none. */
+export const findBillsFor = (
+  { filter, today, ...rest }: CursorListQuery<BillSort> & { filter: BillFilter; today: string; search?: string } & BillDates,
   signal?: AbortSignal,
-): Promise<ApiBillPage & { unsupported: boolean }> {
-  const { filter, today, ...rest } = q;
-  try {
-    // The register sends the sort it shows (billSortsServed: dates choose their own column); a count sends none
-    const r = await findBills({ ...rest, ...billFilterQuery(filter, today) }, signal);
-    return { ...r, unsupported: false };
-  } catch (e) {
-    if (refusesParam(e, 'toPay', 'dueBefore')) return { items: [], pagination: { limit: q.limit, totalItems: null }, nextCursor: null, unsupported: true };
-    throw e;
-  }
-}
+) => findBills({ ...rest, ...billFilterQuery(filter, today) }, signal);
 
 export type IncomingStageFilter = (typeof INCOMING_STAGES)[number] | 'ALL';
 const IncomingOnePageSchema = cursorPageSchema(IncomingSchema);
@@ -918,22 +879,21 @@ export type ApiIncomingPage = z.infer<typeof IncomingOnePageSchema>;
 
 /** GET /purchase/incoming, one page of one stage (ALL: every invoice with where it stands), newest invoice first. */
 // `from`, `to`: the invoice date (business days, both included)
-// The one sort is the invoice date (the DTO's allow-list); a register page by cursor, a count with `page: 1, limit: 1`
-export const listIncomingPage = (params: (CursorListQuery<'invoiceDate'> | { page: 1; limit: number }) & { stage?: IncomingStageFilter; search?: string; from?: string; to?: string }, signal?: AbortSignal) => {
-  const paging = 'page' in params ? { page: params.page, limit: pageLimit(params.limit) } : cursorQuery(params);
+// The one sort is the invoice date (the DTO's allow-list); a register page by cursor, a count with `limit: 1`
+export const listIncomingPage = (params: CursorListQuery<'invoiceDate'> & { stage?: IncomingStageFilter; search?: string; from?: string; to?: string }, signal?: AbortSignal) => {
+  const paging = cursorQuery(params);
   return request(ENDPOINTS.purchase.incoming, { query: { ...paging, stage: params.stage, search: searchText(params.search), from: params.from || undefined, to: params.to || undefined }, signal, schema: IncomingOnePageSchema });
 };
 
 /** GET /inventory/reorder-list: up to 5 pages of 100, and how many items are at or below their reorder level in all. */
 export async function getReorderListCounted(signal?: AbortSignal): Promise<{ items: ApiReorderRow[]; total: number; capped?: boolean }> {
-  const first = await request(ENDPOINTS.reorder.list, { query: { page: 1, limit: 100 }, signal, schema: ReorderPageSchema });
-  const items = [...first.items];
-  for (let page = 2, more = first.pagination.hasNextPage; more && page <= 5; page++) {
-    const res = await request(ENDPOINTS.reorder.list, { query: { page, limit: 100 }, signal, schema: ReorderPageSchema });
-    items.push(...res.items);
-    more = res.pagination.hasNextPage;
-  }
-  return { items, ...totalOf(first.pagination) };
+  let counted = { total: 0, capped: false };
+  const items = await everyRow(async (q) => {
+    const page = await request(ENDPOINTS.reorder.list, { query: { ...q }, signal, schema: ReorderPageSchema });
+    if (!q.cursor) counted = totalOf(page.pagination);
+    return page;
+  }, 5);
+  return { items, ...counted };
 }
 
 /** The reference a supplier payment needs, by the service's rule (payments.service.ts): null when it is fine. */

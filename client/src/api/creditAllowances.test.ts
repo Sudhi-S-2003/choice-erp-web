@@ -126,49 +126,50 @@ describe('GET /orders/credit-allowances: one page, filtered on the server', () =
   /** A row of the list: the allowance with the people by name, which the service always sends (null where it has none). */
   const ROW = { ...ALLOWANCE, grantedByName: 'Ravi K (Supervisor)', changedByName: null, revokedByName: null };
 
-  it('sends the address bar’s customer and status, the page and its size, newest first', async () => {
+  it('sends the address bar’s customer and status, the cursor and the size, newest first', async () => {
     answer({ items: [ROW], pagination: meta(31, 2), nextCursor: 'c-2' });
-    const p = await listCreditAllowances(allowanceFiltersOf(new URLSearchParams('customer=cust-002&status=ACTIVE')), 2, 25);
+    const p = await listCreditAllowances(allowanceFiltersOf(new URLSearchParams('customer=cust-002&status=ACTIVE')), { cursor: 'c-1', limit: 25 });
     expect(urlOf().pathname).toBe('/api/orders/credit-allowances');
-    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ page: '2', limit: '25', customerId: 'cust-002', status: 'ACTIVE', sortBy: 'createdAt', sortOrder: 'desc' });
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ cursor: 'c-1', limit: '25', customerId: 'cust-002', status: 'ACTIVE', sortBy: 'createdAt', sortOrder: 'desc' });
     expect(p.pagination.totalItems).toBe(31);
     expect(p.items[0]).toMatchObject({ id: 'alw-1', leftToday: 1800, usedToday: 1200, status: 'ACTIVE' });
   });
 
   it('sends the kind and the days it was given on, as the address bar holds them', async () => {
     answer({ items: [ROW], pagination: meta(1), nextCursor: null });
-    await listCreditAllowances(allowanceFiltersOf(new URLSearchParams('kind=STANDING&from=2026-11-01&to=2026-11-22')), 1, 25);
-    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ page: '1', limit: '25', kind: 'STANDING', from: '2026-11-01', to: '2026-11-22', sortBy: 'createdAt', sortOrder: 'desc' });
+    await listCreditAllowances(allowanceFiltersOf(new URLSearchParams('kind=STANDING&from=2026-11-01&to=2026-11-22')), { limit: 25 });
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ limit: '25', kind: 'STANDING', from: '2026-11-01', to: '2026-11-22', sortBy: 'createdAt', sortOrder: 'desc' });
     // Both kinds, comma-separated, as the service takes them
-    expect(allowancePageQuery({ kind: ['TODAY', 'STANDING'] }, 1, 25).kind).toBe('TODAY,STANDING');
+    expect(allowancePageQuery({ kind: ['TODAY', 'STANDING'] }, { limit: 25 }).kind).toBe('TODAY,STANDING');
   });
 
   it('with no filter sends none, and never a text search (the service refuses it) or an unknown value', async () => {
     answer({ items: [], pagination: meta(0), nextCursor: null });
-    await listCreditAllowances(allowanceFiltersOf(new URLSearchParams('kind=WEEKLY&status=PAUSED&from=soon&q=abc')), 1, 25);
-    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ page: '1', limit: '25', sortBy: 'createdAt', sortOrder: 'desc' });
+    await listCreditAllowances(allowanceFiltersOf(new URLSearchParams('kind=WEEKLY&status=PAUSED&from=soon&q=abc')), { limit: 25 });
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ limit: '25', sortBy: 'createdAt', sortOrder: 'desc' });
   });
 
-  it('keeps the page and its size within what the service takes', () => {
-    expect(allowancePageQuery({}, 0, 500)).toMatchObject({ page: 1, limit: 100 });
-    expect(allowancePageQuery({}, 3, 0)).toMatchObject({ page: 3, limit: 1 });
+  it('keeps the size within what the service takes, and sends no page number', () => {
+    expect(allowancePageQuery({}, { limit: 500 }).limit).toBe(100);
+    expect(allowancePageQuery({}, { cursor: 'c-3', limit: 0 })).toMatchObject({ cursor: 'c-3', limit: 1 });
+    expect(allowancePageQuery({}, { limit: 25 })).not.toHaveProperty('page');
   });
 
   it('refuses a row without a field the service always sends, and a kind or status it does not have', async () => {
     const { reason: _reason, ...noReason } = ROW;
     void _reason;
     answer({ items: [noReason], pagination: meta(1), nextCursor: null });
-    await expect(listCreditAllowances({}, 1, 25)).rejects.toThrow();
+    await expect(listCreditAllowances({}, { limit: 25 })).rejects.toThrow();
     answer({ items: [{ ...ROW, status: 'PAUSED' }], pagination: meta(1), nextCursor: null });
-    await expect(listCreditAllowances({}, 1, 25)).rejects.toThrow();
+    await expect(listCreditAllowances({}, { limit: 25 })).rejects.toThrow();
   });
 
   it('reads who gave, changed and revoked by the names the service sends, null where it has none; a row without them is refused', async () => {
     answer({ items: [{ ...ROW, status: 'REVOKED', revokedBy: 'usr-x', revokedByName: null }], pagination: meta(1), nextCursor: null });
-    const p = await listCreditAllowances({}, 1, 25);
+    const p = await listCreditAllowances({}, { limit: 25 });
     expect(p.items[0]).toMatchObject({ grantedByName: 'Ravi K (Supervisor)', changedByName: null, revokedByName: null });
     answer({ items: [ALLOWANCE], pagination: meta(1), nextCursor: null });
-    await expect(listCreditAllowances({}, 1, 25)).rejects.toThrow();
+    await expect(listCreditAllowances({}, { limit: 25 })).rejects.toThrow();
   });
 });
 

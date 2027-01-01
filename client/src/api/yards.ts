@@ -3,7 +3,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { cursorList, cursorQuery, type CursorQuery } from './paging';
 
 const text = z.string().nullish();
 const YardSchema = z.object({
@@ -16,11 +16,9 @@ const YardSchema = z.object({
   vehiclesParked: z.number().nullish(),
 });
 export type ApiYardMaster = z.infer<typeof YardSchema>;
-const YardPageSchema = z.object({ items: z.array(YardSchema), pagination: PageMetaSchema });
+const YardPageSchema = cursorList(YardSchema);
 
-export interface YardListQuery {
-  page: number;
-  limit: number;
+export interface YardListQuery extends CursorQuery {
   kind?: 'PARKING' | 'STAGING_BAY';
   /** In use (the default), removed, or both. */
   active?: 'true' | 'false' | 'all';
@@ -34,7 +32,7 @@ export interface YardBody {
 /** GET /fleet/yards: one page by name. */
 export const listYardPage = (q: YardListQuery, signal?: AbortSignal) =>
   request(ENDPOINTS.fleet.yards, {
-    query: { page: q.page, limit: Math.min(Math.max(1, q.limit), 100), kind: q.kind, active: q.active && q.active !== 'true' ? q.active : undefined, search: q.search?.trim().slice(0, 100) || undefined },
+    query: { ...cursorQuery(q), kind: q.kind, active: q.active && q.active !== 'true' ? q.active : undefined, search: q.search?.trim().slice(0, 100) || undefined },
     signal,
     schema: YardPageSchema,
   });

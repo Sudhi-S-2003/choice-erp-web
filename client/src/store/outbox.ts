@@ -3,6 +3,7 @@
 // offline (driver, godown and security work); everything else needs a connection.
 //
 // - An item belongs to the book (company) it was made in and replays only while that book is open.
+// - A godown's work is sent to the godown it was made in, whichever is open by then.
 // - A replay resends the item's id as the request key, so a change whose reply was lost is not made twice.
 // - The server acts as the role the person acts as when the replay runs (the session's acting role).
 // - Items without `live: true` (left in this browser by an older version of the app) are never replayed.
@@ -11,7 +12,7 @@ import { useMutation } from '@tanstack/react-query';
 import { create } from 'zustand';
 import type { LiveCallContext, liveOutboxOps } from '../api/inventoryLive';
 import type { LiveScope } from '../hooks/liveCache';
-import { useSession } from '../auth/session';
+import { currentGodown, useSession } from '../auth/session';
 import { createOutbox, OutboxStorageFull, type OutboxItem, type ReplayResult } from '../lib/outbox';
 import { indexedDbMedia } from '../lib/idbMedia';
 import { isOnline, onReconnect, useNetwork } from './network';
@@ -74,12 +75,12 @@ export function setLiveWriteListener(fn: (op: OutboxOp) => void) {
 const NOW_KEY = 'now';
 
 /** `requestKey`: the outbox item's id for a change that waited (a replay resends the same key), else the form's key (sendNow). */
-async function invokeLive(op: OutboxOp, args: unknown[], requestKey: string) {
+async function invokeLive(op: OutboxOp, args: unknown[], requestKey: string, godown?: string) {
   // The API client loads the first time a phone desk sends something
   const { liveOutboxOps: ops } = await import('../api/inventoryLive');
   const call = ops[op] as ((ctx: LiveCallContext, ...a: unknown[]) => Promise<unknown>) | undefined;
   if (!call) throw new Error(`No live version of ${op}`);
-  const result = await call({ requestKey }, ...args);
+  const result = await call({ requestKey, godown }, ...args);
   onLiveWrite(op);
   return result;
 }
@@ -148,7 +149,7 @@ export const outbox = createOutbox({
   owns: ownsItem,
   lock: locks ? (fn) => locks.request('choice-erp-outbox', fn) : undefined,
   run: async (item) => {
-    await invokeLive(item.op as OutboxOp, item.args, item.id);
+    await invokeLive(item.op as OutboxOp, item.args, item.id, item.godown);
   },
 });
 
@@ -245,7 +246,7 @@ export function useQueuedAction<TArgs, R>(build: (args: TArgs) => QueuedCall<R>,
         let stashed: { args: unknown[]; keys: string[] } | null = null;
         try {
           stashed = await outbox.stash(call.args);
-          outbox.enqueue({ op: call.op, args: stashed.args, label: call.label, refs: call.refs, role: s.me?.actingRole ?? null, user: s.me?.id ?? null, device: DEVICE, company, mode: 'live', live: true });
+          outbox.enqueue({ op: call.op, args: stashed.args, label: call.label, refs: call.refs, role: s.me?.actingRole ?? null, user: s.me?.id ?? null, device: DEVICE, company, godown: currentGodown() ?? undefined, mode: 'live', live: true });
         } catch (e) {
           if (stashed) await outbox.release(stashed.keys);
           const err = e instanceof OutboxStorageFull ? e : new OutboxStorageFull();

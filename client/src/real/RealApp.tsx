@@ -1,5 +1,5 @@
 // What shows follows the session. While it is being checked, the shape of the page and never the sign-in screen;
-// signed out, the sign-in screens; signed in with two books and none chosen, the choice; then the app. A page opened
+// signed out, the sign-in screens; signed in with two books (or a godown person with several godowns) and none chosen, the choice; then the app. A page opened
 // without a session comes back after signing in: /sign-in?redirect-to=… (auth/returnTo.ts).
 import { Loader2, WifiOff } from 'lucide-react';
 import { lazy, Suspense, useEffect } from 'react';
@@ -7,6 +7,7 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { afterSignIn, signInRedirect } from '../auth/returnTo';
 import { homeEntry } from '../layouts/deskNav';
 import { mayOpen } from './screens';
+import { PICKS } from '../auth/godown';
 import { useSession } from '../auth/session';
 import { Button, DialogHost, Toaster } from '../components/ui';
 import { UnsavedGuardHost } from '../hooks/useUnsavedGuard';
@@ -15,11 +16,14 @@ import { ResetPasswordPage } from '../modules/auth/ResetPasswordPage';
 import { SetPasswordPage } from '../modules/auth/SetPasswordPage';
 import { SignInPage } from '../modules/auth/SignInPage';
 import { ChooseBookPage } from './ChooseBookPage';
+import { ChooseGodownPage } from './ChooseGodownPage';
 
 export function RealApp() {
   const status = useSession((s) => s.status);
   const activeCompany = useSession((s) => s.activeCompany);
   const permissions = useSession((s) => s.permissions);
+  // A godown person's every page works in a godown, so they say which first; the office is asked on the Godown desk alone
+  const asksGodown = useSession((s) => !s.activeGodown && s.permissions.has(PICKS) && !!s.activeCompany && !!s.me?.godowns[s.activeCompany]?.length);
   const endReason = useSession((s) => s.endReason);
   const location = useLocation();
   // Once signed in, the sign-in and password pages give way to the page asked for (?redirect-to=, checked and only if
@@ -55,6 +59,7 @@ export function RealApp() {
       </Routes>
     );
   else if (!activeCompany) page = <ChooseBookPage />;
+  else if (asksGodown) page = <ChooseGodownPage />;
   else
     page = (
       <Routes>

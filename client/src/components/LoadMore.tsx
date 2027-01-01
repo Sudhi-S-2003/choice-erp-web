@@ -43,13 +43,11 @@ export interface LoadMoreProps {
   shown: number;
   /** What they are, singular and plural: ['guide', 'guides']. */
   noun: readonly [string, string];
-  /** The list's total, when the service counts it. */
-  total?: { total: number; capped: boolean } | null;
   /** The rows' container: after a press of "Load more", focus moves to the first new row in it. */
   listRef?: RefObject<HTMLElement | null>;
 }
 
-export function LoadMore({ hasNextPage, isFetchingNextPage, isFetchNextPageError, error, fetchNextPage, shown, noun, total, listRef }: LoadMoreProps) {
+export function LoadMore({ hasNextPage, isFetchingNextPage, isFetchNextPageError, error, fetchNextPage, shown, noun, listRef }: LoadMoreProps) {
   // A press of the button (not the automatic loading): when its rows arrive, focus goes to the first new one and it is said
   const pressed = useRef<number | null>(null);
   const [said, setSaid] = useState('');
@@ -81,8 +79,7 @@ export function LoadMore({ hasNextPage, isFetchingNextPage, isFetchNextPageError
     return () => io.disconnect();
   }, [auto, shown]);
 
-  const counted = total ? ` of ${countOf(total.total, noun[0], noun[1], total.capped)}` : '';
-  const count = total ? `${shown.toLocaleString('en-IN')}${counted}` : countOf(shown, noun[0], noun[1]);
+  const count = countOf(shown, noun[0], noun[1]);
   return (
     <div ref={marker} className="flex flex-col items-center gap-2 py-4 text-center text-sm text-slate-600">
       <p>{state === 'end' ? (shown > 0 ? `All ${count} shown.` : '') : `Showing ${count}.`}</p>

@@ -122,7 +122,7 @@ export type BillRateField = 'rate' | 'taxableAmount' | 'cgstAmount' | 'sgstAmoun
 
 /**
  * A saved bill's line: the rates and amounts null for a payer who may not see them (the screen shows a dash). S3 A6: how the
- * bill's rate applied to the lot of its receipts (D-B1), and why when not the average; null from a bill entered before 0.1.0.
+ * bill's rate applied to the lot of its receipts (D-B1), and why when not the average; null on a line with no rule.
  * Neither is cost, so every reader of the bill gets them. No PO line (null) on a bill brought in from Tally: it has no order.
  */
 export type BillLineView = Omit<PurchaseBillLine, BillRateField | 'poLineId'> & { [K in BillRateField]: number | null } & {

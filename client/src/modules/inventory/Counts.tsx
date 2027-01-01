@@ -2,145 +2,132 @@
 // BLIND count sheet: item, batch and expiry, never the system quantity. Variances go to the supervisor.
 // The sheet has no limit: it is read a page at a time and saved in parts as it is counted (each part compared with the stock at
 // that moment), then submitted without a body once every batch is counted.
-import { ArrowLeft, CalendarCheck, ChevronRight, ClipboardCheck, Send } from 'lucide-react';
+import { CalendarCheck, ChevronRight, ClipboardCheck, Send } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { BackLink } from '../../components/BackLink';
 import { SyncChip } from '../../components/Offline';
 import { Badge, HeroStat, Button, EmptyState, NumberInput, Segmented, cx } from '../../components/ui';
 import { Pagination } from '../../components/Pagination';
 import { useActor } from '../../hooks/useActor';
-import { useAction, useCountSheet, useGodownCounts } from '../../hooks/useApi';
-import { usePager, usePageState } from '../../hooks/usePager';
+import { useAction, useCountSheet, useMyCountsCount } from '../../hooks/useApi';
+import { useCountsDuePage, useCountsOpenPage } from '../../hooks/useGodownPages';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
-import { COUNT_PART_LINES, missingLinesOf, type CountMissing, type CountPart } from '../../api/inventory';
+import { COUNT_PART_LINES, missingLinesOf, type ApiCountDue, type CountMissing, type CountPart } from '../../api/inventory';
 import { newRequestId } from '../../api/receivables';
 import { countOf } from '../../lib/format';
-import { expiryText, formatBusinessDate } from '../../lib/time';
+import { businessToday, daysBetween, expiryText, formatBusinessDate } from '../../lib/time';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { useBillingActions } from '../../hooks/useBillingActions';
 import { confirmFinal } from '../../store/confirm';
 import { queued, useOutbox, useOutboxFor, useQueuedAction } from '../../store/outbox';
 import { toast } from '../../store/toast';
 import { countSubmitReview } from './finalReviewsStock';
-import { PhoneCardsSkeleton, PhoneReadProblem, PhoneSheetSkeleton, WaitingForConnection, readProblem } from './PhoneSkeletons';
+import { CARDS, Facts, GodownPage, PageBar } from './GodownPage';
+import { PhoneCardsSkeleton, PhoneReadProblem, PhoneSheetSkeleton, readProblem } from './PhoneSkeletons';
 import { batchLabel } from '../../domain/inventory';
 import type { CountSheet } from '../../domain/stocktake';
 
 type CountSheetLine = CountSheet['lines'][number];
 
-type CountsDue = NonNullable<ReturnType<typeof useGodownCounts>['data']>;
-/** One card on the list: a count already being counted, or a schedule due to start. */
-type CountRow = { kind: 'open'; c: CountsDue['open'][number] } | { kind: 'due'; d: CountsDue['due'][number] };
-
 export default function Counts() {
-  const countsQ = useGodownCounts();
-  const { data, isLoading, refetch, isFetching } = countsQ;
-  const actor = useActor();
-  const navigate = useNavigate();
-  const desk = useBillingActions();
-  const start = useAction((scheduleId: string) => desk.startCount(scheduleId, actor.id));
-  // Counts in progress first, then the ones due; "for you" counts every row, the page only splits the long list
-  const rows: CountRow[] = data ? [...data.open.map((c) => ({ kind: 'open' as const, c })), ...data.due.map((d) => ({ kind: 'due' as const, d }))] : [];
-  const pager = usePager(rows, '', 10);
-  const forMe = data ? [...data.due, ...data.open].filter((c) => c.assignedTo === actor.id).length : 0;
+  const open = useKeysetPages('open', 10);
+  const due = useKeysetPages('due', 10);
+  const openQ = useCountsOpenPage({ cursor: open.cursor, limit: open.pageSize });
+  const dueQ = useCountsDuePage({ cursor: due.cursor, limit: due.pageSize });
+  useLearnNext(open, openQ.data, !openQ.isPlaceholderData);
+  useLearnNext(due, dueQ.data, !dueQ.isPlaceholderData);
+  const forMe = useMyCountsCount().data;
+  const problem = readProblem(dueQ) ?? readProblem(openQ);
+  const counting = openQ.data?.rows ?? [];
+  const waiting = dueQ.data?.rows ?? [];
   return (
-    <>
-      <MobileHeader
-        subtitle="Godown · stock-take"
-        title="Counts due"
-        right={
-          <HeroStat label="for you" value={data ? forMe : '–'} />
-        }
-      />
-      <MobileSheet wide>
-        {isLoading ? (
-          <PhoneCardsSkeleton cards={3} label="Loading the counts due…" />
-        ) : readProblem(countsQ) === 'offline' ? (
-          <WaitingForConnection what="the counts due" />
-        ) : !data ? (
-          <EmptyState
-            icon={CalendarCheck}
-            title="Counts could not be loaded"
-            description="The list of counts did not arrive. Check the connection, then try again."
-            action={
-              <Button size="lg" variant="secondary" busy={isFetching} busyLabel="Trying again…" onClick={() => void refetch()}>
-                Try again
-              </Button>
-            }
-          />
-        ) : rows.length === 0 ? (
-          <EmptyState
-            icon={CalendarCheck}
-            title="No count due"
-            description="The supervisor schedules stock-takes. Each one shows here on the day it is due, with the person who counts it."
-          />
-        ) : (
-          <div className="relative">
-          <ul className="space-y-3">
-            {pager.rows.map((row) => {
-              if (row.kind === 'open') {
-                const c = row.c;
-                return (
+    <GodownPage title="Counts due" stat={{ label: 'for you', value: forMe?.toLocaleString('en-IN') ?? '–' }}>
+      {problem === 'loading' ? (
+        <PhoneCardsSkeleton cards={3} label="Loading the counts due…" />
+      ) : problem === 'offline' || problem === 'failed' ? (
+        <PhoneReadProblem problem={problem} query={dueQ.data ? openQ : dueQ} what="the counts due" />
+      ) : counting.length === 0 && waiting.length === 0 && open.page === 1 && due.page === 1 ? (
+        <EmptyState icon={CalendarCheck} title="No count due" description="The supervisor schedules stock-takes. Each one shows here on the day it is due, with the person who counts it." />
+      ) : (
+        <>
+          {(counting.length > 0 || open.page > 1) && (
+            <section aria-label="Being counted" className="mb-5">
+              <h2 className="mb-2 px-1 text-sm font-semibold text-slate-900">Being counted</h2>
+              <ul className={CARDS}>
+                {counting.map((c) => (
                   <li key={c.countId}>
-                    <button type="button" onClick={() => navigate(`/inventory/counts/${c.countId}`)} className="card flex min-h-[88px] w-full items-center gap-3 p-4 text-left active:scale-[0.99]">
+                    <Link to={`/inventory/counts/${c.countId}`} className="card flex min-h-[88px] w-full items-center gap-3 p-4 text-left active:scale-[0.99]">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="font-mono text-sm font-bold">{c.countNo}</span>
                           <Badge tone="blue">Counting</Badge>
                         </div>
-                        <div className="font-semibold text-slate-900">{c.name}</div>
+                        <div className="break-words font-semibold text-slate-900">{c.name}</div>
                         <div className="text-xs text-slate-600">
-                          {c.counted.toLocaleString('en-IN')} of {countOf(c.lines, 'batch', 'batches')} counted · {c.assignedTo === actor.id ? 'yours' : `counted by ${c.assigneeName}`}
+                          {c.counted.toLocaleString('en-IN')} of {countOf(c.lines, 'batch', 'batches')} counted
                         </div>
                       </div>
-                      <ChevronRight className="h-5 w-5 text-slate-600" />
-                    </button>
+                      <ChevronRight className="h-5 w-5 shrink-0 text-slate-600" />
+                    </Link>
                   </li>
-                );
-              }
-              const d = row.d;
-              const mine = d.assignedTo === actor.id;
-              return (
-                <li key={d.scheduleId} className={cx('card tint-alert p-4', !mine && '[&>*]:opacity-70')}>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-semibold text-slate-900">{d.name}</div>
-                      <div className="text-xs text-slate-600">{d.scope}</div>
-                      <div className="mt-0.5 text-xs text-slate-600">
-                        Due {formatBusinessDate(d.dueDate)} · {countOf(d.batches, 'batch', 'batches', d.batchesCapped)} · {mine ? 'yours' : `for ${d.assigneeName}`}
-                      </div>
-                    </div>
-                    <Badge tone="amber">Due</Badge>
-                  </div>
-                  {mine && (
-                    <Button
-                      size="lg"
-                      className="mt-3 w-full"
-                      // Each due count's button names its count, so a list of them is not "Start blind count" twice
-                      aria-label={`Start blind count: ${d.name}`}
-                      busy={start.isPending && start.variables === d.scheduleId}
-                      busyLabel="Starting…"
-                      onClick={() =>
-                        start.mutate(d.scheduleId, {
-                          onSuccess: (c) => {
-                            toast.success(`${c.countNo} started. Count what is on the rack for each batch.`);
-                            navigate(`/inventory/counts/${c.id}`);
-                          },
-                        })
-                      }
-                    >
-                      <ClipboardCheck className="h-5 w-5" /> Start blind count
-                    </Button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-          <Pagination {...pager.bar} noun="counts" />
-          </div>
-        )}
-      </MobileSheet>
-    </>
+                ))}
+              </ul>
+              <PageBar {...open.bar(openQ.data, openQ.isFetching && !openQ.isLoading)} noun="counts" keyboard={false} />
+            </section>
+          )}
+          {(waiting.length > 0 || due.page > 1) && (
+            <section aria-label="Due to start">
+              <h2 className="mb-2 px-1 text-sm font-semibold text-slate-900">Due to start</h2>
+              <ul className={CARDS}>
+                {waiting.map((d) => (
+                  <DueCard key={d.scheduleId} d={d} />
+                ))}
+              </ul>
+              <PageBar {...due.bar(dueQ.data, dueQ.isFetching && !dueQ.isLoading)} noun="counts" />
+            </section>
+          )}
+        </>
+      )}
+    </GodownPage>
+  );
+}
+
+function DueCard({ d }: { d: ApiCountDue }) {
+  const actor = useActor();
+  const navigate = useNavigate();
+  const desk = useBillingActions();
+  const late = daysBetween(d.dueDate, businessToday());
+  const start = useAction((scheduleId: string) => desk.startCount(scheduleId, actor.id));
+  return (
+    <li className={cx('card p-4', late > 0 && 'tint-alert')}>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="break-words font-semibold text-slate-900">{d.name}</div>
+          <Facts className="mt-0.5" of={[d.scope, countOf(d.batches, 'batch', 'batches', d.batchesCapped), late > 0 && `Was due ${formatBusinessDate(d.dueDate)}`]} />
+        </div>
+        <Badge tone={late > 0 ? 'rose' : 'amber'} className="shrink-0">{late > 0 ? `${countOf(late, 'day')} late` : 'Due today'}</Badge>
+      </div>
+      <Button
+        size="lg"
+        className="mt-3 w-full"
+        // Each due count's button names its count, so a list of them is not "Start blind count" twice
+        aria-label={`Start blind count: ${d.name}`}
+        busy={start.isPending}
+        busyLabel="Starting…"
+        onClick={() =>
+          start.mutate(d.scheduleId, {
+            onSuccess: (c) => {
+              toast.success(`${c.countNo} started. Count what is on the rack for each batch.`);
+              navigate(`/inventory/counts/${c.id}`);
+            },
+          })
+        }
+      >
+        <ClipboardCheck className="h-5 w-5" /> Start blind count
+      </Button>
+    </li>
   );
 }
 
@@ -164,10 +151,11 @@ const SHEET_PAGE_SIZES = [25, 50, 100] as const;
 export function CountSheetPage() {
   const { id } = useParams();
   const [show, setShow] = useState<'ALL' | 'LEFT'>('ALL');
+  // Each choice of "All" or "Left" starts again at its first page
   const [round, setRound] = useState(0);
-  const pages = usePageState(show, 50);
+  const pages = useKeysetPages(`${show}|${round}`, 50);
   const only = show === 'LEFT' ? ('UNCOUNTED' as const) : undefined;
-  const sheetQ = useCountSheet(id, { page: only ? 1 : pages.page, limit: pages.pageSize, only });
+  const sheetQ = useCountSheet(id, { cursor: pages.cursor, limit: pages.pageSize, only });
   const { data: sheet, isPlaceholderData } = sheetQ;
   const problem = readProblem(sheetQ);
   const actor = useActor();
@@ -178,13 +166,18 @@ export function CountSheetPage() {
   const [missing, setMissing] = useState<CountMissing | null>(null);
   const submitRef = useRef<HTMLButtonElement>(null);
 
-  // "Left to count" keeps its batches on screen while they are counted; the next ones come when asked for
-  const [left, setLeft] = useState<{ round: number; lines: CountSheetLine[] } | null>(null);
+  // "Left to count" keeps a page's batches on screen while they are counted (each one saved leaves the list on the server), and the
+  // cursor that page was read with, so Next goes on from there
+  const at = `${round}|${pages.cursor ?? ''}|${pages.pageSize}`;
+  const [left, setLeft] = useState<{ at: string; lines: CountSheetLine[]; nextCursor: string | null } | null>(null);
   useEffect(() => {
-    if (show !== 'LEFT') setLeft(null);
-    else if (sheet && !isPlaceholderData && left?.round !== round && !sheetQ.isFetching) setLeft({ round, lines: sheet.lines });
-  }, [show, round, sheet, isPlaceholderData, sheetQ.isFetching, left?.round]);
+    if (show === 'LEFT' && sheet && !isPlaceholderData && !sheetQ.isFetching && left?.at !== at) setLeft({ at, lines: sheet.lines, nextCursor: sheet.nextCursor });
+  }, [show, at, sheet, isPlaceholderData, sheetQ.isFetching, left?.at]);
+  const turning = show === 'LEFT' ? left?.at !== at : isPlaceholderData;
+  const nextCursor = show === 'LEFT' ? (left?.nextCursor ?? null) : (sheet?.nextCursor ?? null);
   const lines = useMemo(() => (show === 'LEFT' ? (left?.lines ?? []) : (sheet?.lines ?? [])), [show, left, sheet]);
+  const answer = useMemo(() => (sheet ? { rows: lines, nextCursor, total: show === 'ALL' ? sheet.total : null, capped: sheet.capped } : undefined), [sheet, lines, nextCursor, show]);
+  useLearnNext(pages, answer, !turning);
 
   // D (offline mode): each part waits in the outbox without a connection (starting a count needs one)
   const queuedParts = useOutbox((s) => s.items).filter((i) => i.op === 'saveCountLines' && i.refs.includes(`count:${id}`));
@@ -232,7 +225,7 @@ export function CountSheetPage() {
   const unsaved = Object.values(typed).some((t) => t.trim() !== '');
   useUnsavedGuard(unsaved, 'the last numbers you typed');
 
-  const submit = useQueuedAction((_: void) => queued('submitCount', [id!, null, actor.id], `Submit count ${sheet?.countNo ?? ''}`, [`count:${id}`]));
+  const submit = useQueuedAction((_: void) => queued('submitCount', [id!, actor.id], `Submit count ${sheet?.countNo ?? ''}`, [`count:${id}`]));
   const turnTo = (p: number) => {
     flush();
     pages.setPage(p);
@@ -244,7 +237,7 @@ export function CountSheetPage() {
     const fields = [...document.querySelectorAll<HTMLInputElement>('[data-count-field]')];
     const next = fields[fields.indexOf(e.currentTarget) + 1];
     if (next) next.focus();
-    else if (show === 'ALL' && sheet && pages.page * pages.pageSize < sheet.total) turnTo(pages.page + 1);
+    else if (nextCursor && !turning) turnTo(pages.page + 1);
     else submitRef.current?.focus();
   };
 
@@ -252,11 +245,7 @@ export function CountSheetPage() {
     return (
       <>
         <MobileHeader
-          subtitle={
-            <Link to="/inventory/counts" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
-              <ArrowLeft className="h-3.5 w-3.5" /> Counts
-            </Link>
-          }
+          subtitle={<BackLink to="/inventory/counts">Counts</BackLink>}
           title="Count sheet"
         />
         <MobileSheet wide>
@@ -328,11 +317,7 @@ export function CountSheetPage() {
   return (
     <div className="pb-28">
       <MobileHeader
-        subtitle={
-          <Link to="/inventory/counts" className="inline-flex items-center gap-1 normal-case tracking-normal text-white/80 hover:text-white">
-            <ArrowLeft className="h-3.5 w-3.5" /> Counts · {sheet.countNo}
-          </Link>
-        }
+        subtitle={<BackLink to="/inventory/counts">Counts · {sheet.countNo}</BackLink>}
         title={sheet.name}
         right={
           <HeroStat label="counted" value={<>{sheet.countedLines.toLocaleString('en-IN')}/{sheet.lineCount.toLocaleString('en-IN')}</>} tabular />
@@ -440,25 +425,7 @@ export function CountSheetPage() {
             })}
           </ul>
         )}
-        {show === 'LEFT' ? (
-          left && lines.length > 0 && leftToCount > 0 && (
-            <Button
-              variant="secondary"
-              size="lg"
-              className="mt-3 w-full"
-              busy={sheetQ.isFetching}
-              busyLabel="Looking…"
-              onClick={() => {
-                flush();
-                void sheetQ.refetch().then(() => setRound((n) => n + 1));
-              }}
-            >
-              Show the next batches
-            </Button>
-          )
-        ) : (
-          <Pagination page={pages.page} pageSize={pages.pageSize} total={sheet.total} more={sheet.capped} onPageChange={turnTo} onPageSizeChange={pages.setPageSize} pageSizeOptions={SHEET_PAGE_SIZES} noun="batches" loading={sheetQ.isFetching} />
-        )}
+        {lines.length > 0 && <Pagination {...pages.bar(answer, sheetQ.isFetching)} onPageChange={turnTo} pageSizeOptions={SHEET_PAGE_SIZES} noun="batches" />}
       </MobileSheet>
       <div data-action-bar className="fixed inset-x-0 bottom-[calc(60px+env(safe-area-inset-bottom,0px))] z-20 border-t border-slate-200/80 bg-white/90 p-3 backdrop-blur">
         <div className="mx-auto max-w-3xl">

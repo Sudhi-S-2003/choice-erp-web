@@ -3,7 +3,7 @@
 //
 //   <TableScroll label="Purchase orders" stickyFirst floatingHeader className="card">
 //     <Table className="min-w-[880px]">
-//       <THead tint="order">
+//       <THead>
 //         <TH width="9rem">PO</TH>
 //         <TH sort={sortOf('supplier')} onSort={() => sortBy('supplier')}>Supplier</TH>
 //         <TH numeric width="10rem">Total</TH>
@@ -29,8 +29,8 @@
 //   Cells pad 12 px at the sides (16 px at the row's outer edges); `flush` drops a cell's padding for a cell that lays out
 //   its own (a field in an entry grid). Padding is not overridden through `className`: pass `flush` and your own.
 //   Text is `text-sm`; a size in Table's `className` (`text-xs` for a small sheet) replaces it.
-// - The header (THead) is the `.table-head` band: small capitals, opaque, with a line under it, an optional tint
-//   (`order`, `trip`, `alert`, `cash`). On a long list TableScroll floats a copy of it under the app's top bar.
+// - The header (THead) is the `.table-head` band: small capitals, opaque, with a line under it, the same on
+//   every table (owner, 1 Jan 2027: no colour by kind of list; a card may have one). On a long list TableScroll floats a copy of it under the app's top bar.
 // - Column widths that never move: give a TH a `width` (any CSS length) and the table gets a <colgroup> and a fixed
 //   layout (index.css `table[data-layout='fixed']`), so a search or a filter that changes the rows cannot reshuffle the
 //   columns. Columns without a width share what is left. Long text wraps inside its column; figures stay on one line, so
@@ -47,6 +47,9 @@
 // - Totals (TFoot): a line above, a light band, bold figures.
 // - Nothing to show (TableEmpty): one row across every column with the shared EmptyState (or your own words). Loading
 //   (TableLoading): the shared skeleton rows in one row across every column, announced to screen readers.
+// - On a phone (below 768 px) a table of four columns or more (three, when it sets widths) turns each row into a card, with no work in the screen: the
+//   first column is the card's title, every other cell a line with its column's name before it (index.css `table[data-stack]`;
+//   the names are taken from the TH in THead: stackLabels). `phone="table"` keeps the columns.
 // Wide tables always sit in TableScroll (sideways scroll with edge shadows, `stickyFirst`, `floatingHeader`) and a
 // filtered list's results in ResultsRegion (components/ResultsRegion.tsx); keyboard-first lists
 // with phone cards use KeyTable, which is built from these.
@@ -57,6 +60,7 @@ import {
   forwardRef,
   isValidElement,
   useContext,
+  type CSSProperties,
   type HTMLAttributes,
   type ReactElement,
   type KeyboardEvent,
@@ -75,7 +79,6 @@ const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).jo
 export type TableDensity = 'compact' | 'normal';
 export type SortDirection = 'asc' | 'desc' | 'none';
 export type CellAlign = 'left' | 'center' | 'right';
-export type HeadTint = 'order' | 'trip' | 'alert' | 'cash';
 
 /** The order after a click on a sortable header: none, then ascending, then descending, then ascending again. */
 export const nextSort = (current: SortDirection | undefined): Exclude<SortDirection, 'none'> => (current === 'asc' ? 'desc' : 'asc');
@@ -92,8 +95,6 @@ const PAD: Record<TableDensity, { th: string; td: string }> = {
 };
 
 const ALIGN: Record<CellAlign, string> = { left: 'text-left', center: 'text-center', right: 'text-right' };
-
-const TINT: Record<HeadTint, string> = { order: 'tint-order', trip: 'tint-trip', alert: 'tint-alert', cash: 'tint-cash' };
 
 /** A cell's classes from its options (shared by TH and TD). */
 function cellClass(density: TableDensity, kind: 'th' | 'td', { align, numeric, nowrap, flush }: CellOptions) {
@@ -125,6 +126,8 @@ export interface TableProps extends TableHTMLAttributes<HTMLTableElement> {
   widths?: readonly ColumnWidth[];
   /** The least each column without a width (the name: customer, item, supplier) may get. Default 12rem. */
   flexMin?: string;
+  /** On a phone: each row a card (`cards`, the default for a table too wide for one), or the columns as they are, scrolled sideways (`table`). */
+  phone?: 'cards' | 'table';
 }
 
 /**
@@ -168,8 +171,10 @@ export const ownTextSize = (className?: string) => /(^|\s)([\w-]+:)*!?text-(xs|s
  * The table itself: full width, body text size. Give it a `min-w-[...]` inside a TableScroll so columns never squash.
  * With column widths (TH `width`, or `widths`) it lays out from a <colgroup>, so the rows cannot move the columns.
  */
-export const Table = forwardRef<HTMLTableElement, TableProps>(function Table({ density = 'normal', widths, flexMin = '12rem', className, children, style, ...rest }, ref) {
+export const Table = forwardRef<HTMLTableElement, TableProps>(function Table({ density = 'normal', widths, flexMin = '12rem', phone = 'cards', className, children, style, ...rest }, ref) {
   const cols = widths && widths.some(Boolean) ? widths : headWidths(children);
+  const sized = !!cols || style?.minWidth != null || /(^|\s)min-w-\[/.test(className ?? '');
+  const labels = phone === 'cards' ? stackLabels(children, sized ? 3 : STACK_FROM) : null;
   // A size in `className` (`text-xs` for a small sheet) replaces the body size: both on one element, Tailwind's order
   // would let text-sm win whatever was written
   const size = ownTextSize(className) ? undefined : 'text-sm';
@@ -180,7 +185,16 @@ export const Table = forwardRef<HTMLTableElement, TableProps>(function Table({ d
   const minWidth = computed && given != null ? `max(${typeof given === 'number' ? `${given}px` : given}, ${computed})` : computed;
   return (
     <Density.Provider value={density}>
-      <table ref={ref} data-density={density} data-layout={cols ? 'fixed' : undefined} className={cx('w-full', size, className)} style={minWidth ? { ...style, minWidth } : style} {...rest}>
+      <StackLabels.Provider value={labels}>
+      <table
+        ref={ref}
+        data-density={density}
+        data-layout={cols ? 'fixed' : undefined}
+        data-stack={labels ? '' : undefined}
+        className={cx('w-full', size, className)}
+        style={{ ...style, ...(minWidth && { minWidth }), ...(labels && labelVars(labels)) }}
+        {...rest}
+      >
         {cols && (
           <colgroup>
             {cols.map((w, i) => (
@@ -190,21 +204,72 @@ export const Table = forwardRef<HTMLTableElement, TableProps>(function Table({ d
         )}
         {children}
       </table>
+      </StackLabels.Provider>
     </Density.Provider>
   );
 });
 
+/** Fewer columns than this fit a phone as they are, unless the table sets a least width or column widths of its own. */
+const STACK_FROM = 4;
+
+/** The words of a header: its text, without what only a screen reader hears (the name of a column of buttons). */
+function headText(node: ReactNode): string {
+  return Children.toArray(node)
+    .map((n) => {
+      if (typeof n === 'string' || typeof n === 'number') return String(n);
+      if (!isValidElement<{ className?: string; children?: ReactNode }>(n) || /(^|\s)sr-only(\s|$)/.test(n.props.className ?? '')) return '';
+      return headText(n.props.children);
+    })
+    .join('')
+    .trim();
+}
+
+/** Every column's name, for the phone's cards; null when the table is narrow or its header says nothing. */
+export function stackLabels(children: ReactNode, from = STACK_FROM): string[] | null {
+  for (const child of Children.toArray(children)) {
+    if (!isValidElement<THeadProps>(child) || child.type !== THead) continue;
+    if (child.props.multiRow) return null;
+    const labels = Children.toArray(child.props.children).flatMap((cell) => {
+      if (!isValidElement<THProps>(cell)) return [];
+      return Array.from({ length: cell.props.colSpan ?? 1 }, () => headText(cell.props.children));
+    });
+    return labels.length >= from && labels.some(Boolean) ? labels : null;
+  }
+  return null;
+}
+
+/** The names as CSS variables, one per cell of a row: `--h2` the name before the second cell, `--p2` no room kept for a cell without one. */
+function labelVars(labels: readonly string[]): CSSProperties {
+  const vars: Record<string, string> = {};
+  labels.forEach((label, i) => {
+    vars[`--h${i + 1}`] = label ? JSON.stringify(label) : 'none';
+    vars[`--p${i + 1}`] = label ? '40%' : '0%';
+  });
+  return vars as CSSProperties;
+}
+
+const StackLabels = createContext<readonly string[] | null>(null);
+
+/** A totals row's own names: a cell over several columns is a title, and the cells after it keep their own column's name. */
+function footLabels(labels: readonly string[], cells: ReactNode): string[] {
+  let column = 0;
+  return Children.toArray(cells).map((cell) => {
+    const span = isValidElement<TDProps>(cell) ? (cell.props.colSpan ?? 1) : 1;
+    const label = span > 1 ? '' : (labels[column] ?? '');
+    column += span;
+    return label;
+  });
+}
+
 export interface THeadProps extends HTMLAttributes<HTMLTableSectionElement> {
-  /** A type tint for the band (orders, trips, problems, cash), as the list's rows are tinted. */
-  tint?: HeadTint;
   /** The children are whole rows (`<tr>`s) instead of the cells of one header row. */
   multiRow?: boolean;
 }
 
 /** The header band. Its children are the header cells (TH) of one row, wrapped in the row for you. */
-export function THead({ tint, multiRow = false, className, children, ...rest }: THeadProps) {
+export function THead({ multiRow = false, className, children, ...rest }: THeadProps) {
   return (
-    <thead className={cx('table-head', tint && TINT[tint], className)} {...rest}>
+    <thead className={cx('table-head', className)} {...rest}>
       {multiRow ? children : <tr>{children}</tr>}
     </thead>
   );
@@ -329,9 +394,10 @@ export interface TFootProps extends HTMLAttributes<HTMLTableSectionElement> {
 
 /** The totals: a line above, a light opaque band, bold figures. Its children are the cells (TD) of one row. */
 export function TFoot({ multiRow = false, className, children, ...rest }: TFootProps) {
+  const labels = useContext(StackLabels);
   return (
     <tfoot className={cx('table-foot', className)} {...rest}>
-      {multiRow ? children : <tr>{children}</tr>}
+      {multiRow ? children : <tr style={labels ? labelVars(footLabels(labels, children)) : undefined}>{children}</tr>}
     </tfoot>
   );
 }

@@ -6,13 +6,13 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { useSearchParams } from 'react-router-dom';
 import { shortName } from '../../lib/format';
 import { SyncChip } from '../../components/Offline';
-import { Button, NumberInput, Pagination, TextArea, cx } from '../../components/ui';
+import { Button, NumberInput, TextArea, cx } from '../../components/ui';
 import { PageLoadingIndicator } from '../../components/LoadingStates';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useServerList } from '../../hooks/useServerList';
-import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import { useActor } from '../../hooks/useActor';
-import { useGodowns, useItemViews } from '../../hooks/useApi';
+import { useItemViews } from '../../hooks/useApi';
+import { useOpenGodown } from '../../hooks/useOpenGodown';
 import { useDamagePage, useItemBatchesAt } from '../../hooks/useGodownPages';
 import { ItemSearchField, physicalAt } from '../../components/ItemSearchField';
 import { round3 } from '../../lib/calc';
@@ -21,7 +21,6 @@ import { businessToday, formatBusinessDate, formatInstant } from '../../lib/time
 import { DateRangeField, isRangeSet } from '../../components/DateRangeField';
 import { FilteredEmpty } from '../../components/FilteredEmpty';
 import { range } from '../../hooks/useListFilters';
-import { mainGodownOf, shortGodown, usableGodowns } from '../../lib/godown';
 import type { ItemView } from '../../domain/views';
 import { confirmFinal } from '../../store/confirm';
 import { queued, useOutbox, useQueuedAction } from '../../store/outbox';
@@ -29,6 +28,7 @@ import { damageReview } from './finalReviewsStock';
 import { toast } from '../../store/toast';
 import type { DamageCategory, ItemBatch } from '../../types';
 import { ExpiryBadge } from './PickVerify';
+import { Facts, GodownPage, PageBar, WorkPane } from './GodownPage';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 import { batchLabel } from '../../domain/inventory';
 
@@ -47,7 +47,8 @@ export default function DamageLogger() {
   const actor = useActor();
   // Quarantining is inventory:damage_log's (POST /inventory/damage-log): anyone else who opens the desk sees the log only
   const canLog = actor.can(DESK_ACCESS.damageLog);
-  const { data: godowns = [] } = useGodowns();
+  const { open, godown } = useOpenGodown();
+  const godownId = open ?? '';
   // The log, newest first, a page at a time from the server (10 a page), with the server's count of every entry
   // Logged between two business days, asked of the server; in the address (27 Nov 2026: lost on refresh and Back before)
   // The log a page at a time by cursor, newest first (the route's one sort); the days, cursor and size live in the address
@@ -57,10 +58,7 @@ export default function DamageLogger() {
   const logCount = f.count(logQ.data);
   const logs = logQ.data?.rows ?? [];
   const logProblem = readProblem(logQ);
-  // The book's main godown until the person picks another (the godowns load from the API)
-  const [pickedGodown, setGodownId] = useState<string | null>(null);
-  const godownId = pickedGodown ?? mainGodownOf(godowns);
-  // The product is searched on the server as you type and its batches read for the chosen godown only (29 Nov 2026: every item
+  // The product is searched on the server as you type and its batches read for the open godown only (29 Nov 2026: every item
   // and every batch of the book were read before). The product chosen from the list is kept as found; one opened from an alert
   // is read by id.
   const [itemId, setItemId] = useState<string | null>(null);
@@ -78,9 +76,7 @@ export default function DamageLogger() {
     const batchParam = params.get('batch');
     if (!batchParam) return;
     const itemParam = params.get('item');
-    const godownParam = params.get('godown');
-    if (itemParam && godownParam) {
-      setGodownId(godownParam);
+    if (itemParam && params.get('godown') === open) {
       setItemId(itemParam);
       setPicked(null);
       setBatchId(batchParam);
@@ -99,7 +95,7 @@ export default function DamageLogger() {
       },
       { replace: true },
     );
-  }, [params, setParams]);
+  }, [params, setParams, open]);
 
   const viewIds = useMemo(() => (itemId && picked?.id !== itemId ? [itemId] : []), [itemId, picked]);
   const views = useItemViews(viewIds);
@@ -142,7 +138,7 @@ export default function DamageLogger() {
   const submit = async () => {
     if (!q || qtyError || !category || !item || !batch) return;
     const unit = (n: number) => `${formatQty(n, item.uomPrecision)} ${item.primaryUom}`;
-    const review = damageReview({ godown: godowns.find((g) => g.id === godownId)?.name ?? '', item: item.name, batch: batchLabel(batch), qty: unit(q), category: categoryLabel(category), availableAfter: unit(round3(available - q)) });
+    const review = damageReview({ godown: godown?.name ?? '', item: item.name, batch: batchLabel(batch), qty: unit(q), category: categoryLabel(category), availableAfter: unit(round3(available - q)) });
     if (!(await confirmFinal(review))) return;
     log.mutate(undefined, {
       onQueued: clear,
@@ -156,18 +152,10 @@ export default function DamageLogger() {
   };
 
   return (
-    <>
-    <MobileHeader subtitle="Godown · damage" title="Damage & expiry log" />
-    <MobileSheet wide>
-    <div className="space-y-5">
-      {queuedLogs.map((i) => (
-        <div key={i.id} className="card flex flex-wrap items-center justify-between gap-2 p-4 text-sm">
-          <span className="min-w-0">{i.label}</span>
-          <SyncChip refKey={i.refs[0]} op="logDamage" />
-        </div>
-      ))}
-      {canLog && (
-      <section className="card space-y-5 p-5">
+    <GodownPage title="Damage & expiry log">
+    <WorkPane
+      form={canLog ? (
+      <section className="card space-y-5 p-4 sm:p-5">
         <p className="-mt-1 text-sm text-slate-600">Quarantine damaged or expired goods found on the shelf so billing can never sell them.</p>
         {prefilled && (
           <div className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">
@@ -177,48 +165,27 @@ export default function DamageLogger() {
             </span>
           </div>
         )}
-        <div>
-          <span className="label">Godown</span>
-          <div className="grid grid-cols-2 gap-2">
-            {usableGodowns(godowns, [godownId]).map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                aria-pressed={godownId === g.id}
-                onClick={() => {
-                  setGodownId(g.id);
-                  setBatchId(null);
-                }}
-                className={cx(
-                  'min-h-[48px] rounded-lg border text-sm font-semibold',
-                  godownId === g.id ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600',
-                )}
-              >
-                {g.name}
-              </button>
-            ))}
+        {godownId && (
+          <div>
+            {/* A <label> beside the field, not round it: a click in the open list must not reach the field again */}
+            <label htmlFor="damage-product" className="label">
+              Product
+            </label>
+            <ItemSearchField
+              id="damage-product"
+              large
+              value={itemId}
+              selectedName={item?.name}
+              godownId={godownId}
+              unavailable={noStockHere}
+              onChange={(i) => {
+                setPicked(i);
+                setItemId(i.id);
+                setBatchId(null);
+              }}
+            />
           </div>
-        </div>
-
-        <div>
-          {/* A <label> beside the field, not round it: a click in the open list must not reach the field again */}
-          <label htmlFor="damage-product" className="label">
-            Product
-          </label>
-          <ItemSearchField
-            id="damage-product"
-            large
-            value={itemId}
-            selectedName={item?.name}
-            godownId={godownId}
-            unavailable={noStockHere}
-            onChange={(i) => {
-              setPicked(i);
-              setItemId(i.id);
-              setBatchId(null);
-            }}
-          />
-        </div>
+        )}
 
         {item && (
           <div>
@@ -298,50 +265,59 @@ export default function DamageLogger() {
           </>
         )}
       </section>
-      )}
-
+      ) : null}
+      list={
       <section>
-        <h2 className="mb-2 px-1 text-sm font-semibold text-slate-900">
+      {queuedLogs.map((i) => (
+        <div key={i.id} className="card mb-3 flex flex-wrap items-center justify-between gap-2 p-4 text-sm">
+          <span className="min-w-0">{i.label}</span>
+          <SyncChip refKey={i.refs[0]} op="logDamage" />
+        </div>
+      ))}
+
+        <div className="card mb-3 space-y-2 p-4">
+        <h2 className="text-sm font-semibold text-slate-900">
           Recent damage log{!!logCount.total && <span className="font-normal text-slate-600"> · {countText(logCount.total, logCount.capped)}</span>}
         </h2>
-        <DateRangeField label="Logged" placeholder="Logged any day" value={logged} onChange={(r) => f.set('logged', r)} max={businessToday()} large className="mb-3" />
+        <DateRangeField label="Logged" placeholder="Logged any day" value={logged} onChange={(r) => f.set('logged', r)} max={businessToday()} large />
+        </div>
         {logProblem === 'loading' ? (
           <PhoneCardsSkeleton cards={2} label="Loading the damage log…" />
         ) : logProblem === 'offline' || logProblem === 'failed' ? (
           <PhoneReadProblem problem={logProblem} query={logQ} what="the damage log" />
         ) : logs.length === 0 ? (
-          isRangeSet(logged) ? (
-            <div className="card">
-              <FilteredEmpty compact filtered noun="damage entries" onClear={f.clear} empty={{ title: 'Nothing quarantined yet.' }} />
-            </div>
-          ) : (
-            <p className="text-sm text-slate-600">Nothing quarantined yet.</p>
-          )
+          <div className="card">
+            <FilteredEmpty
+              compact
+              filtered={isRangeSet(logged)}
+              noun="damage entries"
+              onClear={f.clear}
+              empty={{ icon: PackageX, title: 'Nothing quarantined yet', description: 'Damaged or expired goods you log show in this list.' }}
+            />
+          </div>
         ) : (
           <div className="relative">
           <PageLoadingIndicator active={logQ.isFetching && !logQ.isLoading} />
-          <ul className="space-y-2">
+          <ul className="space-y-3">
             {logs.map((l) => (
-              <li key={l.id} className="card tint-alert px-4 py-3 text-sm">
+              <li key={l.id} className="card p-4 text-sm">
                 <div className="flex justify-between gap-2">
                   <span className="font-semibold">{l.item.name}</span>
-                  <span className="font-bold tabular-nums text-rose-700">
+                  <span className="shrink-0 font-bold tabular-nums text-rose-700">
                     −{formatQty(l.quantity, l.item.uomPrecision)} {l.item.primaryUom}
                   </span>
                 </div>
-                <div className="text-xs text-slate-600">
-                  {categoryLabel(l.category)} · {shortGodown(l.godown.name)} · {batchLabel(l.batch)} · {l.user ? shortName(l.user.fullName) : ''} · {formatInstant(l.loggedAt)}
-                </div>
+                <Facts className="mt-1" of={[categoryLabel(l.category), `Batch ${batchLabel(l.batch)}`, l.user && shortName(l.user.fullName), formatInstant(l.loggedAt)]} />
                 {l.remarks && <div className="text-xs italic text-slate-600">“{l.remarks}”</div>}
               </li>
             ))}
           </ul>
-          <Pagination {...f.bar(logQ.data, logQ.isFetching && !logQ.isLoading)} noun="damage entries" />
+          <PageBar {...f.bar(logQ.data, logQ.isFetching && !logQ.isLoading)} noun="damage entries" />
           </div>
         )}
       </section>
-    </div>
-    </MobileSheet>
-    </>
+      }
+    />
+    </GodownPage>
   );
 }

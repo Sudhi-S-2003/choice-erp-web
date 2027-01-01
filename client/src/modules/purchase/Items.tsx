@@ -23,7 +23,7 @@ import { useActor } from '../../hooks/useActor';
 import { useGodowns } from '../../hooks/useApi';
 import { useAppMutation } from '../../hooks/useAppMutation';
 import { useItemMasterActions, useItemMasterPage } from '../../hooks/useItemMaster';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
 import { downloadCsv } from '../../lib/csv';
@@ -46,8 +46,9 @@ export default function Items() {
   const { q, showDormant } = f.values;
   const tableWrap = useRef<HTMLDivElement>(null);
   const search = q.trim();
-  const pages = usePageState(`${search}|${showDormant}`);
-  const paged = useItemMasterPage({ page: pages.page, limit: pages.pageSize, search, showDormant });
+  const pages = useKeysetPages(`${search}|${showDormant}`);
+  const paged = useItemMasterPage({ cursor: pages.cursor, limit: pages.pageSize, search, showDormant });
+  useLearnNext(pages, paged.data, !paged.isPlaceholderData);
   const [editing, setEditing] = useState<LiveItem | 'new' | null>(null);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -97,7 +98,7 @@ export default function Items() {
     [],
   );
 
-  const total = paged.data?.total ?? 0;
+  const { total, capped } = pages.count(paged.data);
   return (
     <div className="space-y-5">
       <PageHeader
@@ -133,7 +134,7 @@ export default function Items() {
         onClear={f.clear}
           search={{ value: q, onChange: (v) => f.set('q', v), placeholder: 'Name, SKU, brand, HSN, code or barcode', label: 'Search items' }}
           toggles={[{ id: 'dormant', label: 'Show dormant items', value: showDormant, onChange: (v) => f.set('showDormant', v) }]}
-          count={{ total: paged.data ? total : null, capped: paged.data?.capped, noun: ['item', 'items'] }}
+          count={{ total, capped, noun: ['item', 'items'] }}
           keysName="Items"
         />
       </div>
@@ -174,7 +175,7 @@ export default function Items() {
           />
         </div>
         {canOpen && (paged.data?.rows.length ?? 0) > 0 && <p className="text-xs text-slate-500">Open an item to edit it. Its prices are set in Price lists, its 3-letter code in Product codes.</p>}
-        <Pagination page={pages.page} pageSize={pages.pageSize} total={total} more={paged.data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="items" loading={paged.isFetching} />
+        <Pagination {...pages.bar(paged.data, paged.isFetching)} noun="items" />
       </ResultsRegion>
       {editing && <ItemForm item={editing === 'new' ? undefined : editing} canManage={canManage} canTally={canTally} onClose={() => setEditing(null)} />}
       {importing && <ImportItems onClose={() => setImporting(false)} />}

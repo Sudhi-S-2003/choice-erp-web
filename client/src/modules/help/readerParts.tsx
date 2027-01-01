@@ -151,8 +151,8 @@ function SharedTagGuides({ slug }: { slug: string }) {
 
 function SameKindGuides({ kind, slug }: { kind: string | null; slug: string }) {
   const filters = useMemo(() => (kind ? { kind } : {}), [kind]);
-  const { data } = useGuideList(filters, 4);
-  const related = useMemo(() => relatedOf(data?.pages[0]?.items ?? [], slug), [data, slug]);
+  const { data } = useGuideList(filters, { limit: 4 });
+  const related = useMemo(() => relatedOf(data?.rows ?? [], slug), [data, slug]);
   return <RelatedList related={related} />;
 }
 

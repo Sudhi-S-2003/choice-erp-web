@@ -638,7 +638,7 @@ export default function OrderEntry() {
               'New sales order'
             )}
           </h1>
-          <p className="mt-1 flex flex-wrap items-center gap-1.5 text-sm text-slate-500">
+          <p className="key-hint mt-1 flex flex-wrap items-center gap-1.5 text-sm text-slate-500">
             <span className="kbd">F2</span> customer <span className="kbd">Enter</span> next field <span className="kbd">F4</span> submit
           </p>
         </div>
@@ -1104,7 +1104,7 @@ export default function OrderEntry() {
               </Button>
             </div>
           ) : (
-          <div className="flex flex-wrap justify-end gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end [&>*:nth-child(n+3)]:col-span-2">
             <Button variant="ghost" onClick={draft.reset}>
               Clear
             </Button>
@@ -1114,7 +1114,7 @@ export default function OrderEntry() {
             {/* POST /orders/counter-sale (order:counter_sale): shown only to those it lets through */}
             {actor.can(DESK_ACCESS.counterSale) && (
               <Tooltip content={priceHold ? 'Needs the supervisor’s price approval: submit as a counter pickup' : null} focusable={priceHold}>
-                <Button variant="success" onClick={() => setPayOpen(true)} disabled={!canSubmit || priceHold}>
+                <Button variant="success" className="w-full sm:w-auto" onClick={() => setPayOpen(true)} disabled={!canSubmit || priceHold}>
                   <Banknote className="h-4 w-4" /> Instant counter sale
                 </Button>
               </Tooltip>

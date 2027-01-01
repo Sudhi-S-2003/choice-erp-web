@@ -2,7 +2,7 @@
 // C1: assign → security load check (security app) → release. Documents are minted only at release.
 import { useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, FileText, PackageCheck, QrCode, ShieldCheck, Truck, Undo2, Zap } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { freightWithGst } from '../../lib/calc';
 import { andList, countOf, groupEwb, shortName } from '../../lib/format';
 import { Badge, Button, EmptyState, Modal, NumberInput, PageHeader, PriorityBadge, SkeletonRows, StatusBadge, TripBadge, cx, Table, TableScroll, TBody, TD, TH, THead, TR } from '../../components/ui';
@@ -61,7 +61,7 @@ export default function DispatchBoard() {
   // Each write shows to those its route lets through (POST /dispatch/trips)
   const canAssign = actor.can(DESK_ACCESS.tripAssign);
   // The loading bay: trips still loading or load-checked (billing reads them from the trips list, not the gate's queue)
-  const loadingTrips = trips.filter((t) => t.status === 'LOADING' || t.status === 'LOAD_CHECKED');
+  const loadingTrips = useMemo(() => trips.filter((t) => t.status === 'LOADING' || t.status === 'LOAD_CHECKED'), [trips]);
   const logistics = useLogisticsActions();
   // Both lists are bounded queues the board holds whole: the pages only split them. Ticks, the stop sequence, the cash to
   // collect and the counts read every staged order, so a tick on page 1 stays when page 2 is open.
@@ -89,13 +89,17 @@ export default function DispatchBoard() {
   }, [areas, routeTouched]);
 
   const perGodown = useInvoicePerGodown();
-  const toggle = (o: OrderView) =>
-    setSelected((s) => {
-      const next = { ...s };
-      if (next[o.id]) delete next[o.id];
-      else next[o.id] = { priority: String(Object.keys(s).length + 1), extraCharges: '' };
-      return next;
-    });
+  const toggle = useCallback(
+    (id: string) =>
+      setSelected((s) => {
+        const next = { ...s };
+        if (next[id]) delete next[id];
+        else next[id] = { priority: String(Object.keys(s).length + 1), extraCharges: '' };
+        return next;
+      }),
+    [],
+  );
+  const change = useCallback((id: string, patch: Partial<Selection>) => setSelected((s) => ({ ...s, [id]: { ...s[id], ...patch } })), []);
 
   const priorities = chosen.map((o) => Number(selected[o.id].priority));
   const missing = andList([chosen.length === 0 && 'tick the orders', !vehicleId && 'choose a vehicle', !driverId && 'choose a driver', !routeName.trim() && 'enter the route']);
@@ -176,64 +180,11 @@ export default function DispatchBoard() {
           ) : (
             <div className="relative">
             <ul className="divide-y divide-slate-100">
-              {stagingPager.rows.map((o) => {
-                const sel = selected[o.id];
-                return (
-                  <li key={o.id} className={cx('flex flex-wrap items-center gap-3 px-5 py-3.5 transition-colors', sel && 'bg-brand-50/50')}>
-                    {/* A 44 px box around the tick, so a finger finds it */}
-                    <label className="-my-2 -ml-2 flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center">
-                      <input type="checkbox" className="h-5 w-5 rounded border-slate-300 text-blue-600" checked={!!sel} onChange={() => toggle(o)} aria-label={`Select ${o.orderNo}`} />
-                    </label>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-sm font-semibold">{o.orderNo}</span>
-                        <span className="font-semibold">{o.customer.name}</span>
-                        <PriorityBadge priority={o.priority} />
-                        {o.status === 'RETURNED_TO_DEPOT' && (
-                          <Badge tone="amber">
-                            Returned to depot · {severalInvoices(o).length > 0 ? namedInvoices(o) : docNoText(o.invoiceNo)}
-                          </Badge>
-                        )}
-                        <Badge tone={o.paymentMode === 'CREDIT' ? 'blue' : 'amber'}>{o.paymentMode === 'CREDIT' ? 'Credit' : `COD ${o.paymentMode}`}</Badge>
-                        {!!o.customer.gstin && <Badge tone="indigo">e-Invoice</Badge>}
-                      </div>
-                      <div className="text-xs text-slate-500">
-                        {/* A staged row carries its line count, not its lines */}
-                        {[o.customer.area, unitsSummary([o]) || (o.itemCount != null ? countOf(o.itemCount, 'line') : ''), formatINR(o.grandTotal)].filter(Boolean).join(' · ')}
-                        {o.wantedBy && <> · <WantedBy iso={o.wantedBy} /></>}
-                      </div>
-                    </div>
-                    {sel && (
-                      <div className="flex items-center gap-2">
-                        <label className="text-xs text-slate-500">
-                          Stop
-                          <NumberInput
-                            min={1}
-                            step={1}
-                            className="ml-1 inline-block w-16 text-center"
-                            value={sel.priority}
-                            onChange={(e) => setSelected((s) => ({ ...s, [o.id]: { ...s[o.id], priority: e.target.value } }))}
-                          />
-                        </label>
-                        {o.status !== 'RETURNED_TO_DEPOT' && (
-                        <label className="text-xs text-slate-500">
-                          Freight ₹ (+18% GST)
-                          <NumberInput
-                            min={0}
-                            className="ml-1 inline-block w-20 text-right"
-                            placeholder="0"
-                            value={sel.extraCharges}
-                            onChange={(e) => setSelected((s) => ({ ...s, [o.id]: { ...s[o.id], extraCharges: e.target.value } }))}
-                          />
-                        </label>
-                        )}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
+              {stagingPager.rows.map((o) => (
+                <StagedOrder key={o.id} order={o} sel={selected[o.id]} onToggle={toggle} onChange={change} />
+              ))}
             </ul>
-            <Pagination {...stagingPager.bar} noun="orders" className="border-t border-slate-100 px-4" />
+            <Pagination {...stagingPager.bar} noun="orders" inCard />
             </div>
           )}
         </section>
@@ -341,7 +292,7 @@ export default function DispatchBoard() {
           <div>
             <span className="label">Stop sequence</span>
             {chosen.length === 0 ? (
-              <p className="text-sm text-slate-400">Tick orders on the left to build the run.</p>
+              <p className="text-sm text-slate-400">Tick verified orders to build the run.</p>
             ) : (
               <ol className="space-y-1 text-sm">
                 {chosen.map((o) => (
@@ -429,71 +380,7 @@ export default function DispatchBoard() {
           />
         ) : (
           <div className="relative">
-          {/* Below 768 px: one card per trip, nothing to scroll sideways */}
-          <ul className="space-y-2 md:hidden" aria-label="Trips">
-            {tripPager.rows.map((t) => (
-              <li key={t.id} className="card p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-sm font-semibold text-slate-900">{t.tripNumber}</span>
-                  <TripBadge status={t.status} />
-                </div>
-                <div className="mt-1 text-sm text-slate-700">
-                  {t.vehicle.regNumber} · {shortName(t.driver.fullName)}
-                </div>
-                <div className="break-words text-xs text-slate-500">{t.routeName}</div>
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-slate-600">
-                    {t.orders.filter((o) => o.status === 'DELIVERED').length}/{t.stopCount} delivered{t.totalDistance != null ? ` · ${t.totalDistance} km` : ''}
-                    <DocumentCounts trip={t} />
-                  </span>
-                  <Button size="lg" variant="secondary" offline="ok" aria-label={`Documents for ${t.tripNumber}`} onClick={() => setManifestTrip(t.id)}>
-                    <FileText className="h-4 w-4" /> Documents
-                  </Button>
-                </div>
-              </li>
-            ))}
-          </ul>
-          <TableScroll label="Orders to dispatch" className="card hidden md:block">
-            <Table className="min-w-[720px]">
-              <THead tint="trip">
-                <TH>Trip</TH>
-                <TH>Vehicle / Driver</TH>
-                <TH>Route</TH>
-                <TH>Stops</TH>
-                <TH>Status</TH>
-                <TH>Distance</TH>
-                <TH />
-              </THead>
-              <TBody>
-                {tripPager.rows.map((t) => (
-                  <TR key={t.id} hover={false}>
-                    <TD nowrap className="font-mono font-semibold">
-                      {t.tripNumber}
-                    </TD>
-                    <TD className="min-w-[10rem] break-words">
-                      {t.vehicle.regNumber} · {shortName(t.driver.fullName)}
-                    </TD>
-                    <TD className="min-w-[12rem] max-w-[28rem] break-words">{t.routeName}</TD>
-                    <TD>
-                      <span className="whitespace-nowrap">
-                        {t.orders.filter((o) => o.status === 'DELIVERED').length}/{t.stopCount} delivered
-                      </span>
-                      <DocumentCounts trip={t} />
-                    </TD>
-                    <TD nowrap>
-                      <TripBadge status={t.status} />
-                    </TD>
-                    <TD nowrap>{t.totalDistance != null ? `${t.totalDistance} km` : '—'}</TD>
-                    <TD align="right">
-                      <Button size="sm" variant="secondary" offline="ok" aria-label={`Documents for ${t.tripNumber}`} onClick={() => setManifestTrip(t.id)}>
-                        <FileText className="h-3.5 w-3.5" /> Documents
-                      </Button>
-                    </TD>
-                  </TR>
-                ))}
-              </TBody>
-            </Table>
-          </TableScroll>
+          <TripRows trips={tripPager.rows} onOpen={setManifestTrip} />
           {/* The staged orders' bar keeps the [ ] keys while that list runs to more than one page */}
           <Pagination {...tripPager.bar} noun="trips" keyboard={stagingPager.total <= stagingPager.pageSize} />
           </div>
@@ -505,8 +392,138 @@ export default function DispatchBoard() {
   );
 }
 
+/** One staged order with its tick, stop number and freight: drawn again only when its own choice changes. */
+const StagedOrder = memo(function StagedOrder({ order: o, sel, onToggle, onChange }: { order: OrderView; sel: Selection | undefined; onToggle: (id: string) => void; onChange: (id: string, patch: Partial<Selection>) => void }) {
+  return (
+    <li className={cx('flex flex-wrap items-center gap-3 px-5 py-3.5 transition-colors', sel && 'bg-brand-50/50')}>
+      {/* A 44 px box around the tick, so a finger finds it */}
+      <label className="-my-2 -ml-2 flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center">
+        <input type="checkbox" className="h-5 w-5 rounded border-slate-300 text-blue-600" checked={!!sel} onChange={() => onToggle(o.id)} aria-label={`Select ${o.orderNo}`} />
+      </label>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-mono text-sm font-semibold">{o.orderNo}</span>
+          <span className="font-semibold">{o.customer.name}</span>
+          <PriorityBadge priority={o.priority} />
+          {o.status === 'RETURNED_TO_DEPOT' && (
+            <Badge tone="amber">
+              Returned to depot · {severalInvoices(o).length > 0 ? namedInvoices(o) : docNoText(o.invoiceNo)}
+            </Badge>
+          )}
+          <Badge tone={o.paymentMode === 'CREDIT' ? 'blue' : 'amber'}>{o.paymentMode === 'CREDIT' ? 'Credit' : `COD ${o.paymentMode}`}</Badge>
+          {!!o.customer.gstin && <Badge tone="indigo">e-Invoice</Badge>}
+        </div>
+        <div className="text-xs text-slate-500">
+          {/* A staged row carries its line count, not its lines */}
+          {[o.customer.area, unitsSummary([o]) || (o.itemCount != null ? countOf(o.itemCount, 'line') : ''), formatINR(o.grandTotal)].filter(Boolean).join(' · ')}
+          {o.wantedBy && <> · <WantedBy iso={o.wantedBy} /></>}
+        </div>
+      </div>
+      {sel && (
+        <div className="flex items-center gap-2">
+          <label className="text-xs text-slate-500">
+            Stop
+            <NumberInput
+              min={1}
+              step={1}
+              className="ml-1 inline-block w-16 text-center"
+              value={sel.priority}
+              onChange={(e) => onChange(o.id, { priority: e.target.value })}
+            />
+          </label>
+          {o.status !== 'RETURNED_TO_DEPOT' && (
+          <label className="text-xs text-slate-500">
+            Freight ₹ (+18% GST)
+            <NumberInput
+              min={0}
+              className="ml-1 inline-block w-20 text-right"
+              placeholder="0"
+              value={sel.extraCharges}
+              onChange={(e) => onChange(o.id, { extraCharges: e.target.value })}
+            />
+          </label>
+          )}
+        </div>
+      )}
+    </li>
+  );
+});
+
+/** The trips as cards on a phone, as a table from 768 px. */
+const TripRows = memo(function TripRows({ trips, onOpen }: { trips: TripBoardView[]; onOpen: (tripId: string) => void }) {
+  return (
+    <>
+      {/* Below 768 px: one card per trip, nothing to scroll sideways */}
+      <ul className="space-y-2 md:hidden" aria-label="Trips">
+        {trips.map((t) => (
+          <li key={t.id} className="card p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-sm font-semibold text-slate-900">{t.tripNumber}</span>
+              <TripBadge status={t.status} />
+            </div>
+            <div className="mt-1 text-sm text-slate-700">
+              {t.vehicle.regNumber} · {shortName(t.driver.fullName)}
+            </div>
+            <div className="break-words text-xs text-slate-500">{t.routeName}</div>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-slate-600">
+                {t.orders.filter((o) => o.status === 'DELIVERED').length}/{t.stopCount} delivered{t.totalDistance != null ? ` · ${t.totalDistance} km` : ''}
+                <DocumentCounts trip={t} />
+              </span>
+              <Button size="lg" variant="secondary" offline="ok" aria-label={`Documents for ${t.tripNumber}`} onClick={() => onOpen(t.id)}>
+                <FileText className="h-4 w-4" /> Documents
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <TableScroll label="Trips" className="card hidden md:block">
+        <Table className="min-w-[680px]">
+          <THead>
+            <TH>Trip</TH>
+            <TH>Vehicle / Driver</TH>
+            <TH>Route</TH>
+            <TH>Stops</TH>
+            <TH>Status</TH>
+            <TH>Distance</TH>
+            <TH />
+          </THead>
+          <TBody>
+            {trips.map((t) => (
+              <TR key={t.id} hover={false}>
+                <TD nowrap className="font-mono font-semibold">
+                  {t.tripNumber}
+                </TD>
+                <TD className="min-w-[10rem] break-words">
+                  {t.vehicle.regNumber} · {shortName(t.driver.fullName)}
+                </TD>
+                <TD className="min-w-[8rem] max-w-[28rem] break-words">{t.routeName}</TD>
+                <TD>
+                  <span className="whitespace-nowrap">
+                    {t.orders.filter((o) => o.status === 'DELIVERED').length}/{t.stopCount} delivered
+                  </span>
+                  <DocumentCounts trip={t} />
+                </TD>
+                <TD nowrap>
+                  <TripBadge status={t.status} />
+                </TD>
+                <TD nowrap>{t.totalDistance != null ? `${t.totalDistance} km` : '—'}</TD>
+                <TD align="right">
+                  <Button size="sm" variant="secondary" offline="ok" aria-label={`Documents for ${t.tripNumber}`} onClick={() => onOpen(t.id)}>
+                    <FileText className="h-3.5 w-3.5" /> Documents
+                  </Button>
+                </TD>
+              </TR>
+            ))}
+          </TBody>
+        </Table>
+      </TableScroll>
+    </>
+  );
+});
+
 /** C1: trips assigned but not released — security's progress, revoke, and the one-click release. */
-function LoadingBay({ trips, onReleased }: { trips: TripBoardView[]; onReleased: (tripId: string) => void }) {
+const LoadingBay = memo(function LoadingBay({ trips, onReleased }: { trips: TripBoardView[]; onReleased: (tripId: string) => void }) {
   const actor = useActor();
   const logistics = useLogisticsActions();
   const qc = useQueryClient();
@@ -696,7 +713,7 @@ function LoadingBay({ trips, onReleased }: { trips: TripBoardView[]; onReleased:
       />
     </section>
   );
-}
+});
 
 export function ManifestModal({ trip, onClose }: { trip: TripView | null; onClose: () => void }) {
   const actor = useActor();
@@ -759,8 +776,10 @@ function DocumentCounts({ trip }: { trip: TripView }) {
   if (c.invoiced === 0) return null;
   return (
     <span className="block text-[11px] text-slate-600">
-      {countOf(c.invoiced, 'invoice')} · {countOf(c.einvoices, 'e-Invoice')} · {countOf(c.ewayBills, 'e-Way Bill')}
-      {c.ewayMissing > 0 && <span className="font-semibold text-amber-700"> · {countOf(c.ewayMissing, 'e-Way Bill')} still needed</span>}
+      {/* A count never breaks inside itself ("1 e-" / "Way Bill"); the line breaks between them */}
+      <span className="whitespace-nowrap">{countOf(c.invoiced, 'invoice')} ·</span> <span className="whitespace-nowrap">{countOf(c.einvoices, 'e-Invoice')} ·</span>{' '}
+      <span className="whitespace-nowrap">{countOf(c.ewayBills, 'e-Way Bill')}</span>
+      {c.ewayMissing > 0 && <span className="whitespace-nowrap font-semibold text-amber-700"> · {countOf(c.ewayMissing, 'e-Way Bill')} still needed</span>}
     </span>
   );
 }

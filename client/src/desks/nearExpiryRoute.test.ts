@@ -56,6 +56,11 @@ describe('the near-expiry link', () => {
     expect(nearExpiryTarget(held('inventory:pick_verify'), 'EXPIRED')).toBeNull();
   });
 
+  it('keeps the godown the note is about', () => {
+    expect(nearExpiryTarget(role('INVENTORY'), 'LAST_DAY', 'g-1')).toBe('/inventory/alerts?stage=LAST_DAY&godown=g-1');
+    expect(nearExpiryTarget(role('BILLING'), 'LAST_DAY', 'g-1')).toBe('/billing/near-expiry?stage=LAST_DAY&godown=g-1');
+  });
+
   it('without a known stage, the list opens with every stage', () => {
     expect(nearExpiryTarget(role('INVENTORY'), 'WHATEVER')).toBe('/inventory/alerts');
     expect(nearExpiryTarget(role('BILLING'), null)).toBe('/billing/near-expiry');

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { ZONES, type Zone } from '../domain/bins';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { cursorList, cursorQuery, type CursorQuery } from './paging';
 
 const text = z.string().nullish();
 const BinSchema = z.object({
@@ -21,11 +21,9 @@ const BinSchema = z.object({
   deactivateReason: text,
 });
 export type ApiBin = z.infer<typeof BinSchema>;
-const BinPageSchema = z.object({ items: z.array(BinSchema), pagination: PageMetaSchema });
+const BinPageSchema = cursorList(BinSchema);
 
-export interface BinListQuery {
-  page: number;
-  limit: number;
+export interface BinListQuery extends CursorQuery {
   search?: string;
   zone?: Zone;
   includeInactive?: boolean;
@@ -39,7 +37,7 @@ export interface BinBody {
 /** GET /inventory/godowns/:id/bins: one page by code. */
 export const listBins = (godownId: string, q: BinListQuery, signal?: AbortSignal) =>
   request(pathOf(ENDPOINTS.inventory.godownBins, { id: godownId }), {
-    query: { page: q.page, limit: Math.min(Math.max(1, q.limit), 100), search: q.search?.trim().slice(0, 100) || undefined, zone: q.zone, includeInactive: q.includeInactive || undefined },
+    query: { ...cursorQuery(q), search: q.search?.trim().slice(0, 100) || undefined, zone: q.zone, includeInactive: q.includeInactive || undefined },
     signal,
     schema: BinPageSchema,
   });

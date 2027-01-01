@@ -154,7 +154,7 @@ interface RowProps {
 
 const whoWords = (who: string | undefined) => who ?? 'A former staff member';
 const roleWords = (row: ApiStaffAuditRow) => row.actorRoleName ?? row.actorRole ?? null;
-const tone = (action: string) => (action.startsWith('ROLE') || action === 'ROLES_CHANGED' || action === 'COMPANIES_CHANGED' ? 'violet' : action.startsWith('PASSWORD') ? 'amber' : action.startsWith('HANDOVER') ? 'teal' : action.endsWith('CLAIMED') ? 'blue' : 'slate');
+const tone = (action: string) => (action.startsWith('ROLE') || action === 'ROLES_CHANGED' || action === 'COMPANIES_CHANGED' || action === 'GODOWNS_CHANGED' ? 'violet' : action.startsWith('PASSWORD') ? 'amber' : action.startsWith('HANDOVER') ? 'teal' : action.endsWith('CLAIMED') ? 'blue' : 'slate');
 
 function OrderLink({ row, onOrder }: Pick<RowProps, 'row' | 'onOrder'>) {
   if (!row.orderId || !onOrder) return null;

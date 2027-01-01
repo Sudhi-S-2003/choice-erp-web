@@ -25,7 +25,7 @@ describe('the invoices an order not invoiced yet will take', () => {
     expect([1, 2, 3].map((godownCount) => invoicesToCome({ godownCount }, true))).toEqual([1, 2, 3]);
     expect([1, 2, 3].map((godownCount) => invoicesToCome({ godownCount }, false))).toEqual([1, 1, 1]);
   });
-  it('one when its godowns are not known (an outage, or an older service)', () => {
+  it('one when its godowns are not known (an outage)', () => {
     for (const godownCount of [null, undefined, 0]) expect(invoicesToCome({ godownCount }, true)).toBe(1);
   });
   it('an e-Invoice only for a buyer with a GSTIN, as many as the invoices', () => {
@@ -98,7 +98,7 @@ describe("each invoice's e-Invoice and e-Way Bill", () => {
   it('one invoice has one entry: what there is, or nothing', () => {
     expect(papersOf(single, [e('e1', 1)], [w('w1', 1)])).toEqual([{ invoice: null, e: e('e1', 1), w: w('w1', 1) }]);
     expect(papersOf(single, [], [])).toEqual([{ invoice: null, e: null, w: null }]);
-    // An older service says no place: the first row, as before
+    // No place said: the first row
     expect(papersOf(single, [e('e1', null, 'CW-11')], [w('w1', null)])).toEqual([{ invoice: null, e: e('e1', null, 'CW-11'), w: w('w1', null) }]);
   });
 

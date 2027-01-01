@@ -17,7 +17,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { cursorList, CursorMetaSchema, everyRow } from './paging';
 import { isApiError } from './errors';
 import { newRequestId } from './receivables';
 
@@ -99,16 +99,16 @@ const ComplianceSettingsSchema = z.object({
   overdueGraceDays: z.number(),
   ewayThreshold: z.number(),
   nearExpiryDays: z.number(),
-  /** A rate change of at least this % is big in the rate-change log (an older service leaves it out: 10). */
-  rateAlertPct: z.number().optional(),
+  /** A rate change of at least this % is big in the rate-change log. */
+  rateAlertPct: z.number(),
   changeFloat: z.number(),
   poApprovalLimit: z.number(),
   creditNoteLimit: z.number(),
   pettyCashLimit: z.number(),
   officeCashLedger: z.string(),
   mdCashLedger: z.string(),
-  /** 0.3.0 E11: calls to the government portals a day, at which the queue stops (an older service leaves it out: 1500). */
-  gstCallLimit: z.number().optional(),
+  /** 0.3.0 E11: calls to the government portals a day, at which the queue stops. */
+  gstCallLimit: z.number(),
 });
 export type ApiComplianceSettings = z.infer<typeof ComplianceSettingsSchema>;
 const PriceSettingsSchema = z.object({
@@ -179,7 +179,7 @@ export const AdminGodownSchema = z.object({
   blockers: z.array(z.string()).optional(),
 });
 export type ApiAdminGodown = z.infer<typeof AdminGodownSchema>;
-const AdminGodownPageSchema = z.object({ items: z.array(AdminGodownSchema), pagination: PageMetaSchema });
+const AdminGodownPageSchema = cursorList(AdminGodownSchema);
 
 export interface GodownBody {
   code?: string;
@@ -195,15 +195,8 @@ export interface GodownBody {
 }
 
 /** GET /inventory/godowns?includeInactive=true: this book's godowns with what blocks each, every page (a handful in all). */
-export async function listAdminGodowns(signal?: AbortSignal): Promise<ApiAdminGodown[]> {
-  const out: ApiAdminGodown[] = [];
-  for (let page = 1; page <= 10; page++) {
-    const res = await request(ENDPOINTS.inventory.godowns, { query: { includeInactive: true, page, limit: 100 }, signal, schema: AdminGodownPageSchema });
-    out.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return out;
-}
+export const listAdminGodowns = (signal?: AbortSignal): Promise<ApiAdminGodown[]> =>
+  everyRow((q) => request(ENDPOINTS.inventory.godowns, { query: { ...q, includeInactive: true }, signal, schema: AdminGodownPageSchema }));
 export const createGodown = (body: GodownBody) => request(ENDPOINTS.inventory.godowns, { body, schema: AdminGodownSchema });
 export const updateGodown = (id: string, body: GodownBody) => request(pathOf(ENDPOINTS.settings.godown, byId(id)), { method: 'PUT', body, schema: AdminGodownSchema });
 /** Only an active, empty godown moves; the copy in the other book gets a new id. */
@@ -240,8 +233,6 @@ const PriceListRowSchema = z.object({
 export type ApiPriceListRow = z.infer<typeof PriceListRowSchema>;
 const LevelCountSchema = z.record(z.string(), z.number());
 const ListLevelSchema = z.object({ id: z.string(), code: z.string(), name: z.string() });
-/** A list's page envelope: page 1's count, or none on a page read by cursor. */
-const ListPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null() })]);
 // The tiles' counts (`total`, `blank`) come with page 1 only (0.2.0 step 2a-2): null on a page read by cursor
 const PriceListPageSchema = z.object({
   date: z.string(),
@@ -249,7 +240,7 @@ const PriceListPageSchema = z.object({
   levels: z.array(ListLevelSchema),
   blank: LevelCountSchema.nullable(),
   items: z.array(PriceListRowSchema),
-  pagination: ListPaginationSchema,
+  pagination: CursorMetaSchema,
   nextCursor: z.string().nullish(),
 });
 export interface ApiPriceLists {
@@ -274,7 +265,7 @@ export interface PriceListParams {
 
 /** One page of the price lists: page 1's count of every item matching the filters (null by cursor) and the next page's cursor. */
 export interface ApiPriceListPage extends ApiPriceLists {
-  pagination: z.infer<typeof ListPaginationSchema>;
+  pagination: z.infer<typeof CursorMetaSchema>;
   nextCursor: string | null;
 }
 
@@ -309,14 +300,14 @@ const PriceHistorySchema = z.object({
   item: z.object({ id: z.string(), sku: z.string(), name: z.string() }),
   origins: z.array(z.object({ level: z.string(), price: z.number().nullable(), source: text, sampledAt: text })),
   items: z.array(HistoryRowSchema),
-  pagination: PageMetaSchema,
+  pagination: CursorMetaSchema,
 });
 export type ApiPriceHistory = Omit<z.infer<typeof PriceHistorySchema>, 'pagination'>;
 
 /** GET /inventory/price-lists/:itemId/history: list and customer price changes, newest first (first 100). */
 // `range`: business days of the change, both included (the newest 100 changes inside it)
 export async function getPriceHistory(itemId: string, signal?: AbortSignal, range: { from?: string; to?: string } = {}): Promise<ApiPriceHistory> {
-  const res = await request(pathOf(ENDPOINTS.settings.priceHistory, { itemId }), { query: { page: 1, limit: 100, from: range.from || undefined, to: range.to || undefined }, signal, schema: PriceHistorySchema });
+  const res = await request(pathOf(ENDPOINTS.settings.priceHistory, { itemId }), { query: { limit: 100, from: range.from || undefined, to: range.to || undefined }, signal, schema: PriceHistorySchema });
   return { item: res.item, origins: res.origins, items: res.items };
 }
 
@@ -348,7 +339,7 @@ const PreviewSchema = z.object({ valid: z.number(), invalid: z.number(), changes
 export type ApiPricePreview = z.infer<typeof PreviewSchema>;
 
 /** Nothing is saved; refused rows come first (the first 100 rows of the answer). */
-export const previewPriceCsv = (csv: string) => request(ENDPOINTS.settings.priceImportPreview, { body: { csv }, query: { page: 1, limit: 100 }, schema: PreviewSchema });
+export const previewPriceCsv = (csv: string) => request(ENDPOINTS.settings.priceImportPreview, { body: { csv }, query: { limit: 100 }, schema: PreviewSchema });
 /** All or nothing: any refused row refuses the file (400 ROWS_REFUSED); a file that changes nothing gives 400 NO_CHANGES. */
 export const importPriceCsv = (csv: string, reason: string) => request(ENDPOINTS.settings.priceImport, { body: { csv, reason: reason.trim() }, schema: z.object({ changes: z.number(), items: z.number() }) });
 
@@ -370,8 +361,8 @@ const OwnerSchema = z.object({
   customerCount: z.number(),
   totals: OwnerTotalsSchema,
 });
-export const OwnersPageSchema = z.object({ items: z.array(OwnerSchema), pagination: PageMetaSchema, unassigned: z.object({ customerCount: z.number(), totals: OwnerTotalsSchema }) });
-export type ApiOwners = Omit<z.infer<typeof OwnersPageSchema>, 'pagination'>;
+export const OwnersPageSchema = cursorList(OwnerSchema).extend({ unassigned: z.object({ customerCount: z.number(), totals: OwnerTotalsSchema }) });
+export type ApiOwners = Omit<z.infer<typeof OwnersPageSchema>, 'pagination' | 'nextCursor'>;
 
 
 /** admin:users:manage; null unlinks. One owner per person per book (409 STAFF_LINKED). */
@@ -430,14 +421,14 @@ const WmLinkRowSchema = z.object({
   note: text,
   stockMain: z.number(),
   stockWm: z.number(),
-  /** The 19 Nov 2026 update: the unit's decimal places and the GST rate, for the review screen. An older service leaves them out. */
-  uomPrecision: z.number().optional(),
-  gstRate: z.number().optional(),
+  /** The unit's decimal places and the GST rate, for the review screen. */
+  uomPrecision: z.number(),
+  gstRate: z.number(),
 });
 export type ApiWmLinkRow = z.infer<typeof WmLinkRowSchema>;
 const WmCountsSchema = z.object({ EXACT: z.number(), NORMALISED: z.number(), MANUAL: z.number(), WM_ONLY: z.number(), NONE: z.number(), check: z.number() });
 // The link counts come with page 1 only (0.2.0 step 2a-2): null on a page read by cursor
-const WmLinksPageSchema = z.object({ applies: z.boolean(), counts: WmCountsSchema.nullable(), items: z.array(WmLinkRowSchema), pagination: ListPaginationSchema, nextCursor: z.string().nullish() });
+const WmLinksPageSchema = z.object({ applies: z.boolean(), counts: WmCountsSchema.nullable(), items: z.array(WmLinkRowSchema), pagination: CursorMetaSchema, nextCursor: z.string().nullish() });
 export interface ApiWmLinks {
   /** False when the book has no World Market godown: then there is nothing to review. */
   applies: boolean;
@@ -453,7 +444,7 @@ export const WM_SORTS = ['deskOrder', 'name', 'sku'] as const;
 export type WmSort = (typeof WM_SORTS)[number];
 export interface ApiWmLinkPage extends ApiWmLinks {
   /** Page 1's count of every link matching the filters (null by cursor). */
-  pagination: z.infer<typeof ListPaginationSchema>;
+  pagination: z.infer<typeof CursorMetaSchema>;
   nextCursor: string | null;
 }
 

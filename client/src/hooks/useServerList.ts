@@ -15,10 +15,11 @@
 //   const q = useOrderPage({ ...list.query, status: list.values.status });
 //   <TH sort={list.sortOf('grandTotal')} onSort={() => list.onSort('grandTotal')}>Total</TH>
 //   <Pagination {...list.bar(q.data)} noun="orders" />
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '../components/Pagination';
 import { nextSort, type SortDirection } from '../components/Table';
+import { cursorPageOf, type CursorPageOf } from '../api/paging';
 import { withParam } from '../domain/listParams';
 import { useListFilters, type FilterSpec } from './useListFilters';
 
@@ -28,25 +29,7 @@ export interface ListSort<S extends string = string> {
   order: SortOrder;
 }
 
-/** One cursor page as a hook answers it: its rows, page 1's total (null on a cursor page) and the next page's cursor. */
-export interface CursorPageOf<T> {
-  rows: T[];
-  /** Every row the filters match, as page 1 counted it (null on a page read by cursor: the service counts page 1 only). */
-  total: number | null;
-  /** The total stands for that many or more: "1,000+". */
-  capped: boolean;
-  /** The cursor of the page after this one; null at the end. */
-  nextCursor: string | null;
-}
-
-/** A service's list answer as a cursor page (`pagination.totalItems` is null on a cursor page). */
-export function cursorPageOf<R, T>(
-  r: { items: R[]; pagination?: { totalItems?: number | null; totalCapped?: boolean | null } | null; nextCursor?: string | null },
-  map: (row: R) => T,
-): CursorPageOf<T> {
-  const total = typeof r.pagination?.totalItems === 'number' ? r.pagination.totalItems : null;
-  return { rows: r.items.map(map), total, capped: r.pagination?.totalCapped === true, nextCursor: r.nextCursor || null };
-}
+export { cursorPageOf, type CursorPageOf };
 
 /** What a page hook sends: the cursor (none on page 1), the rows per page and the sort. */
 export interface ServerListQuery<S extends string = string> {
@@ -116,10 +99,37 @@ export function forgetListCursors() {
   }
 }
 
+const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The address's query after another godown or company is opened, or null when nothing in it has to go: no list keeps its place, and in
+ * another company no filter keeps a record of the last one (a brand, a customer), which would show an empty list.
+ */
+export function freshSearch(search: string, otherBook: boolean): string | null {
+  const p = new URLSearchParams(search);
+  const old = [...p].filter(([k, v]) => k === 'cursor' || k.endsWith('.cursor') || (otherBook && RECORD_ID.test(v))).map(([k]) => k);
+  if (old.length === 0) return null;
+  for (const k of old) p.delete(k);
+  return p.size > 0 ? `?${p}` : '';
+}
+
+/**
+ * A list whose rows leave it (picked, approved, received): when the page on screen has emptied, back to the one before. `empty`:
+ * this page's own answer came, with no rows.
+ */
+export function useLeaveEmptyPage(empty: boolean, page: number, back: () => void) {
+  const leave = empty && page > 1;
+  useEffect(() => {
+    if (leave) back();
+    // `back` is new on each render; the page and its rows say when
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leave, page]);
+}
+
 // ------------------------------------------------------------------ the bar's figures (pure, tested)
 
 /**
- * The page bar for a cursor page: Previous and Next (`stepOnly`), the rows seen so far, and page 1's total while it still
+ * The page bar for a cursor page: Previous and Next, the rows seen so far, and page 1's total while it still
  * holds (it is exact and more than what has been seen), else "N+" while a next page exists.
  */
 export function cursorBar(page: number, size: number, rows: number, nextCursor: string | null | undefined, first: { total: number; capped: boolean } | undefined) {
@@ -206,6 +216,9 @@ export function useServerList<D extends Record<string, FilterSpec>, S extends st
     return memory.total ? { total: memory.total.total, capped: memory.total.capped } : { total: null, capped: false };
   };
 
+  /** To the page this one was reached from, or the first when that is not remembered. */
+  const back = () => goTo(page > 2 && seen ? seen.prev || undefined : undefined);
+
   /** Ready to spread onto <Pagination />: Previous and Next by cursor, the rows seen, page 1's total while it holds. */
   const bar = (data: Pick<CursorPageOf<unknown>, 'rows' | 'total' | 'capped' | 'nextCursor'> | undefined, loading = false) => {
     const said = count(data);
@@ -221,12 +234,9 @@ export function useServerList<D extends Record<string, FilterSpec>, S extends st
           cursors: { ...l.cursors, [next]: { prev: cursor ?? '', page: page + 1 } },
         }));
         goTo(next);
-      } else if (to < page) {
-        if (to <= 1 || !seen) goTo(undefined);
-        else goTo(seen.prev || undefined);
-      }
+      } else if (to < page) back();
     };
-    return { ...figures, pageSize, stepOnly: true, loading, onPageChange, onPageSizeChange: setPageSize, pageSizeOptions: choices };
+    return { ...figures, pageSize, loading, onPageChange, onPageSizeChange: setPageSize, pageSizeOptions: choices };
   };
 
   const query: ServerListQuery<S> = { cursor, limit: Math.min(100, pageSize), sortBy: sort.by, sortOrder: sort.order };
@@ -245,6 +255,7 @@ export function useServerList<D extends Record<string, FilterSpec>, S extends st
     pageSize,
     setPageSize,
     first: () => goTo(undefined),
+    back,
     query,
     /** Changes when the list starts again (filters, sort, size): a screen's selection resets on it. */
     resetKey: `${filterKey}|${sort.by}.${sort.order}|${pageSize}`,

@@ -1,6 +1,6 @@
 // The shared History panel (0.2.0 part 5-20b), rendered on the server (no DOM) with the signed-in person's permissions set here
 // and a trail's first part put in the query cache as the live read leaves it: shown only with the route's permission, newest
-// first as given, the service's wording kept ("[amount hidden]"), the actor named from the row or not at all, "Load more" while
+// first as given, the service's wording kept ("[amount hidden]"), the actor named from the row or not at all, Previous and Next while
 // the trail goes on, and every trail's key in a refresh scope.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -38,7 +38,8 @@ const render = (el: ReactNode) =>
     </QueryClientProvider>,
   );
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/\s+/g, ' ');
-const pages = (items: unknown[], nextCursor: string | null = null) => ({ pages: [{ items, pagination: { totalItems: items.length, limit: 20 }, nextCursor }], pageParams: [undefined] });
+/** One page of a trail as the panel's read leaves it in the cache, under the trail's key with its cursor and size. */
+const put = (trail: string, id: string, rows: unknown[], nextCursor: string | null = null) => qc.setQueryData([LIVE, 'CTL', trail, id, '', 20], { rows, total: rows.length, capped: false, nextCursor });
 
 const BILL_ROWS = [
   { id: 'h2', action: 'BILL_POSTED', detail: 'Posted for [amount hidden]', actorId: 'u1', actorName: 'A buyer', at: '2026-12-10T05:00:00.000Z' },
@@ -69,7 +70,7 @@ describe('who sees a trail', () => {
 describe('a trail, open', () => {
   it('lists the rows as given, newest first, the wording kept and the actor named', () => {
     holding('purchase:bill_match_3way');
-    qc.setQueryData([LIVE, 'CTL', 'bill-history', 'b1'], pages(BILL_ROWS));
+    put('bill-history', 'b1', BILL_ROWS);
     const t = text(render(<HistoryPanel of={{ kind: 'bill', id: 'b1' }} defaultOpen />));
     expect(t).toContain('Posted for [amount hidden]');
     expect(t).toContain('by A buyer');
@@ -77,17 +78,18 @@ describe('a trail, open', () => {
     expect(t.indexOf('Bill posted')).toBeLessThan(t.indexOf('Bill entered'));
   });
 
-  it('offers Load more while the trail goes on', () => {
+  it('turns to the next page while the trail goes on, never a list that grows', () => {
     holding('customer:ledger_view');
-    qc.setQueryData([LIVE, 'CTL', 'customer-history', 'c1'], pages([{ id: 'x', action: 'CUSTOMER_UPDATED', detail: 'Credit limit changed', reason: 'New terms', at: '2026-12-10T05:00:00.000Z' }], 'next'));
+    put('customer-history', 'c1', [{ id: 'x', action: 'CUSTOMER_UPDATED', detail: 'Credit limit changed', reason: 'New terms', at: '2026-12-10T05:00:00.000Z' }], 'next');
     const t = text(render(<HistoryPanel of={{ kind: 'customer', id: 'c1' }} defaultOpen />));
     expect(t).toContain('Credit limit changed · Reason: New terms');
-    expect(t).toContain('Load more');
+    expect(t).toContain('Next');
+    expect(t).not.toContain('Load more');
   });
 
   it('a compliance row with no name shows the action and the time alone (no staff list permission)', () => {
     holding('compliance:einvoice_view');
-    qc.setQueryData([LIVE, 'CTL', 'einvoice-history', 'e1'], pages([{ id: 'y', action: 'EINVOICE_CANCELLED', actorId: 'u9', details: { docNo: 'INV/1', reasonCode: '2' }, at: '2026-12-10T05:00:00.000Z' }]));
+    put('einvoice-history', 'e1', [{ id: 'y', action: 'EINVOICE_CANCELLED', actorId: 'u9', details: { docNo: 'INV/1', reasonCode: '2' }, at: '2026-12-10T05:00:00.000Z' }]);
     const t = text(render(<HistoryPanel of={{ kind: 'einvoice', id: 'e1' }} defaultOpen />));
     expect(t).toContain('e-Invoice cancelled');
     expect(t).toContain('Document: INV/1 · Reason code: 2');
@@ -96,7 +98,7 @@ describe('a trail, open', () => {
 
   it('says so when nothing is recorded yet', () => {
     holding('trip:read');
-    qc.setQueryData([LIVE, 'CTL', 'trip-history', 't1'], pages([]));
+    put('trip-history', 't1', []);
     expect(text(render(<HistoryPanel of={{ kind: 'trip', id: 't1' }} defaultOpen />))).toContain('Nothing recorded yet.');
   });
 });

@@ -143,7 +143,6 @@ describe('errors in words', () => {
 
   it("a service that cannot be read says so, naming it, and leaves the others alone", () => {
     expect(listProblem('Tally sync', err(0, 'NETWORK'))).toContain('Tally sync cannot be reached just now');
-    expect(listProblem('Tally sync', err(404, 'Not Found', 'Cannot GET /tally/failed-events'))).toContain('older than this screen');
     expect(listProblem('Tally sync', err(403, 'Forbidden', 'No access'))).toBe("Tally sync's parked messages could not be read. No access");
   });
 });

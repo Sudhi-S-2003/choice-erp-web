@@ -16,10 +16,8 @@
 import { z } from 'zod';
 import { download, request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { CursorMetaSchema } from './paging';
 
-/** A page of a list read by cursor (0.2.0 step 2a-2): page 1 counts (`totalItems`, capped at 1,000), a page read by cursor does not (null). */
-const CursorPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null(), totalCapped: z.boolean().optional() })]);
 
 const n = z.number();
 const nn = z.number().nullable();
@@ -119,7 +117,7 @@ const DashboardSchema = z.object({
   /**
    * 0.1.0 (A8) "Push these": unexpired batches with free stock within the near-expiry window, soonest first, capped, with how
    * many there are in all. `value` and each row's `costRate`/`value` only for pricing:cost_view (dashboard.service.ts
-   * pushTheseCard). Optional so a dashboard from before 0.1.0 still reads.
+   * pushTheseCard).
    */
   pushThese: z
     .object({
@@ -321,7 +319,7 @@ const ReportPageSchema = z.object({
   columns: z.array(ColumnSchema),
   /** One page of rows; numeric cells are numbers or null; helper ids ride along (orderId, customerId …). */
   items: z.array(z.record(z.string(), z.unknown())),
-  pagination: CursorPaginationSchema,
+  pagination: CursorMetaSchema,
   nextCursor: z.string().nullish(),
   /** Over every row, not the page. The service sends these five on page 1 alone (null on a page read by cursor); the screen keeps page 1's. */
   totals: z.record(z.string(), z.number().nullable()).nullable(),
@@ -409,7 +407,7 @@ export type ApiActivityRow = z.infer<typeof ActivityRowSchema>;
 
 const ActivityPageSchema = z.object({
   items: z.array(ActivityRowSchema),
-  pagination: CursorPaginationSchema,
+  pagination: CursorMetaSchema,
   nextCursor: text,
   /** Page 1 only (kept on the later ones): the book's entries (and the bookless ones), unfiltered, counted up to 1,000. */
   total: z.number().nullish(),

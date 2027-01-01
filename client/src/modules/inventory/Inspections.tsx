@@ -1,87 +1,90 @@
 // E: receiving inspection on the godown phone — the queue of receiving notes waiting for inspection.
-// Everyone sees the queue; only the person a note is assigned to can inspect it. Below it, sent POs due
-// today or overdue, so the godown knows what is coming before it arrives.
-// 0.2.0 step 2a-2: two server lists by cursor, oldest arrival first: this person's notes (`assignedTo`, the server narrows)
-// and the whole queue (theirs marked); each keeps its cursor and size in the address (?mine.cursor=, ?queue.cursor=). The
-// expected deliveries are filtered and ordered on the server too; a card's pending lines are read when it is opened, and so are a
-// note's lines (0.2.0 step 5-20a Q15: the queue's rows are headers).
+// Three lists, one at a time and each by cursor (0.5.0): this person's notes (`assignedTo`, the server narrows), the whole queue, and
+// the sent purchase orders due today or overdue in the open godown, so it knows what is coming. Everyone sees the queue; only the
+// person a note is assigned to can inspect it. A card's lines are read when it is opened (the lists' rows are headers).
 import { ChevronDown, ChevronRight, PackageSearch, Truck } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Pagination } from '../../components/Pagination';
-import { Badge, HeroStat, EmptyState, cx } from '../../components/ui';
+import { PageLoadingIndicator } from '../../components/LoadingStates';
+import { Badge, EmptyState, cx } from '../../components/ui';
 import { useActor } from '../../hooks/useActor';
-import { usePurchaseOrder, useReceivingNote } from '../../hooks/useApi';
+import { useMyInspectionsCount, usePurchaseOrder, useReceivingNote } from '../../hooks/useApi';
 import { useExpectedDeliveries, useInspectionQueuePage } from '../../hooks/usePagedLists';
-import { useServerList } from '../../hooks/useServerList';
-import { countOf, formatQty } from '../../lib/format';
+import { oneOf } from '../../hooks/useListFilters';
+import { useOpenGodown } from '../../hooks/useOpenGodown';
+import { useLeaveEmptyPage, useServerList } from '../../hooks/useServerList';
+import { countOf, formatQty, shortName } from '../../lib/format';
 import { businessToday, daysBetween, formatBusinessDate, formatInstant } from '../../lib/time';
-import { shortGodown } from '../../lib/godown';
-import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 import type { GrnList } from '../../domain/answers';
 import type { PoRowView } from '../../domain/purchase';
+import { CARDS, Facts, GodownPage, ListTabs, PageBar } from './GodownPage';
 import { PhoneCardsSkeleton, PhoneReadProblem, readProblem } from './PhoneSkeletons';
 
 const NO_NOTES: GrnList = [];
+const SHOW = ['mine', 'all', 'coming'] as const;
+type Show = (typeof SHOW)[number];
+const HELP: Record<Show, string> = {
+  mine: 'Deliveries given to you to check, the oldest first.',
+  all: 'Every delivery waiting here. Only the person named on a card can check it.',
+  coming: 'Purchase orders due today or late for this godown.',
+};
 /** The queue's one order (the route serves createdAt with `assignedTo`): the oldest arrival first. */
 const QUEUE_SORTS = ['createdAt'] as const;
 const PHONE_SIZES = [10, 25, 50] as const;
 
 export default function Inspections() {
   const actor = useActor();
-  const mineList = useServerList({ filters: {}, sorts: QUEUE_SORTS, sort: { by: 'createdAt', order: 'asc' }, prefix: 'mine', pageSizes: PHONE_SIZES, defaultSize: 10 });
-  const queueList = useServerList({ filters: {}, sorts: QUEUE_SORTS, sort: { by: 'createdAt', order: 'asc' }, prefix: 'queue', pageSizes: PHONE_SIZES, defaultSize: 10 });
-  const mineQ = useInspectionQueuePage({ ...mineList.query, assignedTo: actor.id, enabled: !!actor.id });
-  const queueQ = useInspectionQueuePage(queueList.query);
-  const mine = mineQ.data?.rows ?? NO_NOTES;
-  const queue = queueQ.data?.rows ?? NO_NOTES;
-  const problem = readProblem(queueQ);
-  const mineCount = mineList.count(mineQ.data).total;
+  const forMe = useMyInspectionsCount(actor.id).data;
+  const f = useServerList({ filters: { show: oneOf(SHOW) }, sorts: QUEUE_SORTS, sort: { by: 'createdAt', order: 'asc' }, pageSizes: PHONE_SIZES, defaultSize: 10 });
+  // Nothing of their own: the page opens on the whole queue
+  const show: Show = f.values.show || (forMe === 0 ? 'all' : 'mine');
   return (
-    <>
-      <MobileHeader subtitle="Godown · receiving" title="Inspect deliveries" right={<HeroStat label="for you" value={mineCount ?? '–'} />} />
-      <MobileSheet wide>
-        {problem === 'loading' ? (
-          <PhoneCardsSkeleton cards={3} label="Loading deliveries to inspect…" />
-        ) : problem === 'offline' || problem === 'failed' ? (
-          <PhoneReadProblem problem={problem} query={queueQ} what="the deliveries to inspect" />
-        ) : queue.length === 0 && !queueList.cursor ? (
-          <EmptyState icon={<PackageSearch className="h-7 w-7" />} title="Nothing to inspect" hint="Deliveries appear here when purchase records goods arriving against a PO." />
-        ) : (
-          <>
-            {(mine.length > 0 || !!mineList.cursor) && (
-              <section aria-label="Yours to inspect" className="mb-5">
-                <h2 className="mb-2 px-1 text-sm font-semibold text-slate-700">Yours to inspect</h2>
-                <NoteCards notes={mine} me={actor.id} />
-                {/* The page keys turn the whole queue below; this list turns by its own buttons */}
-                <Pagination {...mineList.bar(mineQ.data, mineQ.isFetching)} noun="notes" keyboard={false} className="mt-2" />
-              </section>
-            )}
-            <section aria-label="The whole queue">
-              <h2 className="mb-2 px-1 text-sm font-semibold text-slate-700">The whole queue</h2>
-              <NoteCards notes={queue} me={actor.id} />
-              <Pagination {...queueList.bar(queueQ.data, queueQ.isFetching)} noun="notes" className="mt-2" />
-            </section>
-          </>
-        )}
-        <ExpectedDeliveries />
-      </MobileSheet>
-    </>
+    <GodownPage title="Inspect deliveries">
+      <ListTabs<Show>
+        label="Deliveries shown"
+        value={show}
+        onChange={(v) => f.set('show', v)}
+        tabs={[
+          { value: 'mine', label: 'For you', count: forMe ? forMe.toLocaleString('en-IN') : null },
+          { value: 'all', label: 'Everyone' },
+          { value: 'coming', label: 'On the way' },
+        ]}
+        help={HELP[show]}
+      />
+      {show === 'coming' ? <ExpectedDeliveries list={f} /> : <Notes list={f} mine={show === 'mine'} />}
+    </GodownPage>
   );
 }
 
-/**
- * One page of notes as cards: this person's marked "Yours to inspect", anyone else's dimmed with who has it. A card's lines are
- * read from the note itself when "Show what arrived" is opened (GET /purchase/receiving/:id, 0.2.0 step 5-20a Q15): the queue's
- * rows are headers, never their lines.
- */
-function NoteCards({ notes, me }: { notes: GrnList; me: string }) {
+type List = ReturnType<typeof useServerList<{ show: ReturnType<typeof oneOf<(typeof SHOW)[number]>> }, 'createdAt'>>;
+
+/** The notes waiting for inspection, the oldest arrival first: this person's, or everyone's. */
+function Notes({ list, mine }: { list: List; mine: boolean }) {
+  const actor = useActor();
+  const notesQ = useInspectionQueuePage({ ...list.query, assignedTo: mine ? actor.id : undefined, enabled: !mine || !!actor.id });
+  const notes = notesQ.data?.rows ?? NO_NOTES;
+  useLeaveEmptyPage(!!notesQ.data && !notesQ.isPlaceholderData && notes.length === 0, list.page, list.back);
+  const problem = readProblem(notesQ);
+  if (problem === 'loading') return <PhoneCardsSkeleton cards={3} label="Loading deliveries to inspect…" />;
+  if (problem === 'offline' || problem === 'failed') return <PhoneReadProblem problem={problem} query={notesQ} what="the deliveries to inspect" />;
+  if (notes.length === 0)
+    return (
+      <EmptyState
+        icon={<PackageSearch className="h-7 w-7" />}
+        title={mine ? 'Nothing for you to inspect' : 'Nothing to inspect'}
+        hint={mine ? 'A delivery shows here when purchase gives it to you. "Everyone" has the whole queue.' : 'Deliveries show here when purchase records goods arriving.'}
+      />
+    );
   return (
-    <ul className="space-y-3">
-      {notes.map((g) => (
-        <NoteCard key={g.id} note={g} isMine={g.assignedTo === me} />
-      ))}
-    </ul>
+    <div className="relative">
+      <PageLoadingIndicator active={notesQ.isFetching && !notesQ.isLoading} />
+      <ul className={CARDS}>
+        {notes.map((g) => (
+          <NoteCard key={g.id} note={g} isMine={g.assignedTo === actor.id} />
+        ))}
+      </ul>
+      <PageBar {...list.bar(notesQ.data, notesQ.isFetching)} pageSizeOptions={PHONE_SIZES} noun="deliveries" />
+    </div>
   );
 }
 
@@ -89,17 +92,15 @@ function NoteCard({ note: g, isMine }: { note: GrnList[number]; isMine: boolean 
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   return (
-    <li className={cx('card tint-trip p-4', !isMine && '[&>*]:opacity-70')}>
+    <li className={cx('card px-4 pb-1 pt-4', isMine && 'tint-trip')}>
       <button type="button" onClick={() => navigate(`/inventory/receiving/${g.id}`)} className="flex min-h-[64px] w-full items-center gap-3 text-left transition active:scale-[0.99]">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono text-sm font-bold">{g.grnNo}</span>
-            {isMine ? <Badge tone="amber">Yours to inspect</Badge> : <Badge>Assigned to {g.assignee?.fullName.split(' (')[0]}</Badge>}
+            {isMine ? <Badge tone="amber">For you</Badge> : <Badge>{g.assignee ? `With ${shortName(g.assignee.fullName)}` : 'With someone else'}</Badge>}
           </div>
           <div className="mt-0.5 break-words font-semibold leading-snug text-slate-900">{g.supplier.name}</div>
-          <div className="text-xs text-slate-600">
-            {g.supplierDocNo} · {g.po.poNo} · {shortGodown(g.godown.name)} · arrived {formatInstant(g.createdAt)}
-          </div>
+          <Facts className="mt-0.5" of={[g.supplierDocNo && `Bill ${g.supplierDocNo}`, g.po.poNo, `Arrived ${formatInstant(g.createdAt)}`]} />
         </div>
         <ChevronRight className="h-5 w-5 shrink-0 text-slate-600" />
       </button>
@@ -131,28 +132,27 @@ function ArrivedLines({ grnId }: { grnId: string }) {
   );
 }
 
-const EXPECTED_SHOWN = 20;
-
-/** Sent / partly received POs due today or overdue (the server filters and orders them, soonest first); a card's pending lines on a tap. */
-function ExpectedDeliveries() {
+/** Sent or partly received orders for the open godown, due today or overdue, the soonest first. */
+function ExpectedDeliveries({ list }: { list: List }) {
   const today = businessToday();
-  const { data } = useExpectedDeliveries(today, EXPECTED_SHOWN);
-  const due = data?.rows ?? [];
-  if (due.length === 0) return null;
-  const total = data?.total ?? due.length;
+  const { open } = useOpenGodown();
+  const dueQ = useExpectedDeliveries({ cursor: list.query.cursor, limit: list.query.limit, today, godownId: open });
+  const due = dueQ.data?.rows ?? [];
+  useLeaveEmptyPage(!!dueQ.data && !dueQ.isPlaceholderData && due.length === 0, list.page, list.back);
+  const problem = readProblem(dueQ);
+  if (problem === 'loading') return <PhoneCardsSkeleton cards={3} label="Loading what is on the way…" />;
+  if (problem === 'offline' || problem === 'failed') return <PhoneReadProblem problem={problem} query={dueQ} what="what is on the way" />;
+  if (due.length === 0) return <EmptyState icon={<Truck className="h-7 w-7" />} title="Nothing due today" hint="A purchase order sent to a supplier shows here on the day it should arrive." />;
   return (
-    <section className="mt-5">
-      <h2 className="mb-2 flex flex-wrap items-center gap-2 px-1 text-sm font-semibold text-slate-700">
-        <Truck className="h-4 w-4" /> Expected deliveries · {total.toLocaleString('en-IN')}
-        {data?.capped ? '+' : ''}
-        {total > due.length && <span className="text-xs font-normal text-slate-600">(the {due.length} expected soonest shown)</span>}
-      </h2>
-      <ul className="space-y-3">
+    <div className="relative">
+      <PageLoadingIndicator active={dueQ.isFetching && !dueQ.isLoading} />
+      <ul className={CARDS}>
         {due.map((p) => (
           <ExpectedCard key={p.id} po={p} today={today} />
         ))}
       </ul>
-    </section>
+      <PageBar {...list.bar(dueQ.data, dueQ.isFetching)} pageSizeOptions={PHONE_SIZES} noun="orders" />
+    </div>
   );
 }
 
@@ -160,21 +160,19 @@ function ExpectedCard({ po: p, today }: { po: PoRowView; today: string }) {
   const [open, setOpen] = useState(false);
   const late = daysBetween(p.expectedDate, today);
   return (
-    <li className="card p-4">
+    <li className="card px-4 pb-1 pt-4">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-mono text-sm font-bold">{p.poNo}</span>
         {late > 0 ? <Badge tone="rose">{countOf(late, 'day')} late</Badge> : <Badge tone="blue">Due today</Badge>}
         {p.status === 'PARTLY_RECEIVED' && <Badge>Partly received</Badge>}
       </div>
       <div className="mt-0.5 font-semibold text-slate-900">{p.supplier.name}</div>
-      <div className="text-xs text-slate-600">
-        into {shortGodown(p.godown.name)} · expected {formatBusinessDate(p.expectedDate)}
-      </div>
+      <Facts className="mt-0.5" of={[`Expected ${formatBusinessDate(p.expectedDate)}`]} />
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="mt-2 inline-flex min-h-[44px] items-center gap-1 text-sm font-medium text-brand-700"
+        className="mt-1 inline-flex min-h-[48px] items-center gap-1 text-sm font-medium text-brand-700"
       >
         <ChevronDown className={cx('h-4 w-4 transition-transform', open && 'rotate-180')} aria-hidden="true" />
         {open ? 'Hide' : 'Show'} what is pending · {countOf(p.lineCount, 'line')}

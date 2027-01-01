@@ -11,7 +11,7 @@
 import { PauseCircle, RotateCcw, ServerCrash, XCircle } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { DISMISS_REASON_MAX, type ApiParkedMessage } from '../../api/parkedMessages';
-import { isApiError, isMissingRoute } from '../../api/errors';
+import { isApiError } from '../../api/errors';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { ROUTES } from '../../auth/routes.generated';
 import { Dialog } from '../../components/Dialog';
@@ -36,7 +36,7 @@ import {
 } from '../../domain/parkedMessages';
 import { useActor } from '../../hooks/useActor';
 import { useAction } from '../../hooks/useApi';
-import { keysetBar, useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { oneOf, text, useListFilters } from '../../hooks/useListFilters';
 import { parkedRoutes, useParkedActions, useParkedMessage, useParkedPage, type ParkedTarget } from '../../hooks/useParkedMessages';
 import { countOf } from '../../lib/format';
@@ -55,7 +55,6 @@ export function statusChips(value: string, onChange: (v: string) => void): ChipF
 /** Why a service's list could not be read, in plain words (the other services are not affected). */
 export function listProblem(label: string, e: Error): string {
   if (isApiError(e) && e.isUnreachable) return `${label} cannot be reached just now, so its parked messages cannot be shown. The other services are not affected. Try again in a minute.`;
-  if (isMissingRoute(e)) return `${label} on this server is older than this screen and has no parked messages list yet.`;
   if (isApiError(e) && e.code === 'INVALID_CURSOR') return 'That page is no longer there. Go back to the first page.';
   return `${label}'s parked messages could not be read. ${e.message}`;
 }
@@ -67,7 +66,6 @@ export function parkedRefusal(e: Error): string | null {
   if (e.code === 'NO_HANDLER') return "The copy of the service that took this call does not read this message's topic, so it could not replay it. Try again in a minute; if it keeps saying so, the service needs a look.";
   if (e.code === 'REPLAY_FAILED') return `${e.message}. It stays parked, with the new error and one more try counted.`;
   if (e.code === 'REASON_REQUIRED') return 'Say why the message is dismissed, in 3 letters or more.';
-  if (isMissingRoute(e)) return 'This service on the server is older than this screen and cannot do that yet.';
   if (e.status === 404) return 'That message is no longer there. The list has been read again.';
   if (e.isUnreachable) return 'The service cannot be reached just now. Nothing was changed; try again in a minute.';
   return null;
@@ -93,7 +91,6 @@ export default function ParkedMessages() {
   useLearnNext(pages, current, !page.isPlaceholderData);
   const rows = current?.items ?? [];
   const refreshing = page.isFetching && !!current;
-  const bar = keysetBar(pages.page, pages.pageSize, rows.length, current?.nextCursor);
   const filtered = !!(f.values.status || topic);
 
   const [open, setOpen] = useState<{ service: ParkedService; row: ApiParkedMessage } | null>(null);
@@ -147,7 +144,7 @@ export default function ParkedMessages() {
             <div className="relative space-y-2">
               <PageLoadingIndicator active={refreshing} />
               <ParkedRows rows={rows} onOpen={(row) => setOpen({ service, row })} />
-              <Pagination page={pages.page} pageSize={pages.pageSize} total={bar.total} more={bar.more} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="messages" loading={refreshing} keyboard={!open} />
+              <Pagination {...pages.bar({ rows, nextCursor: current.nextCursor }, refreshing)} noun="messages" keyboard={!open} />
             </div>
           )}
         </ResultsRegion>

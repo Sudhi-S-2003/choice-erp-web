@@ -2,7 +2,7 @@
 // Upload a photo or PDF (or use the camera on a phone). document-scan-service reads it by itself within seconds and the
 // review screen waits for the reading; nothing else is saved until someone confirms the review.
 import { AlertTriangle, Camera, ChevronRight, FileImage, FileScan, FileText, Loader2, Upload } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { ScanRowView, ScanState } from '../../api/scanViews';
 import { Badge, Button, EmptyState, PageHeader, PageLoadingIndicator, Pagination, ResultsRegion, SkeletonTable, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type Tone } from '../../components/ui';
@@ -205,7 +205,8 @@ const createdLink = (r: ScanRowView) => (r.created ? (r.created.kind === 'ORDER'
 const createdLabel = (r: ScanRowView) => r.created?.no ?? (r.created?.kind === 'ORDER' ? 'Draft order' : 'Supplier bill');
 const fromLine = (r: ScanRowView) => [r.lines != null && `${countOf(r.lines, 'line')}`, r.docNo].filter(Boolean).join(' · ');
 
-function ScanRows({ rows, base }: { rows: ScanRowView[]; base: string }) {
+/** Kept as it is while the list is asked again every few seconds (a scan being read) and nothing in it changed. */
+const ScanRows = memo(function ScanRows({ rows, base }: { rows: ScanRowView[]; base: string }) {
   const navigate = useNavigate();
   // The boxes the rows sit in: no height of their own, so the page scrolls and the rows in view follow the window
   const cardBox = useRef<HTMLDivElement>(null);
@@ -245,7 +246,7 @@ function ScanRows({ rows, base }: { rows: ScanRowView[]; base: string }) {
           filter brings (Scan and From share the rest) */}
       <TableScroll label="Scanned documents" stickyFirst className="card hidden md:block" scrollRef={tableBox}>
         <Table className="min-w-[1000px]">
-          <THead tint="order">
+          <THead>
             <TH>Scan</TH>
             <TH>From</TH>
             <TH width="10.5rem">Status</TH>
@@ -295,7 +296,7 @@ function ScanRows({ rows, base }: { rows: ScanRowView[]; base: string }) {
                       <div className="break-words">{r.confirmedBy ?? r.discardedBy ?? '—'}</div>
                       {r.confirmedAt && <div className="whitespace-nowrap text-slate-500">{formatInstant(r.confirmedAt)}</div>}
                     </TD>
-                    <TD className="text-slate-600">
+                    <TD data-arrow className="text-slate-600">
                       <ChevronRight className="h-4 w-4" aria-hidden="true" />
                     </TD>
                   </TR>
@@ -307,4 +308,4 @@ function ScanRows({ rows, base }: { rows: ScanRowView[]; base: string }) {
       </TableScroll>
     </>
   );
-}
+});

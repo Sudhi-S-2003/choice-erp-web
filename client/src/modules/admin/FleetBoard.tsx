@@ -207,7 +207,7 @@ function LocationHistory({ vehicleId, vehicles, onSelect }: { vehicleId: string 
         ) : (
           <TableScroll label="Fleet" className="card" floatingHeader>
             <Table className="min-w-[54rem]">
-              <THead tint="trip">
+              <THead>
                 <TH width="8.5rem">Date</TH>
                 <TH width="8rem">Journey</TH>
                 <TH width="9rem">Person</TH>

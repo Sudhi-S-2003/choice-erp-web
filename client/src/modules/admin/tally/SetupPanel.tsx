@@ -204,7 +204,7 @@ function Step({ n, title, done, skipped, current, children }: { n: number; title
 function AppStep({ s, chosen, onChoose }: { s: ApiTallySetup; chosen: string | null; onChoose: (id: string | null) => void }) {
   const { can } = useActor();
   const mayApps = can(DESK_ACCESS.externalApps);
-  const apps = useExternalAppPage({ page: 1, limit: 100 }, mayApps && !s.connection);
+  const apps = useExternalAppPage({ limit: 100 }, mayApps && !s.connection);
   const [making, setMaking] = useState(false);
   const [typed, setTyped] = useState('');
   const id = useId();
@@ -413,7 +413,7 @@ export function PairDialog({ onClose, clientId }: { onClose: () => void; clientI
   const { can } = useActor();
   const book = useSession((s) => s.activeCompany);
   const mayApps = can(DESK_ACCESS.externalApps);
-  const apps = useExternalAppPage({ page: 1, limit: 100 }, mayApps);
+  const apps = useExternalAppPage({ limit: 100 }, mayApps);
   const tally = useTallyActions();
   const auto = pairDefaults(clientId, apps.data?.rows, book);
   const [pickedMode, setMode] = useState<'SIMULATED' | 'REAL' | null>(null);

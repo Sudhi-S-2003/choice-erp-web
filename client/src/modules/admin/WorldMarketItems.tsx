@@ -235,7 +235,6 @@ export default function WorldMarketItems() {
           <Pagination
             {...list.bar(data, isFetching)}
             noun="links"
-            className="mt-3"
           />
         )}
       </ResultsRegion>

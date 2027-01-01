@@ -1,7 +1,7 @@
 // Inline SVG charts for the management dashboard (no chart library). Marks follow the dataviz
 // specs: bars ≤ 24px with a 4px rounded data end, 2px surface gaps between stacked segments,
 // hairline grid, values in text tokens, and a hover tooltip on every bar.
-import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { cx } from '../../components/ui';
 import { formatINR, formatINRCompact } from '../../lib/format';
 
@@ -18,9 +18,10 @@ function niceMax(v: number) {
   return ([1, 2, 2.5, 5, 10].map((m) => m * p).find((m) => m >= v) ?? 10 * p);
 }
 
-const W = 640;
 const H = 220;
 const PAD = { l: 52, r: 8, t: 8, b: 26 };
+/** The room a day's label takes ("13 Dec"): with narrower days, only every second, third… day is named, the last always. */
+const LABEL_ROOM = 44;
 
 /** Stacked columns over days (one stack per day, one segment per series). */
 export function StackedColumns({
@@ -31,9 +32,21 @@ export function StackedColumns({
 }: {
   data: { key: string; values: Record<string, number>; total: number; tooltip: ReactNode }[];
   series: Series[];
-  xLabel: (key: string, i: number) => string;
+  xLabel: (key: string) => string;
   onSelect?: (key: string) => void;
 }) {
+  // Drawn at the width it has, never scaled: its words stay readable on a phone
+  const box = useRef<HTMLDivElement>(null);
+  const [W, setW] = useState(640);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const fit = () => el.clientWidth > 0 && setW(el.clientWidth);
+    fit();
+    const watch = new ResizeObserver(fit);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
   const [hover, setHover] = useState<number | null>(null);
   // Touch has no hover: the first tap on a day shows its figures, a second tap opens it
   const lastPointer = useRef<string>('mouse');
@@ -57,14 +70,15 @@ export function StackedColumns({
   };
   const plotW = W - PAD.l - PAD.r;
   const plotH = H - PAD.t - PAD.b;
-  const slot = plotW / data.length;
+  const slot = plotW / Math.max(1, data.length);
+  const nth = Math.ceil(LABEL_ROOM / slot);
   const bar = Math.min(24, slot * 0.6);
   const y = (v: number) => PAD.t + plotH - (v / max) * plotH;
   // No sale on any day: the base line alone, never a scale of parts of a rupee
   const ticks = most > 0 ? [0, 0.25, 0.5, 0.75, 1].map((f) => f * max) : [0];
 
   return (
-    <div className="relative">
+    <div ref={box} className="relative">
       <svg
         viewBox={`0 0 ${W} ${H}`}
         className="h-auto w-full rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
@@ -102,7 +116,7 @@ export function StackedColumns({
                 return <path key={s.key} d={path} fill={s.color} opacity={hover == null || hover === i ? 1 : 0.45} />;
               })}
               <text x={x + bar / 2} y={H - 8} textAnchor="middle" className={cx('text-[11px]', hover === i ? 'fill-slate-900 font-semibold' : 'fill-slate-400')}>
-                {xLabel(d.key, i)}
+                {(data.length - 1 - i) % nth === 0 ? xLabel(d.key) : ''}
               </text>
               {/* Hit target: the whole day slot, taller than the mark. */}
               <rect

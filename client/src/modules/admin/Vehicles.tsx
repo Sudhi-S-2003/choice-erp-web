@@ -14,7 +14,7 @@ import { Pagination } from '../../components/Pagination';
 import { DESK_ACCESS } from '../../auth/deskAccess';
 import { useActor } from '../../hooks/useActor';
 import { useAction, useYards } from '../../hooks/useApi';
-import { usePageState } from '../../hooks/usePager';
+import { useKeysetPages, useLearnNext } from '../../hooks/useKeysetPages';
 import { useExpiringPapers, useVehicleActions, useVehiclePage } from '../../hooks/useVehicles';
 import { keyHint } from '../../keyboard/keys';
 import { useKeys } from '../../keyboard/useKeys';
@@ -69,8 +69,9 @@ export default function Vehicles() {
   const q = f.values.q;
   const tableWrap = useRef<HTMLDivElement>(null);
   const search = q.trim();
-  const pages = usePageState(`${show}|${search}`);
-  const paged = useVehiclePage({ page: pages.page, limit: pages.pageSize, search, ...SHOW[show] });
+  const pages = useKeysetPages(`${show}|${search}`);
+  const paged = useVehiclePage({ cursor: pages.cursor, limit: pages.pageSize, search, ...SHOW[show] });
+  useLearnNext(pages, paged.data, !paged.isPlaceholderData);
   const [adding, setAdding] = useState(false);
   // Ctrl+F to the search is the filter bar's own
   useKeys('Vehicles', [
@@ -102,13 +103,13 @@ export default function Vehicles() {
     [],
   );
 
-  const total = paged.data?.total ?? 0;
+  const { total, capped } = pages.count(paged.data);
   return (
     <div className="space-y-5">
       <PageHeader
         eyebrow="Supervisor"
         title="Vehicles"
-        subtitle={paged.data ? `${countOf(total, 'vehicle', 'vehicles', paged.data?.capped)}, ${SHOW[show].label.toLowerCase()}${search ? ', matching the search' : ''}` : 'Every vehicle of the fleet, the workshop and their papers.'}
+        subtitle={total !== null ? `${countOf(total, 'vehicle', 'vehicles', capped)}, ${SHOW[show].label.toLowerCase()}${search ? ', matching the search' : ''}` : 'Every vehicle of the fleet, the workshop and their papers.'}
         actions={
           canManage && (
             <Button onClick={() => setAdding(true)} offline="ok">
@@ -140,7 +141,7 @@ export default function Vehicles() {
             onChange: (v) => f.set('show', v === 'IN_SERVICE' ? '' : (v as (typeof SHOWN)[number])),
             options: (Object.keys(SHOW) as Show[]).filter((k) => k !== 'ALL').map((k) => ({ value: k, label: SHOW[k].label })),
           }}
-          count={paged.data ? { total, capped: paged.data.capped, noun: ['vehicle', 'vehicles'] } : undefined}
+          count={paged.data ? { total, capped, noun: ['vehicle', 'vehicles'] } : undefined}
           onClear={f.clear}
           keysName="Vehicles"
         />
@@ -182,7 +183,7 @@ export default function Vehicles() {
             }
           />
         </div>
-        <Pagination page={pages.page} pageSize={pages.pageSize} total={total} more={paged.data?.capped} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="vehicles" loading={paged.isFetching} />
+        <Pagination {...pages.bar(paged.data, paged.isFetching)} noun="vehicles" />
       </ResultsRegion>
       {adding && <VehicleForm onClose={() => setAdding(false)} onSaved={(v) => navigate(`/admin/vehicles/${v.id}`)} />}
     </div>
@@ -191,12 +192,13 @@ export default function Vehicles() {
 
 /** The papers of vehicles in service that run out within the month, or already have. */
 function ExpiringPapers() {
-  const { data } = useExpiringPapers(1, 5, DUE_DAYS);
-  if (!data || data.total === 0) return null;
+  const { data } = useExpiringPapers(5, DUE_DAYS);
+  if (!data?.rows.length) return null;
+  const total = data.total ?? data.rows.length;
   return (
     <section className="card tint-alert p-4" aria-label="Papers running out">
       <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-900">
-        <AlertTriangle className="h-4 w-4 text-rose-600" aria-hidden /> {countOf(data.total, 'paper', 'papers', data.capped)} run out within {DUE_DAYS} days or already have
+        <AlertTriangle className="h-4 w-4 text-rose-600" aria-hidden /> {countOf(total, 'paper', 'papers', data.capped)} run out within {DUE_DAYS} days or already have
       </h2>
       <ul className="space-y-1 text-sm">
         {data.rows.map((p) => (
@@ -210,7 +212,7 @@ function ExpiringPapers() {
           </li>
         ))}
       </ul>
-      {data.total > data.rows.length && <p className="mt-2 text-xs text-slate-600">{`${countText(data.total - data.rows.length, data.capped)} more show on each vehicle's row below.`}</p>}
+      {total > data.rows.length && <p className="mt-2 text-xs text-slate-600">{`${countText(total - data.rows.length, data.capped)} more show on each vehicle's row below.`}</p>}
     </section>
   );
 }

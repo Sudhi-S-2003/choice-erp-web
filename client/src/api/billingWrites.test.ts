@@ -85,42 +85,34 @@ describe("the supervisor's trip overrides", () => {
     answer({
       items: [{ tripId: 't58', tripNumber: 'TRIP-2026-0058', companyId: 'CTL', status: 'LOADING', vehicleId: 'veh-tata-ace', vehicleReg: 'KL-01-BR-7567', driverId: 'usr-rajesh', routeName: 'Route A', collectorId: 'usr-manoj', stopCount: 5, loadCheckedAt: null, releasedAt: null, startedAt: null, closedAt: null, createdAt: '2026-11-12T12:21:34.233Z', onRoad: false, goesThroughGate: true }],
       pagination: page(1, false),
+      nextCursor: null,
       addable: [staging, { ...staging, orderId: 'o10', assignedTrip: { id: 't58', tripNumber: 'TRIP-2026-0058' } }],
-      addableTotal: 2,
+      addablePagination: { totalItems: 2, limit: 25 },
+      addableNextCursor: null,
     });
-    // An answer without the the 19 Nov 2026 update fields (an older service): no names, no addable paging
-    const view = toOverrideOptions(await getOverrideOptions({ page: 1, limit: 25, addablePage: 1, addableLimit: 25 }));
+    const view = toOverrideOptions(await getOverrideOptions({ limit: 25, addableLimit: 25 }));
     expect(urlOf().pathname).toBe('/api/dispatch/override-options');
-    expect(view.targets).toEqual([{ id: 't58', tripNumber: 'TRIP-2026-0058', status: 'LOADING', vehicleReg: 'KL-01-BR-7567', driverId: 'usr-rajesh', routeName: 'Route A', stopCount: 5, goesThroughGate: true, driverName: null, collectorName: null }]);
-    expect(view.targetsTotal).toBe(2);
-    expect(view.addablePaged).toBe(false);
-    expect(view.addableTotal).toBe(2);
-    expect(view.addable.map((o) => o.id)).toEqual(['o9']);
-    expect(view.addable[0]).toMatchObject({ orderNo: 'ORD-2026-0098', status: 'VERIFIED', grandTotal: 171 });
+    expect(view.targets.rows).toEqual([{ id: 't58', tripNumber: 'TRIP-2026-0058', status: 'LOADING', vehicleReg: 'KL-01-BR-7567', driverId: 'usr-rajesh', routeName: 'Route A', stopCount: 5, goesThroughGate: true, driverName: null, collectorName: null }]);
+    expect(view.targets.total).toBe(2);
+    expect(view.addable.total).toBe(2);
+    expect(view.addable.rows.map((o) => o.id)).toEqual(['o9']);
+    expect(view.addable.rows[0]).toMatchObject({ orderNo: 'ORD-2026-0098', status: 'VERIFIED', grandTotal: 171 });
   });
 
-  it('the 19 Nov 2026 update: both override lists page on their own, and each trip names its driver and collector', async () => {
+  it('each override list goes on by its own cursor, and each trip names its driver and collector', async () => {
     answer({
       items: [{ tripId: 't58', tripNumber: 'TRIP-2026-0058', status: 'OUT_FOR_DELIVERY', vehicleReg: 'KL-01-BR-7567', driverId: 'usr-rajesh', routeName: 'Route A', stopCount: 3, goesThroughGate: false, driverName: 'Rajesh', collectorName: 'Manoj' }],
-      pagination: { ...page(2, false), totalItems: 26, limit: 25 },
+      pagination: { totalItems: null, limit: 25 },
+      nextCursor: null,
       addable: [staging],
-      addableTotal: 51,
-      addablePagination: { totalItems: 51, totalPages: 3, currentPage: 2, limit: 25, hasNextPage: true, hasPrevPage: true },
+      addablePagination: { totalItems: null, limit: 100 },
+      addableNextCursor: 'a3',
     });
-    const view = toOverrideOptions(await getOverrideOptions({ page: 2, limit: 25, addablePage: 2, addableLimit: 500 }));
-    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ page: '2', limit: '25', addablePage: '2', addableLimit: '100' });
-    expect(view.targets[0]).toMatchObject({ driverName: 'Rajesh', collectorName: 'Manoj', stopCount: 3 });
-    expect(view.targetsTotal).toBe(26);
-    expect(view.addablePaged).toBe(true);
-    expect(view.addableTotal).toBe(51);
-  });
-
-  it('the orders that can be added, read alone, page by a page and a cursor of their own', async () => {
-    answer({ items: [], pagination: page(1, false), addable: [staging], addablePagination: { ...page(1, false), totalItems: 1, limit: 25 }, addableNextCursor: null });
-    const view = toOverrideOptions(await getOverrideOptions({ page: 1, limit: 1, addablePage: 1, addableLimit: 25 }));
-    expect(Object.fromEntries(urlOf(0).searchParams)).toEqual({ limit: '1', addableLimit: '25', addablePage: '1' });
-    expect(view.addable.map((o) => o.id)).toEqual(['o9']);
-    expect(view.addableTotal).toBe(1);
+    const view = toOverrideOptions(await getOverrideOptions({ cursor: 't2', limit: 25, addableCursor: 'a2', addableLimit: 500 }));
+    expect(Object.fromEntries(urlOf().searchParams)).toEqual({ cursor: 't2', limit: '25', addableCursor: 'a2', addableLimit: '100' });
+    expect(view.targets.rows[0]).toMatchObject({ driverName: 'Rajesh', collectorName: 'Manoj', stopCount: 3 });
+    expect(view.targets).toMatchObject({ total: null, nextCursor: null });
+    expect(view.addable).toMatchObject({ total: null, nextCursor: 'a3' });
   });
 
   it('add, move and remove a stop send only what the service takes', async () => {
@@ -140,20 +132,12 @@ describe("the supervisor's trip overrides", () => {
     expect(sent(2)).toEqual({ toTripId: 't59', reason: 'nearer truck' });
     expect(moved).toEqual({ orderNo: 'ORD-2026-0100', fromTrip: 'TRIP-2026-0058', toTrip: 'TRIP-2026-0059', stop: 2, status: 'LOADING' });
 
-    answer({ orderId: 'o9', tripId: 't58', status: 'RETURNED_TO_DEPOT', message: 'removed' });
-    const old = await removeStop('o9', 'shop closed');
-    expect(urlOf(3).pathname).toBe('/api/dispatch/orders/o9/remove-stop');
-    expect(sent(3)).toEqual({ reason: 'shop closed' });
-    // An older service names neither: the order on screen does
-    expect(stopRemovedMessage({ orderNo: old.orderNo, invoiceNo: old.invoiceNo !== undefined ? old.invoiceNo : 'CW-9' }, { orderNo: 'ORD-9', tripNumber: 'TRIP-2026-0058' })).toBe(
-      'ORD-9 taken off TRIP-2026-0058: it returns to the depot with invoice CW-9.',
-    );
-
-    // The 19 Nov 2026 update names the order and its invoice
     answer({ orderId: 'o9', orderNo: 'ORD-2026-0100', invoiceNo: 'CW-10210/26-27', tripId: 't58', status: 'RETURNED_TO_DEPOT', message: 'removed' });
     const removed = await removeStop('o9', 'shop closed');
+    expect(urlOf(3).pathname).toBe('/api/dispatch/orders/o9/remove-stop');
+    expect(sent(3)).toEqual({ reason: 'shop closed' });
     expect(removed).toMatchObject({ orderNo: 'ORD-2026-0100', invoiceNo: 'CW-10210/26-27' });
-    expect(stopRemovedMessage(removed, { orderNo: 'ORD-9', tripNumber: 'TRIP-2026-0058' })).toBe('ORD-2026-0100 taken off TRIP-2026-0058: it returns to the depot with invoice CW-10210/26-27.');
-    expect(stopRemovedMessage({ orderNo: 'ORD-1', invoiceNo: null }, { orderNo: 'ORD-9', tripNumber: 'TRIP-1' })).toBe('ORD-1 taken off TRIP-1: it returns to the depot.');
+    expect(stopRemovedMessage(removed, 'TRIP-2026-0058')).toBe('ORD-2026-0100 taken off TRIP-2026-0058: it returns to the depot with invoice CW-10210/26-27.');
+    expect(stopRemovedMessage({ orderNo: 'ORD-1', invoiceNo: null }, 'TRIP-1')).toBe('ORD-1 taken off TRIP-1: it returns to the depot.');
   });
 });

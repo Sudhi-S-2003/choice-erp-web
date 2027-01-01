@@ -14,7 +14,7 @@ export function useStaffListOptions(kind: StaffListKind, text: string, enabled: 
   const term = text.trim().slice(0, 100);
   const q = useQuery({
     queryKey: ['staff', 'lists', kind, 'picker', term],
-    queryFn: ({ signal }) => staffListApi(kind).list({ search: term || undefined, status: 'ACTIVE', page: 1, limit: STAFF_LIST_PICKER_PAGE }, signal),
+    queryFn: ({ signal }) => staffListApi(kind).list({ search: term || undefined, status: 'ACTIVE', limit: STAFF_LIST_PICKER_PAGE }, signal),
     enabled,
     placeholderData: keepPreviousData,
     staleTime: 60_000,

@@ -8,7 +8,7 @@ import { Badge, Button, EmptyState, Pagination, ResultsRegion, SkeletonTable, Ta
 import { useActor } from '../../../hooks/useActor';
 import { useAction } from '../../../hooks/useApi';
 import { useCustomerPriceActions, useCustomerPriceHistory, usePriceRefreshes } from '../../../hooks/useCustomerPrices';
-import { keysetBar, useKeysetPages, useLearnNext } from '../../../hooks/useKeysetPages';
+import { useKeysetPages, useLearnNext } from '../../../hooks/useKeysetPages';
 import { useLevelName } from '../../../hooks/usePriceLevels';
 import { formatRate } from '../../../lib/rate';
 import { businessToday, formatBusinessDate, formatInstant } from '../../../lib/time';
@@ -61,7 +61,6 @@ export function PriceRefreshes({ customerId = null }: { customerId?: string | nu
   const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = usePriceRefreshes(customerId, { cursor: pages.cursor, limit: pages.pageSize });
   useLearnNext(pages, data, !isPlaceholderData);
   const rows = data?.rows ?? [];
-  const bar = keysetBar(pages.page, pages.pageSize, rows.length, data?.nextCursor);
   const actions = useCustomerPriceActions();
   const resume = useAction((id: string) => actions.resumeRefresh(id));
   return (
@@ -111,7 +110,7 @@ export function PriceRefreshes({ customerId = null }: { customerId?: string | nu
             </Table>
           </TableScroll>
           <div className="border-t border-slate-100 px-4 py-2">
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={bar.total} more={bar.more} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="updates" loading={isFetching} />
+            <Pagination {...pages.bar(data, isFetching)} noun="updates" />
           </div>
         </section>
       )}
@@ -130,7 +129,6 @@ export function CustomerPriceHistory({ customerId }: { customerId: string }) {
   const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useCustomerPriceHistory(customerId, { cursor: pages.cursor, limit: pages.pageSize, from: changed.from || undefined, to: changed.to || undefined });
   useLearnNext(pages, data, !isPlaceholderData);
   const rows = data?.rows ?? [];
-  const bar = keysetBar(pages.page, pages.pageSize, rows.length, data?.nextCursor);
   return (
     <ResultsRegion aria-busy={isFetching || undefined}>
       <SearchFilterBar
@@ -189,7 +187,7 @@ export function CustomerPriceHistory({ customerId }: { customerId: string }) {
             </Table>
           </TableScroll>
           <div className="border-t border-slate-100 px-4 py-2">
-            <Pagination page={pages.page} pageSize={pages.pageSize} total={bar.total} more={bar.more} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="changes" loading={isFetching} />
+            <Pagination {...pages.bar(data, isFetching)} noun="changes" />
           </div>
         </section>
       )}

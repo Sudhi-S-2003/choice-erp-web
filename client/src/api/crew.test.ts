@@ -55,15 +55,15 @@ const handover = {
 
 describe('staff names and who may take a duty', () => {
   it('asks for the duty by its kind, every page, in the open book', async () => {
-    answer({ items: [staff('usr-divya')], pagination: page(true) });
-    answer({ items: [staff('usr-biju')], pagination: page(false, 2) });
+    answer({ items: [staff('usr-divya')], pagination: page(true), nextCursor: 'c2' });
+    answer({ items: [staff('usr-biju')], pagination: page(false, 2), nextCursor: null });
     const rows = await crewApi.receivers('PICK');
     expect(rows.map((r) => r.id)).toEqual(['usr-divya', 'usr-biju']);
     const u = urlOf();
     expect(u.pathname).toBe('/api/staff/users');
     expect(u.searchParams.get('eligibleFor')).toBe('PICK');
     expect(u.searchParams.get('limit')).toBe('100');
-    expect(urlOf(1).searchParams.get('page')).toBe('2');
+    expect(urlOf(1).searchParams.get('cursor')).toBe('c2');
     expect(init().headers).toMatchObject({ 'X-Company-Id': 'CTL' });
   });
 });
@@ -135,11 +135,11 @@ describe('the crew board and my cash', () => {
     expect(lines.truncated).toBe(false);
   });
 
-  it('reads my cash, with a trip the logistics view no longer finds as null', async () => {
-    answer({ userId: 'usr-rajesh', toReceive: [null], onRoad: [], holding: [], trips: 0, unhandedAmount: 126, receiptCount: 1, receipts: ['r1'] });
+  it('reads my cash', async () => {
+    answer({ userId: 'usr-rajesh', toReceive: [], onRoad: [], holding: [], trips: 0, unhandedAmount: 126, driverTrips: [], receiptCount: 1, receipts: ['r1'] });
     const cash = await getMyCash();
     expect(urlOf().pathname).toBe('/api/counter/my-cash');
-    expect(cash.toReceive).toEqual([null]);
+    expect(cash).toMatchObject({ toReceive: [], unhandedAmount: 126, driverTrips: [] });
     expect(cash.holding).toEqual([]);
   });
 });

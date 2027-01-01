@@ -2,10 +2,11 @@
 // code, 11 Nov 2026: staff.controller.ts, staff.dto.ts, staff-accounts.service.ts, staff.service.ts, auth.controller.ts).
 // The schemas name only what the screens read; anything else in an answer is dropped.
 import { z } from 'zod';
+import { ALL_GODOWNS } from '../auth/godown';
 import { request, type Query } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
+import { cursorList, cursorQuery, everyRow, totalOf, type CursorQuery } from './paging';
 import { TimeZonePreferenceSchema } from './auth';
-import { refusesParam } from './errors';
 
 const RoleRef = z.object({ id: z.string(), code: z.string(), name: z.string() });
 // Who recorded something: an actor column holds a user id, or "system" for the staff loader and the seed, and the service
@@ -16,18 +17,6 @@ export type PersonRefValue = z.infer<typeof PersonRef>;
 
 /** The words for who recorded something: their name, "the system" for the loader, nothing when unknown. */
 export const recordedByName = (by: PersonRefValue): string | null => by?.name ?? (by?.id === 'system' ? 'the system' : null);
-
-export const PaginationSchema = z.object({
-  page: z.number(),
-  limit: z.number(),
-  totalItems: z.number(),
-  totalPages: z.number(),
-  hasNextPage: z.boolean(),
-  hasPrevPage: z.boolean(),
-  /** 0.2.0: page 1 counts at most 1,000 people; past that the total is "at least". */
-  totalCapped: z.boolean().optional(),
-});
-export type Pagination = z.infer<typeof PaginationSchema>;
 
 /** The most a list returns per page (the API's own limit). */
 export const MAX_PAGE_SIZE = 100;
@@ -63,7 +52,7 @@ export const StaffRowSchema = z.object({
 });
 export type StaffRow = z.infer<typeof StaffRowSchema>;
 
-const StaffPageSchema = z.object({ items: z.array(StaffRowSchema), pagination: PaginationSchema });
+const StaffPageSchema = cursorList(StaffRowSchema);
 
 /** One employment period, newest first in the person's record (50 at most). */
 const PeriodSchema = z.object({
@@ -101,6 +90,9 @@ const ContactViaSchema = z.object({
 });
 export type ContactVia = z.infer<typeof ContactViaSchema>;
 
+/** Book by book: every godown, or the ones the person works in. */
+const GodownsSchema = z.record(z.union([z.literal(ALL_GODOWNS), z.array(z.string())]));
+
 export const AccountSchema = z.object({
   id: z.string(),
   username: z.string(),
@@ -113,6 +105,7 @@ export const AccountSchema = z.object({
   contactVia: ContactViaSchema.nullish(),
   employment: EmploymentSchema.nullish(),
   companies: z.array(z.string()),
+  godowns: GodownsSchema,
   isActive: z.boolean(),
   role: RoleRef,
   roles: z.array(RoleRef),
@@ -201,6 +194,7 @@ export type LeftAccount = z.infer<typeof LeftSchema>;
 
 const RolesSetSchema = z.object({ userId: z.string(), primaryRoleId: z.string(), roles: z.array(RoleRef) });
 const CompaniesSetSchema = z.object({ userId: z.string(), companies: z.array(z.string()) });
+const GodownsSetSchema = z.object({ userId: z.string(), godowns: GodownsSchema });
 
 export interface StaffListQuery extends Query {
   /** Matches name, username, phone or staff number. */
@@ -211,8 +205,8 @@ export interface StaffListQuery extends Query {
   employment?: Employment | 'ALL';
   sortBy?: 'name' | 'code' | 'createdAt';
   sortOrder?: 'asc' | 'desc';
-  page?: number;
   limit?: number;
+  cursor?: string;
 }
 
 export interface NewStaff {
@@ -250,6 +244,9 @@ export const staffApi = {
     request(pathOf(ENDPOINTS.staff.userRoles, { id }), { method: 'PUT', body: { roles, primaryRole }, schema: RolesSetSchema }),
   setCompanies: (id: string, companies: string[]) =>
     request(pathOf(ENDPOINTS.staff.userCompanies, { id }), { method: 'PUT', body: { companies }, schema: CompaniesSetSchema }),
+  /** The whole answer, book by book: a book left out has no godown afterwards. Ends the person's sessions. */
+  setGodowns: (id: string, godowns: { companyId: string; all?: boolean; godownIds?: string[] }[]) =>
+    request(pathOf(ENDPOINTS.staff.userGodowns, { id }), { method: 'PUT', body: { godowns }, schema: GodownsSetSchema }),
 
   // 0.2.0 part 8: employment. Leaving ends access (the account is disabled, every session ends); rejoining keeps it disabled
   /** Reads only: what would refuse a leaving now (a trip on the road, cash held) and what will need moving. */
@@ -303,7 +300,7 @@ export const StaffListEntrySchema = z.object({
 });
 export type StaffListEntry = z.infer<typeof StaffListEntrySchema>;
 
-const StaffListPageSchema = z.object({ items: z.array(StaffListEntrySchema), pagination: PaginationSchema, nextCursor: z.string().nullish() });
+const StaffListPageSchema = cursorList(StaffListEntrySchema);
 export type StaffListPage = z.infer<typeof StaffListPageSchema>;
 
 export type StaffListKind = 'designations' | 'leavingReasons';
@@ -311,7 +308,6 @@ export type StaffListKind = 'designations' | 'leavingReasons';
 export interface StaffListEntryQuery extends Query {
   search?: string;
   status?: 'ACTIVE' | 'INACTIVE' | 'ALL';
-  page?: number;
   limit?: number;
   cursor?: string;
 }
@@ -347,15 +343,13 @@ export const RoleSchema = z.object({
   description: z.string().nullish(),
   isSystemRole: z.boolean(),
   isCustom: z.boolean(),
-  parentRoleId: z.string().nullish(),
   userCount: z.number().optional(),
   permissions: z.array(z.string()),
-  // 0.1.0 (M5): whether the role is in use and, when not, since when, by whom and why; the active roles copied from it
+  // 0.1.0 (M5): whether the role is in use and, when not, since when, by whom and why
   active: z.boolean(),
   deactivatedAt: z.string().nullish(),
   deactivatedBy: z.object({ id: z.string(), name: z.string().nullish() }).nullish(),
   deactivateReason: z.string().nullish(),
-  cloneCount: z.number().nullish(),
 });
 export type Role = z.infer<typeof RoleSchema>;
 
@@ -365,7 +359,7 @@ const RoleDetailSchema = RoleSchema.extend({
   assignedUsers: z.array(z.object({ id: z.string(), username: z.string(), fullName: z.string() })).optional(),
 });
 
-const RolePageSchema = z.object({ items: z.array(RoleSchema), pagination: PaginationSchema });
+const RolePageSchema = cursorList(RoleSchema);
 
 const CatalogueItemSchema = z.object({
   code: z.string(),
@@ -380,7 +374,8 @@ export type CatalogueItem = z.infer<typeof CatalogueItemSchema>;
 
 const CataloguePageSchema = z.object({
   items: z.array(CatalogueItemSchema),
-  pagination: PaginationSchema,
+  // The catalogue is the code's own list, a few hundred lines in memory: the one answer still told by page number
+  pagination: z.object({ hasNextPage: z.boolean() }),
   role: z
     .object({ id: z.string(), code: z.string(), name: z.string(), isSystemRole: z.boolean(), isCustom: z.boolean(), active: z.boolean(), hasWildcard: z.boolean(), editable: z.boolean() })
     .nullish(),
@@ -390,11 +385,11 @@ const CataloguePageSchema = z.object({
 export type CataloguePage = Omit<z.infer<typeof CataloguePageSchema>, 'selectedCodes' | 'unknownCodes'> & { selectedCodes: string[]; unknownCodes: string[] };
 
 const RoleSavedSchema = z.object({ roleId: z.string(), code: z.string().optional(), affectedUserCount: z.number().optional(), message: z.string().optional() });
-const RoleCreatedSchema = RoleSchema.omit({ userCount: true, parentRoleId: true });
-const RoleStatusSchema = RoleSchema.omit({ userCount: true, cloneCount: true });
+const RoleCreatedSchema = RoleSchema.omit({ userCount: true });
+const RoleStatusSchema = RoleSchema.omit({ userCount: true });
 
 export const rolesApi = {
-  list: (query: { search?: string; isCustom?: boolean; includeInactive?: boolean; page?: number; limit?: number }, signal?: AbortSignal) =>
+  list: (query: { search?: string; isCustom?: boolean; includeInactive?: boolean; cursor?: string; limit?: number }, signal?: AbortSignal) =>
     request(ENDPOINTS.admin.roles, { query, signal, schema: RolePageSchema }),
   get: (id: string, signal?: AbortSignal) => request(pathOf(ENDPOINTS.admin.role, { id }), { signal, schema: RoleDetailSchema }),
   create: (body: { name: string; code?: string; description?: string; permissionCodes: string[] }) => request(ENDPOINTS.admin.roles, { body, schema: RoleCreatedSchema }),
@@ -436,48 +431,19 @@ export const SessionSchema = z.object({
 });
 export type SessionRow = z.infer<typeof SessionSchema>;
 
-const SessionPageSchema = z.object({ items: z.array(SessionSchema), pagination: PaginationSchema.partial().optional(), nextCursor: z.string().nullish() });
+const SessionPageSchema = cursorList(SessionSchema);
 const OkSchema = z.object({ message: z.string().optional() }).passthrough();
 /** POST /auth/sessions/revoke-others: the 19 Nov 2026 update adds how many devices it signed out and says so ("Signed out 2 other devices."). */
 const RevokedOthersSchema = z.object({ message: z.string().optional(), revokedCount: z.number().optional() }).passthrough();
 export type RevokedOthers = z.infer<typeof RevokedOthersSchema>;
 
-/**
- * Sessions an older service still calls ACTIVE after their sign-in period ran out (it cannot use them any more). Release
- * the 19 Nov 2026 update reads those as EXPIRED itself and filters by status on the server; this is only the fallback for an older one.
- */
-export function stillSignedIn(rows: readonly SessionRow[], now: number): SessionRow[] {
-  return rows.filter((s) => s.status === 'ACTIVE' && (s.isCurrentSession || !s.refreshTokenExpiresAt || Date.parse(s.refreshTokenExpiresAt) > now));
-}
-
-/** The devices signed in now, and how many there are in all (`total`, the server's count when it gave one). */
-export interface ActiveSessions {
-  items: SessionRow[];
-  total: number;
-}
-
 /** The revoke-others success message: the server's own sentence when it gave one, else the plain words. */
 export const revokedOthersMessage = (r: RevokedOthers) => r.message?.trim() || 'Every other device is signed out.';
 
 export const accountApi = {
-  /** Every session of the person, whatever its state. */
-  sessions: (signal?: AbortSignal) => request(ENDPOINTS.auth.sessions, { query: { limit: MAX_PAGE_SIZE }, signal, schema: SessionPageSchema, company: null }),
-  /**
-   * The devices signed in now: GET /auth/sessions?status=ACTIVE (the 19 Nov 2026 update: a session past its sign-in period reads
-   * EXPIRED and is left out by the server, which counts the rest). An older service refuses `status` (400): then every
-   * session is read and the ones still signed in are kept here, as before.
-   */
-  async activeSessions(signal?: AbortSignal): Promise<ActiveSessions> {
-    try {
-      const r = await request(ENDPOINTS.auth.sessions, { query: { status: 'ACTIVE', limit: MAX_PAGE_SIZE }, signal, schema: SessionPageSchema, company: null });
-      return { items: r.items, total: r.pagination?.totalItems ?? r.items.length };
-    } catch (e) {
-      if (!refusesParam(e, 'status')) throw e;
-    }
-    const all = await accountApi.sessions(signal);
-    const items = stillSignedIn(all.items, Date.now());
-    return { items, total: items.length };
-  },
+  /** A page of the devices signed in now, newest sign-in first: one past its sign-in period is left out by the server. */
+  activeSessions: (q: CursorQuery, signal?: AbortSignal) =>
+    request(ENDPOINTS.auth.sessions, { query: { status: 'ACTIVE', ...cursorQuery(q) }, signal, schema: SessionPageSchema, company: null }),
   revokeSession: (id: string) => request(pathOf(ENDPOINTS.auth.session, { id }), { method: 'DELETE', schema: OkSchema, company: null }),
   revokeOthers: () => request(ENDPOINTS.auth.revokeOtherSessions, { method: 'POST', schema: RevokedOthersSchema, company: null }),
   /**
@@ -627,15 +593,8 @@ const CrewBoardSchema = z.object({
 export type CrewBoardView = z.infer<typeof CrewBoardSchema>;
 
 /** Every page of a staff list (the API pages by 100 at most). */
-async function allStaff(query: Query, signal?: AbortSignal): Promise<StaffRow[]> {
-  const out: StaffRow[] = [];
-  for (let page = 1; page <= 20; page++) {
-    const res = await request(ENDPOINTS.staff.users, { query: { ...query, page, limit: MAX_PAGE_SIZE, sortBy: 'name', sortOrder: 'asc' }, signal, schema: StaffPageSchema });
-    out.push(...res.items);
-    if (!res.pagination.hasNextPage) break;
-  }
-  return out;
-}
+const allStaff = (query: Query, signal?: AbortSignal): Promise<StaffRow[]> =>
+  everyRow((q) => request(ENDPOINTS.staff.users, { query: { ...query, ...q, sortBy: 'name', sortOrder: 'asc' }, signal, schema: StaffPageSchema }), 20);
 
 const decision = (note?: string) => (note?.trim() ? { note: note.trim() } : {});
 
@@ -656,7 +615,7 @@ export async function searchStaff(q: { search?: string; holds?: string; includeI
     signal,
     schema: StaffPageSchema,
   });
-  return { rows: res.items, total: res.pagination.totalItems, capped: res.pagination.totalCapped === true };
+  return { rows: res.items, ...totalOf(res.pagination) };
 }
 
 export const crewApi = {

@@ -250,7 +250,7 @@ export const TripBadge = ({ status }: { status: TripStatus }) => {
 
 /** C2: a product's 3-letter billing shorthand, shown next to its name in billing. */
 export const CodeChip = ({ code }: { code: string | null | undefined }) =>
-  code ? <span className="rounded bg-slate-900 px-1 py-px font-mono text-[11px] font-bold leading-4 tracking-wider text-white">{code}</span> : null;
+  code ? <span className="inline-block shrink-0 whitespace-nowrap rounded bg-slate-900 px-1 py-px font-mono text-[11px] font-bold leading-4 tracking-wider text-white">{code}</span> : null;
 
 export const PriorityBadge = ({ priority }: { priority: OrderPriority }) =>
   priority === 'URGENT' ? (
@@ -386,7 +386,7 @@ export function Segmented<T extends string | boolean>({
           className={cx(
             'inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
             // 48 px on touch screens (the phone desks' finger size); a mouse keeps the smaller control
-            size === 'lg' ? 'min-h-[44px] px-4 text-sm [@media(pointer:coarse)]:min-h-[48px]' : 'min-h-[28px] px-3 py-1 text-xs [@media(pointer:coarse)]:min-h-[48px]',
+            size === 'lg' ? 'min-h-[44px] px-3 text-sm min-[400px]:px-4 [@media(pointer:coarse)]:min-h-[48px]' : 'min-h-[28px] px-3 py-1 text-xs [@media(pointer:coarse)]:min-h-[48px]',
             value === o.value ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-900/5' : 'text-slate-600 hover:text-slate-900',
           )}
         >

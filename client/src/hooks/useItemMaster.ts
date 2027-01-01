@@ -7,21 +7,18 @@ import type { ItemBody, ItemImportOptions, NewItemBody, TallyNamesBody } from '.
 import type { LiveItem } from '../api/masters';
 import { invalidateLive, type LiveScope } from './liveCache';
 import { useSourced } from './useApi';
-import type { PageOf } from './usePagedLists';
-import { totalOf } from '../api/paging';
+import { cursorPageOf, type CursorPageOf } from './useServerList';
+import type { CursorQuery } from '../api/paging';
 
 const loadItemMaster = () => import('../api/itemMaster');
 
 /** GET /inventory/items: one page of the catalogue, searched on the server. */
-export const useItemMasterPage = (q: { page: number; limit: number; search: string; showDormant: boolean }) =>
-  useSourced<PageOf<LiveItem>, { items: LiveItem[]; total: number; capped?: boolean }>({
+export const useItemMasterPage = (q: CursorQuery & { search: string; showDormant: boolean }) =>
+  useSourced<CursorPageOf<LiveItem>, CursorPageOf<LiveItem>>({
     route: 'GET /inventory/items',
-    key: ['item-master', q.search.trim(), q.showDormant, q.page, q.limit],
-    live: async (b, signal) => {
-      const r = await b.listItemPage({ ...q, limit: Math.min(Math.max(1, q.limit), 100) }, signal);
-      return { items: r.items, ...totalOf(r.pagination) };
-    },
-    adapt: (r) => ({ rows: r.items, total: r.total, capped: r.capped }),
+    key: ['item-master', q.search.trim(), q.showDormant, q.cursor ?? '', q.limit],
+    live: async (b, signal) => cursorPageOf(await b.listItemPage(q, signal), (i) => i),
+    adapt: (r) => r,
     keepPrevious: true,
   });
 

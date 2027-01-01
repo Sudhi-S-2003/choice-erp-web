@@ -14,6 +14,7 @@ import { countOf, formatQty } from '../../lib/format';
 import { formatBusinessDate } from '../../lib/time';
 import { formatPhone, listPhoneText, telOf } from '../../domain/staffRecord';
 import { ServiceBadge } from '../admin/ServiceBadge';
+import { GodownSwitch } from '../../components/GodownSwitch';
 import { MobileHeader, MobileSheet } from '../../layouts/Layouts';
 
 const STAGE_TONE: Record<CrewStage, string> = {
@@ -77,7 +78,7 @@ function DriverLine({ t }: { t: CrewTrip }) {
 function TripRow({ t }: { t: CrewTrip }) {
   const [open, setOpen] = useState(false);
   return (
-    <li className="card tint-trip p-3">
+    <li className="card tint-trip p-4">
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <span className="flex items-center gap-1.5 font-mono text-sm font-semibold text-slate-900">
           <Truck className="h-4 w-4 shrink-0 text-brand-700" /> {t.tripNumber}
@@ -120,7 +121,7 @@ function TripRow({ t }: { t: CrewTrip }) {
 function OrderRow({ o }: { o: CrewOrder }) {
   const [open, setOpen] = useState(false);
   return (
-    <li className={cx('card p-3', o.stage === 'RECHECK' || o.pickChanged ? 'tint-alert' : 'tint-order')}>
+    <li className={cx('card p-4', o.stage === 'RECHECK' || o.pickChanged ? 'tint-alert' : 'tint-order')}>
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-mono text-xs font-semibold text-slate-900">{o.invoiceNo ?? o.orderNo}</span>
         {o.urgent && (
@@ -137,9 +138,11 @@ function OrderRow({ o }: { o: CrewOrder }) {
       <div className="mt-1 break-words text-sm font-semibold text-slate-900">{o.customer}</div>
       <div className="flex flex-wrap items-center justify-between gap-x-3 text-xs text-slate-500">
         <span className="break-words">{o.area}</span>
-        <a href={`tel:${o.phone}`} className="inline-flex min-h-[32px] items-center gap-1 font-semibold text-brand-700 [@media(pointer:coarse)]:min-h-[48px]">
-          <Phone className="h-3.5 w-3.5" /> {o.phone}
-        </a>
+        {o.phone && (
+          <a href={telOf(o.phone)} className={CALL}>
+            <Phone className="h-3.5 w-3.5" /> {formatPhone(o.phone)}
+          </a>
+        )}
       </div>
       {(o.trip || o.picker) && (
         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 border-t border-black/5 pt-1.5 text-xs text-slate-600">
@@ -156,7 +159,7 @@ function OrderRow({ o }: { o: CrewOrder }) {
           )}
         </div>
       )}
-      {(o.stage === 'WAITING_PICK' || o.stage === 'RECHECK') && o.wantedBy ? <div className="mt-0.5 text-[11px] text-slate-400">Wanted by {formatBusinessDate(o.wantedBy)}</div> : null}
+      {(o.stage === 'WAITING_PICK' || o.stage === 'RECHECK') && o.wantedBy ? <div className="mt-0.5 text-xs text-slate-600">Wanted by {formatBusinessDate(o.wantedBy)}</div> : null}
       <Toggle open={open} onClick={() => setOpen(!open)} label={`Items of ${o.invoiceNo ?? o.orderNo}: ${o.itemCount}`}>
         Items · {o.itemCount}
       </Toggle>
@@ -210,19 +213,21 @@ export default function CrewBoard({ desktop }: { desktop?: boolean }) {
   const { data: board, isLoading, error, refetch } = useCrewBoard();
   const { pathname } = useLocation();
   const [only, setOnly] = useState<CrewStage | null>(null);
+  // The godown's board is its godown's; security's and the drivers' is the whole day's
+  const where = pathname.startsWith('/inventory') ? <GodownSwitch /> : null;
   if (!board) {
     // Not asked (no crew permission on the acting role): nothing to show. Loading or failed: said so, never a blank screen
     if (!isLoading && !error) return null;
     const state = error ? <LoadFailed error={error} onRetry={refetch} what="the crew board" /> : <SkeletonTable columns={3} rows={6} tableOnly label="Loading the crew board…" />;
     return desktop ? (
-      <div className="mx-auto max-w-3xl">
+      <div className="mx-auto max-w-6xl">
         <PageHeader eyebrow="Today" title="Crew board" subtitle={SUBTITLE} />
         {state}
       </div>
     ) : (
       <>
-        <MobileHeader title="Crew board" subtitle="Today" variant={pathname.startsWith('/driver') ? 'driver' : 'brand'} />
-        <MobileSheet wide>{state}</MobileSheet>
+        <MobileHeader width="desk" title="Crew board" subtitle={where ?? 'Today'} variant={pathname.startsWith('/driver') ? 'driver' : 'brand'} />
+        <MobileSheet desk>{state}</MobileSheet>
       </>
     );
   }
@@ -231,7 +236,7 @@ export default function CrewBoard({ desktop }: { desktop?: boolean }) {
 
   const body = (
     <div className="space-y-4">
-      <div className="card flex flex-wrap gap-1.5 p-3">
+      <div className="card flex flex-wrap gap-2 p-3">
         {board.stages.map((s) => (
           <button
             key={s.key}
@@ -241,7 +246,7 @@ export default function CrewBoard({ desktop }: { desktop?: boolean }) {
             className={cx(
               'inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-3 text-xs font-semibold ring-1 ring-inset [@media(pointer:coarse)]:min-h-[48px]',
               only === s.key ? 'bg-slate-900 text-white ring-slate-900' : 'bg-white text-slate-700 ring-slate-200',
-              !s.orders.length && !s.trips.length && 'opacity-50',
+              !s.orders.length && !s.trips.length && only !== s.key && 'text-slate-500',
             )}
           >
             <span className={cx('h-2 w-2 rounded-full', STAGE_TONE[s.key])} />
@@ -265,7 +270,8 @@ export default function CrewBoard({ desktop }: { desktop?: boolean }) {
                 {countOf(s.orders.length, 'order')}{s.trips.length ? ` · ${countOf(s.trips.length, 'trip')}` : ''}
               </span>
             </h2>
-            <ul className="space-y-2">
+            {!s.trips.length && !s.orders.length && <p className="card px-4 py-5 text-center text-sm text-slate-500">Nothing at this stage now.</p>}
+            <ul className="grid grid-cols-[minmax(0,1fr)] items-start gap-3 md:grid-cols-2 xl:grid-cols-3">
               {s.trips.map((t) => (
                 <TripRow key={t.id} t={t} />
               ))}
@@ -276,13 +282,13 @@ export default function CrewBoard({ desktop }: { desktop?: boolean }) {
           </section>
         ))
       )}
-      <p className="px-1 pb-2 text-center text-[11px] text-slate-400">Read-only. Prices, totals and balances stay with billing.</p>
+      <p className="px-1 pb-2 text-center text-xs text-slate-600">Read-only. Prices, totals and balances stay with billing.</p>
     </div>
   );
 
   if (desktop) {
     return (
-      <div className="mx-auto max-w-3xl">
+      <div className="mx-auto max-w-6xl">
         <PageHeader eyebrow={`Today · ${formatBusinessDate(board.date)}`} title="Crew board" subtitle={SUBTITLE} />
         {body}
       </div>
@@ -290,8 +296,8 @@ export default function CrewBoard({ desktop }: { desktop?: boolean }) {
   }
   return (
     <>
-      <MobileHeader title="Crew board" subtitle={`Today · ${formatBusinessDate(board.date)}`} variant={pathname.startsWith('/driver') ? 'driver' : 'brand'} />
-      <MobileSheet wide>{body}</MobileSheet>
+      <MobileHeader width="desk" title="Crew board" subtitle={where ?? `Today · ${formatBusinessDate(board.date)}`} variant={pathname.startsWith('/driver') ? 'driver' : 'brand'} />
+      <MobileSheet desk>{body}</MobileSheet>
     </>
   );
 }

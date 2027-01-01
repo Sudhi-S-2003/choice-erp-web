@@ -20,7 +20,7 @@ import { useActor } from '../../../hooks/useActor';
 import { useAction, useCustomer, useCustomerPicker } from '../../../hooks/useApi';
 import { useAppMutation } from '../../../hooks/useAppMutation';
 import { useCustomerPriceActions, useCustomerProducts } from '../../../hooks/useCustomerPrices';
-import { keysetBar, useKeysetPages, useLearnNext } from '../../../hooks/useKeysetPages';
+import { useKeysetPages, useLearnNext } from '../../../hooks/useKeysetPages';
 import { useLevelName, usePriceLevels } from '../../../hooks/usePriceLevels';
 import { useUnsavedGuard } from '../../../hooks/useUnsavedGuard';
 import { useKeys } from '../../../keyboard/useKeys';
@@ -128,7 +128,6 @@ function Products({ customerId, name, active, canEdit }: { customerId: string; n
   const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useCustomerProducts(customerId, { search: words, ownOnly, cursor: pages.cursor, limit: pages.pageSize });
   useLearnNext(pages, data, !isPlaceholderData);
   const rows = data?.items ?? [];
-  const bar = keysetBar(pages.page, pages.pageSize, rows.length, data?.nextCursor);
 
   // What is typed: the box's own text by item, and the changes it makes
   const [typed, setTyped] = useState<Record<string, string>>({});
@@ -336,7 +335,7 @@ function Products({ customerId, name, active, canEdit }: { customerId: string; n
               </Table>
             </TableScroll>
             <div className="border-t border-slate-100 px-4 py-2">
-              <Pagination page={pages.page} pageSize={pages.pageSize} total={bar.total} more={bar.more} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun="products" loading={isFetching} />
+              <Pagination {...pages.bar(data && { rows: data.items, nextCursor: data.nextCursor }, isFetching)} noun="products" />
             </div>
           </section>
         )}

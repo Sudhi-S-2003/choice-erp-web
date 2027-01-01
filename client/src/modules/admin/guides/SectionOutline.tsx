@@ -17,7 +17,7 @@ import { TextArea } from '../../../components/TextArea';
 import { blockSpacer, VirtualList, type RowMeasure } from '../../../components/VirtualList';
 import { importInBatches, keepLoading, splitDocument } from '../../../domain/guideSections';
 import { useDraftOutline, useGuideActions } from '../../../hooks/useGuides';
-import { sameMeasure, useRows } from '../../../hooks/useInfiniteKeyset';
+import { useRows } from '../../../hooks/useInfiniteKeyset';
 import { countOf } from '../../../lib/format';
 import { toast } from '../../../store/toast';
 
@@ -223,6 +223,11 @@ const OutlineRow = memo(
   },
   (a, b) => a.row === b.row && a.index === b.index && a.count === b.count && a.open === b.open && a.dirty === b.dirty && a.onOpen === b.onOpen && a.onStep === b.onStep && a.onRemove === b.onRemove && a.onDrop === b.onDrop && sameMeasure(a.measure, b.measure),
 );
+
+/** Whether two rows' measure props are the same (the object is new each render of a virtualised list). */
+function sameMeasure(a: RowMeasure | undefined, b: RowMeasure | undefined) {
+  return a?.ref === b?.ref && a?.['data-index'] === b?.['data-index'] && a?.['data-virtual-row'] === b?.['data-virtual-row'];
+}
 
 /** A long document pasted, split at its h2 headings into sections, sent 50 a request in turn with a progress line. */
 function ImportDialog({ guideId, room, onClose }: { guideId: string; room: number; onClose: () => void }) {

@@ -322,7 +322,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
                         id={`${ids}-${i}`}
                         large
                         className={cx(dup && 'border-rose-400')}
-                        placeholder="Choose an item…"
+                        placeholder="Choose item…"
                         value={l.itemId}
                         selectedLabel={it?.name}
                         onSearch={setItemText}
@@ -442,7 +442,7 @@ function PoScreen({ po, reorder = NO_REORDER, supplierId = '' }: { po: PoView | 
                       <TD>
                         <SearchSelect
                           className={cx(dup && 'border-rose-400')}
-                          placeholder="Choose an item…"
+                          placeholder="Choose item…"
                           value={l.itemId}
                           selectedLabel={it?.name}
                           onSearch={setItemText}

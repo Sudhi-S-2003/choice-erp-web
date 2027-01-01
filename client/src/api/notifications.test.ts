@@ -47,13 +47,13 @@ const inboxRow = (over: Record<string, unknown> = {}) => ({
 
 describe('my inbox', () => {
   it('asks for unread approvals newest first, in the open book, with the limit capped at 100', async () => {
-    answer({ items: [inboxRow()], pagination: PAGE });
-    const page = await listMyNotifications({ isRead: false, category: ['APPROVAL', 'CREDIT_ALERT'], page: 2, limit: 500 });
+    answer({ items: [inboxRow()], pagination: PAGE, nextCursor: null });
+    const page = await listMyNotifications({ isRead: false, category: ['APPROVAL', 'CREDIT_ALERT'], cursor: 'c2', limit: 500 });
     const u = urlOf();
     expect(u.pathname).toBe('/api/notifications/me');
     expect(u.searchParams.get('isRead')).toBe('false');
     expect(u.searchParams.get('category')).toBe('APPROVAL,CREDIT_ALERT');
-    expect(u.searchParams.get('page')).toBe('2');
+    expect(u.searchParams.get('cursor')).toBe('c2');
     expect(u.searchParams.get('limit')).toBe('100');
     expect(u.searchParams.get('sortOrder')).toBe('desc');
     expect(init().headers).toMatchObject({ 'X-Company-Id': 'CTL' });
@@ -61,8 +61,8 @@ describe('my inbox', () => {
   });
 
   it('leaves the read filter out for both, and reads a category it does not know as SYSTEM', async () => {
-    answer({ items: [inboxRow({ category: 'SOMETHING_NEW' })], pagination: PAGE });
-    const page = await listMyNotifications({});
+    answer({ items: [inboxRow({ category: 'SOMETHING_NEW' })], pagination: PAGE, nextCursor: null });
+    const page = await listMyNotifications({ limit: 25 });
     expect(urlOf().searchParams.has('isRead')).toBe(false);
     expect(urlOf().searchParams.has('category')).toBe(false);
     expect(page.items[0].category).toBe('SYSTEM');

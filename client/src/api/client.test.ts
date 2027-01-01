@@ -24,7 +24,7 @@ beforeEach(() => {
   refresh.mockReset();
   sessionEnded.mockReset();
   companyRejected.mockReset();
-  configureClient({ activeCompany: () => 'FS', refresh, sessionEnded, companyRejected });
+  configureClient({ activeCompany: () => 'FS', activeGodown: () => null, refresh, sessionEnded, companyRejected });
 });
 
 afterEach(() => {
@@ -49,6 +49,23 @@ describe('request', () => {
     expect(init.credentials).toBe('include');
     expect(headersOf(0)['X-Company-Id']).toBe('FS');
     expect(headersOf(0).Authorization).toBeUndefined();
+  });
+
+  it('names the open godown, and never for the other book', async () => {
+    configureClient({ activeGodown: () => 'gdn-1' });
+    for (const opts of [{}, { company: 'CTL' }, { company: null }, { godown: 'gdn-2' }]) {
+      fetchMock.mockResolvedValueOnce(ok([]));
+      await request(ENDPOINTS.inventory.queue, opts);
+    }
+    expect([0, 1, 2, 3].map((call) => headersOf(call)['X-Godown-Id'])).toEqual(['gdn-1', undefined, undefined, 'gdn-2']);
+  });
+
+  it('names no godown on a company-level call, an order among them', async () => {
+    configureClient({ activeGodown: () => 'gdn-1' });
+    fetchMock.mockResolvedValueOnce(ok({}));
+    await request(ENDPOINTS.orders.list, { body: {} });
+    expect(headersOf(0)['X-Company-Id']).toBe('FS');
+    expect(headersOf(0)['X-Godown-Id']).toBeUndefined();
   });
 
   // 15 Dec 2026: no-store on the call made Chromium ask (OPTIONS) before every call to the API's host, polls included

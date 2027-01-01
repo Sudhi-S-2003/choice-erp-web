@@ -15,7 +15,7 @@
 import { z } from 'zod';
 import { request } from './client';
 import { ENDPOINTS, pathOf } from './endpoints';
-import { PageMetaSchema } from './paging';
+import { cursorList, CursorMetaSchema, cursorQuery } from './paging';
 import { isApiError } from './errors';
 import { growingSearch } from '../lib/search';
 
@@ -30,8 +30,6 @@ export type FanoutStatus = (typeof FANOUT_STATUSES)[number];
 
 /** A category this client does not know yet reads as SYSTEM rather than failing the whole inbox. */
 export const toCategory = (c: string): NotificationCategory => ((NOTIFICATION_CATEGORIES as readonly string[]).includes(c) ? (c as NotificationCategory) : 'SYSTEM');
-
-export type NotificationPageMeta = z.infer<typeof PageMetaSchema>;
 
 // ---------------------------------------------------------------- my inbox
 
@@ -49,11 +47,8 @@ const InboxRowSchema = z.object({
 });
 export type ApiInboxRow = Omit<z.infer<typeof InboxRowSchema>, 'category'> & { category: NotificationCategory };
 
-const InboxPageSchema = z.object({ items: z.array(InboxRowSchema), pagination: PageMetaSchema });
-export interface ApiInboxPage {
-  items: ApiInboxRow[];
-  pagination: NotificationPageMeta;
-}
+const InboxPageSchema = cursorList(InboxRowSchema);
+export type ApiInboxPage = Omit<z.infer<typeof InboxPageSchema>, 'items'> & { items: ApiInboxRow[] };
 
 export interface InboxQuery {
   /** true: read ones only; false: unread only; left out: both. */
@@ -62,17 +57,17 @@ export interface InboxQuery {
   from?: string;
   to?: string;
   category?: readonly NotificationCategory[];
-  page?: number;
+  /** The page before's `nextCursor`; none on page 1. */
+  cursor?: string;
   /** 1–100 (the service's limit). */
-  limit?: number;
+  limit: number;
 }
 
 /** GET /notifications/me (anyone signed in): this person's inbox in the open book, newest first. */
 export async function listMyNotifications(q: InboxQuery, signal?: AbortSignal): Promise<ApiInboxPage> {
   const res = await request(ENDPOINTS.notifications.mine, {
     query: {
-      page: q.page ?? 1,
-      limit: Math.min(q.limit ?? 25, 100),
+      ...cursorQuery({ cursor: q.cursor, limit: q.limit }),
       sortOrder: 'desc',
       ...(q.isRead !== undefined && { isRead: q.isRead }),
       ...(q.category?.length && { category: q.category.join(',') }),
@@ -178,12 +173,10 @@ const SentSchema = z.object({
 });
 export type ApiSentNotification = Omit<z.infer<typeof SentSchema>, 'category'> & { category: NotificationCategory };
 
-/** Page 1 counts (capped at 1,000); a page read by cursor does not (`totalItems: null`, 0.2.0 step 2a-2). */
-const SentPaginationSchema = z.union([PageMetaSchema, z.object({ limit: z.number(), totalItems: z.null(), totalCapped: z.boolean().optional() })]);
-const SentPageSchema = z.object({ items: z.array(SentSchema), pagination: SentPaginationSchema, nextCursor: z.string().nullish() });
+const SentPageSchema = z.object({ items: z.array(SentSchema), pagination: CursorMetaSchema, nextCursor: z.string().nullish() });
 export interface ApiSentPage {
   items: ApiSentNotification[];
-  pagination: z.infer<typeof SentPaginationSchema>;
+  pagination: z.infer<typeof CursorMetaSchema>;
   nextCursor?: string | null;
 }
 

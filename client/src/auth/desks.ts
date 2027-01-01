@@ -18,6 +18,8 @@ export type DeskKey = 'billing' | 'purchase' | 'inventory' | 'security' | 'drive
 export interface Desk {
   key: DeskKey;
   label: string;
+  /** The name on a phone's top bar, where the full one does not fit. */
+  short: string;
   /** Where the desk opens. */
   entry: string;
   /** Every path of the desk starts with one of these (for "which desk am I in"). */
@@ -33,13 +35,13 @@ export interface Desk {
 const work = (...keys: RouteKey[]): Rule => [...new Set(keys.flatMap((k) => ROUTES[k].anyOf as readonly Permission[]))];
 
 export const DESKS: readonly Desk[] = [
-  { key: 'billing', label: 'Billing counter', entry: '/billing/new', paths: ['/billing', '/reports'], rule: DESK_ACCESS.billingDesk, home: work('POST /orders') },
-  { key: 'purchase', label: 'Purchase and bills', entry: '/purchase/orders', paths: ['/purchase'], rule: DESK_ACCESS.purchaseDesk, home: work('GET /purchase/suppliers') },
-  { key: 'inventory', label: 'Godown', entry: '/inventory/queue', paths: ['/inventory'], rule: DESK_ACCESS.inventoryDesk, home: work('GET /inventory/queue'), phone: true },
-  { key: 'security', label: 'Security gate', entry: '/security/trips', paths: ['/security'], rule: DESK_ACCESS.securityDesk, home: work('GET /security/loading-trips'), phone: true },
-  { key: 'driver', label: 'Driver trips', entry: '/driver/run-sheet', paths: ['/driver'], rule: DESK_ACCESS.driverDesk, home: work('GET /driver/trips'), phone: true },
-  { key: 'admin', label: 'Supervisor', entry: '/admin/overrides', paths: ['/admin'], rule: DESK_ACCESS.supervisorDesk, home: work('GET /orders/credit-overrides') },
-  { key: 'management', label: 'MD dashboard', entry: '/management/dashboard', paths: ['/management'], rule: DESK_ACCESS.managementDesk, home: ACCESS.managementDesk },
+  { key: 'billing', label: 'Billing counter', short: 'Billing', entry: '/billing/new', paths: ['/billing', '/reports'], rule: DESK_ACCESS.billingDesk, home: work('POST /orders') },
+  { key: 'purchase', label: 'Purchase and bills', short: 'Purchase', entry: '/purchase/orders', paths: ['/purchase'], rule: DESK_ACCESS.purchaseDesk, home: work('GET /purchase/suppliers') },
+  { key: 'inventory', label: 'Godown', short: 'Godown', entry: '/inventory/queue', paths: ['/inventory'], rule: DESK_ACCESS.inventoryDesk, home: work('GET /inventory/queue'), phone: true },
+  { key: 'security', label: 'Security gate', short: 'Security', entry: '/security/trips', paths: ['/security'], rule: DESK_ACCESS.securityDesk, home: work('GET /security/loading-trips'), phone: true },
+  { key: 'driver', label: 'Driver trips', short: 'Trips', entry: '/driver/run-sheet', paths: ['/driver'], rule: DESK_ACCESS.driverDesk, home: work('GET /driver/trips'), phone: true },
+  { key: 'admin', label: 'Supervisor', short: 'Supervisor', entry: '/admin/overrides', paths: ['/admin'], rule: DESK_ACCESS.supervisorDesk, home: work('GET /orders/credit-overrides') },
+  { key: 'management', label: 'MD dashboard', short: 'MD', entry: '/management/dashboard', paths: ['/management'], rule: DESK_ACCESS.managementDesk, home: ACCESS.managementDesk },
 ];
 
 /** The order a home desk is chosen in (see the header). */

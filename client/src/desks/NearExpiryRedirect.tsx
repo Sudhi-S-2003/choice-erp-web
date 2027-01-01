@@ -1,4 +1,4 @@
-// `/near-expiry?stage=<STAGE>`: the neutral link of the stock notes and the dashboard's "Push these" card, sent on to the
+// `/near-expiry?stage=<STAGE>&godown=<id>`: the neutral link of the stock notes and the dashboard's "Push these" card, sent on to the
 // near-expiry list of this person's desk (desks/nearExpiryRoute.ts says how, by permission). Someone whose desks have no such
 // list reads that in plain words, with the way back to their own desk. Replaces the address, so Back does not return here.
 import { Hourglass } from 'lucide-react';
@@ -12,7 +12,7 @@ export default function NearExpiryRedirect() {
   const held = useSession((s) => s.permissions);
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const to = nearExpiryTarget(held, params.get('stage'));
+  const to = nearExpiryTarget(held, params.get('stage'), params.get('godown'));
   if (to) return <Navigate to={to} replace />;
   return (
     <main id="main" tabIndex={-1} className="mx-auto mt-10 max-w-lg px-4 focus:outline-none">

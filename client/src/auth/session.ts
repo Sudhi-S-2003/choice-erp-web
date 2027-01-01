@@ -1,11 +1,12 @@
 // Who is signed in, from GET /auth/me. Nothing secret lives here: the session itself is the API's httpOnly cookies. What is
-// kept in localStorage is not secret either: the book last used per person, whether "Keep me signed in" was ticked, and
+// kept in localStorage is not secret either: the book and the godown last used per person, whether "Keep me signed in" was ticked, and
 // when another tab last renewed.
 import { pdfStore } from '../lib/pdfStore';
 import { create } from 'zustand';
 import { authApi, type DeviceType, type Me, type TimeZonePreference } from '../api/auth';
 import { configureClient } from '../api/client';
 import { isApiError } from '../api/errors';
+import { chooseGodown, inGodown, mayOpenGodown } from './godown';
 import { setTimeZones } from '../lib/time';
 import { broadcast, configureRefresh, onAuthMessage, refreshSession } from './refresh';
 
@@ -20,6 +21,8 @@ interface SessionState {
   permissions: ReadonlySet<string>;
   /** The book every call names in X-Company-Id. Null until chosen, for a person with both. */
   activeCompany: string | null;
+  /** The godown open in that book; null when they hold none there, or have not chosen yet. */
+  activeGodown: string | null;
   accessExpiresAt: string | null;
   /** The server could not be reached while checking the session: keep checking, never show sign-in for that. */
   unreachable: boolean;
@@ -29,6 +32,8 @@ interface SessionState {
   signIn(input: { username: string; password: string; rememberMe: boolean }): Promise<void>;
   signOut(): Promise<void>;
   setCompany(code: string): void;
+  /** null: the one open has closed, so they choose again. */
+  setGodown(id: string | null): void;
   /** Act as another role the person holds: new permissions, same session. */
   setActingRole(code: string): Promise<void>;
   /** Read `/auth/me` again without leaving the screen (another tab changed the acting role). */
@@ -41,6 +46,7 @@ interface SessionState {
 
 const REMEMBER_KEY = 'choice-auth-remember';
 const companyKey = (userId: string) => `choice-auth-company:${userId}`;
+const godownKey = (userId: string, company: string) => `choice-auth-godown:${userId}:${company}`;
 /** Renew this long before access runs out. */
 const RENEW_BEFORE_MS = 2 * 60 * 1000;
 
@@ -86,6 +92,18 @@ export function chooseCompany(me: Pick<Me, 'companies'>, remembered: string | nu
   return me.companies.length === 1 ? me.companies[0] : null;
 }
 
+/** The book, and the godown open in it. */
+const openIn = (me: Me, company: string | null) => ({
+  activeCompany: company,
+  activeGodown: company ? chooseGodown(me.godowns[company], local.get(godownKey(me.id, company))) : null,
+});
+
+/** The godown a call names in X-Godown-Id, or null where the whole company is meant. */
+export function currentGodown(): string | null {
+  const { activeGodown, permissions } = useSession.getState();
+  return inGodown(permissions, window.location.pathname) ? activeGodown : null;
+}
+
 /** What the person's session list shows for this browser: "Chrome on Windows", and phone, tablet or computer. */
 export function describeDevice(): { deviceName: string; deviceType: DeviceType } {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
@@ -98,7 +116,7 @@ export function describeDevice(): { deviceName: string; deviceType: DeviceType }
 }
 
 let renewTimer: ReturnType<typeof setTimeout> | null = null;
-let onBookChange: () => void = () => undefined;
+let onBookChange: (otherBook: boolean) => void = () => undefined;
 // Set by wireSession: a renewal the server refused ends the session here at once, not at the next call that 401s
 let onSessionEnded: () => void = () => undefined;
 /** Renew now; a refused renewal signs this tab out. */
@@ -118,8 +136,8 @@ function forget(endReason: EndReason) {
   rememberExpiry(null);
   // The time zones go back to the default (Asia/Kolkata) until the next person's are read
   setTimeZones();
-  useSession.setState({ status: 'signed-out', me: null, permissions: new Set(), activeCompany: null, accessExpiresAt: null, unreachable: false, endReason });
-  onBookChange();
+  useSession.setState({ status: 'signed-out', me: null, permissions: new Set(), activeCompany: null, activeGodown: null, accessExpiresAt: null, unreachable: false, endReason });
+  onBookChange(true);
   // The printed documents kept for an offline reprint go with the session (0.2.0 D2-48): a shared counter PC keeps none
   void pdfStore.wipe().catch(() => undefined);
 }
@@ -130,7 +148,7 @@ function apply(me: Me) {
   const accessExpiresAt = knownExpiry(me);
   // P9: the company's business zone decides "today"; the person's display zone shows the times (lib/time.ts)
   setTimeZones({ business: me.businessTimeZone, display: me.displayTimeZone });
-  useSession.setState({ status: 'signed-in', me, permissions: new Set(me.permissions), activeCompany, accessExpiresAt, unreachable: false, endReason: null });
+  useSession.setState({ status: 'signed-in', me, permissions: new Set(me.permissions), ...openIn(me, activeCompany), accessExpiresAt, unreachable: false, endReason: null });
   scheduleRenewal(accessExpiresAt);
   // Another person's offline copies never stay on a device someone else signs in to (0.2.0 D2-48)
   void pdfStore.wipeOthers(me.id).catch(() => undefined);
@@ -141,6 +159,7 @@ export const useSession = create<SessionState>((set, get) => ({
   me: null,
   permissions: new Set(),
   activeCompany: null,
+  activeGodown: null,
   accessExpiresAt: null,
   unreachable: false,
   endReason: null,
@@ -178,8 +197,16 @@ export const useSession = create<SessionState>((set, get) => ({
     const { me, activeCompany } = get();
     if (!me || !me.companies.includes(code) || code === activeCompany) return;
     local.set(companyKey(me.id), code);
-    set({ activeCompany: code });
-    onBookChange();
+    set(openIn(me, code));
+    onBookChange(true);
+  },
+
+  setGodown(id) {
+    const { me, activeCompany, activeGodown } = get();
+    if (!me || !activeCompany || id === activeGodown || (id && !mayOpenGodown(me.godowns[activeCompany] ?? [], id))) return;
+    local.set(godownKey(me.id, activeCompany), id);
+    set({ activeGodown: id });
+    onBookChange(false);
   },
 
   async setActingRole(code) {
@@ -191,12 +218,13 @@ export const useSession = create<SessionState>((set, get) => ({
       apply(await authApi.me());
     } catch (e) {
       // The cookies already carry the new role: never keep the old role's permissions on screen. Start over from /auth/me.
-      await get().start();
-      onBookChange();
+      const again = get().start();
+      onBookChange(false);
+      await again;
       broadcast({ type: 'changed' });
       throw e;
     }
-    onBookChange(); // every cached answer was read with the old role's permissions
+    onBookChange(false); // every cached answer was read with the old role's permissions
     broadcast({ type: 'changed' });
   },
 
@@ -217,7 +245,7 @@ export const useSession = create<SessionState>((set, get) => ({
     if (get().status !== 'signed-in') return;
     try {
       apply(await authApi.me());
-      onBookChange();
+      onBookChange(false);
     } catch {
       // A refusal here goes through the client's own refresh and sign-out handling
     }
@@ -226,9 +254,9 @@ export const useSession = create<SessionState>((set, get) => ({
 
 /**
  * Connects the session to the client, the renewals and the other tabs. Called once at start-up. `bookChanged` empties the
- * query cache: every cached answer belongs to one book and one person.
+ * query cache: every cached answer belongs to one book, one godown and one person. `otherBook`: another company (or nobody).
  */
-export function wireSession(bookChanged: () => void) {
+export function wireSession(bookChanged: (otherBook: boolean) => void) {
   onBookChange = bookChanged;
   const get = useSession.getState;
   onSessionEnded = () => {
@@ -240,6 +268,7 @@ export function wireSession(bookChanged: () => void) {
 
   configureClient({
     activeCompany: () => get().activeCompany,
+    activeGodown: currentGodown,
     refresh: refreshSession,
     sessionEnded: () => onSessionEnded(),
     companyRejected: () => {
@@ -251,11 +280,11 @@ export function wireSession(bookChanged: () => void) {
       authApi.me().then(
         (fresh) => {
           apply(fresh);
-          bookChanged();
+          bookChanged(true);
         },
         () => {
-          useSession.setState({ activeCompany: chooseCompany(me, null) });
-          bookChanged();
+          useSession.setState(openIn(me, chooseCompany(me, null)));
+          bookChanged(true);
         },
       );
     },

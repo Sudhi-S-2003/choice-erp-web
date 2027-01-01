@@ -9,20 +9,11 @@ import { TAG_FILTER_MAX, type ApiTag } from '../../api/blogs';
 import { SearchSelect, type SelectOption } from '../../components/SearchSelect';
 import { useTagSearch } from '../../hooks/useGuides';
 
-/** The tag slugs in the address (`?tag=a,b`, or `?tag=a&tag=b`): real slugs only, at most 5, each once. */
-export function tagsParam(p: URLSearchParams): string[] {
-  const all = p.getAll('tag').flatMap((v) => v.split(','));
-  return [...new Set(all.map((s) => s.trim().toLowerCase()).filter((s) => s && s.length <= 60 && SLUG_RULE.test(s)))].slice(0, TAG_FILTER_MAX);
-}
+/** The tags of the address's `?tag=a,b`: real slugs only, at most 5, each once. */
+export const tagsOf = (value: string): string[] => [...new Set(value.split(',').map((s) => s.trim().toLowerCase()).filter((s) => s && s.length <= 60 && SLUG_RULE.test(s)))].slice(0, TAG_FILTER_MAX);
 
-/** The params with these tags (one comma-separated `tag`, left out when none). */
-export function withTags(p: URLSearchParams, tags: readonly string[]): URLSearchParams {
-  const q = new URLSearchParams(p);
-  q.delete('tag');
-  const clean = [...new Set(tags)].slice(0, TAG_FILTER_MAX);
-  if (clean.length) q.set('tag', clean.join(','));
-  return q;
-}
+/** These tags as the address keeps them. */
+export const tagsValue = (tags: readonly string[]): string => [...new Set(tags)].slice(0, TAG_FILTER_MAX).join(',');
 
 /** A tag's words when only its slug is known: "tally-sync" → "tally sync". */
 export const slugWords = (slug: string) => slug.replace(/-/g, ' ');

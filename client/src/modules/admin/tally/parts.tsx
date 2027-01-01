@@ -6,7 +6,7 @@ import type { PlainLine, TallyJobRowView, TallyRows } from '../../../api/tallyVi
 import { LoadFailed } from '../../../components/messages';
 import { Badge, Button, Modal, Pagination, SectionTitle, SkeletonForm, Table, TableScroll, TBody, TD, TH, THead, TR, cx, type Tone } from '../../../components/ui';
 import { useAction, useTallyJob } from '../../../hooks/useApi';
-import { keysetBar, useLearnNext, type KeysetPages } from '../../../hooks/useKeysetPages';
+import { useLearnNext, type KeysetPages } from '../../../hooks/useKeysetPages';
 import { useTallyActions } from '../../../hooks/useTallyActions';
 import { formatINR } from '../../../lib/format';
 import { formatBusinessDate, formatInstant, now } from '../../../lib/time';
@@ -66,8 +66,7 @@ export const pageOf = (pages: KeysetPages) => ({ cursor: pages.cursor, limit: pa
 /** The page bar of a list by cursor; nothing while the whole list fits its first page. */
 export function CursorBar({ pages, rows, nextCursor, noun, loading, keyboard }: { pages: KeysetPages; rows: number; nextCursor: string | null; noun: string; loading: boolean; keyboard?: boolean }) {
   if (pages.page === 1 && !nextCursor) return null;
-  const bar = keysetBar(pages.page, pages.pageSize, rows, nextCursor);
-  return <Pagination page={pages.page} pageSize={pages.pageSize} total={bar.total} more={bar.more} onPageChange={pages.setPage} onPageSizeChange={pages.setPageSize} noun={noun} loading={loading} keyboard={keyboard} />;
+  return <Pagination {...pages.bar({ rows: { length: rows }, nextCursor }, loading)} noun={noun} keyboard={keyboard} />;
 }
 
 export const Plain = ({ rows }: { rows: PlainLine[] }) => (

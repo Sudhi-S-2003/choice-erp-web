@@ -19,7 +19,7 @@
 // Renders: the details' keystrokes re-render this form only (the outline and the open section are their own memoized parts).
 import { ArrowLeft, CloudOff, CloudUpload, ExternalLink, Eye, FilePlus2, FileQuestion, Loader2, MoreHorizontal, Save, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { guideNotFound, guideRefusal, guidesUnavailable, TAGS_PER_GUIDE, type ApiAudience, type ApiManagedGuide, type GuideFields, type GuideVisibility } from '../../../api/blogs';
 import { isApiError } from '../../../api/errors';
 import { DESK_ACCESS } from '../../../auth/deskAccess';
@@ -46,7 +46,7 @@ import { HistoryPanel } from '../../../components/HistoryPanel';
 import { PostSettings, VISIBILITY_WORDS } from './PostSettings';
 import { SECTION_CLEAN, SectionEditor, type SectionHandle, type SectionStatus } from './SectionEditor';
 import { PreviewGuideDialog, SectionOutline } from './SectionOutline';
-import { audienceChangeOf, brokenLinksWords, changedFields, editorFromGuide, editorReducer, fieldsOf, linkedFromWords, newGuideState, type EditorAction, type EditorState } from './editorModel';
+import { audienceChangeOf, brokenLinksWords, changedFields, editorFromGuide, editorReducer, fieldsOf, linkedFromWords, newEditorState, type EditorAction, type EditorState } from './editorModel';
 import { GuideStatusBadge } from './GuideList';
 
 /** The side panel and its own scroll start at this width (the page is then wide enough for the writing beside 20rem). */
@@ -54,8 +54,6 @@ const WIDE = '(min-width: 1280px)';
 
 export default function GuideEditor() {
   const { id } = useParams();
-  const [params] = useSearchParams();
-  const prefill = id ? undefined : (params.get('title') ?? undefined);
   const actor = useActor();
   const may = actor.can(DESK_ACCESS.guidesManage);
   const guide = useManagedGuide(may ? id : undefined);
@@ -72,8 +70,7 @@ export default function GuideEditor() {
       </div>
     );
   }
-  // 0.2.0 part 5-20b: a new post may start from a search that found nothing (?title=, the "No-result searches" screen)
-  if (!id) return <Editor key="new" guide={null} audience={undefined} initialTitle={prefill} />;
+  if (!id) return <Editor key="new" guide={null} audience={undefined} />;
   const failed = guide.error ?? (restricted ? audienceList.error : null);
   if (failed && (!guide.data || (restricted && !audience))) {
     return (
@@ -171,23 +168,19 @@ interface EditorProps {
   reload?: () => Promise<{ guide: ApiManagedGuide | undefined; audience: ApiAudience | undefined }>;
   /** More of a saved guide's chosen people, a part at a time. */
   morePeople?: { has: boolean; loading: boolean; load: () => Promise<ApiAudience['people']> };
-  /** A new post's title to start with (its address follows it), from the address's `title`. */
-  initialTitle?: string;
 }
 
-function Editor({ guide, audience, reload, morePeople, initialTitle }: EditorProps) {
+function Editor({ guide, audience, reload, morePeople }: EditorProps) {
   const navigate = useNavigate();
   const actions = useGuideActions();
   const ids = useId();
   const wide = useMediaQuery(WIDE);
   const phone = !useMediaQuery('(min-width: 640px)');
-  const [state, dispatch] = useReducer(editorReducer, null, () => (guide ? editorFromGuide(guide, audience) : newGuideState(initialTitle)));
+  const [state, dispatch] = useReducer(editorReducer, null, () => (guide ? editorFromGuide(guide, audience) : newEditorState()));
   const [base, setBase] = useState<Base>(() => {
     // The draft's version as opened: publish, restore and delete send it back, counted on by this editor's section writes (5-8d)
     if (guide) noteDraftOpened(guide.id, guide.draftVersion);
-    // A new post is measured against an empty one: a title brought from a search that found nothing is a change to save (13 Dec 2026:
-    // Create stayed off until something else was typed)
-    return baseOf(guide, guide ? state : newGuideState(undefined));
+    return baseOf(guide, state);
   });
   const fields = useMemo(() => fieldsOf(state, !base.id), [state, base.id]);
   const dirty = useMemo(() => JSON.stringify(fields) !== JSON.stringify(base.fields), [fields, base.fields]);
